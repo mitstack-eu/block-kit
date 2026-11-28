@@ -1981,21 +1981,29 @@ refuses a private, loopback, bare-IP or metadata host even when you listed it.
 commits files and sets Actions variables and secrets, each idempotently.
 
 `SetActionsSecrets(ctx, repo, secrets)` writes each secret in the map to the
-repository's GitHub Actions, where `repo` is `owner/name`. It reads the
-repository's public key once and seals each value under it, so only GitHub's
-runners can read the value back. It checks every name before the first
-request, refusing one GitHub refuses, such as a name starting `GITHUB_`. Each
+repository's GitHub Actions, where `repo` is `owner/name`. The token needs
+write access to the repository's secrets. The call reads the repository's
+public key once and seals each value under it, so the value leaves your block
+only in sealed form. Before the first write it refuses any set GitHub would
+refuse part way: a name GitHub refuses, such as one starting `GITHUB_`, two
+names that differ only in case, or a value over GitHub's 48 KB limit. Each
 write replaces the secret's value. So when a set fails part way, its error
 names the secrets already written, and running the set again with the current
 values finishes it. No value reaches an error or a log line.
-`DeleteActionsSecrets(ctx, repo, names...)` removes each named secret and
-counts one already gone as removed, so a teardown can repeat. The code is in
+
+`DeleteActionsSecrets(ctx, repo, names...)` removes each named secret. GitHub
+answers 404 alike for a missing secret and a missing repository. So on the
+first 404 the call reads the repository's public key: when that read succeeds,
+the secret counts as removed and a teardown can repeat. When the repository
+answers 404 too, the call fails with `ghapi.ErrRepoNotFound`, which a block
+that deleted the repository itself may count as done. The code is in
 `capabilities/github/ghapi/secret.go`.
 
 ```go
+gh := ghapi.NewClient(base.String(), token, nil)
 err := gh.SetActionsSecrets(ctx, "acme/widget-ci", map[string]string{
-	"STORE_ACCESS_KEY": readKey.ID,
-	"STORE_SECRET_KEY": readKey.Secret,
+	"STORE_ACCESS_KEY": accessKeyID,
+	"STORE_SECRET_KEY": secretAccessKey,
 })
 ```
 

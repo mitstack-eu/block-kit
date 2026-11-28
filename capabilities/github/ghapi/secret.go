@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,13 +14,18 @@ import (
 	"golang.org/x/crypto/nacl/box"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/helpers/safe"
 )
+
+// ErrRepoNotFound is returned by DeleteActionsSecrets when the repository answers 404 too, so a caller that deleted the repository itself may count its secrets as gone.
+var ErrRepoNotFound = errors.New("ghapi: the repository answers 404, so it is gone or the token cannot see it")
 
 // maxPublicKeyBody bounds GitHub's answer for a repository's Actions public key, which holds a key id and 44 base64 characters.
 const maxPublicKeyBody = 4 << 10
 
 const publicKeyBytes = 32
+
+// maxSecretValueBytes is GitHub's limit on an Actions secret's value.
+const maxSecretValueBytes = 48 << 10
 
 // actionsKey is the public key GitHub's Actions-secret API requires each value sealed under, with the id a write names it by.
 type actionsKey struct {
@@ -28,7 +33,7 @@ type actionsKey struct {
 	key [publicKeyBytes]byte
 }
 
-// safeSecretName refuses a name GitHub refuses for an Actions secret, including the reserved GITHUB_ prefix, so a set is judged whole before its first write.
+// safeSecretName refuses a name GitHub refuses for an Actions secret, including the reserved GITHUB_ prefix.
 func safeSecretName(name string) error {
 	if !safeVariableNameRE.MatchString(name) || strings.HasPrefix(strings.ToUpper(name), "GITHUB_") {
 		return fmt.Errorf("ghapi: invalid secret name %q", name)
@@ -36,20 +41,35 @@ func safeSecretName(name string) error {
 	return nil
 }
 
-// SetActionsSecrets seals each value under the repository's Actions public key and writes it, in name order, after checking every name; each write replaces the value, so running a failed set again finishes it.
+// checkSecretSet refuses every set GitHub would refuse part way, so a refusal comes before the first write.
+func checkSecretSet(secrets map[string]string) ([]string, error) {
+	names := slices.Sorted(maps.Keys(secrets))
+	byUpper := make(map[string]string, len(names))
+	for _, name := range names {
+		if err := safeSecretName(name); err != nil {
+			return nil, err
+		}
+		upper := strings.ToUpper(name)
+		if other, ok := byUpper[upper]; ok {
+			return nil, fmt.Errorf("ghapi: secret names %q and %q differ only in case, and GitHub stores them as one secret", other, name)
+		}
+		byUpper[upper] = name
+		if len(secrets[name]) > maxSecretValueBytes {
+			return nil, fmt.Errorf("ghapi: the value of secret %s is over GitHub's limit of %d bytes", name, maxSecretValueBytes)
+		}
+	}
+	return names, nil
+}
+
+// SetActionsSecrets seals each value under the repository's Actions public key and writes it in name order, sending nothing for an empty set; each write replaces the value, so running a failed set again finishes it.
 func (c *Client) SetActionsSecrets(ctx context.Context, repoFullName string, secrets map[string]string) error {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
 		return err
 	}
-	names := slices.Sorted(maps.Keys(secrets))
-	for _, name := range names {
-		if err := safeSecretName(name); err != nil {
-			return err
-		}
-	}
-	if len(names) == 0 {
-		return nil
+	names, err := checkSecretSet(secrets)
+	if err != nil || len(names) == 0 {
+		return err
 	}
 	if err := contract.RefuseWrite(ctx, http.MethodPut); err != nil {
 		return fmt.Errorf("ghapi: setting Actions secrets on %s: %w", repo, err)
@@ -61,14 +81,17 @@ func (c *Client) SetActionsSecrets(ctx context.Context, repoFullName string, sec
 	}
 	for i, name := range names {
 		if err := c.putSecret(ctx, repo, name, secrets[name], key); err != nil {
-			written := "none"
-			if i > 0 {
-				written = strings.Join(names[:i], ", ")
-			}
-			return fmt.Errorf("ghapi: writing secret %s to %s failed with %s written before it, so run the set again: %w", name, repo, written, err)
+			return fmt.Errorf("ghapi: writing secret %s to %s failed, so run the set again, with secrets written before it: %s: %w", name, repo, listOrNone(names[:i]), err)
 		}
 	}
 	return nil
+}
+
+func listOrNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
 }
 
 func (c *Client) actionsPublicKey(ctx context.Context, repo string) (actionsKey, error) {
@@ -92,29 +115,27 @@ func (c *Client) actionsPublicKey(ctx context.Context, repo string) (actionsKey,
 	return k, nil
 }
 
-// putSecret sends only the sealed value, so GitHub and every log line in between never see the plaintext.
+// putSecret puts only the sealed value on the wire, so no log line or error can carry the plaintext.
 func (c *Client) putSecret(ctx context.Context, repo, name, value string, key actionsKey) error {
 	sealed, err := box.SealAnonymous(nil, []byte(value), &key.key, rand.Reader)
 	if err != nil {
 		return fmt.Errorf("ghapi: sealing secret %s: %w", name, err)
 	}
 	path := "/repos/" + repo + "/actions/secrets/" + name
-	resp, err := c.doJSON(ctx, http.MethodPut, path, map[string]string{
+	status, header, raw, err := c.sendJSON(ctx, http.MethodPut, path, map[string]string{
 		"encrypted_value": base64.StdEncoding.EncodeToString(sealed),
 		"key_id":          key.id,
 	})
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return AnswerError("PUT "+path, resp.StatusCode, resp.Header, []byte(safe.Scrub(string(raw), value)), c.Token)
+	if status >= 300 {
+		return AnswerError("PUT "+path, status, header, []byte(raw), c.Token)
 	}
 	return nil
 }
 
-// DeleteActionsSecrets removes each named secret after checking every name, counting a secret already gone as removed so a teardown can repeat.
+// DeleteActionsSecrets removes each named secret, counting a 404 as removed once a read finds the repository, so a teardown can repeat.
 func (c *Client) DeleteActionsSecrets(ctx context.Context, repoFullName string, names ...string) error {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
@@ -125,33 +146,53 @@ func (c *Client) DeleteActionsSecrets(ctx context.Context, repoFullName string, 
 			return err
 		}
 	}
+	if len(names) == 0 {
+		return nil
+	}
 	if err := contract.RefuseWrite(ctx, http.MethodDelete); err != nil {
 		return fmt.Errorf("ghapi: removing Actions secrets from %s: %w", repo, err)
 	}
 
-	for _, name := range names {
-		if err := c.deleteSecret(ctx, repo, name); err != nil {
-			return err
+	repoFound := false
+	for i, name := range names {
+		gone, err := c.deleteSecret(ctx, repo, name)
+		if err == nil && gone && !repoFound {
+			err = c.findSecretsRepo(ctx, repo)
+			repoFound = err == nil
+		}
+		if err != nil {
+			return fmt.Errorf("ghapi: removing secret %s from %s failed, with secrets removed before it: %s: %w", name, repo, listOrNone(names[:i]), err)
 		}
 	}
 	return nil
 }
 
-func (c *Client) deleteSecret(ctx context.Context, repo, name string) error {
+// deleteSecret reports gone when GitHub answers 404, which it sends alike for a secret and for a repository that is missing.
+func (c *Client) deleteSecret(ctx context.Context, repo, name string) (gone bool, err error) {
 	path := "/repos/" + repo + "/actions/secrets/" + name
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.Base+path, nil)
-	if err != nil {
-		return fmt.Errorf("ghapi: build request: %w", err)
+	status, header, raw, err := c.sendDelete(ctx, path)
+	switch {
+	case err != nil:
+		return false, err
+	case status == http.StatusNotFound:
+		return true, nil
+	case status == http.StatusNoContent || status == http.StatusOK:
+		return false, nil
 	}
-	c.headers(req)
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return fmt.Errorf("ghapi: github unreachable: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
+	return false, AnswerError("DELETE "+path, status, header, raw, c.Token)
+}
+
+// findSecretsRepo reads the repository's Actions public key, which answers 200 whenever the token can reach the repository's secrets.
+func (c *Client) findSecretsRepo(ctx context.Context, repo string) error {
+	path := "/repos/" + repo + "/actions/secrets/public-key"
+	status, raw, header, err := c.get(ctx, path, maxPublicKeyBody)
+	switch {
+	case err != nil:
+		return err
+	case status == http.StatusOK:
 		return nil
+	case status == http.StatusNotFound:
+		return fmt.Errorf("github GET %s answered 404: %w", path, ErrRepoNotFound)
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	return AnswerError("DELETE "+path, resp.StatusCode, resp.Header, raw, c.Token)
+	return AnswerError("GET "+path, status, header, raw, c.Token)
 }

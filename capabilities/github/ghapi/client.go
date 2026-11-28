@@ -116,24 +116,33 @@ func (c *Client) DeleteRepo(ctx context.Context, org, name string) error {
 		return err
 	}
 
-	if err := contract.RefuseWrite(ctx, http.MethodDelete); err != nil {
+	status, _, raw, err := c.sendDelete(ctx, "/repos/"+repo)
+	if err != nil {
 		return fmt.Errorf("ghapi: deleting %s: %w", repo, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.Base+"/repos/"+repo, nil)
+	if status == http.StatusNotFound || status == http.StatusNoContent || status == http.StatusOK {
+		return nil
+	}
+	return fmt.Errorf("ghapi: github DELETE /repos/%s returned %d: %s", repo, status, safe.LogSafe(string(raw), c.Token))
+}
+
+// sendDelete returns the body unscrubbed, so a caller must pass it through safe.LogSafe or AnswerError.
+func (c *Client) sendDelete(ctx context.Context, path string) (int, http.Header, []byte, error) {
+	if err := contract.RefuseWrite(ctx, http.MethodDelete); err != nil {
+		return 0, nil, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.Base+path, nil)
 	if err != nil {
-		return fmt.Errorf("ghapi: build request: %w", err)
+		return 0, nil, nil, fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("ghapi: github unreachable: %w", err)
+		return 0, nil, nil, fmt.Errorf("ghapi: github unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK {
-		return nil
-	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	return fmt.Errorf("ghapi: github DELETE /repos/%s returned %d: %s", repo, resp.StatusCode, safe.LogSafe(string(raw), c.Token))
+	return resp.StatusCode, resp.Header, raw, nil
 }
 
 const maxFastForwardAttempts = 3
@@ -206,7 +215,7 @@ func (c *Client) commitOnto(ctx context.Context, repo, message string, entries [
 		return err
 	}
 	path := "/repos/" + repo + "/git/refs/heads/main"
-	status, header, raw, err := c.patchStatus(ctx, path, map[string]any{"sha": commitSHA})
+	status, header, raw, err := c.sendJSON(ctx, http.MethodPatch, path, map[string]any{"sha": commitSHA})
 	if err != nil {
 		return err
 	}
@@ -281,7 +290,7 @@ func decodeAnswer(resp *http.Response, route string, limit int64, v any) error {
 }
 
 func (c *Client) patch(ctx context.Context, path string, payload any) error {
-	status, header, raw, err := c.patchStatus(ctx, path, payload)
+	status, header, raw, err := c.sendJSON(ctx, http.MethodPatch, path, payload)
 	if err != nil {
 		return err
 	}
@@ -291,9 +300,9 @@ func (c *Client) patch(ctx context.Context, path string, payload any) error {
 	return nil
 }
 
-// patchStatus returns the body unscrubbed, so a caller must pass it through safe.LogSafe.
-func (c *Client) patchStatus(ctx context.Context, path string, payload any) (int, http.Header, string, error) {
-	resp, err := c.doJSON(ctx, http.MethodPatch, path, payload)
+// sendJSON returns the body unscrubbed, so a caller must pass it through safe.LogSafe or AnswerError.
+func (c *Client) sendJSON(ctx context.Context, method, path string, payload any) (int, http.Header, string, error) {
+	resp, err := c.doJSON(ctx, method, path, payload)
 	if err != nil {
 		return 0, nil, "", err
 	}
