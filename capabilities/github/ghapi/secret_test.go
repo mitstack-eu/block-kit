@@ -108,7 +108,7 @@ func TestSetActionsSecrets(t *testing.T) {
 		values map[string]string
 		errHas string
 	}{
-		"two names GitHub reads as one secret":           {map[string]string{accessKey: "new", strings.ToLower(accessKey): "old"}, "differ only in case"},
+		"a pair of names GitHub reads as one secret":     {map[string]string{accessKey: "new", strings.ToLower(accessKey): "old"}, "differ only in case"},
 		"a value over GitHub's limit beside a valid one": {map[string]string{accessKey: "v", secretKey: strings.Repeat("a", 48<<10+1)}, "49152 bytes"},
 	}
 	for name, tc := range refusedBeforeAnyRequest {
