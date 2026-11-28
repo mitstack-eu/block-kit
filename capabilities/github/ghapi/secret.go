@@ -81,7 +81,7 @@ func (c *Client) SetActionsSecrets(ctx context.Context, repoFullName string, sec
 	}
 	for i, name := range names {
 		if err := c.putSecret(ctx, repo, name, secrets[name], key); err != nil {
-			return fmt.Errorf("ghapi: writing secret %s to %s failed, so run the set again, with secrets written before it: %s: %w", name, repo, listOrNone(names[:i]), err)
+			return fmt.Errorf("ghapi: writing secret %s to %s failed, so run the set again; secrets written before it: %s: %w", name, repo, listOrNone(names[:i]), err)
 		}
 	}
 	return nil
@@ -161,7 +161,7 @@ func (c *Client) DeleteActionsSecrets(ctx context.Context, repoFullName string, 
 			repoFound = err == nil
 		}
 		if err != nil {
-			return fmt.Errorf("ghapi: removing secret %s from %s failed, with secrets removed before it: %s: %w", name, repo, listOrNone(names[:i]), err)
+			return fmt.Errorf("ghapi: removing secret %s from %s failed; secrets removed before it: %s: %w", name, repo, listOrNone(names[:i]), err)
 		}
 	}
 	return nil
