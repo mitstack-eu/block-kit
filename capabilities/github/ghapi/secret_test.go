@@ -26,9 +26,6 @@ const (
 	keyID     = "3380204578043523366"
 )
 
-func put(path string) string { return "PUT " + path }
-func del(path string) string { return "DELETE " + path }
-
 // repoKey is a repository's Actions key pair, whose public half the fake serves as GitHub does.
 type repoKey struct{ pub, priv *[32]byte }
 
@@ -45,7 +42,6 @@ func (k repoKey) answer() reply {
 	return reply{body: `{"key_id":"` + keyID + `","key":"` + base64.StdEncoding.EncodeToString(k.pub[:]) + `"}`}
 }
 
-// holds checks that the last value written to each named secret opens under the repository's key to its wanted value.
 func (k repoKey) holds(want map[string]string) func(t *testing.T, f *fakeGitHub) {
 	return func(t *testing.T, f *fakeGitHub) {
 		t.Helper()
@@ -108,6 +104,16 @@ func TestSetActionsSecrets(t *testing.T) {
 			},
 			err: contract.ErrReadOnly},
 	}
+	refusedBeforeAnyRequest := map[string]struct {
+		values map[string]string
+		errHas string
+	}{
+		"two names GitHub reads as one secret":           {map[string]string{accessKey: "new", strings.ToLower(accessKey): "old"}, "differ only in case"},
+		"a value over GitHub's limit beside a valid one": {map[string]string{accessKey: "v", secretKey: strings.Repeat("a", 48<<10+1)}, "49152 bytes"},
+	}
+	for name, tc := range refusedBeforeAnyRequest {
+		cases = append(cases, apiCase{name: name + " is refused before any request", call: set(tc.values), err: errAny, errHas: tc.errHas})
+	}
 	for _, name := range []string{"a/b", "1ABC", "GITHUB_TOKEN", "github_pat", ""} {
 		cases = append(cases, apiCase{name: fmt.Sprintf("the malformed name %q beside a valid one is refused before any request", name),
 			call: set(map[string]string{accessKey: "v", name: "v"}), err: errAny, errHas: "invalid secret name"})
@@ -150,12 +156,17 @@ func TestDeleteActionsSecrets(t *testing.T) {
 		{name: "two held secrets are each removed",
 			routes: map[string][]reply{del(secrets + accessKey): {{status: http.StatusNoContent}}, del(secrets + secretKey): {{status: http.StatusNoContent}}},
 			call:   remove(accessKey, secretKey), requests: both},
-		{name: "a secret already gone is no error, so a teardown can repeat",
-			routes: map[string][]reply{del(secrets + secretKey): {{status: http.StatusNoContent}}},
-			call:   remove(accessKey, secretKey), requests: both},
+		{name: "secrets already gone are no error once one read finds the repository, so a teardown can repeat",
+			routes: map[string][]reply{get(publicKey): {newRepoKey(t).answer()}},
+			call:   remove(accessKey, secretKey), requests: []string{both[0], get(publicKey), both[1]}},
+		{name: "a repository that answers 404 fails as not found, never read as removed",
+			call: remove(accessKey, secretKey), err: ghapi.ErrRepoNotFound, requests: []string{both[0], get(publicKey)}},
 		{name: "a refused remove is surfaced naming the secret, never read as removed",
 			routes: map[string][]reply{del(secrets + accessKey): {{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`}}},
 			call:   remove(accessKey, secretKey), err: errAny, refused: true, errHas: accessKey, requests: both[:1]},
+		{name: "a remove that fails part way names the secrets removed before it",
+			routes: map[string][]reply{del(secrets + accessKey): {{status: http.StatusNoContent}}, del(secrets + secretKey): {{http.StatusBadGateway, `{"message":"Bad Gateway"}`}}},
+			call:   remove(accessKey, secretKey), err: errAny, retryable: true, errHas: "removed before it: " + accessKey, requests: both},
 		{name: "a read-only request removes nothing",
 			call: func(c *ghapi.Client) (any, error) {
 				return nil, c.DeleteActionsSecrets(contract.WithReadOnly(context.Background()), "acme/widget", accessKey)
