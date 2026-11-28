@@ -1978,7 +1978,26 @@ supplies against an allowlist of `api.github.com` and the hosts you add, and
 refuses a private, loopback, bare-IP or metadata host even when you listed it.
 `ghapi.BaseFromEnv(endpoint)` adds the hosts in `MITSTACK_GITHUB_API_HOSTS`.
 `ghapi.NewClient(base.String(), token, httpClient)` then creates repositories,
-commits files and sets Actions variables, each idempotently.
+commits files and sets Actions variables and secrets, each idempotently.
+
+`SetActionsSecrets(ctx, repo, secrets)` writes each secret in the map to the
+repository's GitHub Actions, where `repo` is `owner/name`. It reads the
+repository's public key once and seals each value under it, so only GitHub's
+runners can read the value back. It checks every name before the first
+request, refusing one GitHub refuses, such as a name starting `GITHUB_`. Each
+write replaces the secret's value. So when a set fails part way, its error
+names the secrets already written, and running the set again with the current
+values finishes it. No value reaches an error or a log line.
+`DeleteActionsSecrets(ctx, repo, names...)` removes each named secret and
+counts one already gone as removed, so a teardown can repeat. The code is in
+`capabilities/github/ghapi/secret.go`.
+
+```go
+err := gh.SetActionsSecrets(ctx, "acme/widget-ci", map[string]string{
+	"STORE_ACCESS_KEY": readKey.ID,
+	"STORE_SECRET_KEY": readKey.Secret,
+})
+```
 
 A request names the account the org's GitHub connection is installed on, and
 the id of the mitstack GitHub App whose installation minted its token.
