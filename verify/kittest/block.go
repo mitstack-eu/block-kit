@@ -76,6 +76,8 @@ type Block struct {
 	Upgrade *contract.Desired
 	// Requirements is keyed by requirement reference then type, giving the outputs bound on the run that meets the requirement with that type.
 	Requirements map[string]map[string]map[string]string
+	// UnboundRefusals maps each optional requirement the block cannot run without under Desired's inputs to the refusal class it answers when that requirement is unbound, so the unbound run wants that refusal, naming the requirement, with nothing written.
+	UnboundRefusals map[string]string
 }
 
 const (
@@ -87,6 +89,7 @@ const (
 	guardKitObserver = "kit-observer"
 	guardProbeReads  = "probe-reads"
 	guardEmptyID     = "empty-identity-unsubscribe"
+	guardUnbound     = "unbound-refusal"
 )
 
 // CheckBlock serves the block through handler.New from its Config, as the engine reaches it, and returns one problem per violation.
@@ -121,11 +124,15 @@ func checkBlock(in Block) ([]string, []string) {
 	problems = append(problems, ownObservers(in, spec, ran)...)
 	for _, run := range blockRuns(spec, in) {
 		c := &blockCheck{in: in, spec: spec, server: server, label: run.label, desired: run.desired, ran: ran}
-		c.run()
+		if class, ok := in.UnboundRefusals[run.unbound]; ok && run.unbound != "" {
+			c.refusesUnbound(run.unbound, class)
+		} else {
+			c.run()
+		}
 		problems = append(problems, c.problems...)
 	}
 	var names []string
-	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID} {
+	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID, guardUnbound} {
 		if ran[g] {
 			names = append(names, g)
 		}
@@ -151,7 +158,23 @@ func blockSpec(in Block) (contract.ManifestSpec, []string) {
 	if in.Desired.SubscriptionID == "" || in.Desired.BlockID == "" || in.Desired.OrgID == "" {
 		problems = append(problems, "Desired needs a SubscriptionID, a BlockID and an OrgID, which every request the engine sends carries")
 	}
-	return m.Block.Spec, problems
+	return m.Block.Spec, append(problems, unboundRefusalProblems(m.Block.Spec, in.UnboundRefusals)...)
+}
+
+func unboundRefusalProblems(spec contract.ManifestSpec, refusals map[string]string) []string {
+	var problems []string
+	for _, ref := range sortedKeys(refusals) {
+		i := slices.IndexFunc(spec.Requires, func(q contract.ManifestRequirement) bool { return q.Reference() == ref })
+		switch {
+		case i < 0:
+			problems = append(problems, fmt.Sprintf("kittest.Block.UnboundRefusals names %s, but the manifest requires no %s", ref, ref))
+		case !spec.Requires[i].Optional:
+			problems = append(problems, fmt.Sprintf("kittest.Block.UnboundRefusals names %s, which is not optional in the manifest, so no run leaves it unbound", ref))
+		case refusals[ref] == "":
+			problems = append(problems, fmt.Sprintf("kittest.Block.UnboundRefusals names %s with no refusal class, so no refusal could match it", ref))
+		}
+	}
+	return problems
 }
 
 type blockServer struct {
@@ -262,6 +285,8 @@ func requestFor(operation string, d contract.Desired) contract.Request {
 type blockRun struct {
 	label   string
 	desired contract.Desired
+	// unbound names the optional requirement the run leaves unbound, if any.
+	unbound string
 }
 
 // blockRuns runs once per listed type of each requirement listing more than one, and once with each optional requirement unbound, meeting every other requirement with its first type.
@@ -296,6 +321,7 @@ func blockRuns(spec contract.ManifestSpec, in Block) []blockRun {
 		runs = append(runs, blockRun{
 			label:   fmt.Sprintf(" (requires.%s unbound)", q.Reference()),
 			desired: requirementDesired(in.Desired, in.Requirements, types, q.Reference()),
+			unbound: q.Reference(),
 		})
 	}
 	return runs
@@ -410,6 +436,63 @@ func (c *blockCheck) run() {
 	landed := c.changeALandedFile()
 	c.unsubscribe()
 	c.readMain(landed)
+}
+
+// refusesUnbound wants the subscribe of a run leaving ref unbound refused by class, naming ref, with no write to a fake repository and nothing new carrying the subscription's id.
+func (c *blockCheck) refusesUnbound(ref, class string) {
+	c.ran[guardUnbound] = true
+	writes := c.repositoryWrites()
+	before, err := c.listTagged()
+	if err != nil {
+		c.problem("listing what carries the subscription's id failed: %v", err)
+		return
+	}
+	status, resp, err := c.send("subscribe", c.desired)
+	if err != nil {
+		c.problem("subscribe could not be sent or its answer read: %v", err)
+		return
+	}
+	want := "refused:" + class
+	refusal := refusalText(resp)
+	switch {
+	case status == http.StatusOK:
+		c.problem("subscribe answered %d, want %s naming requires.%s, since kittest.Block.UnboundRefusals says the block cannot run without it", status, want, ref)
+	case handler.RefusedClass(refusal) != class:
+		c.problem("subscribe answered %d: %s, want %s naming requires.%s", status, refusal, want, ref)
+	case !strings.Contains(strings.TrimPrefix(refusal, want+":"), ref):
+		c.problem("subscribe refused %s, but the refusal does not name the requirement %s it lacks: %s", want, ref, refusal)
+	}
+	repos, _ := c.repositories()
+	for _, name := range sortedKeys(repos) {
+		for _, w := range repos[name].Writes()[writes[name]:] {
+			c.problem("subscribe wrote %s %s, want nothing written while requires.%s is unbound", w.Method, w.Path, ref)
+		}
+	}
+	after, err := c.listTagged()
+	if err != nil {
+		c.problem("listing what carries the subscription's id failed: %v", err)
+		return
+	}
+	for _, t := range after {
+		if !slices.Contains(before, t) {
+			c.problem("subscribe left %s %s carrying the subscription's id, want nothing created while requires.%s is unbound", t.Type, t.ID, ref)
+		}
+	}
+}
+
+// refusalText is a refused answer's error, or the first resource call's error when the answer carries none of its own.
+func refusalText(resp contract.Response) string {
+	if resp.Error != "" {
+		return resp.Error
+	}
+	for _, name := range sortedKeys(resp.Resources) {
+		for _, call := range []*contract.CallOutcome{resp.Resources[name].Ensure, resp.Resources[name].Observe, resp.Resources[name].Delete} {
+			if call != nil && call.Error != "" {
+				return call.Error
+			}
+		}
+	}
+	return ""
 }
 
 // RepositoryProvider is the Provider of a block declaring a file-landing type, which hands the check the fake repository the block's Config lands on.
