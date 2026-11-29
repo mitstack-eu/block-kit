@@ -141,16 +141,19 @@ When the app offers none, the request binds nothing under the requirement's
 name, so `Desired.Bindings` and `Desired.RequirementTypes` hold no entry for
 it and the block's code runs without it. Two offers are refused, as for any
 requirement. A requirement is never both `optional` and `many`, since
-`many` already accepts an empty list. A resource entry takes no `optional`.
+`many` already accepts an empty list. It is never both `optional` and `when`
+either, since `when` already says for which values it is needed. A resource
+entry takes no `optional`.
 `kittest.AssertBlock`, the block test that
 [Testing a block with kittest](testing.md) describes, runs the block once more
 with each optional requirement unbound. So a block that cannot run without its
 provider fails there.
 
-A block may also refuse on purpose when an optional requirement is unbound.
-For example, a block may need a registry in its default mode, and run without
-one only when an input picks another mode. Its test then names the
-requirement in the `UnboundRefusals` field of the `kittest.Block` it hands
+A block may also refuse on purpose when an optional requirement is unbound,
+for a reason its inputs cannot say. When one input alone decides whether the
+block needs the requirement, give it `when` instead, as the section on `when`
+below shows. A block that refuses on purpose names the requirement in its
+test, in the `UnboundRefusals` field of the `kittest.Block` it hands
 `kittest.AssertBlock`. The key is the requirement's reference: its `name` in
 the manifest, such as `registry`, or its type when it has no name. The value
 is the class of the refusal the block answers. The block's code refuses with
@@ -228,6 +231,31 @@ resource of an entry the inputs leave out. An unsubscribe reaches every entry,
 since a resource an earlier input created may still stand. When an upgrade's
 inputs leave out an entry that was created, the block's Ensure removes it, and
 `kittest.CheckBlock` fails a block that leaves it standing.
+
+A requirement may carry `when` too, so it is needed for some values of one
+input and absent for the rest. It suits a block that needs a registry to build
+an image in one mode and needs none in another. Here a type among the block's
+own `resources` declares the `mode` input:
+
+```yaml
+requires:
+  - name: registry
+    type: [aws.ecr-repository, github.container-package]
+    when: { input: mode, values: [build] }
+```
+
+A requirement's `when` reads the block's inputs from its resource types, as a
+resource's does. A requirement may carry `many` beside `when`, and where the
+inputs leave it out it collects nothing. `contract.CheckManifest` and `handler.New` refuse the same
+faults, naming the requirement, such as
+`spec.requires[0].when: requirement "registry" names input "mode", which none
+of the block's resource types declares`. `contract.IncludedRequirements`
+lists the requirements a request's inputs include. Where the inputs include
+the requirement, it is needed as any requirement without `optional` is. Where
+they leave it out, the requirement is absent, and the request binds nothing
+under it. `kittest.AssertBlock` runs the block both ways, as the
+`conditional-requirement` guard in [Testing a block with kittest](testing.md)
+describes.
 
 `provides` names resources from the block's own `resources`, and never an
 entry marked many or carrying `when`, because a binding names one resource
@@ -375,9 +403,8 @@ refused.
 `mitstack/v1beta` types do not name, naming the key's path, so a typo fails at
 parse time instead of being ignored. It also refuses any other `apiVersion`.
 
-The retired version, `mitstack/v1alpha`, had keys such as a requirement's
-`optional` and `spec.dependsOn`. A v1beta manifest that carries them is
-refused like any other unknown key. So is a top-level `kind`, a
+The retired version, `mitstack/v1alpha`, had keys such as `spec.dependsOn`. A
+v1beta manifest that carries one is refused like any other unknown key. So is a top-level `kind`, a
 `spec.layer`, a `spec.params`, and `kind`, `in`, `on` or `inputs` on an entry.
 The parser judges the grammar of type ids only, so it needs no type snapshot.
 
