@@ -145,10 +145,12 @@ func (k keepingBlock) DeleteKeeping(ctx context.Context, d contract.Desired) (ma
 type planningBlock struct {
 	*blockResource
 	replaces []string
+	// err, when set, is the planner's answer in place of its replacements.
+	err error
 }
 
 func (p planningBlock) PlanReplacements(ctx context.Context, d contract.Desired) ([]string, error) {
-	return p.replaces, nil
+	return p.replaces, p.err
 }
 
 var (
@@ -818,6 +820,63 @@ func TestBlockLevel_ValidateAnswersPlannedReplacementsOnlyForABlockThatImplement
 			wantOK(t, status, resp)
 			if resp.PlannedReplacements != tc.planned || len(resp.Replaces) != 0 {
 				t.Errorf("plannedReplacements = %v, replaces = %q; want %v and none", resp.PlannedReplacements, resp.Replaces, tc.planned)
+			}
+		})
+	}
+}
+
+func TestBlockLevel_AValidateWhosePlannerWaitsAnswersPendingWithTheReasonAsReplacesUnknownScrubbed(t *testing.T) {
+	const token = "ghp_planner-wait-leak-3e8d"
+	cloud := standingCloud()
+	block := planningBlock{blockResource: &blockResource{cloud: cloud}, err: handler.Wait("another call holding token %s holds the block", token)}
+	fields := recordedAll()
+	fields["secrets"] = githubToken(token)["secrets"]
+
+	status, resp := serveBlock(t, blockCall{r: block, obs: asObservers(blockObservers(cloud)), op: "validate", fields: fields})
+
+	wantOK(t, status, resp)
+	if !resp.Pending || resp.PlannedReplacements || len(resp.Replaces) != 0 {
+		t.Errorf("pending = %v, plannedReplacements = %v, replaces = %q; want pending, not planned and none", resp.Pending, resp.PlannedReplacements, resp.Replaces)
+	}
+	if want := "another call holding token [REDACTED] holds the block"; resp.ReplacesUnknown != want {
+		t.Errorf("replacesUnknown = %q, want the planner's wait %q with the request secret scrubbed", resp.ReplacesUnknown, want)
+	}
+}
+
+func TestBlockLevel_AValidateWhosePlannerWaitsGivingNoReasonSaysThePlanWaits(t *testing.T) {
+	cloud := standingCloud()
+	block := planningBlock{blockResource: &blockResource{cloud: cloud}, err: handler.Wait("")}
+
+	status, resp := serveBlock(t, blockCall{r: block, obs: asObservers(blockObservers(cloud)), op: "validate", fields: recordedAll()})
+
+	wantOK(t, status, resp)
+	if !strings.Contains(resp.ReplacesUnknown, "upgrade") || strings.Contains(resp.ReplacesUnknown, "subscribe") {
+		t.Errorf("replacesUnknown = %q, want a reason naming what the upgrade replaces, not a subscribe's", resp.ReplacesUnknown)
+	}
+	if resp.StatusDetail != resp.ReplacesUnknown {
+		t.Errorf("statusDetail = %q, want the same reason as replacesUnknown %q", resp.StatusDetail, resp.ReplacesUnknown)
+	}
+}
+
+func TestBlockLevel_AValidatePendingForAnyOtherReasonLeavesReplacesUnknownEmpty(t *testing.T) {
+	cases := []struct {
+		label string
+		block func(b *blockResource) handler.Resource
+	}{
+		{"a planning block whose resource waits on a person", func(b *blockResource) handler.Resource { return planningBlock{blockResource: b} }},
+		{"a block with no planner whose resource waits on a person", func(b *blockResource) handler.Resource { return b }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			cloud := standingCloud()
+			obs := blockObservers(cloud)
+			obs["b"] = fixed(contract.Observation{State: contract.Unknown, WaitingOnPerson: &contract.WaitingOnPerson{Action: "approve pull request 4"}})
+
+			status, resp := serveBlock(t, blockCall{r: tc.block(&blockResource{cloud: cloud}), obs: asObservers(obs), op: "validate", fields: recordedAll()})
+
+			wantOK(t, status, resp)
+			if !resp.Pending || resp.ReplacesUnknown != "" {
+				t.Errorf("pending = %v, replacesUnknown = %q; want pending with no replacesUnknown", resp.Pending, resp.ReplacesUnknown)
 			}
 		})
 	}

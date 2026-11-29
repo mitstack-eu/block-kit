@@ -133,6 +133,7 @@ func CheckResponse(raw []byte) []string {
 	checkString("error")
 	checkString("statusDetail")
 	checkString("lastError")
+	checkString("replacesUnknown")
 	problems = append(problems, checkResources(doc)...)
 	problems = append(problems, blockersAnsweredAsPass(doc)...)
 	problems = append(problems, checkResourceSecretOutputs(doc)...)
