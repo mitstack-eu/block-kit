@@ -142,8 +142,35 @@ name, so `Desired.Bindings` and `Desired.RequirementTypes` hold no entry for
 it and the block's code runs without it. Two offers are refused, as for any
 requirement. A requirement is never both `optional` and `many`, since
 `many` already accepts an empty list. A resource entry takes no `optional`.
-`kittest.CheckBlock` runs the block once more with each optional requirement
-unbound, so a block that cannot run without its provider fails there.
+`kittest.AssertBlock`, the block test that
+[Testing a block with kittest](testing.md) describes, runs the block once more
+with each optional requirement unbound. So a block that cannot run without its
+provider fails there.
+
+A block may also refuse on purpose when an optional requirement is unbound.
+For example, a block may need a registry in its default mode, and run without
+one only when an input picks another mode. Its test then names the
+requirement in the `UnboundRefusals` field of the `kittest.Block` it hands
+`kittest.AssertBlock`. The key is the requirement's reference: its `name` in
+the manifest, such as `registry`, or its type when it has no name. The value
+is the class of the refusal the block answers. The block's code refuses with
+`handler.Refuse(class, format, args...)`, which answers
+`refused:<class>: <detail>`, as
+[Errors, refusals and panics](handler.md#errors-refusals-and-panics)
+explains. Pick a class of the block's own, such as `missing-registry`, and
+not `handler.ClassUnboundRequirement`, whose meaning that page gives.
+
+On the run that leaves that requirement unbound, `kittest.AssertBlock` sends
+one subscribe in place of
+[its usual guards](testing.md#proving-the-guards-with-assertblock). The run
+passes only when that subscribe is refused with that class, and the
+refusal's detail holds the reference as a whole word. A hyphen or an
+underscore counts as part of the word. The subscribe must leave nothing new
+carrying the subscription's id. When the test's `Provider` is a
+`kittest.RepositoryProvider`, which hands the check a fake repository, the
+subscribe must also write nothing there. The check fails the run when the
+block subscribes, refuses with another class, fails any other way, or
+leaves anything behind.
 
 A resource entry with `many: true` stands for zero or more members of its
 type. It suits a resource the block creates a varying number of times, such as
