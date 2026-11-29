@@ -36,7 +36,7 @@ func TestDecodeResponse_CarriesEveryGoldenFieldOntoTheResponse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := jsonObject(t, raw)
 			want := contract.Response{Outputs: strMap(m["outputs"]), SecretOutputs: strMap(m["secretOutputs"]), Error: strOf(m, "error"),
-				StatusDetail: strOf(m, "statusDetail"), LastError: strOf(m, "lastError"), OwnSecrets: strMap(m["ownSecrets"])}
+				StatusDetail: strOf(m, "statusDetail"), LastError: strOf(m, "lastError"), OwnSecrets: strMap(m["ownSecrets"]), ReplacesUnknown: strOf(m, "replacesUnknown")}
 			want.Pending, _ = m["pending"].(bool)
 			want.Redrive, _ = m["redrive"].(bool)
 			want.PlannedReplacements, _ = m["plannedReplacements"].(bool)
@@ -73,6 +73,7 @@ func TestDecodeResponse_EveryResponseGoldenDecodesAsBefore(t *testing.T) {
 		"pending-redrive":      {Pending: true, Redrive: true, StatusDetail: "the builder powered off; the snapshot comes next"},
 		"own-secrets":          {OwnSecrets: map[string]string{"gatewayCaKey": "own-secret-not-a-real-key"}},
 		"planned-replacements": {Absent: &f, PlannedReplacements: true},
+		"replaces-unknown":     {Pending: true, StatusDetail: "another call of the block holds what it plans from", ReplacesUnknown: "another call of the block holds what it plans from"},
 		"secret-outputs":       {SecretOutputs: map[string]string{"apiKey": "sk-example-not-a-real-secret"}},
 		"still-present":        {Absent: &f},
 	}
@@ -117,6 +118,7 @@ func TestDecodeResponse_RejectsInvalidGoldensNamingField(t *testing.T) {
 		"invalid-pending-not-bool":                         "pending",
 		"invalid-pending-redrive-not-bool":                 "redrive",
 		"invalid-planned-replacements-not-bool":            "plannedReplacements",
+		"invalid-replaces-unknown-not-string":              "replacesUnknown",
 		"invalid-secret-outputs-not-strings":               "secretOutputs",
 		"invalid-own-secrets-not-strings":                  "ownSecrets",
 		"invalid-resource-secret-outputs-not-object":       "resourceSecretOutputs",
@@ -275,6 +277,8 @@ func TestWire_EncodesEachValueExactly(t *testing.T) {
 			contract.Response{Replaces: []string{"server"}, PlannedReplacements: true}, `{"outputs":null,"replaces":["server"],"plannedReplacements":true}`, true},
 		{"a validate answer from a block that planned no replacement still carries plannedReplacements",
 			contract.Response{PlannedReplacements: true}, `{"outputs":null,"plannedReplacements":true}`, true},
+		{"a validate answer whose planner waits carries why beside pending as replacesUnknown",
+			contract.Response{Pending: true, StatusDetail: "held", ReplacesUnknown: "held"}, `{"outputs":null,"pending":true,"statusDetail":"held","replacesUnknown":"held"}`, true},
 		{"an ensure reporting an identity", contract.CallOutcome{Identity: map[string]string{"groupId": "sg-0abc"}}, `{"identity":{"groupId":"sg-0abc"}}`, false},
 		{"an ensure reporting no identity encodes as before", contract.CallOutcome{}, `{}`, false},
 		{"an observe naming the failure its type lists encodes it beside present", contract.Response{Resources: map[string]contract.ResourceOutcome{
@@ -469,6 +473,17 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 			}
 			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 13, 0) {
 				t.Errorf("response.schema.json version = %q, want at least 1.13.0, the version that adds plannedReplacements", version)
+			}
+		}},
+		{"replacesUnknown is an optional string from version 1.18.0", func(t *testing.T) {
+			if slices.Contains(sortedStrings(doc["required"]), "replacesUnknown") {
+				t.Error(`response.schema.json requires "replacesUnknown", but an answer whose planner did not wait, or from a block on an older kit, must stay valid`)
+			}
+			if f := schemaAt(t, doc, props, "replacesUnknown"); !hasType(f, "string") {
+				t.Errorf("properties.replacesUnknown type = %v, want string", schemaTypes(f))
+			}
+			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 18, 0) {
+				t.Errorf("response.schema.json version = %q, want at least 1.18.0, the version that adds replacesUnknown", version)
 			}
 		}},
 		{"lookAgainAt is an optional date-time from version 1.17.0", func(t *testing.T) {
