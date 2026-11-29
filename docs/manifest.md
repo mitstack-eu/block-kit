@@ -142,22 +142,31 @@ name, so `Desired.Bindings` and `Desired.RequirementTypes` hold no entry for
 it and the block's code runs without it. Two offers are refused, as for any
 requirement. A requirement is never both `optional` and `many`, since
 `many` already accepts an empty list. A resource entry takes no `optional`.
-`kittest.CheckBlock` runs the block once more with each optional requirement
-unbound, so a block that cannot run without its provider fails there.
+`kittest.AssertBlock`, the block test that
+[Testing a block with kittest](testing.md) describes, runs the block once more
+with each optional requirement unbound. So a block that cannot run without its
+provider fails there.
 
-A block may refuse on purpose when one of its optional requirements is
-unbound. For example, a block may need a registry in its default mode and
-run without one only when an input picks another mode. Its test then says
-so in `UnboundRefusals`, a field of the `kittest.Block` it hands
-`kittest.AssertBlock` (see [Testing a block with kittest](testing.md)). The field maps the
-requirement's reference, such as `registry`, to the class of the refusal the
-block answers. A refusal reads `refused:<class>: <detail>`, as
-[Serving lifecycle calls with the handler](handler.md) explains. On the run that leaves that
-requirement unbound, the check sends one subscribe. It passes only when that
-subscribe is refused with that class and its detail holds the reference as a
-whole word. Nothing may be written to a fake repository, and nothing new may
-carry the subscription's id. The run fails when the block subscribes, refuses
-with another class, or fails any other way.
+A block may also refuse on purpose when an optional requirement is unbound.
+For example, a block may need a registry in its default mode, and run without
+one only when an input picks another mode. Its test then names the
+requirement in the `UnboundRefusals` field of the `kittest.Block` it hands
+`kittest.AssertBlock`. The key is the requirement's reference: its `name` in
+the manifest, such as `registry`, or its type when it has no name. The value
+is the class of the refusal the block answers, as in
+`refused:<class>: <detail>`. Pick a class of the block's own, such as
+`missing-registry`. Do not use `handler.ClassUnboundRequirement`, which the
+platform counts as checked when a block not yet provisioned is to meet the
+requirement.
+
+On the run that leaves that requirement unbound, the check sends one
+subscribe in place of its usual guards. The run passes only when that
+subscribe is refused with that class, and the refusal's detail holds the
+reference as a whole word. A hyphen or an underscore counts as part of the
+word. The subscribe may leave nothing new carrying the subscription's id. For
+a block whose test hands the check a fake repository, it may also write
+nothing there. The run fails when the block subscribes, refuses with another
+class, or fails any other way.
 
 A resource entry with `many: true` stands for zero or more members of its
 type. It suits a resource the block creates a varying number of times, such as
