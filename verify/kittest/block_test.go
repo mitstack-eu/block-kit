@@ -173,6 +173,8 @@ type fakeBlock struct {
 	refuseClass        string
 	refuseDetail       string
 	writeBeforeRefusal bool
+	// writeRepoBeforeRefusal, when set, takes one write before that refusal.
+	writeRepoBeforeRefusal *landingtest.Fake
 
 	counts *observeCounts
 }
@@ -230,6 +232,13 @@ func (b *fakeBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]
 		if b.writeBeforeRefusal {
 			id := b.newID("hetzner.server-container")
 			b.p.put(id, "hetzner.server-container", d.SubscriptionID)
+		}
+		if f := b.writeRepoBeforeRefusal; f != nil {
+			resp, err := http.Post(f.URL+"/repos/"+f.Repo+"/git/blobs", "application/json", strings.NewReader(`{"content":"x"}`))
+			if err != nil {
+				return nil, err
+			}
+			resp.Body.Close()
 		}
 		return nil, handler.Refuse(b.refuseClass, "%s", b.refuseDetail)
 	}
@@ -703,6 +712,42 @@ func TestCheckBlock_FailsARefusalUnderAnUnboundRequirementThatLeavesSomethingWri
 	problems := kittest.CheckBlock(in)
 
 	wantProblemNaming(t, problems, "hetzner.server-container", "requires.host unbound")
+}
+
+type hostRepositoryProvider struct {
+	*fakeProvider
+	repo *landingtest.Fake
+}
+
+func (p hostRepositoryProvider) Repository() *landingtest.Fake { return p.repo }
+
+func TestCheckBlock_FailsARefusalUnderAnUnboundRequirementThatWroteToARepository(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	repo := landingtest.New(t, "acme/weather")
+	in.Provider = hostRepositoryProvider{fakeProvider: b.p, repo: repo}
+	b.writeRepoBeforeRefusal = repo
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "subscribe wrote POST /repos/acme/weather/git/blobs", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsARefusalThatNamesTheUnboundRequirementOnlyInsideAnotherWord(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseDetail = "the container has no server, and its ghosts and hostnames are gone"
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "does not name", "requires.host unbound")
+}
+
+func TestCheckBlock_PassesARefusalNamingTheUnboundRequirementBesidePunctuation(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseDetail = "bind requires.host, or choose another mode"
+
+	problems := kittest.CheckBlock(in)
+
+	wantNoProblems(t, problems)
 }
 
 func TestCheckBlock_FailsAnUnboundRefusalForARequirementThatIsNotOptional(t *testing.T) {
