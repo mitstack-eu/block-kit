@@ -668,50 +668,28 @@ func TestCheckBlock_WantsTheNamedRefusalOnTheUnboundRunOfAnOptionalRequirement(t
 	}
 }
 
-func TestCheckBlock_FailsABlockThatSubscribesUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.refuseClass = ""
-	b.hostOptional = true
+func TestCheckBlock_FailsAnUnboundRunThatDoesNotRefuseAsUnboundRefusalsSays(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(b *fakeBlock)
+		wants  []string
+	}{
+		{"it subscribes", func(b *fakeBlock) { b.refuseClass, b.hostOptional = "", true }, []string{"refused:missing-host"}},
+		{"another class", func(b *fakeBlock) { b.refuseClass = "missing-server" }, []string{"refused:missing-server", "refused:missing-host"}},
+		{"an unclassified failure", func(b *fakeBlock) { b.refuseClass = "" }, []string{"no hostId bound", "refused:missing-host"}},
+		{"no reference in the detail", func(b *fakeBlock) { b.refuseDetail = "the container has no server to run on" }, []string{"does not name"}},
+		{"the reference only inside other words", func(b *fakeBlock) { b.refuseDetail = "its ghosts and hostnames are gone" }, []string{"does not name"}},
+		{"a resource left tagged", func(b *fakeBlock) { b.writeBeforeRefusal = true }, []string{"hetzner.server-container"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, in := refusingHostBlock(t)
+			tc.mutate(b)
 
-	problems := kittest.CheckBlock(in)
+			problems := kittest.CheckBlock(in)
 
-	wantProblemNaming(t, problems, "refused:missing-host", "requires.host unbound")
-}
-
-func TestCheckBlock_FailsARefusalOfAnotherClassUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.refuseClass = "missing-server"
-
-	problems := kittest.CheckBlock(in)
-
-	wantProblemNaming(t, problems, "refused:missing-server", "refused:missing-host", "requires.host unbound")
-}
-
-func TestCheckBlock_FailsAnUnclassifiedFailureUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.refuseClass = ""
-
-	problems := kittest.CheckBlock(in)
-
-	wantProblemNaming(t, problems, "no hostId bound", "refused:missing-host", "requires.host unbound")
-}
-
-func TestCheckBlock_FailsARefusalThatDoesNotNameTheUnboundRequirement(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.refuseDetail = "the container has no server to run on"
-
-	problems := kittest.CheckBlock(in)
-
-	wantProblemNaming(t, problems, "does not name", "requires.host unbound")
-}
-
-func TestCheckBlock_FailsARefusalUnderAnUnboundRequirementThatLeavesSomethingWritten(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.writeBeforeRefusal = true
-
-	problems := kittest.CheckBlock(in)
-
-	wantProblemNaming(t, problems, "hetzner.server-container", "requires.host unbound")
+			wantProblemNaming(t, problems, append(tc.wants, "requires.host unbound")...)
+		})
+	}
 }
 
 type hostRepositoryProvider struct {
@@ -730,15 +708,6 @@ func TestCheckBlock_FailsARefusalUnderAnUnboundRequirementThatWroteToARepository
 	problems := kittest.CheckBlock(in)
 
 	wantProblemNaming(t, problems, "subscribe wrote POST /repos/acme/weather/git/blobs", "requires.host unbound")
-}
-
-func TestCheckBlock_FailsARefusalThatNamesTheUnboundRequirementOnlyInsideAnotherWord(t *testing.T) {
-	b, in := refusingHostBlock(t)
-	b.refuseDetail = "the container has no server, and its ghosts and hostnames are gone"
-
-	problems := kittest.CheckBlock(in)
-
-	wantProblemNaming(t, problems, "does not name", "requires.host unbound")
 }
 
 func TestCheckBlock_PassesARefusalNamingTheUnboundRequirementBesidePunctuation(t *testing.T) {
