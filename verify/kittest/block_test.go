@@ -169,6 +169,10 @@ type fakeBlock struct {
 	ensured      []contract.Desired
 	// untagged names the resource its ensure creates without the subscription's tag.
 	untagged string
+	// refuseClass, when set, refuses a container ensure with no host bound by that class and refuseDetail, first creating a tagged container when writeBeforeRefusal is set.
+	refuseClass        string
+	refuseDetail       string
+	writeBeforeRefusal bool
 
 	counts *observeCounts
 }
@@ -222,6 +226,13 @@ func (b *fakeBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensured = append(b.ensured, d)
+	if b.container && b.refuseClass != "" && d.Bindings["host"]["hostId"] == "" {
+		if b.writeBeforeRefusal {
+			id := b.newID("hetzner.server-container")
+			b.p.put(id, "hetzner.server-container", d.SubscriptionID)
+		}
+		return nil, handler.Refuse(b.refuseClass, "%s", b.refuseDetail)
+	}
 	if b.container && !b.hostOptional && d.Bindings["host"]["hostId"] == "" {
 		return nil, fmt.Errorf("no hostId bound for requires.host")
 	}
@@ -620,6 +631,105 @@ func TestCheckBlock_HandsTheUnboundRunOfAnOptionalRequirementNoBindingAndNoTypeF
 	if in.Desired.Bindings["host"]["hostId"] != "set-by-the-fixture" {
 		t.Errorf("CheckBlock changed the fixture's Desired.Bindings to %v, want it left as handed", in.Desired.Bindings)
 	}
+}
+
+func refusingHostBlock(t *testing.T) (*fakeBlock, kittest.Block) {
+	t.Helper()
+	b, in := optionalHostBlock(t)
+	b.refuseClass = "missing-host"
+	b.refuseDetail = "the container runs on the server requires.host names, which this subscription leaves unbound"
+	in.UnboundRefusals = map[string]string{"host": "missing-host"}
+	return b, in
+}
+
+func TestCheckBlock_WantsTheNamedRefusalOnTheUnboundRunOfAnOptionalRequirement(t *testing.T) {
+	b, in := refusingHostBlock(t)
+
+	problems := kittest.CheckBlock(in)
+
+	wantNoProblems(t, problems)
+	bound := 0
+	for _, d := range b.ensured {
+		if d.Bindings["host"]["hostId"] != "" {
+			bound++
+		}
+	}
+	if bound == 0 {
+		t.Errorf("CheckBlock ran no ensure with host bound, want the bound run checked as before")
+	}
+}
+
+func TestCheckBlock_FailsABlockThatSubscribesUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseClass = ""
+	b.hostOptional = true
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "refused:missing-host", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsARefusalOfAnotherClassUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseClass = "missing-server"
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "refused:missing-server", "refused:missing-host", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsAnUnclassifiedFailureUnderAnUnboundRequirementItsRefusalNames(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseClass = ""
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "no hostId bound", "refused:missing-host", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsARefusalThatDoesNotNameTheUnboundRequirement(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.refuseDetail = "the container has no server to run on"
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "does not name", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsARefusalUnderAnUnboundRequirementThatLeavesSomethingWritten(t *testing.T) {
+	b, in := refusingHostBlock(t)
+	b.writeBeforeRefusal = true
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "hetzner.server-container", "requires.host unbound")
+}
+
+func TestCheckBlock_FailsAnUnboundRefusalForARequirementThatIsNotOptional(t *testing.T) {
+	_, in := containerBlock(t)
+	in.UnboundRefusals = map[string]string{"host": "missing-host"}
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "UnboundRefusals", "host", "not optional")
+}
+
+func TestCheckBlock_FailsAnUnboundRefusalForARequirementTheManifestLacks(t *testing.T) {
+	_, in := refusingHostBlock(t)
+	in.UnboundRefusals["database"] = "missing-database"
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "UnboundRefusals", "database", "requires no")
+}
+
+func TestCheckBlock_FailsAnUnboundRefusalWithNoClass(t *testing.T) {
+	_, in := refusingHostBlock(t)
+	in.UnboundRefusals["host"] = ""
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "UnboundRefusals", "host", "no refusal class")
 }
 
 func TestCheckBlock_RunsARequirementWithoutOptionalOnlyBound(t *testing.T) {
