@@ -459,7 +459,7 @@ func (c *blockCheck) refusesUnbound(ref, class string) {
 		c.problem("subscribe answered %d, want %s naming requires.%s, since kittest.Block.UnboundRefusals says the block cannot run without it", status, want, ref)
 	case handler.RefusedClass(refusal) != class:
 		c.problem("subscribe answered %d: %s, want %s naming requires.%s", status, refusal, want, ref)
-	case !strings.Contains(strings.TrimPrefix(refusal, want+":"), ref):
+	case !containsWord(strings.TrimPrefix(refusal, want+":"), ref):
 		c.problem("subscribe refused %s, but the refusal does not name the requirement %s it lacks: %s", want, ref, refusal)
 	}
 	repos, _ := c.repositories()
@@ -485,14 +485,42 @@ func refusalText(resp contract.Response) string {
 	if resp.Error != "" {
 		return resp.Error
 	}
+	if errs := callErrors(resp); len(errs) > 0 {
+		return errs[0]
+	}
+	return ""
+}
+
+// callErrors is every non-empty error of the answer's ensure, observe and delete calls, resource by resource in name order.
+func callErrors(resp contract.Response) []string {
+	var out []string
 	for _, name := range sortedKeys(resp.Resources) {
 		for _, call := range []*contract.CallOutcome{resp.Resources[name].Ensure, resp.Resources[name].Observe, resp.Resources[name].Delete} {
 			if call != nil && call.Error != "" {
-				return call.Error
+				out = append(out, call.Error)
 			}
 		}
 	}
-	return ""
+	return out
+}
+
+// containsWord reports whether word stands in text with no letter, digit, hyphen or underscore against either end, so host is not found in ghosts or hostnames.
+func containsWord(text, word string) bool {
+	inWord := func(r byte) bool {
+		return r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+	}
+	for i := 0; word != ""; {
+		j := strings.Index(text[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		if (start == 0 || !inWord(text[start-1])) && (end == len(text) || !inWord(text[end])) {
+			return true
+		}
+		i = start + 1
+	}
+	return false
 }
 
 // RepositoryProvider is the Provider of a block declaring a file-landing type, which hands the check the fake repository the block's Config lands on.
@@ -851,15 +879,7 @@ func (c *blockCheck) noWriteOnReadOnly(before map[string]int, resp contract.Resp
 			c.problemOnce("block %q wrote on a validate that settles no verb: %s %s", c.desired.BlockID, w.Method, w.Path)
 		}
 	}
-	refusals := []string{resp.Error}
-	for _, name := range sortedKeys(resp.Resources) {
-		for _, call := range []*contract.CallOutcome{resp.Resources[name].Ensure, resp.Resources[name].Observe, resp.Resources[name].Delete} {
-			if call != nil {
-				refusals = append(refusals, call.Error)
-			}
-		}
-	}
-	for _, text := range refusals {
+	for _, text := range append([]string{resp.Error}, callErrors(resp)...) {
 		if strings.Contains(text, contract.ErrReadOnly.Error()) {
 			c.problemOnce("block %q wrote on a validate that settles no verb, and the kit refused it: %s", c.desired.BlockID, text)
 		}
