@@ -208,6 +208,7 @@ type Response struct {
 	// Replaces names, on a validate, the resources an upgrade would replace rather than change in place.
 	Replaces            []string `json:"replaces,omitempty"`
 	PlannedReplacements bool     `json:"plannedReplacements,omitempty"`
+	ReplacesUnknown     string   `json:"replacesUnknown,omitempty"`
 	// ResourceSecretOutputs keeps each provided resource's secret outputs apart, since the merged SecretOutputs keeps one value of a key two resources share.
 	ResourceSecretOutputs map[string]map[string]string `json:"resourceSecretOutputs,omitempty"`
 	// Credential answers an issue alone.

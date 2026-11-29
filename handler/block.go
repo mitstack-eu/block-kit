@@ -93,7 +93,14 @@ func (r *declaredRun) serveBlock(ctx context.Context, operation string) (int, co
 		r.setRefs(nil)
 		replaces, planned, err := r.planReplacements(ctx)
 		if w, ok := waiting(err); ok {
-			return r.withOwnSecrets(r.held(w))
+			planning := *w
+			if planning.Detail == "" {
+				planning.Detail = "the block cannot plan yet what the upgrade replaces"
+			}
+			// held scrubs the detail of request secrets.
+			status, resp := r.held(&planning)
+			resp.ReplacesUnknown = resp.StatusDetail
+			return r.withOwnSecrets(status, resp)
 		}
 		if err != nil {
 			return r.h.errorResponse(err, r.secrets)

@@ -396,10 +396,29 @@ kit release older than the field, and the answer to a `validate` naming one
 resource, which runs no planner.
 
 An empty list from `PlanReplacements` therefore tells the engine that the
-upgrade replaces nothing. When your planner cannot tell, for example because
-another call of your block holds a lock on what it reads, return an error
-instead. The validate then answers that error and carries no
-`plannedReplacements`.
+upgrade replaces nothing. When your planner cannot tell yet, for example
+because another call of your block holds a lock on what it reads, return
+`handler.Wait(format, args...)` with the reason in words:
+
+```go
+return nil, handler.Wait("another apply holds the work directory, so what the upgrade replaces is planned once it ends")
+```
+
+The validate then answers pending, carries no `plannedReplacements`, and sets
+`replacesUnknown` to that reason with every request secret scrubbed. A wait
+with no reason gets one that says the block cannot plan yet. Such an answer
+reads as follows, with its `resources` left out here:
+
+```json
+{"outputs": null, "pending": true,
+ "statusDetail": "another apply holds the work directory, so what the upgrade replaces is planned once it ends",
+ "replacesUnknown": "another apply holds the work directory, so what the upgrade replaces is planned once it ends"}
+```
+
+An engine that reads `replacesUnknown` takes it as "cannot say yet" and
+refuses the upgrade, naming your block and the reason, rather than reading
+the pending answer as replacing nothing. An engine older than the field reads
+only the pending answer. Any other error answers as that error.
 
 An empty list goes out with no `replaces` key at all, so a validate answer
 from a planning block that replaces nothing reads:
