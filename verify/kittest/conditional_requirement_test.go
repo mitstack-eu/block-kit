@@ -29,21 +29,33 @@ spec:
 
 // backupBlock keeps one server and reads requires.backup at hel1, where the manifest needs it; an everywhere one reads it at every location.
 type backupBlock struct {
-	p          *fakeProvider
-	everywhere bool
-	mu         sync.Mutex
-	ensured    []contract.Desired
+	p                 *fakeProvider
+	everywhere        bool
+	serverPerLocation bool
+	root              *backupBlock
+	mu                sync.Mutex
+	ensured           []contract.Desired
+	fakes             []*backupBlock
+}
+
+func (b *backupBlock) serverID(d contract.Desired) string {
+	if b.serverPerLocation {
+		return "server-" + d.Params["location"]
+	}
+	return "server-main"
 }
 
 func (b *backupBlock) EnsureResources(_ context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
-	b.mu.Lock()
-	b.ensured = append(b.ensured, d)
-	b.mu.Unlock()
+	for r := b; r != nil; r = r.root {
+		r.mu.Lock()
+		r.ensured = append(r.ensured, d)
+		r.mu.Unlock()
+	}
 	if (b.everywhere || atHel1(d)) && d.Bindings["backup"]["volumeId"] == "" {
 		return nil, errors.New("no backup bound")
 	}
-	b.p.put("server-main", "hetzner.server", d.SubscriptionID)
-	return []contract.CreatedResource{{Name: "server", Type: "hetzner.server", Identity: map[string]string{"id": "server-main"}}}, nil
+	b.p.put(b.serverID(d), "hetzner.server", d.SubscriptionID)
+	return []contract.CreatedResource{{Name: "server", Type: "hetzner.server", Identity: map[string]string{"id": b.serverID(d)}}}, nil
 }
 
 func (b *backupBlock) Ensure(ctx context.Context, d contract.Desired) error {
@@ -51,22 +63,26 @@ func (b *backupBlock) Ensure(ctx context.Context, d contract.Desired) error {
 	return err
 }
 
-func (b *backupBlock) Delete(context.Context, contract.Desired) (map[string]string, error) {
-	b.p.remove("server-main")
+func (b *backupBlock) Delete(_ context.Context, d contract.Desired) (map[string]string, error) {
+	b.p.remove(b.serverID(d))
 	return nil, nil
 }
 
 // atHel1 reads location as the handler does, taking hetzner.server's default nbg1 for no value.
 func atHel1(d contract.Desired) bool { return d.Params["location"] == "hel1" }
 
+// backupCheck builds each run a fresh backupBlock over a fresh provider, kept in b.fakes, which also records into b.ensured.
 func backupCheck(t *testing.T, location string) (*backupBlock, kittest.Block) {
 	t.Helper()
-	p := newFakeProvider()
-	b := &backupBlock{p: p}
+	b := &backupBlock{}
 	desired := contract.Desired{Identity: contract.Identity{SubscriptionID: "sub-backup", BlockID: "backup-block", OrgID: "org-1"}, Params: map[string]string{"location": location}}
-	return b, kittest.Block{Provider: p, Desired: desired,
-		Config: handler.Config{Resource: b, Manifest: []byte(backupBlockManifest), Types: typeSnapshot(t),
-			Observers: map[string]handler.Observer{"server": providerObserver{p: p}}},
+	fresh := func() (handler.Config, kittest.Provider) {
+		f := &backupBlock{p: newFakeProvider(), everywhere: b.everywhere, serverPerLocation: b.serverPerLocation, root: b}
+		b.fakes = append(b.fakes, f)
+		return handler.Config{Resource: f, Manifest: []byte(backupBlockManifest), Types: typeSnapshot(t), Observers: map[string]handler.Observer{"server": providerObserver{p: f.p}}}, f.p
+	}
+	config, provider := fresh()
+	return b, kittest.Block{Provider: provider, Desired: desired, Config: config, Fresh: fresh,
 		Requirements: map[string]map[string]map[string]string{"backup": {"hetzner.volume": {"volumeId": "vol-1"}}},
 	}
 }
@@ -151,4 +167,34 @@ func TestCheckBlock_FailsAnUnboundRefusalForAConditionalRequirement(t *testing.T
 	problems := kittest.CheckBlock(in)
 
 	wantProblemNaming(t, problems, "UnboundRefusals", "backup", "not optional")
+}
+
+func TestCheckBlock_GivesEachConditionalRunAFreshFakeAndKeepsItsInputThroughItsUpgrade(t *testing.T) {
+	b, in := backupCheck(t, "hel1")
+	b.serverPerLocation, in.Upgrade = true, &in.Desired
+
+	problems := kittest.CheckBlock(in)
+
+	wantNoProblems(t, problems)
+	if len(b.fakes) < 3 {
+		t.Fatalf("CheckBlock built %d fakes through Fresh after the first, want one per run and at least two runs", len(b.fakes)-1)
+	}
+	for i, f := range b.fakes[1:] {
+		if slices.ContainsFunc(f.ensured, func(d contract.Desired) bool { return d.Params["location"] != f.ensured[0].Params["location"] }) {
+			t.Errorf("fake %d was handed more than one location, want each run on its own fake and its upgrade at the location the run set: %v", i, f.ensured)
+		}
+	}
+}
+
+func TestCheckBlock_RefusesAConditionalRequirementWhenTheBlockBuildsNoFreshFake(t *testing.T) {
+	_, in := backupCheck(t, "fsn1")
+	in.Fresh = nil
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "Fresh", "requires.backup", "when")
+}
+
+func TestCheckBlock_NamesAFreshThatBuildsARunNoProvider(t *testing.T) {
+	_, in := backupCheck(t, "fsn1")
+	in.Fresh = func() (handler.Config, kittest.Provider) { return in.Config, nil }
+	wantProblemNaming(t, kittest.CheckBlock(in), "kittest.Block.Fresh", "nil Provider")
 }

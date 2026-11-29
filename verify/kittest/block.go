@@ -78,6 +78,8 @@ type Block struct {
 	Requirements map[string]map[string]map[string]string
 	// UnboundRefusals maps each optional requirement the block cannot run without under Desired's inputs to the refusal class it answers when that requirement is unbound, so the unbound run wants that refusal, naming the requirement, with nothing written.
 	UnboundRefusals map[string]string
+	// Fresh builds the Config and Provider over a new fake, serving the same manifest, which each run takes so no run sees what an earlier one left; a manifest with a requirement carrying when needs it.
+	Fresh func() (handler.Config, Provider)
 }
 
 const (
@@ -124,7 +126,17 @@ func checkBlock(in Block) ([]string, []string) {
 	ran := map[string]bool{}
 	problems = append(problems, ownObservers(in, spec, ran)...)
 	for _, run := range blockRuns(spec, in) {
-		c := &blockCheck{in: in, spec: spec, server: server, label: run.label, desired: run.desired, types: run.types, ran: ran}
+		runIn, runServer := in, server
+		if in.Fresh != nil {
+			runIn.Config, runIn.Provider = in.Fresh()
+			if runIn.Provider == nil {
+				return append(problems, "kittest.Block.Fresh built a run"+run.label+" a nil Provider"), nil
+			}
+			if runServer, err = newBlockServer(runIn.Config); err != nil {
+				return append(problems, fmt.Sprintf("kittest.Block.Fresh built a run%s a Config handler.New does not serve: %v", run.label, err)), nil
+			}
+		}
+		c := &blockCheck{in: runIn, spec: spec, server: runServer, label: run.label, desired: run.desired, types: run.types, inputs: run.inputs, ran: ran}
 		if run.conditional {
 			ran[guardConditional] = true
 		}
@@ -161,6 +173,13 @@ func blockSpec(in Block) (contract.ManifestSpec, []string) {
 	}
 	if in.Desired.SubscriptionID == "" || in.Desired.BlockID == "" || in.Desired.OrgID == "" {
 		problems = append(problems, "Desired needs a SubscriptionID, a BlockID and an OrgID, which every request the engine sends carries")
+	}
+	if in.Fresh == nil {
+		for _, q := range m.Block.Spec.Requires {
+			if q.When != nil {
+				problems = append(problems, fmt.Sprintf("kittest.Block.Fresh is nil, but requires.%s carries when, so its runs at different values of %s would share one fake and each would see what the last left", q.Reference(), q.When.Input))
+			}
+		}
 	}
 	return m.Block.Spec, append(problems, unboundRefusalProblems(m.Block.Spec, in.UnboundRefusals)...)
 }
@@ -295,6 +314,8 @@ type blockRun struct {
 	types map[string]string
 	// conditional is a run that sets the input of a requirement carrying when.
 	conditional bool
+	// inputs holds the input values the run sets over Desired's, which its upgrade keeps over Upgrade's.
+	inputs map[string]string
 }
 
 // blockRuns runs once per listed type of each requirement listing more than one, once with each optional requirement unbound, and once at a value each requirement carrying when lists and once at a value it leaves out, meeting every other requirement with its first type; every run hands a requirement its inputs leave out no binding.
@@ -373,6 +394,7 @@ func conditionalRuns(spec contract.ManifestSpec, in Block, types map[string]stri
 				desired:     requirementDesired(d, in.Requirements, types, ""),
 				types:       types,
 				conditional: true,
+				inputs:      map[string]string{q.When.Input: value},
 			})
 		}
 	}
@@ -451,6 +473,7 @@ type blockCheck struct {
 	label    string
 	desired  contract.Desired
 	types    map[string]string
+	inputs   map[string]string
 	ran      map[string]bool
 	problems []string
 	kept     map[string][]contract.Kept
@@ -1247,6 +1270,13 @@ func (c *blockCheck) upgrade() bool {
 	before := c.desired.RecordedResources
 	upgrade := *c.in.Upgrade
 	upgrade.RequirementTypes, upgrade.Bindings, upgrade.RecordedResources = c.desired.RequirementTypes, c.desired.Bindings, before
+	if len(c.inputs) > 0 {
+		upgrade.Params = maps.Clone(upgrade.Params)
+		if upgrade.Params == nil {
+			upgrade.Params = map[string]string{}
+		}
+		maps.Copy(upgrade.Params, c.inputs)
+	}
 	upgrade = withoutAbsent(c.spec, c.in.Config.Types, requirementDesired(upgrade, c.in.Requirements, c.types, ""))
 	_, validated, ok := c.sendOK("validate", upgrade)
 	if !ok {
