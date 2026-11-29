@@ -145,13 +145,19 @@ requirement. A requirement is never both `optional` and `many`, since
 `kittest.CheckBlock` runs the block once more with each optional requirement
 unbound, so a block that cannot run without its provider fails there.
 
-Some blocks refuse on purpose when an optional requirement is unbound under
-their default inputs, because only another input value lets them run without
-it. Such a block names that requirement in `kittest.Block.UnboundRefusals`,
-mapped to its refusal class. On that unbound run the check then wants the
-subscribe refused with that class, the refusal naming the requirement, and
-nothing written. The run still fails when the block subscribes, refuses with
-another class or fails any other way.
+A block may refuse on purpose when one of its optional requirements is
+unbound. For example, a block may need a registry in its default mode and
+run without one only when an input picks another mode. Its test then says
+so in `UnboundRefusals`, a field of the `kittest.Block` it hands
+`kittest.AssertBlock` (see [Testing a block with kittest](testing.md)). The field maps the
+requirement's reference, such as `registry`, to the class of the refusal the
+block answers. A refusal reads `refused:<class>: <detail>`, as
+[Serving lifecycle calls with the handler](handler.md) explains. On the run that leaves that
+requirement unbound, the check sends one subscribe. It passes only when that
+subscribe is refused with that class and its detail holds the reference as a
+whole word. Nothing may be written to a fake repository, and nothing new may
+carry the subscription's id. The run fails when the block subscribes, refuses
+with another class, or fails any other way.
 
 A resource entry with `many: true` stands for zero or more members of its
 type. It suits a resource the block creates a varying number of times, such as
