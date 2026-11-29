@@ -50,7 +50,7 @@ func TestDeclaredResources(t *testing.T) {
 | `Desired` | The subscription, with a `SubscriptionID`, a `BlockID`, an `OrgID` and the secrets your code reads |
 | `Upgrade` | The `Desired` of an upgrade, the call that brings a subscription to a new version of the block, which the check sends after subscribe. It is required when a declared type is stateful |
 | `Requirements` | For each requirement and each type that may meet it, the outputs the check binds, keyed by requirement and then type |
-| `UnboundRefusals` | Optional, a `map[string]string` such as `{"registry": "missing-registry"}`. Each key is an optional requirement's reference: its `name` in the manifest, or its type when it has no name. Each value is the refusal class the block answers when that requirement is unbound under `Desired`'s inputs. Leave it unset unless the block refuses on purpose there |
+| `UnboundRefusals` | Optional, a `map[string]string` such as `{"registry": "missing-registry"}`. Each key is an optional requirement's reference: its `name` in the manifest, or its type when it has no name. Each value is the refusal class the block answers when that requirement is unbound and the inputs are those `Desired` carries. `AssertBlock` runs the block once more for each optional requirement with that requirement unbound, and the field changes only that run. Leave it unset unless the block refuses on purpose there, as [Writing a block's manifest](manifest.md) explains |
 
 A `kittest.Provider` has two methods. `ListTagged` lists what carries the
 subscription's id, and `Lose` removes one resource from the provider without
