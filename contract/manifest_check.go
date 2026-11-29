@@ -57,7 +57,10 @@ func CheckManifest(b *BlockManifest, types TypeCatalogue, opts CheckOptions) err
 	if err := checkTypes(b.Spec, types.Holds, "the types the platform serves"); err != nil {
 		return err
 	}
-	return CheckResourceConditions(b.Spec.Resources, types)
+	if err := CheckResourceConditions(b.Spec.Resources, types); err != nil {
+		return err
+	}
+	return CheckRequirementConditions(b.Spec.Requires, b.Spec.Resources, types)
 }
 
 func checkMetadata(m ManifestMetadata) error {

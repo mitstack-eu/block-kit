@@ -1,0 +1,17 @@
+apiVersion: mitstack/v1beta
+type: block
+metadata:
+  id: storage-server
+  name: Storage server
+  owner: acme
+spec:
+  version: 1.0.0
+  description: Keeps one Hetzner server for each app, and reads a backup volume only in hel1.
+  requires:
+    - { name: backup, type: hetzner.volume, when: { input: location, values: [hel1, ams1] } }
+  resources:
+    - { name: server, type: hetzner.server }
+  lifecycle:
+    endpoint: https://storage-server.example.com/hook
+    operations: [subscribe, unsubscribe, upgrade, validate]
+    contract: kit/v1

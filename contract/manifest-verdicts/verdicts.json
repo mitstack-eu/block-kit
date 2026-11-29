@@ -37,5 +37,8 @@
   {"manifest": "resource-when-accepted.yaml", "refusal": ""},
   {"manifest": "resource-when-input-undeclared.yaml", "refusal": "spec.resources[1].when: resource \"spare-volume\" names input \"controlPlaneSize\", which none of the block's resource types declares"},
   {"manifest": "resource-when-value-not-allowed.yaml", "refusal": "spec.resources[1].when: resource \"spare-volume\" is created for value \"ams1\" of input \"location\", which allows only fsn1, nbg1, hel1"},
-  {"manifest": "resource-when-input-without-allowed-values.yaml", "refusal": "spec.resources[1].when: resource \"spare-volume\" names input \"volumeSize\", which declares no allowed values to check the listed ones against"}
+  {"manifest": "resource-when-input-without-allowed-values.yaml", "refusal": "spec.resources[1].when: resource \"spare-volume\" names input \"volumeSize\", which declares no allowed values to check the listed ones against"},
+  {"manifest": "requirement-when-accepted.yaml", "refusal": ""},
+  {"manifest": "requirement-when-input-undeclared.yaml", "refusal": "spec.requires[0].when: requirement \"backup\" names input \"controlPlaneSize\", which none of the block's resource types declares"},
+  {"manifest": "requirement-when-value-not-allowed.yaml", "refusal": "spec.requires[0].when: requirement \"backup\" is needed for value \"ams1\" of input \"location\", which allows only fsn1, nbg1, hel1"}
 ]

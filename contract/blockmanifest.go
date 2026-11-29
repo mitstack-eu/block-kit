@@ -158,10 +158,11 @@ type ManifestContinuity struct {
 type ManifestRequirement struct {
 	// Name is unique in the block and set when the requirement lists more than one type or the block needs two resources of one type.
 	Name string `json:"name,omitempty"`
-	// Many collects every offer of the types and accepts none; Optional accepts one offer or none, and with none a request binds nothing under the reference.
-	Many     bool     `json:"many,omitempty"`
-	Optional bool     `json:"optional,omitempty"`
-	Types    []string `json:"types,omitempty"`
+	// Many collects every offer of the types and accepts none; Optional accepts one offer or none, and with none a request binds nothing under the reference; When needs it only for the values it lists, never beside Optional.
+	Many     bool               `json:"many,omitempty"`
+	Optional bool               `json:"optional,omitempty"`
+	Types    []string           `json:"types,omitempty"`
+	When     *ResourceCondition `json:"when,omitempty"`
 }
 
 func (q ManifestRequirement) Reference() string {
@@ -185,7 +186,7 @@ type ManifestResource struct {
 	When *ResourceCondition `json:"when,omitempty"`
 }
 
-// ResourceCondition names an input of the block's resource types and the values of it a resource entry is created for; an entry without one is always created.
+// ResourceCondition names an input of the block's resource types and the values of it a resource entry is created for, or a requirement is needed for; an entry without one always is.
 type ResourceCondition struct {
 	Input  string   `json:"input"`
 	Values []string `json:"values"`
