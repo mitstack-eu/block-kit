@@ -825,7 +825,7 @@ func TestBlockLevel_ValidateAnswersPlannedReplacementsOnlyForABlockThatImplement
 	}
 }
 
-func TestBlockLevel_AValidateWhosePlannerWaitsAnswersPendingSayingWhyWhatAnUpgradeReplacesIsUnknownScrubbed(t *testing.T) {
+func TestBlockLevel_AValidateWhosePlannerWaitsAnswersPendingWithTheReasonAsReplacesUnknownScrubbed(t *testing.T) {
 	const token = "ghp_planner-wait-leak-3e8d"
 	cloud := standingCloud()
 	block := planningBlock{blockResource: &blockResource{cloud: cloud}, err: handler.Wait("another call holding token %s holds the block", token)}

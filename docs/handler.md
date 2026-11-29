@@ -390,10 +390,11 @@ comes back empty. You write no code for it. The engine needs it because an
 empty `replaces` alone cannot tell an upgrade that replaces nothing from a
 block that never looked.
 
-Three answers leave the field out, and the engine reads each as "not planned":
+Four answers leave the field out, and the engine reads each as "not planned":
 the answer of a block without the interface, the answer of a block built on a
-kit release older than the field, and the answer to a `validate` naming one
-resource, which runs no planner.
+kit release older than the field, the answer to a `validate` naming one
+resource, which runs no planner, and the pending answer of a planner that had
+to wait, which carries `replacesUnknown` instead, as described below.
 
 An empty list from `PlanReplacements` therefore tells the engine that the
 upgrade replaces nothing. When your planner cannot tell yet, for example
