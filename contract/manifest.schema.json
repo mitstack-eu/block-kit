@@ -586,7 +586,7 @@
         },
         "requires": {
           "items": {
-            "description": "A requirement: a type id, or an object of its type, its name, many and optional, which accepts one offer or none and is never set beside many.",
+            "description": "A requirement: a type id, or an object of its type, its name, many, optional, which accepts one offer or none and is never set beside many or when, and when, which needs it only for the listed values of one input of the block's resource types.",
             "oneOf": [
               {
                 "$ref": "#/$defs/typeId"
@@ -606,6 +606,27 @@
                   },
                   "type": {
                     "$ref": "#/$defs/typeIds"
+                  },
+                  "when": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "input": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "values": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "input",
+                      "values"
+                    ],
+                    "type": "object"
                   }
                 },
                 "required": [

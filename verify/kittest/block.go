@@ -90,6 +90,7 @@ const (
 	guardProbeReads  = "probe-reads"
 	guardEmptyID     = "empty-identity-unsubscribe"
 	guardUnbound     = "unbound-refusal"
+	guardConditional = "conditional-requirement"
 )
 
 // CheckBlock serves the block through handler.New from its Config, as the engine reaches it, and returns one problem per violation.
@@ -123,7 +124,10 @@ func checkBlock(in Block) ([]string, []string) {
 	ran := map[string]bool{}
 	problems = append(problems, ownObservers(in, spec, ran)...)
 	for _, run := range blockRuns(spec, in) {
-		c := &blockCheck{in: in, spec: spec, server: server, label: run.label, desired: run.desired, ran: ran}
+		c := &blockCheck{in: in, spec: spec, server: server, label: run.label, desired: run.desired, types: run.types, ran: ran}
+		if run.conditional {
+			ran[guardConditional] = true
+		}
 		if class, ok := in.UnboundRefusals[run.unbound]; ok && run.unbound != "" {
 			c.refusesUnbound(run.unbound, class)
 		} else {
@@ -132,7 +136,7 @@ func checkBlock(in Block) ([]string, []string) {
 		problems = append(problems, c.problems...)
 	}
 	var names []string
-	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID, guardUnbound} {
+	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID, guardUnbound, guardConditional} {
 		if ran[g] {
 			names = append(names, g)
 		}
@@ -287,9 +291,13 @@ type blockRun struct {
 	desired contract.Desired
 	// unbound names the optional requirement the run leaves unbound, if any.
 	unbound string
+	// types meets each requirement the run binds with one of its types, which an upgrade binds again by its own inputs.
+	types map[string]string
+	// conditional is a run that sets the input of a requirement carrying when.
+	conditional bool
 }
 
-// blockRuns runs once per listed type of each requirement listing more than one, and once with each optional requirement unbound, meeting every other requirement with its first type.
+// blockRuns runs once per listed type of each requirement listing more than one, once with each optional requirement unbound, and once at a value each requirement carrying when lists and once at a value it leaves out, meeting every other requirement with its first type; every run hands a requirement its inputs leave out no binding.
 func blockRuns(spec contract.ManifestSpec, in Block) []blockRun {
 	base := make(map[string]string, len(spec.Requires))
 	for _, q := range spec.Requires {
@@ -306,11 +314,12 @@ func blockRuns(spec contract.ManifestSpec, in Block) []blockRun {
 			runs = append(runs, blockRun{
 				label:   fmt.Sprintf(" (requires.%s met by %s)", q.Reference(), typ),
 				desired: requirementDesired(in.Desired, in.Requirements, types, ""),
+				types:   types,
 			})
 		}
 	}
 	if len(runs) == 0 {
-		runs = append(runs, blockRun{desired: requirementDesired(in.Desired, in.Requirements, base, "")})
+		runs = append(runs, blockRun{desired: requirementDesired(in.Desired, in.Requirements, base, ""), types: base})
 	}
 	for _, q := range spec.Requires {
 		if !q.Optional {
@@ -322,9 +331,93 @@ func blockRuns(spec contract.ManifestSpec, in Block) []blockRun {
 			label:   fmt.Sprintf(" (requires.%s unbound)", q.Reference()),
 			desired: requirementDesired(in.Desired, in.Requirements, types, q.Reference()),
 			unbound: q.Reference(),
+			types:   types,
 		})
 	}
+	runs = append(runs, conditionalRuns(spec, in, base)...)
+	for i := range runs {
+		runs[i].desired = withoutAbsent(spec, in.Config.Types, runs[i].desired)
+	}
 	return runs
+}
+
+// conditionalRuns sets the input of each requirement carrying when to the first value it lists and to the first value the input allows that it leaves out, once per input and value.
+func conditionalRuns(spec contract.ManifestSpec, in Block, types map[string]string) []blockRun {
+	seen := map[string]bool{}
+	var runs []blockRun
+	for _, q := range spec.Requires {
+		if q.When == nil {
+			continue
+		}
+		values := []string{q.When.Values[0]}
+		if out, ok := valueLeavingOut(spec, in.Config.Types, q); ok {
+			values = append(values, out)
+		}
+		for _, value := range values {
+			if seen[q.When.Input+"="+value] {
+				continue
+			}
+			seen[q.When.Input+"="+value] = true
+			d := in.Desired
+			d.Params = maps.Clone(d.Params)
+			if d.Params == nil {
+				d.Params = map[string]string{}
+			}
+			d.Params[q.When.Input] = value
+			state := "absent"
+			if slices.Contains(q.When.Values, value) {
+				state = "needed"
+			}
+			runs = append(runs, blockRun{
+				label:       fmt.Sprintf(" (requires.%s %s at %s %s)", q.Reference(), state, q.When.Input, value),
+				desired:     requirementDesired(d, in.Requirements, types, ""),
+				types:       types,
+				conditional: true,
+			})
+		}
+	}
+	return runs
+}
+
+// valueLeavingOut finds, among the values the block's resource types allow for q's input, the first the block accepts that leaves q absent.
+func valueLeavingOut(spec contract.ManifestSpec, types contract.TypeSnapshot, q contract.ManifestRequirement) (string, bool) {
+	for _, r := range spec.Resources {
+		if r.Many {
+			continue
+		}
+		for _, id := range r.Types {
+			for _, input := range types.Inputs(id) {
+				if input.Name != q.When.Input {
+					continue
+				}
+				for _, v := range input.AllowedValues {
+					included, err := contract.IncludedRequirements([]contract.ManifestRequirement{q}, spec.Resources, types, map[string]string{q.When.Input: v})
+					if err == nil && len(included) == 0 {
+						return v, true
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// withoutAbsent hands each requirement d's inputs leave out no binding and no type, as the platform hands an absent requirement, and leaves d whole when its inputs cannot tell, since the handler refuses such a request.
+func withoutAbsent(spec contract.ManifestSpec, types contract.TypeSnapshot, d contract.Desired) contract.Desired {
+	included, err := contract.IncludedRequirements(spec.Requires, spec.Resources, types, d.Params)
+	if err != nil || len(included) == len(spec.Requires) {
+		return d
+	}
+	d.RequirementTypes, d.Bindings, d.BindingsAll = maps.Clone(d.RequirementTypes), maps.Clone(d.Bindings), maps.Clone(d.BindingsAll)
+	for _, q := range spec.Requires {
+		if slices.ContainsFunc(included, func(k contract.ManifestRequirement) bool { return k.Reference() == q.Reference() }) {
+			continue
+		}
+		delete(d.RequirementTypes, q.Reference())
+		delete(d.Bindings, q.Reference())
+		delete(d.BindingsAll, q.Reference())
+	}
+	return d
 }
 
 // requirementDesired meets each requirement in types with its type, and hands the one named unbound no binding and no type, as the platform does an optional requirement the app holds no provider for.
@@ -357,6 +450,7 @@ type blockCheck struct {
 	server   *blockServer
 	label    string
 	desired  contract.Desired
+	types    map[string]string
 	ran      map[string]bool
 	problems []string
 	kept     map[string][]contract.Kept
@@ -1153,6 +1247,7 @@ func (c *blockCheck) upgrade() bool {
 	before := c.desired.RecordedResources
 	upgrade := *c.in.Upgrade
 	upgrade.RequirementTypes, upgrade.Bindings, upgrade.RecordedResources = c.desired.RequirementTypes, c.desired.Bindings, before
+	upgrade = withoutAbsent(c.spec, c.in.Config.Types, requirementDesired(upgrade, c.in.Requirements, c.types, ""))
 	_, validated, ok := c.sendOK("validate", upgrade)
 	if !ok {
 		return false

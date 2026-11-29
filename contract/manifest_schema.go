@@ -63,20 +63,24 @@ func GenerateManifestSchema() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func conditionSchema() map[string]any {
+	return map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"input", "values"},
+		"properties": map[string]any{
+			"input":  map[string]any{"type": "string", "minLength": 1},
+			"values": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}},
+		},
+	}
+}
+
 func typeSchema(t reflect.Type, required bool) (map[string]any, error) {
 	switch t {
 	case requirementType:
-		return entrySchema("A requirement: a type id, or an object of its type, its name, many and optional, which accepts one offer or none and is never set beside many.",
-			map[string]any{"optional": map[string]any{"type": "boolean"}}), nil
+		return entrySchema("A requirement: a type id, or an object of its type, its name, many, optional, which accepts one offer or none and is never set beside many or when, and when, which needs it only for the listed values of one input of the block's resource types.",
+			map[string]any{"optional": map[string]any{"type": "boolean"}, "when": conditionSchema()}), nil
 	case resourceType:
 		return entrySchema("A resource the block creates: a type id, or an object of its type, its name, many and when, which creates it only for the listed values of one input of the block's resource types.",
-			map[string]any{"when": map[string]any{
-				"type": "object", "additionalProperties": false, "required": []any{"input", "values"},
-				"properties": map[string]any{
-					"input":  map[string]any{"type": "string", "minLength": 1},
-					"values": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}},
-				},
-			}}), nil
+			map[string]any{"when": conditionSchema()}), nil
 	case durationType:
 		return map[string]any{"description": "A positive Go duration, such as 75m.", "type": "string"}, nil
 	}

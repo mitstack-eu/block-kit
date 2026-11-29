@@ -22,6 +22,7 @@ var errEmptyJWKSURL = errors.New("handler: Config.JWKSURL is required")
 type manifestDeclarations struct {
 	id            string
 	resources     []contract.ManifestResource
+	requires      []contract.ManifestRequirement
 	provided      map[string]bool
 	capability    bool
 	logs          bool
@@ -51,6 +52,7 @@ func readManifestDeclarations(manifest []byte) (manifestDeclarations, error) {
 	return manifestDeclarations{
 		id:            m.ID(),
 		resources:     m.Block.Spec.Resources,
+		requires:      m.Block.Spec.Requires,
 		provided:      provided,
 		snapshotUnits: snapshotUnits,
 		capability:    m.Block.Type == contract.ManifestTypeCapability,
@@ -141,9 +143,12 @@ func (h *Handler) included(params map[string]string) ([]namedResource, error) {
 	}), nil
 }
 
-// checkConditions refuses a resource condition Config.Types cannot judge, since the handler could not tell which entries a request includes.
+// checkConditions refuses a resource or requirement condition Config.Types cannot judge, since the handler could not tell which entries a request includes.
 func checkConditions(cfg Config, declared manifestDeclarations) error {
 	if err := contract.CheckResourceConditions(declared.resources, cfg.Types); err != nil {
+		return fmt.Errorf("handler: Config.Types: %w", err)
+	}
+	if err := contract.CheckRequirementConditions(declared.requires, declared.resources, cfg.Types); err != nil {
 		return fmt.Errorf("handler: Config.Types: %w", err)
 	}
 	return nil

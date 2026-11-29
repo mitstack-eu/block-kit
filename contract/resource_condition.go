@@ -72,18 +72,44 @@ func CheckResourceConditions(resources []ManifestResource, types TypeCatalogue) 
 		if r.When == nil {
 			continue
 		}
-		path := fmt.Sprintf("spec.resources[%d].when", i)
-		in := mergeInput(resources, types, r.When.Input)
-		switch {
-		case !in.declared:
-			return fmt.Errorf("%s: resource %q names input %q, which none of the block's resource types declares", path, r.Name, r.When.Input)
-		case in.anyValue:
-			return fmt.Errorf("%s: resource %q names input %q, which declares no allowed values to check the listed ones against", path, r.Name, r.When.Input)
+		if err := judgeCondition(*r.When, resources, types, fmt.Sprintf("spec.resources[%d].when: resource %q", i, r.Name), "is created"); err != nil {
+			return err
 		}
-		for _, v := range r.When.Values {
-			if !slices.Contains(in.allowed, v) {
-				return fmt.Errorf("%s: resource %q is created for value %q of input %q, which allows only %s", path, r.Name, v, r.When.Input, strings.Join(in.allowed, ", "))
-			}
+	}
+	return nil
+}
+
+// CheckRequirementConditions refuses, in a block with a requirement carrying a condition, a resource entry not marked many listing a type the catalogue does not hold, and a requirement's condition the block's resource types cannot judge, as CheckResourceConditions refuses a resource's.
+func CheckRequirementConditions(requires []ManifestRequirement, resources []ManifestResource, types TypeCatalogue) error {
+	if !slices.ContainsFunc(requires, func(q ManifestRequirement) bool { return q.When != nil }) {
+		return nil
+	}
+	if err := refuseUnheldTypes(resources, types); err != nil {
+		return err
+	}
+	for i, q := range requires {
+		if q.When == nil {
+			continue
+		}
+		if err := judgeCondition(*q.When, resources, types, fmt.Sprintf("spec.requires[%d].when: requirement %q", i, q.Reference()), "is needed"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// judgeCondition refuses an input the block's resource types do not declare or list allowed values for, and a listed value one of them does not allow; subject names the entry and verb says what the condition decides.
+func judgeCondition(c ResourceCondition, resources []ManifestResource, types TypeCatalogue, subject, verb string) error {
+	in := mergeInput(resources, types, c.Input)
+	switch {
+	case !in.declared:
+		return fmt.Errorf("%s names input %q, which none of the block's resource types declares", subject, c.Input)
+	case in.anyValue:
+		return fmt.Errorf("%s names input %q, which declares no allowed values to check the listed ones against", subject, c.Input)
+	}
+	for _, v := range c.Values {
+		if !slices.Contains(in.allowed, v) {
+			return fmt.Errorf("%s %s for value %q of input %q, which allows only %s", subject, verb, v, c.Input, strings.Join(in.allowed, ", "))
 		}
 	}
 	return nil
@@ -108,23 +134,46 @@ func refuseUnheldTypes(resources []ManifestResource, types TypeCatalogue) error 
 func IncludedResources(resources []ManifestResource, types TypeCatalogue, params map[string]string) ([]ManifestResource, error) {
 	var out []ManifestResource
 	for _, r := range resources {
-		if r.When == nil {
-			out = append(out, r)
-			continue
+		holds, err := conditionHolds(r.When, resources, types, params, fmt.Sprintf("resource %q is created", r.Name))
+		if err != nil {
+			return nil, err
 		}
-		in := mergeInput(resources, types, r.When.Input)
-		value := params[r.When.Input]
-		switch {
-		case value == "" && in.fallback == "":
-			return nil, fmt.Errorf("resource %q is created only for some values of input %q, but the request gives it no value and its types give no one default", r.Name, r.When.Input)
-		case value == "":
-			value = in.fallback
-		case !in.anyValue && !slices.Contains(in.allowed, value):
-			return nil, fmt.Errorf("resource %q is created only for some values of input %q, but the request gives it %q, which the input does not allow (it allows %s)", r.Name, r.When.Input, value, strings.Join(in.allowed, ", "))
-		}
-		if slices.Contains(r.When.Values, value) {
+		if holds {
 			out = append(out, r)
 		}
 	}
 	return out, nil
+}
+
+// IncludedRequirements keeps each requirement with no condition, and each whose condition lists the request's value of its input, read as IncludedResources reads it from the block's resource types; a requirement it leaves out is absent, so a request binds nothing under it.
+func IncludedRequirements(requires []ManifestRequirement, resources []ManifestResource, types TypeCatalogue, params map[string]string) ([]ManifestRequirement, error) {
+	var out []ManifestRequirement
+	for _, q := range requires {
+		holds, err := conditionHolds(q.When, resources, types, params, fmt.Sprintf("requirement %q is needed", q.Reference()))
+		if err != nil {
+			return nil, err
+		}
+		if holds {
+			out = append(out, q)
+		}
+	}
+	return out, nil
+}
+
+// conditionHolds reports whether the request's value of c's input is one c lists, taking the default every declaring type gives for no value; a nil c always holds, and subject names the entry and what the condition decides.
+func conditionHolds(c *ResourceCondition, resources []ManifestResource, types TypeCatalogue, params map[string]string, subject string) (bool, error) {
+	if c == nil {
+		return true, nil
+	}
+	in := mergeInput(resources, types, c.Input)
+	value := params[c.Input]
+	switch {
+	case value == "" && in.fallback == "":
+		return false, fmt.Errorf("%s only for some values of input %q, but the request gives it no value and its types give no one default", subject, c.Input)
+	case value == "":
+		value = in.fallback
+	case !in.anyValue && !slices.Contains(in.allowed, value):
+		return false, fmt.Errorf("%s only for some values of input %q, but the request gives it %q, which the input does not allow (it allows %s)", subject, c.Input, value, strings.Join(in.allowed, ", "))
+	}
+	return slices.Contains(c.Values, value), nil
 }
