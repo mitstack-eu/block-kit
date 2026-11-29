@@ -122,6 +122,8 @@ func serve(t *testing.T, f *fakeGitHub) *ghapi.Client {
 func get(path string) string   { return "GET " + path }
 func post(path string) string  { return "POST " + path }
 func patch(path string) string { return "PATCH " + path }
+func put(path string) string   { return "PUT " + path }
+func del(path string) string   { return "DELETE " + path }
 
 func strp(s string) *string { return &s }
 
