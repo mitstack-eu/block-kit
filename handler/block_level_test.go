@@ -560,18 +560,22 @@ func TestBlockLevel_RefusesAValueTheInputDoesNotAllowAndAReportOfAnEntryTheInput
 	}
 }
 
+var backupAtAms1Manifest = strings.Replace(spareManifest, "  resources:\n",
+	"  requires:\n    - { name: backup, type: hetzner.volume, when: { input: location, values: [ams1] } }\n  resources:\n", 1)
+
 func TestNew_RefusesAConditionTheTypeSnapshotCannotJudge(t *testing.T) {
 	for _, tc := range []struct {
-		label       string
-		types       func(*handler.Config)
-		entry, what string
+		label, manifest string
+		types           func(*handler.Config)
+		entry, what     string
 	}{
-		{"no type snapshot", func(*handler.Config) {}, `resource "gateway"`, "does not hold"},
-		{"a location allowing no hel1", withLocations("fsn1", "nbg1"), `resource "spare"`, `input "location"`},
+		{"no type snapshot", spareManifest, func(*handler.Config) {}, `resource "gateway"`, "does not hold"},
+		{"a location allowing no hel1", spareManifest, withLocations("fsn1", "nbg1"), `resource "spare"`, `input "location"`},
+		{"a requirement needed at ams1, which location does not allow", backupAtAms1Manifest, withLocations("fsn1", "nbg1", "hel1"), `requirement "backup"`, `"ams1"`},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			present := fixed(contract.Observation{State: contract.Present})
-			cfg := handler.Config{Resource: &blockResource{}, Manifest: []byte(spareManifest), JWKSURL: "https://jwks.example/jwks.json",
+			cfg := handler.Config{Resource: &blockResource{}, Manifest: []byte(tc.manifest), JWKSURL: "https://jwks.example/jwks.json",
 				Observers: map[string]handler.Observer{"gateway": present, "spare": present}}
 			tc.types(&cfg)
 

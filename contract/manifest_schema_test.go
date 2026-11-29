@@ -69,7 +69,7 @@ func TestManifestSchema_RequirementAndResourceCarryExactlyTheirKeys(t *testing.T
 		list       string
 		properties []string
 	}{
-		{"requires", []string{"many", "name", "optional", "type"}},
+		{"requires", []string{"many", "name", "optional", "type", "when"}},
 		{"resources", []string{"many", "name", "type", "when"}},
 	}
 	for _, tc := range cases {
