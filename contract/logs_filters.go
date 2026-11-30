@@ -93,7 +93,6 @@ func (f LogsFilters) checkWindow(now time.Time, clockSkew time.Duration) error {
 	return nil
 }
 
-// Window is the span the filters ask for: until defaults to now, and since to DefaultLogsWindow before until.
 func (f LogsFilters) Window(now time.Time) (since, until time.Time) {
 	until = f.Until
 	if until.IsZero() {
@@ -106,7 +105,6 @@ func (f LogsFilters) Window(now time.Time) (since, until time.Time) {
 	return since, until
 }
 
-// Lines is the most lines the filters ask for, MaxLogsLines when they set no limit.
 func (f LogsFilters) Lines() int {
 	if f.Limit == 0 {
 		return MaxLogsLines
