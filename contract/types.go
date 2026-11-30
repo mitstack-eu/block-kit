@@ -91,6 +91,9 @@ type Request struct {
 
 	CapabilitySlug    string            `json:"capabilitySlug,omitempty"`
 	EnteredCredential map[string]string `json:"enteredCredential,omitempty"`
+
+	// LogsFilters is read on a logs request alone, and Desired carries it on no other operation.
+	LogsFilters LogsFilters `json:"filters,omitzero"`
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
@@ -337,6 +340,8 @@ type Desired struct {
 	Replace   []string
 
 	OwnSecrets map[string]string
+
+	LogsFilters LogsFilters
 }
 
 type Observation struct {
@@ -424,6 +429,47 @@ func requiredRequestFields(r Request) []requiredField {
 type envelopeTimes struct {
 	CreatedAt json.RawMessage `json:"createdAt"`
 	SettlesAt json.RawMessage `json:"settlesAt"`
+	Filters   json.RawMessage `json:"filters"`
+}
+
+// checkFilterShape names a filter of the wrong JSON type, or a zero sent where only leaving the filter out means none, without the decode error, which would repeat the value.
+func checkFilterShape(raw json.RawMessage) error {
+	if !sent(raw) {
+		return nil
+	}
+	// A struct, not a map, so a key matches its filter in any letter case, as it does when the request itself is decoded.
+	var fields struct {
+		Namespace, Pod, Contains, Since, Until, Limit json.RawMessage
+	}
+	if raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
+		return fmt.Errorf("contract: envelope field %q must be a JSON object", "filters")
+	}
+	for _, f := range []namedFilter{{"namespace", fields.Namespace}, {"pod", fields.Pod}, {"contains", fields.Contains}} {
+		var text string
+		if sent(f.value) && json.Unmarshal(f.value, &text) != nil {
+			return fmt.Errorf("contract: envelope field %q must be a string", "filters."+f.name)
+		}
+	}
+	for _, f := range []namedFilter{{"since", fields.Since}, {"until", fields.Until}} {
+		var at time.Time
+		if sent(f.value) && (json.Unmarshal(f.value, &at) != nil || at.IsZero()) {
+			return fmt.Errorf("contract: envelope field %q must be an RFC 3339 string naming a time after the year 1", "filters."+f.name)
+		}
+	}
+	var limit int
+	if sent(fields.Limit) && (json.Unmarshal(fields.Limit, &limit) != nil || limit == 0) {
+		return fmt.Errorf("contract: envelope field %q must be a whole number from 1 to %d", "filters.limit", MaxLogsLines)
+	}
+	return nil
+}
+
+type namedFilter struct {
+	name  string
+	value json.RawMessage
+}
+
+func sent(value json.RawMessage) bool {
+	return len(value) > 0 && !bytes.Equal(value, []byte("null"))
 }
 
 var validOperations = map[string]bool{
@@ -454,6 +500,9 @@ func DecodeRequest(raw []byte) (Request, error) {
 		if err := json.Unmarshal(probe.SettlesAt, &t); err != nil {
 			return Request{}, fmt.Errorf("contract: envelope field %q must be an RFC 3339 string: %w", "settlesAt", err)
 		}
+	}
+	if err := checkFilterShape(probe.Filters); err != nil {
+		return Request{}, err
 	}
 
 	var req Request
@@ -588,7 +637,15 @@ func (r Request) Desired() Desired {
 		Replacing:             r.Replacing,
 		Replace:               r.Replace,
 		OwnSecrets:            r.OwnSecrets,
+		LogsFilters:           r.logsFilters(),
 	}
+}
+
+func (r Request) logsFilters() LogsFilters {
+	if r.Operation != OperationLogs {
+		return LogsFilters{}
+	}
+	return r.LogsFilters
 }
 
 func (r Request) verbAt() time.Time {

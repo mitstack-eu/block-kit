@@ -177,3 +177,14 @@ func TestNew_RefusesALogsDeclarationWithoutItsFunction(t *testing.T) {
 		}
 	}
 }
+
+func TestServeLogs_AnswersAsBeforeHandingOnEachFilterOfOnePodsLastFiveMinutesAndRefusesTooManyLinesBeforeTheFunction(t *testing.T) {
+	sent := contract.LogsFilters{Namespace: "app-shop", Pod: "web-7d9", Since: time.Now().UTC().Truncate(time.Second).Add(-5 * time.Minute), Until: time.Now().UTC().Truncate(time.Second), Contains: `timeout "db"`, Limit: 200}
+	l := &logsReader{lines: []string{"app: ready"}}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogs(t, l))
+	_, answer := x.postLogs(map[string]any{"filters": sent})
+	tooMany, refusal := x.postLogs(map[string]any{"filters": map[string]any{"limit": 1001}})
+	if string(answer) != `{"lines":["app: ready"]}`+"\n" || len(l.calls) != 1 || l.calls[0].LogsFilters != sent || tooMany != http.StatusBadRequest || !strings.Contains(string(refusal), "1000") {
+		t.Errorf("answered %s, then %d with %s, and the function got %+v; want the block's lines read for %+v, then a 400 naming the bound 1000 with no second read", answer, tooMany, refusal, l.calls, sent)
+	}
+}

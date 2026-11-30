@@ -92,6 +92,13 @@ func requestFromGolden(m map[string]any) contract.Request {
 	if cb, ok := m["eventsCallback"].(map[string]any); ok {
 		r.EventsCallback = &contract.EventsCallback{URL: strOf(cb, "url"), Token: strOf(cb, "token")}
 	}
+	if f, ok := m["filters"].(map[string]any); ok {
+		since, _ := time.Parse(time.RFC3339, strOf(f, "since"))
+		until, _ := time.Parse(time.RFC3339, strOf(f, "until"))
+		limit, _ := f["limit"].(float64)
+		r.LogsFilters = contract.LogsFilters{Namespace: strOf(f, "namespace"), Pod: strOf(f, "pod"), Since: since, Until: until,
+			Contains: strOf(f, "contains"), Limit: int(limit)}
+	}
 	return r
 }
 
@@ -216,6 +223,7 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 			[]string{`"resourceType"`, `"resource"`}},
 		{"a resource type with an empty resource", func(m map[string]any) { m["resource"] = ""; m["resourceType"] = "aws.ec2-instance" },
 			[]string{`"resourceType"`, `"resource"`}},
+		{"an until filter a number", func(m map[string]any) { m["filters"] = map[string]any{"until": 1752613200} }, []string{`"filters.until"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -457,6 +465,21 @@ func TestRequest_IdentityCarriesWhatEachGoldenHoldsForItsResource(t *testing.T) 
 			func(r contract.Request) any { return len(r.Desired().BindingsAll["docker-host"]) }, 1},
 		{"a logs request carries the events callback", "logs",
 			func(r contract.Request) any { return r.EventsCallback.URL }, "https://api.mitstack.dev/v1/webhooks/operator-events"},
+		{"Desired carries a logs request's namespace filter", "logs",
+			func(r contract.Request) any { return r.Desired().LogsFilters.Namespace }, "app-shop"},
+		{"Desired carries a logs request's pod filter", "logs",
+			func(r contract.Request) any { return r.Desired().LogsFilters.Pod }, "web-7d9"},
+		{"Desired carries a logs request's window", "logs",
+			func(r contract.Request) any {
+				f := r.Desired().LogsFilters
+				return f.Since.Format(time.RFC3339) + " to " + f.Until.Format(time.RFC3339)
+			}, "2026-07-15T21:10:06Z to 2026-07-15T21:15:00Z"},
+		{"Desired carries a logs request's text filter as written", "logs",
+			func(r contract.Request) any { return r.Desired().LogsFilters.Contains }, `timeout "db"`},
+		{"Desired carries a logs request's line limit", "logs",
+			func(r contract.Request) any { return r.Desired().LogsFilters.Limit }, 200},
+		{"subscribe's Desired carries no logs filters", "subscribe",
+			func(r contract.Request) any { return r.Desired().LogsFilters == contract.LogsFilters{} }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -521,6 +544,9 @@ func TestRequestMarshal_EncodesEachResourceFieldUnderItsWireNameOnlyWhenSet(t *t
 		{"no recorded resources when unset", contract.Request{}, "recordedResources", nil},
 		{"no requirement types when unset", contract.Request{}, "requirementTypes", nil},
 		{"no resource key at all for a validate naming no resource", contract.Request{Operation: "validate"}, "resource", nil},
+		{"the logs filters a request sets", contract.Request{Operation: "logs", LogsFilters: contract.LogsFilters{Pod: "web-7d9", Limit: 200}},
+			"filters", map[string]any{"pod": "web-7d9", "limit": float64(200)}},
+		{"no filters key on a logs request that sets none", contract.Request{Operation: "logs"}, "filters", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -660,6 +686,21 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 		{"replace", func(t *testing.T, prop map[string]any) {
 			if items := schemaAt(t, doc, prop, "items"); !hasType(prop, "array") || !hasType(items, "string") {
 				t.Errorf("properties.replace = %v, want an array of strings", prop)
+			}
+		}},
+		{"filters", func(t *testing.T, prop map[string]any) {
+			if !hasType(prop, "object") {
+				t.Fatalf("properties.filters type = %v, want object", schemaTypes(prop))
+			}
+			for field, want := range map[string]string{"namespace": "string", "pod": "string", "since": "string", "until": "string", "contains": "string", "limit": "integer"} {
+				if f := schemaAt(t, doc, prop, "properties", field); !hasType(f, want) {
+					t.Errorf("properties.filters.%s type = %v, want %s", field, schemaTypes(f), want)
+				}
+			}
+			for _, field := range []string{"since", "until"} {
+				if f := schemaAt(t, doc, prop, "properties", field); f["format"] != "date-time" {
+					t.Errorf("properties.filters.%s format = %v, want date-time", field, f["format"])
+				}
 			}
 		}},
 		{"caller", func(t *testing.T, prop map[string]any) {

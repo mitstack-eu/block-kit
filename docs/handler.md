@@ -1263,9 +1263,85 @@ request carried scrubbed from every line.
 | A signature, replay or OBO token check fails | 401, before your function runs |
 | The request's operation is not `logs` | 400 |
 | A `logs` request sent to `/hook` | 400 |
+| The request's `filters`, described in the next section, hold a value the handler refuses | 400, naming the filter, before your function runs |
 | Your function returns a `handler.Refuse` error | 400, carrying its class |
 | Your function returns any other error, or panics | 500 |
 | A `POST /logs` to a handler with no `Config.SubscriptionLogs` | 405 |
+
+### Reading only the lines a person asked for
+
+A logs request may carry a `filters` object, so a block can answer with the
+lines a person asked for instead of every line it holds. Each filter is
+optional, and a block that reads none answers as it always has. The platform
+sends filters such as these:
+
+```json
+"filters": {
+  "namespace": "app-shop",
+  "pod": "web-7d9",
+  "since": "2026-07-15T21:10:06Z",
+  "until": "2026-07-15T21:15:00Z",
+  "contains": "timeout \"db\"",
+  "limit": 200
+}
+```
+
+The handler checks each filter before your function runs, with
+`contract.LogsFilters.Check`, and refuses the request with a 400 that names the
+filter and never repeats its value. Your function receives the request as `d`,
+a `contract.Desired`, and reads the filters from `d.LogsFilters`, which only a
+`logs` request carries.
+
+| Filter | What the handler accepts | When left out |
+|---|---|---|
+| `namespace` | A Kubernetes name of at most 63 lowercase letters, digits and hyphens | Every namespace the subscription owns |
+| `pod` | A Kubernetes object name of at most 253 characters, which may also hold dots | Every pod the subscription owns |
+| `since` | An RFC 3339 time before `until`, at most 24 hours before it, or 24 hours and the five-minute drift when `until` is left out, since the sender read its own clock | 15 minutes before `until` |
+| `until` | An RFC 3339 time no later than the block's clock, give or take the five minutes a signed request may drift | Now |
+| `contains` | Text of at most 256 characters holding no control character, line break, or zero-width or direction-changing character, such as a newline | No text match |
+| `limit` | A whole number from 1 to 1,000 | 1,000 |
+
+A filter only narrows what the subscription may already read. The handler
+checks that `namespace` and `pod` are well-formed names, not that the
+subscription owns them, so your function reads only from the subscription's
+own namespaces and pods and answers no lines for a name outside them. Never
+read a namespace or pod just because a filter names it, or one subscription
+reads another's lines.
+
+`d.LogsFilters.Window(now)` returns the window to read, `since` and then
+`until`, with the defaults filled in. `now` is your block's clock, the same
+clock the handler checked the filters against. `d.LogsFilters.Lines()` returns
+the most lines to answer.
+
+Honour every filter you can. A block that cannot apply one, such as a store
+that cannot match text, may ignore it and answer the wider set, but it never
+answers more than `Lines()` lines.
+
+The handler checks the shape of `contains`, not how your store reads it. So a
+block that builds a query from it writes `contains` as quoted text in the
+store's own query language and never pastes it in raw. In LogQL, for example,
+`contains` becomes a double-quoted string with each backslash and double quote
+escaped, as Go's `strconv.Quote` writes it.
+
+In the example below, `ownSelector` and `readStore` stand for your block's own
+code. `ownSelector` builds the LogQL selector for every pod the subscription
+owns, narrowed to the `namespace` and `pod` filters when they are set. It
+returns false when a filter names a namespace or pod the subscription does not
+own. `readStore` reads the lines from wherever your block keeps them:
+
+```go
+cfg.SubscriptionLogs = func(ctx context.Context, d contract.Desired) ([]string, error) {
+	query, ok := ownSelector(d)
+	if !ok {
+		return nil, nil
+	}
+	if d.LogsFilters.Contains != "" {
+		query += " |= " + strconv.Quote(d.LogsFilters.Contains)
+	}
+	since, until := d.LogsFilters.Window(time.Now())
+	return readStore(ctx, query, since, until, d.LogsFilters.Lines())
+}
+```
 
 `handler.New` refuses a manifest that lists `logs` without a
 `Config.SubscriptionLogs`, and a `Config.SubscriptionLogs` on a manifest that
