@@ -305,6 +305,19 @@
       "type": "string",
       "description": "Fresh random value regenerated for every delivery attempt, covered by the Ed25519 signature, so a captured signed request cannot be replayed (T-357).",
       "minLength": 1
+    },
+    "filters": {
+      "type": "object",
+      "description": "Read on a logs request alone: the lines a person asked for, each filter optional. The kit's contract.LogsFilters.Check holds each filter to its bound and refuses the request naming the filter.",
+      "additionalProperties": true,
+      "properties": {
+        "namespace": {"type": "string", "description": "A Kubernetes namespace name."},
+        "pod": {"type": "string", "description": "A Kubernetes pod name."},
+        "since": {"type": "string", "format": "date-time", "description": "The start of the window, by default 15 minutes before until."},
+        "until": {"type": "string", "format": "date-time", "description": "The end of the window, by default now."},
+        "contains": {"type": "string", "description": "Text a line holds, matched as written and case-sensitive."},
+        "limit": {"type": "integer", "description": "The most lines to answer, by default the most a read allows."}
+      }
     }
   }
 }

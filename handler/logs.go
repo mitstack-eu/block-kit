@@ -9,6 +9,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
+	"github.com/mitstack-eu/block-kit/webhook"
 )
 
 // checkSubscriptionLogs refuses a logs function the platform would never call, and a manifest listing logs that the handler could not answer.
@@ -30,6 +31,10 @@ func (h *Handler) serveSubscriptionLogs(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Operation != contract.OperationLogs {
 		h.writeError(w, http.StatusBadRequest, fmt.Sprintf("/logs serves the operation %s alone, got %q", contract.OperationLogs, req.Operation))
+		return
+	}
+	if err := req.LogsFilters.Check(h.now(), webhook.ReplaySkew); err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	secrets := req.SecretValues().All()

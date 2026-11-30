@@ -1263,9 +1263,55 @@ request carried scrubbed from every line.
 | A signature, replay or OBO token check fails | 401, before your function runs |
 | The request's operation is not `logs` | 400 |
 | A `logs` request sent to `/hook` | 400 |
+| A filter is outside its bound | 400, naming the filter, before your function runs |
 | Your function returns a `handler.Refuse` error | 400, carrying its class |
 | Your function returns any other error, or panics | 500 |
 | A `POST /logs` to a handler with no `Config.SubscriptionLogs` | 405 |
+
+### Reading only the lines a person asked for
+
+A logs request may carry a `filters` object, so a block can answer with the
+lines a person asked for instead of every line it holds. Each filter is
+optional, and a block that reads none answers as it always has. The platform
+sends filters such as these:
+
+```json
+"filters": {
+  "namespace": "app-shop",
+  "pod": "web-7d9",
+  "since": "2026-07-15T21:10:06Z",
+  "until": "2026-07-15T21:15:00Z",
+  "contains": "timeout \"db\"",
+  "limit": 200
+}
+```
+
+The handler checks each filter before your function runs, with
+`contract.LogsFilters.Check`, and refuses the request with a 400 that names the
+filter and never repeats its value. Your function then reads the filters from
+`d.LogsFilters`, which only a `logs` request carries.
+
+| Filter | What the handler accepts | When left out |
+|---|---|---|
+| `namespace` | A Kubernetes name of at most 63 lowercase letters, digits and hyphens | Every namespace |
+| `pod` | A Kubernetes object name of at most 253 characters, which may also hold dots | Every pod |
+| `since` | An RFC 3339 time before `until`, at most 24 hours before it | 15 minutes before `until` |
+| `until` | An RFC 3339 time no later than the block's clock, give or take the five minutes a signed request may drift | Now |
+| `contains` | Text of at most 256 characters holding no control character, such as a newline | No text match |
+| `limit` | A whole number from 1 to 1,000 | 1,000 |
+
+`d.LogsFilters.Window(now)` gives the window to read with the defaults filled
+in, and `d.LogsFilters.Lines()` the most lines to answer. A block that builds a
+query from the filters still quotes `contains` as text in that query's own
+language, since the handler checks the filter's shape and not how a store reads
+it:
+
+```go
+cfg.SubscriptionLogs = func(ctx context.Context, d contract.Desired) ([]string, error) {
+	since, until := d.LogsFilters.Window(time.Now())
+	return readStore(ctx, d.LogsFilters.Pod, since, until, d.LogsFilters.Lines())
+}
+```
 
 `handler.New` refuses a manifest that lists `logs` without a
 `Config.SubscriptionLogs`, and a `Config.SubscriptionLogs` on a manifest that

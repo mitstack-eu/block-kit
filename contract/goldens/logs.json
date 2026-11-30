@@ -28,6 +28,14 @@
       }
     ]
   },
+  "filters": {
+    "namespace": "app-shop",
+    "pod": "web-7d9",
+    "since": "2026-07-15T21:10:06Z",
+    "until": "2026-07-15T21:15:00Z",
+    "contains": "timeout \"db\"",
+    "limit": 200
+  },
   "createdAt": "2026-07-15T21:15:06Z",
   "nonce": "n0nce-logs-0005"
 }
