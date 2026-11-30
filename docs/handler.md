@@ -980,6 +980,7 @@ type LeaseRequest struct {
 	Want     json.RawMessage // a JSON object the platform never reads, or nil
 	Retire   []string        // handles of earlier credentials to delete
 	Caller   LeaseCaller
+	Purpose  string          // empty, or why the platform itself asks, such as "logs"
 }
 
 type LeaseCaller struct {
@@ -1007,6 +1008,7 @@ type Lease struct {
 | `Want` | An object the platform forwards and never reads, such as `{"signals":"metrics,logs"}` |
 | `Retire` | The handles of earlier credentials to delete. Each is a `Lease.ID` this block answered before |
 | `Caller` | The calling subscription in `Caller.SubscriptionID`, and in `Caller.Placed` the apps and blocks the platform records as running on the caller |
+| `Purpose` | Empty on a lease a caller asked for. `contract.LeasePurposeLogs`, the string `logs`, on a lease the platform asks for itself to read one subscription's logs for one request. The platform sets it outside `Want` and never copies it from a caller, so a block may grant access for that purpose alone, such as a read token. The kit refuses any other value |
 
 A `Placed` entry looks like
 `{"app":"shop","blockId":"docker-mariadb","subscriptionId":"sub_db"}`, one for

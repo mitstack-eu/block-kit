@@ -80,11 +80,13 @@ type Request struct {
 	Replacing bool     `json:"replacing,omitempty"`
 	Replace   []string `json:"replace,omitempty"`
 
-	// LeaseID, Want, Retire and Caller are read on a lease alone, and Resource then names the resource the credential is leased from.
+	// LeaseID, Want, Retire, Caller and Purpose are read on a lease alone, and Resource then names the resource the credential is leased from.
 	LeaseID string          `json:"leaseId,omitempty"`
 	Want    json.RawMessage `json:"want,omitempty"`
 	Retire  []string        `json:"retire,omitempty"`
 	Caller  *LeaseCaller    `json:"caller,omitempty"`
+	// Purpose is set by the platform alone and sits outside Want, which a caller writes, so a provider can trust it to scope what it grants.
+	Purpose string `json:"purpose,omitempty"`
 
 	OwnSecrets map[string]string `json:"ownSecrets,omitempty"`
 
@@ -127,7 +129,14 @@ type LeaseRequest struct {
 	Want     json.RawMessage
 	Retire   []string
 	Caller   LeaseCaller
+	// Purpose is empty on a lease a caller asked for, and one of the LeasePurpose values on a lease the platform asks for itself.
+	Purpose string
 }
+
+// LeasePurposeLogs marks a lease the platform asks for to read a subscription's logs for one request.
+const LeasePurposeLogs = "logs"
+
+var leasePurposes = []string{LeasePurposeLogs}
 
 // Lease is the credential a provider minted, which the platform passes on unread and never stores. ID is the provider's handle for deleting it and is left out for one that expires on its own.
 type Lease struct {
@@ -504,11 +513,14 @@ func checkLease(req Request) error {
 	if want := bytes.TrimSpace(req.Want); len(want) > 0 && !bytes.Equal(want, []byte("null")) && want[0] != '{' {
 		return fmt.Errorf("contract: envelope field %q must be a JSON object", "want")
 	}
+	if req.Purpose != "" && !slices.Contains(leasePurposes, req.Purpose) {
+		return fmt.Errorf("contract: envelope field %q must be one of %v or absent, got %q", "purpose", leasePurposes, req.Purpose)
+	}
 	return nil
 }
 
 func (r Request) Lease() LeaseRequest {
-	l := LeaseRequest{ID: r.LeaseID, Resource: r.Resource, Retire: r.Retire}
+	l := LeaseRequest{ID: r.LeaseID, Resource: r.Resource, Retire: r.Retire, Purpose: r.Purpose}
 	if want := bytes.TrimSpace(r.Want); len(want) > 0 && !bytes.Equal(want, []byte("null")) {
 		l.Want = r.Want
 	}
