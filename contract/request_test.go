@@ -637,6 +637,11 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 				t.Errorf("properties.want type = %v, want object", schemaTypes(prop))
 			}
 		}},
+		{"purpose", func(t *testing.T, prop map[string]any) {
+			if enum, _ := prop["enum"].([]any); !hasType(prop, "string") || !slices.Equal(enum, []any{contract.LeasePurposeLogs}) {
+				t.Errorf("properties.purpose = %v, want a string whose enum lists %q alone", prop, contract.LeasePurposeLogs)
+			}
+		}},
 		{"retire", func(t *testing.T, prop map[string]any) {
 			if items := schemaAt(t, doc, prop, "items"); !hasType(prop, "array") || !hasType(items, "string") {
 				t.Errorf("properties.retire = %v, want an array of strings", prop)
@@ -795,6 +800,45 @@ func TestDecodeRequest_ReadsALeaseNamingItsResourceItsCallerAndWhatItWants(t *te
 	}
 }
 
+func TestDecodeRequest_ReadsTheLogsPurposeTheEngineSetsOnALease(t *testing.T) {
+	raw := leaseBody(t, func(m map[string]any) { m["purpose"] = "logs" })
+
+	req, err := contract.DecodeRequest(raw)
+
+	if err != nil {
+		t.Fatalf("DecodeRequest(a lease for the logs purpose): %v", err)
+	}
+	if got := req.Lease().Purpose; got != contract.LeasePurposeLogs {
+		t.Errorf("DecodeRequest(a lease for the logs purpose).Lease().Purpose = %q, want %q", got, contract.LeasePurposeLogs)
+	}
+}
+
+func TestDecodeRequest_LeavesThePurposeEmptyOnALeaseThatNamesNone(t *testing.T) {
+	req, err := contract.DecodeRequest(leaseBody(t, nil))
+
+	if err != nil {
+		t.Fatalf("DecodeRequest(lease): %v", err)
+	}
+	if got := req.Lease().Purpose; got != "" {
+		t.Errorf("DecodeRequest(a lease naming no purpose).Lease().Purpose = %q, want empty", got)
+	}
+}
+
+func TestDecodeRequest_KeepsAPurposeInsideWantOutOfTheLeasesPurpose(t *testing.T) {
+	raw := leaseBody(t, func(m map[string]any) {
+		m["want"] = map[string]any{"signals": "logs", "access": "read", "purpose": "logs"}
+	})
+
+	req, err := contract.DecodeRequest(raw)
+
+	if err != nil {
+		t.Fatalf("DecodeRequest(a lease whose want names a purpose): %v", err)
+	}
+	if got := req.Lease().Purpose; got != "" {
+		t.Errorf("DecodeRequest(a lease whose want alone names a purpose).Lease().Purpose = %q, want empty, since the caller writes want", got)
+	}
+}
+
 func TestDecodeRequest_AcceptsALeaseThatOnlyRetiresCredentials(t *testing.T) {
 	raw := leaseBody(t, func(m map[string]any) { delete(m, "leaseId"); delete(m, "want"); delete(m, "caller") })
 
@@ -822,6 +866,7 @@ func TestDecodeRequest_RefusesALeaseMissingWhatItNeeds(t *testing.T) {
 		{"a caller naming no subscription", func(m map[string]any) { m["caller"] = map[string]any{"placed": []any{}} }, []string{`"caller.subscriptionId"`}},
 		{"want that is not an object", func(m map[string]any) { m["want"] = "metrics" }, []string{`"want"`}},
 		{"retire that is not a list", func(m map[string]any) { m["retire"] = "tok_old_1" }, []string{`"retire"`}},
+		{"a purpose the contract does not name", func(m map[string]any) { m["purpose"] = "admin" }, []string{`"purpose"`, `"admin"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {

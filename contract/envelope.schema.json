@@ -65,6 +65,11 @@
       "description": "What the caller asks of a lease, an object the platform forwards and never reads and the provider reads for the signals or links it should mint for.",
       "additionalProperties": true
     },
+    "purpose": {
+      "type": "string",
+      "enum": ["logs"],
+      "description": "Why the platform itself asks for a lease, which it sets alone and never copies from a caller. logs marks a read token for one logs request. Absent on a lease a caller asked for."
+    },
     "retire": {
       "type": "array",
       "description": "The provider's handles of the credentials a lease asks it to delete, which it answered on earlier leases and which have lapsed.",
