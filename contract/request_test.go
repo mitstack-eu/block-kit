@@ -825,7 +825,9 @@ func TestDecodeRequest_LeavesThePurposeEmptyOnALeaseThatNamesNone(t *testing.T) 
 }
 
 func TestDecodeRequest_KeepsAPurposeInsideWantOutOfTheLeasesPurpose(t *testing.T) {
-	raw := leaseBody(t, func(m map[string]any) { m["want"] = map[string]any{"signals": "logs", "access": "read", "purpose": "logs"} })
+	raw := leaseBody(t, func(m map[string]any) {
+		m["want"] = map[string]any{"signals": "logs", "access": "read", "purpose": "logs"}
+	})
 
 	req, err := contract.DecodeRequest(raw)
 
