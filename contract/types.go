@@ -80,13 +80,12 @@ type Request struct {
 	Replacing bool     `json:"replacing,omitempty"`
 	Replace   []string `json:"replace,omitempty"`
 
-	// LeaseID, Want, Retire, Caller and Purpose are read on a lease alone, and Resource then names the resource the credential is leased from.
+	// LeaseID, Want, Retire, Caller and Purpose are read on a lease alone, and Resource then names the resource the credential is leased from. The platform alone sets Purpose, outside the Want a caller writes, so a provider can trust it to scope what it grants.
 	LeaseID string          `json:"leaseId,omitempty"`
 	Want    json.RawMessage `json:"want,omitempty"`
 	Retire  []string        `json:"retire,omitempty"`
 	Caller  *LeaseCaller    `json:"caller,omitempty"`
-	// Purpose is set by the platform alone and sits outside Want, which a caller writes, so a provider can trust it to scope what it grants.
-	Purpose string `json:"purpose,omitempty"`
+	Purpose string          `json:"purpose,omitempty"`
 
 	OwnSecrets map[string]string `json:"ownSecrets,omitempty"`
 
@@ -129,8 +128,7 @@ type LeaseRequest struct {
 	Want     json.RawMessage
 	Retire   []string
 	Caller   LeaseCaller
-	// Purpose is empty on a lease a caller asked for, and one of the LeasePurpose values on a lease the platform asks for itself.
-	Purpose string
+	Purpose  string
 }
 
 // LeasePurposeLogs marks a lease the platform asks for to read a subscription's logs for one request.
