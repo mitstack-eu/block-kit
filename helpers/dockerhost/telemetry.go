@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -71,8 +72,8 @@ var telemetryMasks = []string{
 func (t Telemetry) containers() ([]string, error) {
 	names := []string{edgeContainer}
 	for _, name := range t.Containers {
-		if !containerName.MatchString(name) || name == edgeContainer {
-			return nil, fmt.Errorf("the telemetry's container %q is no container name besides the edge's", name)
+		if !containerName.MatchString(name) || slices.Contains(names, name) {
+			return nil, fmt.Errorf("the telemetry's container %q is no container name, or one already shipped", name)
 		}
 		names = append(names, name)
 	}
@@ -162,22 +163,25 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 }
 
 // Unit runs the Collector as root on the host's network, with its root read-only at /hostfs and only the capability
-// journalctl's chroot needs, and resolves each container's log path as it starts; a recreated container needs a restart.
+// journalctl's chroot needs; it resolves each container's log path as it starts and fails, for systemd to retry, while
+// Docker names none, so a recreated container needs a restart.
 func (t Telemetry) Unit() (File, error) {
 	names, err := t.containers()
 	if err != nil {
 		return File{}, err
 	}
+	var resolve []string
 	run := []string{"exec docker run --rm --name " + telemetryName,
 		"--network host --userns host --user 0:0 --read-only --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges",
 		"--memory 256m --pids-limit 128 -v /:" + hostRoot + ":ro -v " + TelemetryDir + ":" + TelemetryDir + ":ro"}
 	for i, name := range names {
-		run = append(run, fmt.Sprintf(`-e MITSTACK_LOG_%d=%s$$(docker inspect -f "{{.LogPath}}" %s)`, i, hostRoot, name))
+		resolve = append(resolve, fmt.Sprintf(`log%d=$$(docker inspect -f "{{.LogPath}}" %s) && [ -n "$$log%d" ]`, i, name, i))
+		run = append(run, fmt.Sprintf("-e MITSTACK_LOG_%d=%s$$log%d", i, hostRoot, i))
 	}
 	run = append(run, TelemetryImage, "--config="+TelemetryDir+"/config.yaml")
 	content := "[Unit]\nDescription=mitstack telemetry Collector\nRequires=docker.service\nAfter=docker.service\n\n" +
 		"[Service]\nExecStartPre=-/usr/bin/docker rm -f " + telemetryName + "\n" +
-		"ExecStart=/bin/sh -c '" + strings.Join(run, " ") + "'\n" +
+		"ExecStart=/bin/sh -c '" + strings.Join(append(resolve, strings.Join(run, " ")), " && ") + "'\n" +
 		"Restart=always\nRestartSec=15\n\n[Install]\nWantedBy=multi-user.target\n"
 	return File{Path: "/etc/systemd/system/" + TelemetryUnitName, Mode: readableMode, Content: content}, nil
 }
