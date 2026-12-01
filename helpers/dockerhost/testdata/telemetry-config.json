@@ -1,7 +1,7 @@
 {
   "extensions": {
     "bearertokenauth": {
-      "filename": "/etc/mitstack-telemetry/token",
+      "filename": "/run/mitstack-telemetry/token",
       "header": "X-TOKEN",
       "scheme": ""
     }

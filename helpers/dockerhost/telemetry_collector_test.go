@@ -88,8 +88,8 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 	var command string
 	for _, line := range strings.Split(unit.Content, "\n") {
 		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
-			command = strings.NewReplacer("$$", "$", "--name mitstack-telemetry", "--name "+name+" -e SSL_CERT_FILE=/etc/mitstack-telemetry/ca.pem",
-				"-v /etc/mitstack-telemetry:", "-v "+dir+":").Replace(strings.TrimSuffix(rest, "'"))
+			command = strings.NewReplacer("$$", "$", "--name mitstack-telemetry", "--name "+name+" -e SSL_CERT_FILE="+dockerhost.TelemetryDir+"/ca.pem",
+				"-v "+dockerhost.TelemetryDir+":", "-v "+dir+":").Replace(strings.TrimSuffix(rest, "'"))
 		}
 	}
 	var output bytes.Buffer

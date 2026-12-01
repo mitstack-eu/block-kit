@@ -60,8 +60,8 @@ func TestTelemetryConfig_ShipsTheJournalEachContainersLogsAndTheMetricsThroughOn
 	if err != nil {
 		t.Fatalf("Config(%+v, %q): %v", cockpit, telemetrySub, err)
 	}
-	if file.Path != "/etc/mitstack-telemetry/config.yaml" || file.Mode != "0644" {
-		t.Errorf("the config is written to %s with mode %s; want /etc/mitstack-telemetry/config.yaml with mode 0644", file.Path, file.Mode)
+	if file.Path != "/run/mitstack-telemetry/config.yaml" || file.Mode != "0644" {
+		t.Errorf("the config is written to %s with mode %s; want /run/mitstack-telemetry/config.yaml with mode 0644", file.Path, file.Mode)
 	}
 	got := decodeJSON(t, []byte(file.Content))
 	if !reflect.DeepEqual(got, decodeJSON(t, want)) {
@@ -74,6 +74,19 @@ func TestTelemetryConfig_ShipsTheJournalEachContainersLogsAndTheMetricsThroughOn
 	}
 	if _, set := otlp["tls"]; set {
 		t.Errorf("the exporter sets tls %v; want the default, which verifies the backend's certificate", otlp["tls"])
+	}
+}
+
+func TestTelemetryConfig_ReadsThePushTokenFromMemoryNeverFromTheHostsDisk(t *testing.T) {
+	file, err := hostTelemetry.Config(cockpit, telemetrySub)
+
+	if err != nil {
+		t.Fatalf("Config(%+v, %q): %v", cockpit, telemetrySub, err)
+	}
+	extensions, _ := decodeJSON(t, []byte(file.Content))["extensions"].(map[string]any)
+	auth, _ := extensions["bearertokenauth"].(map[string]any)
+	if token, _ := auth["filename"].(string); !strings.HasPrefix(token, "/run/") {
+		t.Errorf("the Collector reads the push token from %v; want a file under /run, which systemd keeps in memory", auth["filename"])
 	}
 }
 
@@ -145,7 +158,7 @@ func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T
 			t.Errorf("docker run %q; want -e %s", args, env)
 		}
 	}
-	if got := args[len(args)-2:]; !slices.Equal(got, []string{dockerhost.TelemetryImage, "--config=/etc/mitstack-telemetry/config.yaml"}) {
+	if got := args[len(args)-2:]; !slices.Equal(got, []string{dockerhost.TelemetryImage, "--config=/run/mitstack-telemetry/config.yaml"}) {
 		t.Errorf("docker run ends with %q; want the pinned image %s and its config", got, dockerhost.TelemetryImage)
 	}
 }
