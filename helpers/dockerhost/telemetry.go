@@ -16,8 +16,7 @@ const (
 	TelemetryImage = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806"
 	// TelemetryMetrics serves the Collector's own metrics, its failed exports among them, to the host alone.
 	TelemetryMetrics = "http://127.0.0.1:8888/metrics"
-	// TelemetryDir holds the Collector's config and, readable by root alone, the push token it sends in the export's
-	// header, on the memory-backed /run, so the token never reaches the host's disk.
+	// TelemetryDir sits on the memory-backed /run so the push token never reaches disk.
 	TelemetryDir      = "/run/mitstack-telemetry"
 	TelemetryUnitName = "mitstack-telemetry.service"
 	telemetryName     = "mitstack-telemetry"
@@ -94,8 +93,7 @@ func (e TelemetryExport) validate() error {
 	return errors.Join(errs...)
 }
 
-// Config is the Collector's config, as JSON a YAML reader takes, that ships to e with one exporter, which verifies the
-// backend's certificate, and tags each record with subscription; container i's log is read at $MITSTACK_LOG_i.
+// Config is the Collector's YAML config written as JSON; with no tls key, its exporter verifies the backend's certificate.
 func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) {
 	names, err := t.containers()
 	if err != nil {
@@ -163,9 +161,8 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 	return File{Path: TelemetryDir + "/config.yaml", Mode: readableMode, Content: string(raw) + "\n"}, nil
 }
 
-// Unit runs the Collector as root on the host's network, with its root read-only at /hostfs and only the capability
-// journalctl's chroot needs; it resolves each container's log path as it starts and fails, for systemd to retry, while
-// Docker names none, so a recreated container needs a restart.
+// Unit runs the Collector with only SYS_CHROOT, the capability journalctl's chroot needs, and resolves each container's
+// log path once as it starts, so a recreated container needs a restart of the unit.
 func (t Telemetry) Unit() (File, error) {
 	names, err := t.containers()
 	if err != nil {
