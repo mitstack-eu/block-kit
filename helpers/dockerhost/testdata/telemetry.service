@@ -1,0 +1,13 @@
+[Unit]
+Description=mitstack telemetry Collector
+Requires=docker.service
+After=docker.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f mitstack-telemetry
+ExecStart=/bin/sh -c 'exec docker run --rm --name mitstack-telemetry --network host --userns host --user 0:0 --read-only --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges --memory 256m --pids-limit 128 -v /:/hostfs:ro -v /etc/mitstack-telemetry:/etc/mitstack-telemetry:ro -e MITSTACK_LOG_0=/hostfs$$(docker inspect -f "{{.LogPath}}" caddy) -e MITSTACK_LOG_1=/hostfs$$(docker inspect -f "{{.LogPath}}" pull-agent) docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806 --config=/etc/mitstack-telemetry/config.yaml'
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
