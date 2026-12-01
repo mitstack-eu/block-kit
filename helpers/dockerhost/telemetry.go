@@ -16,8 +16,9 @@ const (
 	TelemetryImage = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806"
 	// TelemetryMetrics serves the Collector's own metrics, its failed exports among them, to the host alone.
 	TelemetryMetrics = "http://127.0.0.1:8888/metrics"
-	// TelemetryDir holds the Collector's config and, readable by root alone, the push token it sends in the export's header.
-	TelemetryDir      = "/etc/mitstack-telemetry"
+	// TelemetryDir holds the Collector's config and, readable by root alone, the push token it sends in the export's
+	// header, on the memory-backed /run, so the token never reaches the host's disk.
+	TelemetryDir      = "/run/mitstack-telemetry"
 	TelemetryUnitName = "mitstack-telemetry.service"
 	telemetryName     = "mitstack-telemetry"
 	edgeContainer     = "caddy"
