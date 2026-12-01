@@ -1,0 +1,183 @@
+package dockerhost
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	// TelemetryImage is the OpenTelemetry Collector the host runs, the build talos-cluster-kit's clusters run.
+	TelemetryImage = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806"
+	// TelemetryMetrics serves the Collector's own metrics, its failed exports among them, to the host alone.
+	TelemetryMetrics = "http://127.0.0.1:8888/metrics"
+	// TelemetryDir holds the Collector's config and, readable by root alone, the push token it sends in the export's header.
+	TelemetryDir      = "/etc/mitstack-telemetry"
+	TelemetryUnitName = "mitstack-telemetry.service"
+	telemetryName     = "mitstack-telemetry"
+	edgeContainer     = "caddy"
+	// hostRoot is where the Collector's container sees the host's root, which its journal and log readers run against.
+	hostRoot = "/hostfs"
+)
+
+// TelemetryExport is where one OTLP/HTTP exporter pushes, and the header its leased push token goes in.
+type TelemetryExport struct {
+	MetricsEndpoint string
+	LogsEndpoint    string
+	TokenHeader     string
+}
+
+// OTLPBackend reads the export from the outputs of a bound otlp-backend resource.
+func OTLPBackend(outputs map[string]string) TelemetryExport {
+	return TelemetryExport{
+		MetricsEndpoint: outputs["otlpMetricsEndpoint"],
+		LogsEndpoint:    outputs["otlpLogsEndpoint"],
+		TokenHeader:     outputs["otlpTokenHeader"],
+	}
+}
+
+// Telemetry ships a host's journal, its metrics and the logs of the edge and of each container Containers names.
+type Telemetry struct {
+	Containers []string
+}
+
+var (
+	headerFieldName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	containerName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+)
+
+// telemetryMasks are talos-cluster-kit's masks for a secret or a person's data, applied before a record leaves a host.
+var telemetryMasks = []string{
+	`(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["']?\s*[:=]\s*["']?[^\s"',}]+`,
+	`(?i)bearer\s+[A-Za-z0-9._~+/-]+=*`,
+	`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`,
+	`-----BEGIN [A-Z ]*PRIVATE KEY-----`,
+	`^[A-Za-z0-9+/]{64}$`,
+	`(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+`,
+	`github_pat_[A-Za-z0-9_]+`,
+	`(AKIA|ASIA)[A-Z0-9]{12,}`,
+	`://[^/\s:@]+:[^/\s@]+@`,
+	"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+",
+	`(?:[0-9]{1,3}\.){3}[0-9]{1,3}`,
+	`(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}`,
+	`4[0-9]{12}(?:[0-9]{3})?`,
+	`5[1-5][0-9]{14}`,
+}
+
+func (t Telemetry) containers() ([]string, error) {
+	names := []string{edgeContainer}
+	for _, name := range t.Containers {
+		if !containerName.MatchString(name) || name == edgeContainer {
+			return nil, fmt.Errorf("the telemetry's container %q is no container name besides the edge's", name)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func (e TelemetryExport) validate() error {
+	var errs []error
+	for signal, address := range map[string]string{"metrics": e.MetricsEndpoint, "logs": e.LogsEndpoint} {
+		if u, err := url.Parse(address); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			errs = append(errs, fmt.Errorf("the telemetry export's %s endpoint %q is no https address", signal, address))
+		}
+	}
+	if !headerFieldName.MatchString(e.TokenHeader) {
+		errs = append(errs, fmt.Errorf("the telemetry export's push token header %q is no header name", e.TokenHeader))
+	}
+	return errors.Join(errs...)
+}
+
+// Config is the Collector's config, as JSON a YAML reader takes, that ships to e with one exporter, which verifies the
+// backend's certificate, and tags each record with subscription; container i's log is read at $MITSTACK_LOG_i.
+func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) {
+	names, err := t.containers()
+	if err != nil {
+		return File{}, err
+	}
+	if err := e.validate(); err != nil {
+		return File{}, err
+	}
+	if subscription == "" {
+		return File{}, errors.New("the telemetry names no subscription to tag its records with")
+	}
+	receivers := map[string]any{
+		"journald": map[string]any{"root_path": hostRoot, "journalctl_path": "/usr/bin/journalctl", "priority": "info", "start_at": "end"},
+		"host_metrics": map[string]any{"root_path": hostRoot, "collection_interval": "60s", "scrapers": map[string]any{
+			"cpu": map[string]any{}, "disk": map[string]any{}, "filesystem": map[string]any{}, "load": map[string]any{},
+			"memory": map[string]any{}, "network": map[string]any{}}},
+	}
+	logReceivers := []string{"journald"}
+	for i, name := range names {
+		receivers["file_log/"+name] = map[string]any{
+			"include":   []string{"${env:MITSTACK_LOG_" + strconv.Itoa(i) + "}"},
+			"start_at":  "end",
+			"operators": []any{map[string]any{"type": "container", "format": "docker", "add_metadata_from_filepath": false}},
+			"resource":  map[string]any{"container.name": name},
+		}
+		logReceivers = append(logReceivers, "file_log/"+name)
+	}
+	config := map[string]any{
+		"extensions": map[string]any{"bearertokenauth": map[string]any{
+			"header": e.TokenHeader, "scheme": "", "filename": TelemetryDir + "/token"}},
+		"receivers": receivers,
+		"processors": map[string]any{
+			"memory_limiter": map[string]any{"check_interval": "1s", "limit_percentage": 80, "spike_limit_percentage": 20},
+			"redaction": map[string]any{
+				"allow_all_keys": true, "redact_all_types": true, "summary": "info",
+				"ignored_keys":         []string{"mitstack.subscription.id", "container.name"},
+				"blocked_key_patterns": []string{"(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)"},
+				"blocked_values":       telemetryMasks,
+			},
+			"resource/subscription": map[string]any{"attributes": []any{
+				map[string]any{"key": "mitstack.subscription.id", "value": subscription, "action": "upsert"}}},
+			"transform/datapoints": map[string]any{"metric_statements": []string{
+				`set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])`}},
+			"batch": map[string]any{},
+		},
+		"exporters": map[string]any{"otlp_http": map[string]any{
+			"metrics_endpoint": e.MetricsEndpoint, "logs_endpoint": e.LogsEndpoint,
+			"auth": map[string]any{"authenticator": "bearertokenauth"}}},
+		"service": map[string]any{
+			"extensions": []string{"bearertokenauth"},
+			"telemetry": map[string]any{"metrics": map[string]any{"readers": []any{map[string]any{"pull": map[string]any{
+				"exporter": map[string]any{"prometheus": map[string]any{"host": "127.0.0.1", "port": 8888}}}}}}},
+			"pipelines": map[string]any{
+				"logs": map[string]any{"receivers": logReceivers, "exporters": []string{"otlp_http"},
+					"processors": []string{"memory_limiter", "redaction", "resource/subscription", "batch"}},
+				"metrics": map[string]any{"receivers": []string{"host_metrics"}, "exporters": []string{"otlp_http"},
+					"processors": []string{"memory_limiter", "redaction", "resource/subscription", "transform/datapoints", "batch"}},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return File{}, err
+	}
+	return File{Path: TelemetryDir + "/config.yaml", Mode: readableMode, Content: string(raw) + "\n"}, nil
+}
+
+// Unit runs the Collector as root on the host's network, with its root read-only at /hostfs and only the capability
+// journalctl's chroot needs, and resolves each container's log path as it starts; a recreated container needs a restart.
+func (t Telemetry) Unit() (File, error) {
+	names, err := t.containers()
+	if err != nil {
+		return File{}, err
+	}
+	run := []string{"exec docker run --rm --name " + telemetryName,
+		"--network host --userns host --user 0:0 --read-only --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges",
+		"--memory 256m --pids-limit 128 -v /:" + hostRoot + ":ro -v " + TelemetryDir + ":" + TelemetryDir + ":ro"}
+	for i, name := range names {
+		run = append(run, fmt.Sprintf(`-e MITSTACK_LOG_%d=%s$$(docker inspect -f "{{.LogPath}}" %s)`, i, hostRoot, name))
+	}
+	run = append(run, TelemetryImage, "--config="+TelemetryDir+"/config.yaml")
+	content := "[Unit]\nDescription=mitstack telemetry Collector\nRequires=docker.service\nAfter=docker.service\n\n" +
+		"[Service]\nExecStartPre=-/usr/bin/docker rm -f " + telemetryName + "\n" +
+		"ExecStart=/bin/sh -c '" + strings.Join(run, " ") + "'\n" +
+		"Restart=always\nRestartSec=15\n\n[Install]\nWantedBy=multi-user.target\n"
+	return File{Path: "/etc/systemd/system/" + TelemetryUnitName, Mode: readableMode, Content: content}, nil
+}

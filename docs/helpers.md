@@ -1303,6 +1303,52 @@ test after four minutes:
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
 
+### Shipping a host's journal, logs and metrics
+
+`dockerhost.Telemetry` renders an OpenTelemetry Collector that sends a host's
+journal, the logs of the edge and of the containers you name, and the host's
+metrics to an OTLP backend, such as an org's Scaleway Cockpit. The backend is
+an `otlp-backend` resource your block declares as a requirement, so the
+Collector pushes to whatever backend the org binds and never to one the block
+names. It sends through one OTLP over HTTPS exporter with TLS verification on,
+and masks values shaped like a password, token, key, email address, IP
+address or card number before a log line leaves the host.
+
+| Name | What it is |
+|---|---|
+| `dockerhost.OTLPBackend(outputs)` | The `TelemetryExport` a bound `otlp-backend` resource's outputs give: its two push endpoints and the header the token goes in |
+| `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, stamping every record with the subscription id |
+| `t.Unit()` | The systemd unit `TelemetryUnitName`, which runs the pinned `TelemetryImage` read-only with every capability dropped but `SYS_CHROOT`, which the journal reader needs |
+| `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/etc/mitstack-telemetry` |
+| `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics |
+
+The push token stays out of the config. The host leases it through the
+platform's `POST /v1/cluster-leases` route and writes it to `token` in
+`TelemetryDir`, readable by root alone, and the Collector reads it from there.
+A refused push shows in `TelemetryMetrics` as a rising
+`otelcol_exporter_send_failed_metric_points` or
+`otelcol_exporter_send_failed_log_records` count, which a host's report can
+carry.
+
+`Config` refuses an endpoint that is not HTTPS, a missing endpoint or header,
+a header that is no HTTP field name, and an empty subscription. Both `Config`
+and `Unit` refuse a container name that could break out of the unit's shell
+line, and the edge's own name, which the Collector always reads:
+
+```go
+t := dockerhost.Telemetry{Containers: []string{"pull-agent"}}
+config, err := t.Config(dockerhost.OTLPBackend(d.Bindings["scaleway.cockpit"]), d.SubscriptionID)
+if err != nil {
+	return err
+}
+unit, err := t.Unit()
+```
+
+The `telemetrycollector` build tag runs the rendered unit against the real
+Collector image and a fake backend answering 401, proving the masking and the
+failed-export count:
+`go test -tags telemetrycollector -run '^TestTelemetryCollector_' ./helpers/dockerhost`.
+
 ## Reporting whether an app answers
 
 `helpers/reach` judges whether an app is serving at its URL and records the
