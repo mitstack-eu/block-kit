@@ -1313,11 +1313,14 @@ and pushes them on. It pushes over OTLP, the OpenTelemetry protocol, here
 carried over HTTPS, to a backend such as Scaleway Cockpit, which stores and
 graphs an org's logs and metrics.
 
-Your block never names the backend. Its manifest requires one by type, as
-`requires: [{type: scaleway.cockpit}]`, and the org binds its own. Every resource of that type is of the
-`otlp-backend` kind, whose outputs name two push endpoints and the header the
-push token goes in. Your block then reads those outputs from
-`d.Bindings`, keyed by the type name.
+Your block never names a backend itself. Its manifest requires one by type,
+as `requires: [{type: scaleway.cockpit}]`. The platform then hands your block
+the outputs of the Cockpit the org subscribed to, and refuses the subscribe
+when the org has none. Every resource of that type is of the `otlp-backend`
+kind, whose outputs name two push endpoints and the header the push token goes
+in. Each verb your block runs receives a `contract.Desired`, called `d` in the
+example below. Its `Bindings` field holds those outputs, keyed by the type
+name.
 
 The Collector sends through one exporter with TLS verification on, which
 means it checks the backend's certificate. Before a log line leaves the host,
@@ -1335,21 +1338,31 @@ address, IP address or card number.
 | `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
 | `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics |
 
-The push token stays out of the config, and your block's host script leases
-it. The script calls the platform's generic lease route,
-`POST /v1/cluster-leases`, naming the backend's type and the signals
-`metrics,logs`, so the token can push and cannot read. The backend's lease
-gives a token that lives at most a day. The script writes it to `token` in
-`TelemetryDir`, readable by root alone, and leases a new one well before
-expiry. The Collector reads the token from there.
+The push token stays out of the config. Your block's host script leases it,
+which means it asks the platform for a short-lived token and gets one with an
+expiry. The script posts to the platform's lease route,
+`POST /v1/cluster-leases`, with the host's own report token as its
+credential:
+
+```json
+{"resource": "scaleway.cockpit", "want": {"signals": "metrics,logs"}}
+```
+
+The platform passes the request to the Cockpit's block, which mints a token
+that can push metrics and logs and cannot read them. The answer carries the
+token, the two endpoints, the header name and `expiresAt`, at most a day away.
+The script writes the token to `token` in `TelemetryDir`, readable by root
+alone, and leases a new one well before it expires. The Collector reads the
+token from there.
 
 `TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
 never reaches the host's disk. A reboot empties it, and the script then leases
-a new token and writes the config again before the Collector can start. A refused push shows in
-`TelemetryMetrics` as a rising
-`otelcol_exporter_send_failed_metric_points` or
-`otelcol_exporter_send_failed_log_records` count, which a host's report can
-carry.
+a new token and writes the config again before the Collector can start.
+
+A push the backend refuses raises one of two counts the Collector serves at
+`TelemetryMetrics`: `otelcol_exporter_send_failed_metric_points` or
+`otelcol_exporter_send_failed_log_records`. Your host script can read them into
+the signed report a host sends the platform.
 
 The unit looks up each container's log file as it starts. While Docker names
 no log file for one, the unit fails to start, and systemd tries again 15
@@ -1359,7 +1372,9 @@ seconds later.
 a header that is no HTTP field name, and an empty subscription. Both `Config`
 and `Unit` refuse a container name that could break out of the unit's shell
 line, a name given twice, and the edge's own name, which the Collector always
-reads. In this example, `t` ships the logs of a container named `pull-agent`:
+reads. The edge is the host's web server in front of the apps, the container
+named `caddy`. In this example, `t` ships the logs of a container named
+`pull-agent`, and `d` is the `contract.Desired` the verb received:
 
 ```go
 t := dockerhost.Telemetry{Containers: []string{"pull-agent"}}
@@ -1371,11 +1386,12 @@ unit, err := t.Unit()
 ```
 
 The Collector runs as root and can read the host's whole disk, so a host
-takes its config only from a source it trusts. When the host's own repository
-delivers files to it, as `hcloud-docker-host`'s does, a host can render the
-config with stand-in endpoints once per release. It checks the file against
-the release's digest, and fills in the lease's endpoints and header and its
-own subscription itself.
+takes its config only from a source it trusts. A host that receives files
+through a repository it does not trust can take the config from your block's
+release instead. Your block renders the config once per release, with stand-in
+endpoints, and publishes its sha256 beside the release's other files. The host
+installs the file only when its own sha256 of it matches. It then fills in the
+lease's endpoints and header and its own subscription.
 
 The `telemetrycollector` build tag runs the rendered unit against the real
 Collector image and a fake backend answering 401, proving the masking and the
