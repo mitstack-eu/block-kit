@@ -46,11 +46,14 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 		}
 	}))
 	t.Cleanup(backend.Close)
-	dir := t.TempDir()
-	for _, d := range []string{filepath.Dir(dir), dir} {
-		if err := os.Chmod(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	// Not t.TempDir, which may sit under GOTMPDIR in a home that root with every capability dropped cannot pass through.
+	dir, err := os.MkdirTemp(os.TempDir(), "telemetry-collector-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	export := dockerhost.TelemetryExport{
 		MetricsEndpoint: backend.URL + "/otlp/v1/metrics", LogsEndpoint: backend.URL + "/otlp/v1/logs", TokenHeader: "X-TOKEN",
@@ -78,7 +81,7 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo \"" + dir + "/$5-json.log\"; exit 0; fi\nexec " + realDocker + " \"$@\"\n"
+	wrapper := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo \"" + dir + "/$4-json.log\"; exit 0; fi\nexec " + realDocker + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}

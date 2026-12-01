@@ -139,7 +139,7 @@ func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T
 		}
 	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo \"/var/lib/docker/containers/$5/$5-json.log\"; exit 0; fi\n" +
+	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo \"/var/lib/docker/containers/$4/$4-json.log\"; exit 0; fi\n" +
 		"printf '%s\\n' \"$@\" > " + calls + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
