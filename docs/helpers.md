@@ -1355,7 +1355,7 @@ on the config.
 | `dockerhost.TelemetryUnitName` | The unit's name, `mitstack-telemetry.service` |
 | `dockerhost.TelemetryImage` | The Collector image the unit runs, pinned by digest |
 | `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
-| `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics |
+| `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics, `http://127.0.0.1:8888/metrics` |
 
 `Config` refuses an endpoint that is not HTTPS, a missing endpoint or header,
 a header that is no HTTP field name, and an empty subscription. Both `Config`
@@ -1399,8 +1399,12 @@ the old token valid while the new one replaces it. The Collector reads the
 token from that file.
 
 `TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
-never reaches the host's disk. A reboot empties it, and the script then leases
-a new token and writes the config again before the Collector can start.
+never reaches the host's disk. A reboot empties it, config included, so the
+script must keep the config's source on the disk. Keep the rendered config
+somewhere the script can read it, or the release template the next section
+describes. After a reboot, the script's next run leases a new token, writes
+the config into `TelemetryDir` again, and then enables and starts the unit.
+The Collector stays stopped until that run.
 
 A push the backend refuses raises one of two counts the Collector serves at
 `TelemetryMetrics`: `otelcol_exporter_send_failed_metric_points` or
@@ -1412,13 +1416,31 @@ the node report a host sends the platform, as
 
 The Collector runs as root and can read the host's whole disk, so the host
 must take its config only from your block. A host that writes `config` as
-your block rendered it meets this already. Some hosts receive files through a
-repository that apps can also write to, which the host cannot trust. Such a
-host takes the config from your block's release instead. Your block renders
-the config once per release, with placeholder endpoints, and publishes its
-sha256 beside the release's other files. The host installs the file only when
-its own sha256 of it matches. It then replaces the placeholders with the
-lease's endpoints and header and its own subscription.
+your block rendered it meets this already.
+
+Some hosts receive files through a repository that apps can also write to,
+which the host cannot trust. If your host takes any file from such a
+repository, it takes the config from your block's release instead. A release
+is one version of your block, whose host files the host downloads and checks.
+Your block renders the config once per release, calling `Config` with
+placeholders that `Config` accepts. Any HTTPS address serves as an endpoint,
+any HTTP field name as the header, and any non-empty text as the subscription:
+
+```go
+config, err := t.Config(dockerhost.TelemetryExport{
+	MetricsEndpoint: "https://otlp-backend.invalid/v1/metrics",
+	LogsEndpoint:    "https://otlp-backend.invalid/v1/logs",
+	TokenHeader:     "X-Leased-Header",
+}, "the-hosts-subscription")
+```
+
+The kit has no helper that serves a block's host files, so your block lists
+the config's sha256 wherever it lists the digests of the host's other files,
+such as an answer the host script fetches from your block. The host script
+downloads the config with those files and installs it only when its own
+sha256 of it matches. On each run the host script reads that file, puts the
+lease's endpoints and header and the host's own subscription in place of the
+placeholders, and writes the result into `TelemetryDir`.
 
 The `telemetrycollector` build tag runs the rendered unit against the real
 Collector image and a fake backend answering 401, proving the masking and the
