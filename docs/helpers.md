@@ -1400,11 +1400,12 @@ token from that file.
 
 `TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
 never reaches the host's disk. A reboot empties it, config included, so the
-script must keep the config's source on the disk. Keep the rendered config
-somewhere the script can read it, or the release template the next section
+script must keep the config's source on the disk. Keep the rendered config in
+a place only your block writes, or keep the release template the next section
 describes. After a reboot, the script's next run leases a new token, writes
 the config into `TelemetryDir` again, and then enables and starts the unit.
-The Collector stays stopped until that run.
+Until that run, systemd restarts the unit every 15 seconds and it ships
+nothing.
 
 A push the backend refuses raises one of two counts the Collector serves at
 `TelemetryMetrics`: `otelcol_exporter_send_failed_metric_points` or
@@ -1434,13 +1435,21 @@ config, err := t.Config(dockerhost.TelemetryExport{
 }, "the-hosts-subscription")
 ```
 
-The kit has no helper that serves a block's host files, so your block lists
-the config's sha256 wherever it lists the digests of the host's other files,
-such as an answer the host script fetches from your block. The host script
-downloads the config with those files and installs it only when its own
-sha256 of it matches. On each run the host script reads that file, puts the
-lease's endpoints and header and the host's own subscription in place of the
-placeholders, and writes the result into `TelemetryDir`.
+The kit has no helper that serves these digests, so your block serves them
+itself. It answers a JSON map from each host file's name to the hex sha256 of
+the file's exact bytes. For the config, those bytes are `config.Content`,
+trailing newline included:
+
+```json
+{"release": "0.29.0", "sha256": {"telemetry.yaml": "3f1c…", "mitstack-telemetry.service": "9a0b…"}}
+```
+
+The host script fetches that answer from your block through the platform's
+address, never from the repository. It takes a file the repository delivers
+only when the file's sha256 matches the answer's. On each run the host script
+reads the config it took, puts the lease's endpoints and header and the host's
+own subscription in place of the placeholders, and writes the result into
+`TelemetryDir`.
 
 The `telemetrycollector` build tag runs the rendered unit against the real
 Collector image and a fake backend answering 401, proving the masking and the
