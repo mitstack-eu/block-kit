@@ -1401,11 +1401,12 @@ token from that file.
 `TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
 never reaches the host's disk. A reboot empties it, config included, so the
 script must keep the config's source on the disk. Keep the rendered config in
-a place only your block writes, or keep the release template the next section
-describes. After a reboot, the script's next run leases a new token, writes
-the config into `TelemetryDir` again, and then enables and starts the unit.
-Until that run, systemd restarts the unit every 15 seconds and it ships
-nothing.
+a place only your block writes, or keep the config rendered with placeholders,
+which the next section describes. After a reboot, systemd starts the unit your
+script enabled on an earlier run. The unit has no config to run on yet, so
+systemd restarts it every 15 seconds and it ships nothing. The script's next
+run leases a new token, writes the config into `TelemetryDir` again and
+restarts the unit, which then runs the Collector.
 
 A push the backend refuses raises one of two counts the Collector serves at
 `TelemetryMetrics`: `otelcol_exporter_send_failed_metric_points` or
@@ -1421,8 +1422,10 @@ your block rendered it meets this already.
 
 Some hosts receive files through a repository that apps can also write to,
 which the host cannot trust. If your host takes any file from such a
-repository, it takes the config from your block's release instead. A release
-is one version of your block, whose host files the host downloads and checks.
+repository, it takes the config only as your block's release vouches for it.
+A release is one version of your block. Your block puts the config into the
+host's repository with the host's other files, and the host keeps the file
+only when its sha256 matches the one your block answers.
 Your block renders the config once per release, calling `Config` with
 placeholders that `Config` accepts. Any HTTPS address serves as an endpoint,
 any HTTP field name as the header, and any non-empty text as the subscription:
@@ -1445,7 +1448,7 @@ trailing newline included:
 ```
 
 The host script fetches that answer from your block through the platform's
-address, never from the repository. It takes a file the repository delivers
+HTTPS address, never from the repository. It takes a file the repository delivers
 only when the file's sha256 matches the answer's. On each run the host script
 reads the config it took, puts the lease's endpoints and header and the host's
 own subscription in place of the placeholders, and writes the result into
