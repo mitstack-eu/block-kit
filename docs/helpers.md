@@ -1332,7 +1332,7 @@ address, IP address or card number.
 | `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, stamping every record with the subscription id |
 | `t.Unit()` | The systemd unit `TelemetryUnitName`, which runs the Collector read-only with every capability dropped but `SYS_CHROOT`, which the journal reader needs |
 | `dockerhost.TelemetryImage` | The Collector image the unit runs, pinned by digest |
-| `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/etc/mitstack-telemetry` |
+| `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
 | `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics |
 
 The push token stays out of the config, and your block's host script leases
@@ -1341,7 +1341,11 @@ it. The script calls the platform's generic lease route,
 `metrics,logs`, so the token can push and cannot read. The backend's lease
 gives a token that lives at most a day. The script writes it to `token` in
 `TelemetryDir`, readable by root alone, and leases a new one well before
-expiry. The Collector reads the token from there. A refused push shows in
+expiry. The Collector reads the token from there.
+
+`TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
+never reaches the host's disk. A reboot empties it, and the script then leases
+a new token and writes the config again before the Collector can start. A refused push shows in
 `TelemetryMetrics` as a rising
 `otelcol_exporter_send_failed_metric_points` or
 `otelcol_exporter_send_failed_log_records` count, which a host's report can
