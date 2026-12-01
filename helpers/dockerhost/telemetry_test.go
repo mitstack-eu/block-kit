@@ -97,6 +97,9 @@ func TestTelemetryConfig_RefusesAnExportOrContainerItCannotTrust(t *testing.T) {
 		{"the edge named again", func(h *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, _ *string) {
 			h.Containers = []string{"caddy"}
 		}},
+		{"a container named twice", func(h *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, _ *string) {
+			h.Containers = []string{"pull-agent", "pull-agent"}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, e, sub := dockerhost.Telemetry{Containers: slices.Clone(hostTelemetry.Containers)}, cockpit, telemetrySub
@@ -128,35 +131,12 @@ func TestTelemetryUnit_RunsThePinnedCollectorWithEachContainersLogPath(t *testin
 }
 
 func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T) {
-	unit, err := hostTelemetry.Unit()
-	if err != nil {
-		t.Fatalf("Unit(): %v", err)
-	}
-	var command string
-	for _, line := range strings.Split(unit.Content, "\n") {
-		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
-			command = strings.ReplaceAll(strings.TrimSuffix(rest, "'"), "$$", "$")
-		}
-	}
-	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo \"/var/lib/docker/containers/$4/$4-json.log\"; exit 0; fi\n" +
-		"printf '%s\\n' \"$@\" > " + calls + "\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("/bin/sh", "-c", command)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin")
+	ran, out, err := runExecStart(t, `echo "/var/lib/docker/containers/$4/$4-json.log"`)
 
-	out, err := cmd.CombinedOutput()
-
-	if err != nil {
-		t.Fatalf("the unit's ExecStart %q: %v\n%s", command, err, out)
+	if err != nil || ran == "" {
+		t.Fatalf("the unit's start command = %v after docker run %q: %s; want docker run", err, ran, out)
 	}
-	raw, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatalf("the unit's ExecStart never ran docker run: %v", err)
-	}
-	args := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	args := strings.Split(strings.TrimSuffix(ran, "\n"), "\n")
 	for _, env := range []string{
 		"MITSTACK_LOG_0=/hostfs/var/lib/docker/containers/caddy/caddy-json.log",
 		"MITSTACK_LOG_1=/hostfs/var/lib/docker/containers/pull-agent/pull-agent-json.log",
@@ -168,4 +148,45 @@ func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T
 	if got := args[len(args)-2:]; !slices.Equal(got, []string{dockerhost.TelemetryImage, "--config=/etc/mitstack-telemetry/config.yaml"}) {
 		t.Errorf("docker run ends with %q; want the pinned image %s and its config", got, dockerhost.TelemetryImage)
 	}
+}
+
+func TestTelemetryUnit_FailsToStartWhileDockerNamesNoLogPathForAContainer(t *testing.T) {
+	for name, inspect := range map[string]string{
+		"an inspect that fails":       `[ "$4" != pull-agent ] || exit 1; echo "/var/lib/docker/containers/$4/$4-json.log"`,
+		"an inspect that prints none": `[ "$4" = pull-agent ] || echo "/var/lib/docker/containers/$4/$4-json.log"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := runExecStart(t, inspect)
+
+			if err == nil || ran != "" {
+				t.Errorf("after %s the unit's start command = %v after docker run %q: %s; want it failed before docker run, so systemd retries it", name, err, ran, out)
+			}
+		})
+	}
+}
+
+// runExecStart runs the unit's start command with a docker whose inspect runs the shell text inspect, and returns the
+// arguments of the docker run it made, one a line.
+func runExecStart(t *testing.T, inspect string) (string, []byte, error) {
+	t.Helper()
+	unit, err := hostTelemetry.Unit()
+	if err != nil {
+		t.Fatalf("Unit(): %v", err)
+	}
+	var command string
+	for _, line := range strings.Split(unit.Content, "\n") {
+		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
+			command = strings.ReplaceAll(strings.TrimSuffix(rest, "'"), "$$", "$")
+		}
+	}
+	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then " + inspect + "; exit 0; fi\nprintf '%s\\n' \"$@\" > " + calls + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin")
+	out, err := cmd.CombinedOutput()
+	ran, _ := os.ReadFile(calls)
+	return string(ran), out, err
 }

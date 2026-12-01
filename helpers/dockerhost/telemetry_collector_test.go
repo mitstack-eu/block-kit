@@ -21,8 +21,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
 )
 
-// TestTelemetryCollector_MasksSecretsAndCountsARefusedPush runs the unit's own ExecStart in the pinned image against a
-// backend that keeps each log push and answers every metrics push 401, with a docker that names test files as the logs.
+// The pinned Collector masks a password before it leaves the host and counts a push the backend refused.
 func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 	pushes := make(chan string, 64)
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
