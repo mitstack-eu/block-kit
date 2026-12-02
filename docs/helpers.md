@@ -1343,6 +1343,30 @@ A post carries an OTLP logs request as JSON, with
 {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "backup done"}}]}]}]}
 ```
 
+An app on the host can send its own logs, metrics and traces as well. Each app
+gets a login, so one app cannot pass its records off as another's. The
+Collector takes them over OTLP/HTTP on port `dockerhost.TelemetryAppPort`,
+`4319`, on the gateway of Docker's default `bridge` network. That gateway,
+usually `172.17.0.1`, is an address the host holds and a container on any app
+network reaches. The unit reads it from Docker each time it starts. An app
+posts to `http://172.17.0.1:4319/v1/logs`, `/v1/metrics` or `/v1/traces` with
+HTTP basic auth.
+
+Your block's agent keeps the logins in `dockerhost.TelemetryAppLogins`, one
+htpasswd line for each app subscription. The user is
+`<app>.<subscription>`, as `shop.sub_0000000shop1`, and the password is stored
+as a `{SHA}` hash. The Collector stamps each record with the app and
+subscription its login names, as `service.namespace` and
+`mitstack.subscription.id`, over any it claims itself. The app's records go
+through the same masking as the host's. The Collector reads the file only as
+it starts, so your agent restarts `TelemetryUnitName` after it changes the set
+of logins. The unit makes an empty file when the host holds none, because the
+Collector refuses to start without it.
+
+Traces leave the host only when the backend names a traces endpoint. The
+export's `TracesEndpoint` then holds it, and the Collector runs a traces
+pipeline for the apps' records.
+
 In this example, `t` ships the logs of a container named `pull-agent` beside
 the edge's, and renders the Collector's two files:
 
@@ -1363,7 +1387,7 @@ on the config.
 | Name | What it is |
 |---|---|
 | `dockerhost.Telemetry` | The setup, whose `Containers` field names the containers to ship logs from beside the edge, each once |
-| `dockerhost.TelemetryExport` | Where the Collector pushes: its metrics and logs endpoints and the header the push token goes in |
+| `dockerhost.TelemetryExport` | Where the Collector pushes: its metrics, logs and optional traces endpoints and the header the push token goes in |
 | `dockerhost.OTLPBackend(outputs)` | The `TelemetryExport` the outputs of a bound `otlp-backend` resource give |
 | `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, stamping every record with the subscription id |
 | `t.Unit()` | The systemd unit at `/etc/systemd/system/` named `TelemetryUnitName`, which runs the Collector read-only with every capability dropped but `SYS_CHROOT`, which the journal reader needs |
@@ -1372,6 +1396,8 @@ on the config.
 | `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
 | `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics, `http://127.0.0.1:8888/metrics` |
 | `dockerhost.TelemetryOTLPLogs` | The address on the host where a program posts its own OTLP log records, `http://127.0.0.1:4318/v1/logs` |
+| `dockerhost.TelemetryAppPort` | The port on the default bridge's gateway where an app posts its own records with its login, `4319` |
+| `dockerhost.TelemetryAppLogins` | The htpasswd file of the apps' logins, `/run/mitstack-telemetry/apps.htpasswd` |
 
 `Config` refuses an endpoint that is not HTTPS, a missing endpoint or header,
 a header that is no HTTP field name, and an empty subscription. Both `Config`
