@@ -34,12 +34,7 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logs string
-	for !strings.Contains(logs, "login ok") {
-		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") {
-			logs = push
-		}
-	}
+	logs := logsPushHolding(next, "login ok")
 	res, err := http.Get(dockerhost.TelemetryMetrics)
 
 	if err != nil {
@@ -61,7 +56,6 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 	}
 }
 
-// A record a host process posts on loopback reaches the backend masked and tagged, and no other address answers.
 func TestTelemetryCollector_ExportsARecordPostedOnLoopbackAndAnswersNowhereElse(t *testing.T) {
 	next, _ := startCollector(t)
 	record := `{"resourceLogs":[{"resource":{"attributes":[{"key":"mitstack.subscription.id","value":{"stringValue":"sub_spoofed"}}]},` +
@@ -76,12 +70,7 @@ func TestTelemetryCollector_ExportsARecordPostedOnLoopbackAndAnswersNowhereElse(
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("POST %s answered %s; want 200 OK", dockerhost.TelemetryOTLPLogs, res.Status)
 	}
-	var logs string
-	for !strings.Contains(logs, "backup done") {
-		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") {
-			logs = push
-		}
-	}
+	logs := logsPushHolding(next, "backup done")
 	if strings.Contains(logs, "hunter2") || strings.Contains(logs, "sub_spoofed") || !strings.Contains(logs, telemetrySub) {
 		t.Errorf("the posted record reached the backend as %q; want the password masked and the subscription id %s in place of the one it claimed", logs, telemetrySub)
 	}
@@ -197,8 +186,17 @@ func startCollector(t *testing.T) (next func() string, edgeLog string) {
 	return next, edgeLog
 }
 
-// addressesBeyondTheReceiver returns the receiver's port and the OTLP/gRPC one on each of the host's addresses but
-// 127.0.0.1, and the OTLP/gRPC one on 127.0.0.1 itself.
+// logsPushHolding skips the metrics pushes and the journal's pushes that arrive before the one holding text.
+func logsPushHolding(next func() string, text string) string {
+	for {
+		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") && strings.Contains(push, text) {
+			return push
+		}
+	}
+}
+
+// addressesBeyondTheReceiver returns every address that must refuse a dial, since only the receiver may answer; a
+// link-local address is left out, since a dial to one needs an interface name.
 func addressesBeyondTheReceiver(t *testing.T) []string {
 	t.Helper()
 	receiver, err := url.Parse(dockerhost.TelemetryOTLPLogs)

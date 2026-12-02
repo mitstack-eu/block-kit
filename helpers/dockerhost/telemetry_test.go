@@ -150,7 +150,6 @@ func TestTelemetryConfig_PassesOTLPRecordsThroughTheJournalsProcessorsInTheLogsP
 	}
 }
 
-// endpointsIn returns every endpoint value found at any depth under the decoded config section v.
 func endpointsIn(v any) []string {
 	var found []string
 	switch v := v.(type) {
@@ -174,7 +173,6 @@ func onLoopback(endpoint string) bool {
 	return err == nil && host == "127.0.0.1" && port != ""
 }
 
-// namesIn returns the names the decoded pipeline holds under key.
 func namesIn(pipeline any, key string) []string {
 	settings, _ := pipeline.(map[string]any)
 	values, _ := settings[key].([]any)
