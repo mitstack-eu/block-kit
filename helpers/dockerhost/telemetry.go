@@ -179,9 +179,9 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 			"resource/app": map[string]any{"attributes": []any{
 				map[string]any{"key": loginAttribute, "from_context": "auth.username", "action": "upsert"}}},
 			"transform/app": map[string]any{
-				"log_statements":    []any{tagFromLogin, dropClaims("log")},
-				"metric_statements": []any{tagFromLogin, dropClaims("datapoint")},
-				"trace_statements":  []any{tagFromLogin, dropClaims("span")},
+				"log_statements":    []any{tagFromLogin, dropClaims("scope"), dropClaims("log")},
+				"metric_statements": []any{tagFromLogin, dropClaims("scope"), dropClaims("datapoint")},
+				"trace_statements":  []any{tagFromLogin, dropClaims("scope"), dropClaims("span"), dropClaims("spanevent")},
 			},
 			"transform/datapoints": map[string]any{"metric_statements": []string{
 				`set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])`}},
@@ -230,14 +230,14 @@ func (t Telemetry) Unit() (File, error) {
 	// The Collector refuses to start without its login file, which the host's agent writes only once an app subscribes.
 	resolve := []string{
 		fmt.Sprintf(`{ [ -e %[1]s ] || (umask 077 && : >%[1]s); }`, TelemetryAppLogins),
-		`apps=$$(docker network inspect -f "{{(index .IPAM.Config 0).Gateway}}" bridge) && [ -n "$$apps" ]`,
+		readOrStop("apps", `docker network inspect -f "{{(index .IPAM.Config 0).Gateway}}" bridge`, "no gateway for the default bridge"),
 	}
 	run := []string{"exec docker run --rm --name " + telemetryName,
 		"--network host --userns host --user 0:0 --read-only --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges",
 		"--memory 256m --pids-limit 128 -v /:" + hostRoot + ":ro -v " + TelemetryDir + ":" + TelemetryDir + ":ro",
 		"-e " + appAddressEnv + "=$$apps:" + TelemetryAppPort}
 	for i, name := range names {
-		resolve = append(resolve, fmt.Sprintf(`log%d=$$(docker inspect -f "{{.LogPath}}" %s) && [ -n "$$log%d" ]`, i, name, i))
+		resolve = append(resolve, readOrStop("log"+strconv.Itoa(i), `docker inspect -f "{{.LogPath}}" `+name, "no log path for "+name))
 		run = append(run, fmt.Sprintf("-e MITSTACK_LOG_%d=%s$$log%d", i, hostRoot, i))
 	}
 	run = append(run, TelemetryImage, "--config="+TelemetryDir+"/config.yaml")
@@ -246,4 +246,11 @@ func (t Telemetry) Unit() (File, error) {
 		"ExecStart=/bin/sh -c '" + strings.Join(append(resolve, strings.Join(run, " ")), " && ") + "'\n" +
 		"Restart=always\nRestartSec=15\n\n[Install]\nWantedBy=multi-user.target\n"
 	return File{Path: "/etc/systemd/system/" + TelemetryUnitName, Mode: readableMode, Content: content}, nil
+}
+
+// readOrStop is a step of the unit's start command that sets variable to what command prints, or stops the start with
+// the reason in the journal when it prints nothing.
+func readOrStop(variable, command, missing string) string {
+	return fmt.Sprintf(`{ %[1]s=$$(%[2]s) && [ -n "$$%[1]s" ] || { echo "mitstack-telemetry: Docker names %[3]s" >&2; exit 1; }; }`,
+		variable, command, missing)
 }
