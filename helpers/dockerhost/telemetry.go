@@ -19,22 +19,18 @@ const (
 	// TelemetryOTLPLogs is where a program on the host posts its own OTLP/HTTP log records, an address no other machine reaches.
 	TelemetryOTLPLogs    = "http://" + telemetryOTLPAddress + "/v1/logs"
 	telemetryOTLPAddress = "127.0.0.1:4318"
-	// TelemetryAppPort is where the Collector takes an app's OTLP/HTTP records, on the default bridge's gateway, which a
-	// container on any app network reaches.
+	// TelemetryAppPort listens on the default bridge's gateway, which a container on any app network reaches.
 	TelemetryAppPort = "4319"
-	// TelemetryAppLogins holds one htpasswd line for each app subscription, its user named <app>.<subscription>; the
-	// Collector reads it only as it starts, so a changed set of logins needs a restart of the unit.
+	// TelemetryAppLogins has one htpasswd user <app>.<subscription> per subscription, read only as the Collector starts.
 	TelemetryAppLogins = TelemetryDir + "/apps.htpasswd"
 	// TelemetryDir sits on the memory-backed /run so the push token never reaches disk.
 	TelemetryDir      = "/run/mitstack-telemetry"
 	TelemetryUnitName = "mitstack-telemetry.service"
 	telemetryName     = "mitstack-telemetry"
 	edgeContainer     = "caddy"
-	// hostRoot is where the Collector's container sees the host's root, which its journal and log readers run against.
-	hostRoot = "/hostfs"
+	collectorHostRoot = "/hostfs"
 )
 
-// TelemetryExport is where one OTLP/HTTP exporter pushes, and the header its leased push token goes in.
 type TelemetryExport struct {
 	MetricsEndpoint string
 	LogsEndpoint    string
@@ -43,7 +39,6 @@ type TelemetryExport struct {
 	TokenHeader    string
 }
 
-// OTLPBackend reads the export from the outputs of a bound otlp-backend resource.
 func OTLPBackend(outputs map[string]string) TelemetryExport {
 	return TelemetryExport{
 		MetricsEndpoint: outputs["otlpMetricsEndpoint"],
@@ -122,12 +117,12 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 		return File{}, errors.New("the telemetry names no subscription to tag its records with")
 	}
 	receivers := map[string]any{
-		"journald": map[string]any{"root_path": hostRoot, "journalctl_path": "/usr/bin/journalctl", "priority": "info", "start_at": "end"},
+		"journald": map[string]any{"root_path": collectorHostRoot, "journalctl_path": "/usr/bin/journalctl", "priority": "info", "start_at": "end"},
 		// The receiver opens only the protocols it names, so OTLP/gRPC stays shut.
 		"otlp": map[string]any{"protocols": map[string]any{"http": map[string]any{"endpoint": telemetryOTLPAddress}}},
 		"otlp/apps": map[string]any{"protocols": map[string]any{"http": map[string]any{
 			"endpoint": "${env:" + appAddressEnv + "}", "auth": map[string]any{"authenticator": "basicauth/apps"}}}},
-		"host_metrics": map[string]any{"root_path": hostRoot, "collection_interval": "60s", "scrapers": map[string]any{
+		"host_metrics": map[string]any{"root_path": collectorHostRoot, "collection_interval": "60s", "scrapers": map[string]any{
 			"cpu": map[string]any{}, "disk": map[string]any{}, "filesystem": map[string]any{}, "load": map[string]any{},
 			"memory": map[string]any{}, "network": map[string]any{}}},
 	}
@@ -198,8 +193,7 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 	return File{Path: TelemetryDir + "/config.yaml", Mode: readableMode, Content: string(raw) + "\n"}, nil
 }
 
-// appPipeline takes the apps' records, which never pass resource/subscription and so never carry the host's
-// subscription.
+// appPipeline skips resource/subscription, so an app's records never carry the host's subscription.
 func appPipeline(extra ...string) map[string]any {
 	processors := append([]string{"memory_limiter", "redaction", "resource/app", "transform/app"}, extra...)
 	return map[string]any{"receivers": []string{"otlp/apps"}, "exporters": []string{"otlp_http"},
@@ -238,11 +232,11 @@ func (t Telemetry) Unit() (File, error) {
 	}
 	run := []string{"exec docker run --rm --name " + telemetryName,
 		"--network host --userns host --user 0:0 --read-only --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges",
-		"--memory 256m --pids-limit 128 -v /:" + hostRoot + ":ro -v " + TelemetryDir + ":" + TelemetryDir + ":ro",
+		"--memory 256m --pids-limit 128 -v /:" + collectorHostRoot + ":ro -v " + TelemetryDir + ":" + TelemetryDir + ":ro",
 		"-e " + appAddressEnv + "=$$apps:" + TelemetryAppPort}
 	for i, name := range names {
 		resolve = append(resolve, readOrStop("log"+strconv.Itoa(i), `docker inspect -f "{{.LogPath}}" `+name, "no log path for "+name))
-		run = append(run, fmt.Sprintf("-e MITSTACK_LOG_%d=%s$$log%d", i, hostRoot, i))
+		run = append(run, fmt.Sprintf("-e MITSTACK_LOG_%d=%s$$log%d", i, collectorHostRoot, i))
 	}
 	run = append(run, TelemetryImage, "--config="+TelemetryDir+"/config.yaml")
 	content := "[Unit]\nDescription=mitstack telemetry Collector\nRequires=docker.service\nAfter=docker.service\n\n" +
@@ -252,8 +246,6 @@ func (t Telemetry) Unit() (File, error) {
 	return File{Path: "/etc/systemd/system/" + TelemetryUnitName, Mode: readableMode, Content: content}, nil
 }
 
-// readOrStop is a step of the unit's start command that sets variable to what command prints, or stops the start with
-// the reason in the journal when it prints nothing.
 func readOrStop(variable, command, missing string) string {
 	return fmt.Sprintf(`{ %[1]s=$$(%[2]s) && [ -n "$$%[1]s" ] || { echo "mitstack-telemetry: Docker names %[3]s" >&2; exit 1; }; }`,
 		variable, command, missing)
