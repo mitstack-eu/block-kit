@@ -1,0 +1,92 @@
+{
+  "extensions": {
+    "bearertokenauth": {
+      "filename": "/run/mitstack-telemetry/token",
+      "header": "X-TOKEN",
+      "scheme": ""
+    }
+  },
+  "receivers": {
+    "journald": {
+      "journalctl_path": "/usr/bin/journalctl",
+      "priority": "info",
+      "root_path": "/hostfs",
+      "start_at": "end"
+    },
+    "file_log/caddy": {
+      "include": ["${env:MITSTACK_LOG_0}"],
+      "operators": [{"add_metadata_from_filepath": false, "format": "docker", "type": "container"}],
+      "resource": {"container.name": "caddy"},
+      "start_at": "end"
+    },
+    "file_log/pull-agent": {
+      "include": ["${env:MITSTACK_LOG_1}"],
+      "operators": [{"add_metadata_from_filepath": false, "format": "docker", "type": "container"}],
+      "resource": {"container.name": "pull-agent"},
+      "start_at": "end"
+    },
+    "host_metrics": {
+      "collection_interval": "60s",
+      "root_path": "/hostfs",
+      "scrapers": {"cpu": {}, "disk": {}, "filesystem": {}, "load": {}, "memory": {}, "network": {}}
+    }
+  },
+  "processors": {
+    "batch": {},
+    "memory_limiter": {"check_interval": "1s", "limit_percentage": 80, "spike_limit_percentage": 20},
+    "redaction": {
+      "allow_all_keys": true,
+      "blocked_key_patterns": ["(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)"],
+      "blocked_values": [
+        "(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*[\"']?\\s*[:=]\\s*[\"']?[^\\s\"',}]+",
+        "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*",
+        "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*",
+        "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        "^[A-Za-z0-9+/]{64}$",
+        "(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+",
+        "github_pat_[A-Za-z0-9_]+",
+        "(AKIA|ASIA)[A-Z0-9]{12,}",
+        "://[^/\\s:@]+:[^/\\s@]+@",
+        "[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+",
+        "(?:[0-9]{1,3}\\.){3}[0-9]{1,3}",
+        "(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}",
+        "4[0-9]{12}(?:[0-9]{3})?",
+        "5[1-5][0-9]{14}"
+      ],
+      "ignored_keys": ["mitstack.subscription.id", "container.name"],
+      "redact_all_types": true,
+      "summary": "info"
+    },
+    "resource/subscription": {
+      "attributes": [{"action": "upsert", "key": "mitstack.subscription.id", "value": "sub_0123456789ab"}]
+    },
+    "transform/datapoints": {
+      "metric_statements": ["set(datapoint.attributes[\"mitstack.subscription.id\"], resource.attributes[\"mitstack.subscription.id\"])"]
+    }
+  },
+  "exporters": {
+    "otlp_http": {
+      "auth": {"authenticator": "bearertokenauth"},
+      "logs_endpoint": "https://6170692e.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs",
+      "metrics_endpoint": "https://6170692e.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
+    }
+  },
+  "service": {
+    "extensions": ["bearertokenauth"],
+    "pipelines": {
+      "logs": {
+        "exporters": ["otlp_http"],
+        "processors": ["memory_limiter", "redaction", "resource/subscription", "batch"],
+        "receivers": ["journald", "file_log/caddy", "file_log/pull-agent"]
+      },
+      "metrics": {
+        "exporters": ["otlp_http"],
+        "processors": ["memory_limiter", "redaction", "resource/subscription", "transform/datapoints", "batch"],
+        "receivers": ["host_metrics"]
+      }
+    },
+    "telemetry": {
+      "metrics": {"readers": [{"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": 8888}}}}]}
+    }
+  }
+}

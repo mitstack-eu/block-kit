@@ -46,6 +46,10 @@ jobs:
       # against the image hosts pull rather than a pinned one.
       - name: Run the sign-in route in a real caddy
         run: CADDY_IMAGE=caddy:2 go test -tags edgecaddy -count=1 -run '^TestEdge_' ./helpers/dockerhost
+      # The host's Collector is proven against the pinned image it runs, so a
+      # config the Collector would refuse fails here rather than on a host.
+      - name: Run the telemetry Collector against a fake backend
+        run: go test -tags telemetrycollector -count=1 -run '^TestTelemetryCollector_' ./helpers/dockerhost
       # The example block is a module of its own, which ./... leaves out, and
       # blockverify holds it to the same checks as any other block.
       - name: Test the example block and run blockverify on it

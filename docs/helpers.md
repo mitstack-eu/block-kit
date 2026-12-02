@@ -19,7 +19,7 @@ package has [a page of its own](gitops.md).
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
-| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, or runs an app's database on one |
+| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
@@ -1302,6 +1302,162 @@ test after four minutes:
 | `Container.WaitForLine(text)` | A wait on the container's own output, followed as Docker streams it, for a line holding `text` |
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
+
+### Shipping a host's journal, logs and metrics
+
+`dockerhost.Telemetry` sets up a host to send its journal, the logs of its
+edge and of the containers you name, and its metrics to the org's telemetry
+backend. The journal is the host's system log. The edge is the `caddy`
+container in front of the host's apps, as
+[Setting up a Docker host](#setting-up-a-docker-host) describes. The program
+that sends them is the OpenTelemetry Collector, an open-source agent that
+reads logs and metrics and pushes them on. It pushes over OTLP, the
+OpenTelemetry protocol, here carried over HTTPS, to a backend such as
+Scaleway Cockpit, which stores and graphs an org's logs and metrics.
+
+Your block never names a backend itself. Its manifest requires one by type,
+as `requires: [{type: scaleway.cockpit}]`. The platform then hands your block
+the outputs of the Cockpit the org subscribed to, and refuses the subscribe
+when the org has none. Every resource of that type is of the `otlp-backend`
+kind, whose outputs name two push endpoints and the header the push token goes
+in. Each verb your block runs receives a `contract.Desired`, called `d` below.
+Its `Bindings` field holds those outputs, keyed by the type name.
+
+The Collector sends through one exporter with TLS verification on, which
+means it checks the backend's certificate. Before a log line leaves the host,
+the Collector masks any value shaped like a password, token, key, email
+address, IP address or card number.
+
+In this example, `t` ships the logs of a container named `pull-agent` beside
+the edge's, and renders the Collector's two files:
+
+```go
+t := dockerhost.Telemetry{Containers: []string{"pull-agent"}}
+config, err := t.Config(dockerhost.OTLPBackend(d.Bindings["scaleway.cockpit"]), d.SubscriptionID)
+if err != nil {
+	return err
+}
+unit, err := t.Unit()
+```
+
+Each is a `dockerhost.File` with a `Path`, a `Mode` and its `Content`. As with
+the package's other files, your block writes both to the host, through
+cloud-init or over SSH. systemd then runs the unit, which starts the Collector
+on the config.
+
+| Name | What it is |
+|---|---|
+| `dockerhost.Telemetry` | The setup, whose `Containers` field names the containers to ship logs from beside the edge, each once |
+| `dockerhost.TelemetryExport` | Where the Collector pushes: its metrics and logs endpoints and the header the push token goes in |
+| `dockerhost.OTLPBackend(outputs)` | The `TelemetryExport` the outputs of a bound `otlp-backend` resource give |
+| `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, stamping every record with the subscription id |
+| `t.Unit()` | The systemd unit at `/etc/systemd/system/` named `TelemetryUnitName`, which runs the Collector read-only with every capability dropped but `SYS_CHROOT`, which the journal reader needs |
+| `dockerhost.TelemetryUnitName` | The unit's name, `mitstack-telemetry.service` |
+| `dockerhost.TelemetryImage` | The Collector image the unit runs, pinned by digest |
+| `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
+| `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics, `http://127.0.0.1:8888/metrics` |
+
+`Config` refuses an endpoint that is not HTTPS, a missing endpoint or header,
+a header that is no HTTP field name, and an empty subscription. Both `Config`
+and `Unit` refuse a container name that could break out of the unit's shell
+line, a name given twice, and the edge's own name, which the Collector always
+reads.
+
+The unit looks up each container's log file as it starts. While Docker names
+no log file for one, the unit fails to start, and systemd tries again 15
+seconds later.
+
+#### The push token
+
+The push token stays out of the config, so a program on the host has to fetch
+it. Your block needs a host script for this, a program it puts on the host
+that runs on a timer, such as every five minutes. The script leases the token,
+which means it asks the platform for a short-lived token and gets one with an
+expiry. It posts to the platform's lease route, `POST /v1/cluster-leases`,
+with the host's report token as its credential. The report token is the secret
+the host sends its reports with, as
+[Asking the platform for a lease](#asking-the-platform-for-a-lease) describes.
+The request names the backend's type and the signals:
+
+```json
+{"resource": "scaleway.cockpit", "want": {"signals": "metrics,logs"}}
+```
+
+The platform passes the request to the Cockpit's block, which mints a token
+that can push metrics and logs and cannot read them. The answer looks like
+this, with `expiresAt` at most a day away:
+
+```json
+{"credential": {"token": "…", "otlpMetricsEndpoint": "https://…", "otlpLogsEndpoint": "https://…", "otlpTokenHeader": "X-TOKEN"}, "expiresAt": "2026-12-02T20:00:00Z"}
+```
+
+The endpoints and the header are the same ones `d.Bindings` gives your block.
+The script uses the lease's, since the host has no bindings of its own. It
+writes the token to `token` in `TelemetryDir`, readable by root alone. It
+leases a new one once 11 hours or less of the old one are left, which leaves
+the old token valid while the new one replaces it. The Collector reads the
+token from that file.
+
+`TelemetryDir` sits under `/run`, which systemd keeps in memory, so the token
+never reaches the host's disk. A reboot empties it, config included, so the
+script must keep the config's source on the disk. Keep the rendered config in
+a place only your block writes, or keep the config rendered with placeholders,
+which the next section describes. After a reboot, systemd starts the unit your
+script enabled on an earlier run. The unit has no config to run on yet, so
+systemd restarts it every 15 seconds and it ships nothing. The script's next
+run leases a new token, writes the config into `TelemetryDir` again and
+restarts the unit, which then runs the Collector.
+
+A push the backend refuses raises one of two counts the Collector serves at
+`TelemetryMetrics`: `otelcol_exporter_send_failed_metric_points` or
+`otelcol_exporter_send_failed_log_records`. Your host script can read them into
+the node report a host sends the platform, as
+[Signing a node report](#signing-a-node-report) describes.
+
+#### Where a host takes its config from
+
+The Collector runs as root and can read the host's whole disk, so the host
+must take its config only from your block. A host that writes `config` as
+your block rendered it meets this already.
+
+Some hosts receive files through a repository that apps can also write to,
+which the host cannot trust. If your host takes any file from such a
+repository, it takes the config only as your block's release vouches for it.
+A release is one version of your block. Your block puts the config into the
+host's repository with the host's other files, and the host keeps the file
+only when its sha256 matches the one your block answers.
+Your block renders the config once per release, calling `Config` with
+placeholders that `Config` accepts. Any HTTPS address serves as an endpoint,
+any HTTP field name as the header, and any non-empty text as the subscription:
+
+```go
+config, err := t.Config(dockerhost.TelemetryExport{
+	MetricsEndpoint: "https://otlp-backend.invalid/v1/metrics",
+	LogsEndpoint:    "https://otlp-backend.invalid/v1/logs",
+	TokenHeader:     "X-Leased-Header",
+}, "the-hosts-subscription")
+```
+
+The kit has no helper that serves these digests, so your block serves them
+itself. It answers a JSON map from each host file's name to the hex sha256 of
+the file's exact bytes. For the config, those bytes are `config.Content`,
+trailing newline included:
+
+```json
+{"release": "0.29.0", "sha256": {"telemetry.yaml": "3f1c…", "mitstack-telemetry.service": "9a0b…"}}
+```
+
+The host script fetches that answer from your block through the platform's
+HTTPS address, never from the repository. It takes a file the repository delivers
+only when the file's sha256 matches the answer's. On each run the host script
+reads the config it took, puts the lease's endpoints and header and the host's
+own subscription in place of the placeholders, and writes the result into
+`TelemetryDir`.
+
+The `telemetrycollector` build tag runs the rendered unit against the real
+Collector image and a fake backend answering 401, proving the masking and the
+failed-export count:
+`go test -tags telemetrycollector -run '^TestTelemetryCollector_' ./helpers/dockerhost`.
 
 ## Reporting whether an app answers
 
