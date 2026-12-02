@@ -1,5 +1,8 @@
 {
   "extensions": {
+    "basicauth/apps": {
+      "htpasswd": {"file": "/run/mitstack-telemetry/apps.htpasswd"}
+    },
     "bearertokenauth": {
       "filename": "/run/mitstack-telemetry/token",
       "header": "X-TOKEN",
@@ -15,6 +18,9 @@
     },
     "otlp": {
       "protocols": {"http": {"endpoint": "127.0.0.1:4318"}}
+    },
+    "otlp/apps": {
+      "protocols": {"http": {"auth": {"authenticator": "basicauth/apps"}, "endpoint": "${env:MITSTACK_APP_OTLP_ADDRESS}"}}
     },
     "file_log/caddy": {
       "include": ["${env:MITSTACK_LOG_0}"],
@@ -60,8 +66,42 @@
       "redact_all_types": true,
       "summary": "info"
     },
+    "resource/app": {
+      "attributes": [{"action": "upsert", "from_context": "auth.username", "key": "mitstack.login"}]
+    },
     "resource/subscription": {
       "attributes": [{"action": "upsert", "key": "mitstack.subscription.id", "value": "sub_0123456789ab"}]
+    },
+    "transform/app": {
+      "log_statements": [
+        {"context": "resource", "statements": [
+          "set(resource.attributes[\"service.namespace\"], Split(resource.attributes[\"mitstack.login\"], \".\")[0])",
+          "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
+          "delete_key(resource.attributes, \"mitstack.login\")"
+        ]},
+        {"context": "log", "statements": [
+          "delete_key(log.attributes, \"service.namespace\")",
+          "delete_key(log.attributes, \"mitstack.subscription.id\")"
+        ]}
+      ],
+      "metric_statements": [
+        {"context": "resource", "statements": [
+          "set(resource.attributes[\"service.namespace\"], Split(resource.attributes[\"mitstack.login\"], \".\")[0])",
+          "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
+          "delete_key(resource.attributes, \"mitstack.login\")"
+        ]}
+      ],
+      "trace_statements": [
+        {"context": "resource", "statements": [
+          "set(resource.attributes[\"service.namespace\"], Split(resource.attributes[\"mitstack.login\"], \".\")[0])",
+          "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
+          "delete_key(resource.attributes, \"mitstack.login\")"
+        ]},
+        {"context": "span", "statements": [
+          "delete_key(span.attributes, \"service.namespace\")",
+          "delete_key(span.attributes, \"mitstack.subscription.id\")"
+        ]}
+      ]
     },
     "transform/datapoints": {
       "metric_statements": ["set(datapoint.attributes[\"mitstack.subscription.id\"], resource.attributes[\"mitstack.subscription.id\"])"]
@@ -75,17 +115,27 @@
     }
   },
   "service": {
-    "extensions": ["bearertokenauth"],
+    "extensions": ["bearertokenauth", "basicauth/apps"],
     "pipelines": {
       "logs": {
         "exporters": ["otlp_http"],
         "processors": ["memory_limiter", "redaction", "resource/subscription", "batch"],
         "receivers": ["journald", "otlp", "file_log/caddy", "file_log/pull-agent"]
       },
+      "logs/apps": {
+        "exporters": ["otlp_http"],
+        "processors": ["memory_limiter", "redaction", "resource/app", "transform/app", "batch"],
+        "receivers": ["otlp/apps"]
+      },
       "metrics": {
         "exporters": ["otlp_http"],
         "processors": ["memory_limiter", "redaction", "resource/subscription", "transform/datapoints", "batch"],
         "receivers": ["host_metrics"]
+      },
+      "metrics/apps": {
+        "exporters": ["otlp_http"],
+        "processors": ["memory_limiter", "redaction", "resource/app", "transform/app", "transform/datapoints", "batch"],
+        "receivers": ["otlp/apps"]
       }
     },
     "telemetry": {

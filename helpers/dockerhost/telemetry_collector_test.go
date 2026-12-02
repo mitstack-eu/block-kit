@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/pem"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +85,188 @@ func TestTelemetryCollector_ExportsARecordPostedOnLoopbackAndAnswersNowhereElse(
 	}
 }
 
+func TestTelemetryCollector_TagsAnAppsSpanLogRecordAndMetricPointWithItsLoginOverTheAppTheyClaim(t *testing.T) {
+	next, _ := startCollector(t)
+	network := appNetwork(t)
+	records := map[string]string{
+		"/v1/traces": `{"resourceSpans":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",` +
+			`"spanId":"eee19b7ec3c1b174","name":"checkout","kind":2,"startTimeUnixNano":"1764660000000000000","endTimeUnixNano":"1764660001000000000",` +
+			`"attributes":[` + intruderClaim + `]}]}]}]}`,
+		"/v1/logs": `{"resourceLogs":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeLogs":[{"logRecords":[{"body":{"stringValue":"order 42 shipped"},` +
+			`"attributes":[` + intruderClaim + `]}]}]}]}`,
+		"/v1/metrics": `{"resourceMetrics":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeMetrics":[{"metrics":[{"name":"orders_shipped",` +
+			`"sum":{"aggregationTemporality":2,"isMonotonic":true,"dataPoints":[{"asInt":"42","timeUnixNano":"1764660000000000000","attributes":[` + intruderClaim + `]}]}}]}]}]}`,
+	}
+
+	for path, record := range records {
+		if status := postFromApp(t, network, shopUser+":"+shopPassword, path, record); status != http.StatusOK {
+			t.Fatalf("POST %s with shop's login answered %d; want 200", path, status)
+		}
+	}
+
+	seen := pushesUntil(next, map[string]string{"/otlp/v1/traces": "checkout", "/otlp/v1/logs": "order 42 shipped", "/otlp/v1/metrics": "orders_shipped"})
+	for _, marker := range []string{"checkout", "order 42 shipped", "orders_shipped"} {
+		push := holding(seen, marker)
+		if strings.Contains(push, "intruder") || !holdsAttribute(push, "service.namespace", "shop") || !holdsAttribute(push, "mitstack.subscription.id", shopSubscription) {
+			t.Errorf("the record holding %q reached the backend as %q; want it tagged shop and %s, with no trace of the app it claimed", marker, push, shopSubscription)
+		}
+	}
+}
+
+func TestTelemetryCollector_AnswersAnAppRecordWithNoLoginOrAWrongPassword401AndExportsNothing(t *testing.T) {
+	next, _ := startCollector(t)
+	network := appNetwork(t)
+	record := func(body string) string {
+		return `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"` + body + `"}}]}]}]}`
+	}
+
+	for name, login := range map[string]string{"no login": "", "a wrong password": shopUser + ":wrong-password", "an unknown user": "intruder.sub_0000intruder:" + shopPassword} {
+		if status := postFromApp(t, network, login, "/v1/logs", record("refused record")); status != http.StatusUnauthorized {
+			t.Errorf("POST /v1/logs with %s answered %d; want 401", name, status)
+		}
+	}
+	if status := postFromApp(t, network, shopUser+":"+shopPassword, "/v1/logs", record("accepted record")); status != http.StatusOK {
+		t.Fatalf("POST /v1/logs with shop's login answered %d; want 200", status)
+	}
+
+	for _, push := range pushesUntil(next, map[string]string{"/otlp/v1/logs": "accepted record"}) {
+		if strings.Contains(push, "refused record") {
+			t.Errorf("a refused record reached the backend as %q; want nothing exported without a valid login", push)
+		}
+	}
+}
+
+func TestTelemetryCollector_MasksATokenAndAnEmailInAnAppsSpan(t *testing.T) {
+	next, _ := startCollector(t)
+	network := appNetwork(t)
+	span := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b175","name":"sign-in",` +
+		`"kind":2,"startTimeUnixNano":"1764660000000000000","endTimeUnixNano":"1764660001000000000","attributes":[` +
+		`{"key":"note","value":{"stringValue":"token=fixture-token-0000"}},{"key":"customer","value":{"stringValue":"ada@example.com"}}]}]}]}]}`
+
+	status := postFromApp(t, network, shopUser+":"+shopPassword, "/v1/traces", span)
+
+	if status != http.StatusOK {
+		t.Fatalf("POST /v1/traces with shop's login answered %d; want 200", status)
+	}
+	push := holding(pushesUntil(next, map[string]string{"/otlp/v1/traces": "sign-in"}), "sign-in")
+	if strings.Contains(push, "fixture-token-0000") || strings.Contains(push, "ada@example.com") {
+		t.Errorf("the span reached the backend as %q; want its token and email masked", push)
+	}
+}
+
+func TestTelemetryCollector_TakesAppRecordsOnTheDefaultBridgesGatewayAlone(t *testing.T) {
+	startCollector(t)
+	gateway := bridgeGatewayOf(t)
+
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(gateway, dockerhost.TelemetryAppPort), time.Second)
+
+	if err != nil {
+		t.Fatalf("dialling the apps' receiver on %s:%s: %v", gateway, dockerhost.TelemetryAppPort, err)
+	}
+	conn.Close()
+	interfaces, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range interfaces {
+		ip, isIP := a.(*net.IPNet)
+		if !isIP || ip.IP.String() == gateway || ip.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		address := net.JoinHostPort(ip.IP.String(), dockerhost.TelemetryAppPort)
+		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+			conn.Close()
+			t.Errorf("%s answered; want the apps' receiver on %s alone", address, gateway)
+		}
+	}
+}
+
+const (
+	shopUser         = "shop." + shopSubscription
+	shopSubscription = "sub_0000000shop1"
+	shopPassword     = "fixture-password-shop"
+	intruderClaim    = `{"key":"service.namespace","value":{"stringValue":"intruder"}},` +
+		`{"key":"mitstack.subscription.id","value":{"stringValue":"sub_0000intruder"}}`
+	curlImage = "docker.io/curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
+)
+
+// htpasswdLine is one login in the {SHA} form the Collector's basicauth extension reads.
+func htpasswdLine(user, password string) string {
+	sum := sha1.Sum([]byte(password))
+	return user + ":{SHA}" + base64.StdEncoding.EncodeToString(sum[:]) + "\n"
+}
+
+func bridgeGatewayOf(t *testing.T) string {
+	t.Helper()
+	out, err := exec.Command("docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "bridge").Output()
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		t.Fatalf("reading the default bridge's gateway: %v %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// appNetwork makes a network as the host's agent makes one for an app, named app-<app>.
+func appNetwork(t *testing.T) string {
+	t.Helper()
+	name := "app-shop-" + strconv.Itoa(os.Getpid())
+	if out, err := exec.Command("docker", "network", "create", name).CombinedOutput(); err != nil {
+		t.Fatalf("docker network create %s: %v %s", name, err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", name).Run() })
+	return name
+}
+
+// postFromApp posts an OTLP/JSON request from a container on network to the apps' receiver, with login as user:password
+// or none when empty, and returns the HTTP status.
+func postFromApp(t *testing.T, network, login, path, body string) int {
+	t.Helper()
+	args := []string{"run", "--rm", "-i", "--network", network, curlImage, "-s", "-o", "/dev/null", "-w", "%{http_code}",
+		"-H", "Content-Type: application/json", "--data-binary", "@-"}
+	if login != "" {
+		args = append(args, "-u", login)
+	}
+	cmd := exec.Command("docker", append(args, "http://"+net.JoinHostPort(bridgeGatewayOf(t), dockerhost.TelemetryAppPort)+path)...)
+	cmd.Stdin = strings.NewReader(body)
+	out, err := cmd.Output()
+	status, convErr := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || convErr != nil {
+		t.Fatalf("posting %s from %s: %v %s", path, network, err, out)
+	}
+	return status
+}
+
+// pushesUntil reads pushes until one to each path holds its text, and returns every push read, in order.
+func pushesUntil(next func() string, holding map[string]string) []string {
+	waiting := maps.Clone(holding)
+	var seen []string
+	for len(waiting) > 0 {
+		push := next()
+		seen = append(seen, push)
+		for path, text := range waiting {
+			if strings.HasPrefix(push, path+" ") && strings.Contains(push, text) {
+				delete(waiting, path)
+			}
+		}
+	}
+	return seen
+}
+
+// holdsAttribute finds the protobuf encoding of one string attribute, a KeyValue whose AnyValue holds the string, in a
+// push; it reads each length as one byte, which holds for a key and value under 128 bytes.
+func holdsAttribute(push, key, value string) bool {
+	anyValue := "\x0a" + string(rune(len(value))) + value
+	return strings.Contains(push, "\x0a"+string(rune(len(key)))+key+"\x12"+string(rune(len(anyValue)))+anyValue)
+}
+
+func holding(pushes []string, text string) string {
+	for _, push := range pushes {
+		if strings.Contains(push, text) {
+			return push
+		}
+	}
+	return ""
+}
+
 // startCollector runs the pinned Collector on the host as its unit does, pushing to a test backend that refuses every
 // metrics push, and returns once the first metrics push arrives, with the next push and the edge's log file.
 func startCollector(t *testing.T) (next func() string, edgeLog string) {
@@ -118,7 +303,8 @@ func startCollector(t *testing.T) (next func() string, edgeLog string) {
 		t.Fatal(err)
 	}
 	export := dockerhost.TelemetryExport{
-		MetricsEndpoint: backend.URL + "/otlp/v1/metrics", LogsEndpoint: backend.URL + "/otlp/v1/logs", TokenHeader: "X-TOKEN",
+		MetricsEndpoint: backend.URL + "/otlp/v1/metrics", LogsEndpoint: backend.URL + "/otlp/v1/logs",
+		TracesEndpoint: backend.URL + "/otlp/v1/traces", TokenHeader: "X-TOKEN",
 	}
 	config, err := hostTelemetry.Config(export, telemetrySub)
 	if err != nil {
@@ -132,6 +318,7 @@ func startCollector(t *testing.T) (next func() string, edgeLog string) {
 	// The runner owns these files, and root with every capability dropped reads only a file it owns or one open to all.
 	for name, content := range map[string]string{
 		"config.yaml": config.Content, "token": "push-token-for-the-test", "caddy-json.log": "", "pull-agent-json.log": "",
+		filepath.Base(dockerhost.TelemetryAppLogins): htpasswdLine(shopUser, shopPassword),
 		"ca.pem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: backend.Certificate().Raw})),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {

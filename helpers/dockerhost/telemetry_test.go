@@ -24,7 +24,37 @@ var (
 	hostTelemetry = dockerhost.Telemetry{Containers: []string{"pull-agent"}}
 )
 
-const telemetrySub = "sub_0123456789ab"
+const (
+	telemetrySub     = "sub_0123456789ab"
+	cockpitTraces    = "https://6170692e.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
+	appReceiver      = "otlp/apps"
+	appLoginCheck    = "basicauth/apps"
+	bridgeGateway    = `echo 172.17.0.1`
+	logPathsOfDocker = `echo "/var/lib/docker/containers/$4/$4-json.log"`
+)
+
+var appPipelines = []string{"logs/apps", "metrics/apps"}
+
+func withTraces(e dockerhost.TelemetryExport) dockerhost.TelemetryExport {
+	e.TracesEndpoint = cockpitTraces
+	return e
+}
+
+func renderedConfig(t *testing.T, e dockerhost.TelemetryExport) map[string]any {
+	t.Helper()
+	file, err := hostTelemetry.Config(e, telemetrySub)
+	if err != nil {
+		t.Fatalf("Config(%+v, %q): %v", e, telemetrySub, err)
+	}
+	return decodeJSON(t, []byte(file.Content))
+}
+
+func section(config map[string]any, keys ...string) map[string]any {
+	for _, key := range keys {
+		config, _ = config[key].(map[string]any)
+	}
+	return config
+}
 
 func decodeJSON(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
@@ -40,14 +70,14 @@ func TestOTLPBackend_ReadsTheBoundResourcesOutputs(t *testing.T) {
 		"otlpMetricsEndpoint": cockpit.MetricsEndpoint,
 		"otlpLogsEndpoint":    cockpit.LogsEndpoint,
 		"otlpTokenHeader":     cockpit.TokenHeader,
-		"otlpTracesEndpoint":  "https://6170692e.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces",
+		"otlpTracesEndpoint":  cockpitTraces,
 		"subscriptionId":      "sub_cockpit",
 	}
 
 	got := dockerhost.OTLPBackend(outputs)
 
-	if got != cockpit {
-		t.Errorf("OTLPBackend(%v) = %+v; want %+v", outputs, got, cockpit)
+	if want := withTraces(cockpit); got != want {
+		t.Errorf("OTLPBackend(%v) = %+v; want %+v", outputs, got, want)
 	}
 }
 
@@ -111,9 +141,11 @@ func TestTelemetryConfig_TakesOTLPLogRecordsOverHTTPOnTheHostsLoopbackAlone(t *t
 			t.Errorf("the otlp receiver's %s protocol listens on %q; want 127.0.0.1 and a port, never the Collector's default", name, endpoint)
 		}
 	}
-	for _, endpoint := range endpointsIn(receivers) {
+	hostReceivers := maps.Clone(receivers)
+	delete(hostReceivers, appReceiver)
+	for _, endpoint := range endpointsIn(hostReceivers) {
 		if !onLoopback(endpoint) {
-			t.Errorf("a receiver listens on %q; want 127.0.0.1 alone", endpoint)
+			t.Errorf("a receiver of the host's own records listens on %q; want 127.0.0.1 alone", endpoint)
 		}
 	}
 }
@@ -132,8 +164,8 @@ func TestTelemetryConfig_PassesOTLPRecordsThroughTheJournalsProcessorsInTheLogsP
 			takenBy = append(takenBy, name)
 		}
 	}
-	if names := slices.Sorted(maps.Keys(pipelines)); !slices.Equal(names, []string{"logs", "metrics"}) {
-		t.Errorf("the config runs the pipelines %v; want logs and metrics alone, so no traces pipeline", names)
+	if names := slices.Sorted(maps.Keys(pipelines)); !slices.Equal(names, []string{"logs", "logs/apps", "metrics", "metrics/apps"}) {
+		t.Errorf("the config runs the pipelines %v; want the host's and the apps' logs and metrics, and no traces pipeline", names)
 	}
 	if !slices.Equal(takenBy, []string{"logs"}) {
 		t.Errorf("the otlp receiver feeds the pipelines %v; want the logs pipeline alone", takenBy)
@@ -148,6 +180,99 @@ func TestTelemetryConfig_PassesOTLPRecordsThroughTheJournalsProcessorsInTheLogsP
 	if exporters := namesIn(logs, "exporters"); !slices.Equal(exporters, []string{"otlp_http"}) {
 		t.Errorf("the logs pipeline exports through %v; want otlp_http alone", exporters)
 	}
+}
+
+func TestTelemetryConfig_TakesAppRecordsOverHTTPOnTheAddressTheUnitGivesBehindALoginCheck(t *testing.T) {
+	config := renderedConfig(t, cockpit)
+
+	protocols := section(config, "receivers", appReceiver, "protocols")
+	http := section(protocols, "http")
+	if len(protocols) != 1 || http == nil {
+		t.Errorf("the %s receiver declares the protocols %v; want OTLP/HTTP alone", appReceiver, protocols)
+	}
+	if endpoint := http["endpoint"]; endpoint != "${env:MITSTACK_APP_OTLP_ADDRESS}" {
+		t.Errorf("the %s receiver listens on %v; want ${env:MITSTACK_APP_OTLP_ADDRESS}, the address the unit reads from Docker", appReceiver, endpoint)
+	}
+	if check := section(http, "auth")["authenticator"]; check != appLoginCheck {
+		t.Errorf("the %s receiver checks a login with %v; want %s", appReceiver, check, appLoginCheck)
+	}
+	if file := section(config, "extensions", appLoginCheck, "htpasswd")["file"]; file != dockerhost.TelemetryAppLogins || !strings.HasPrefix(dockerhost.TelemetryAppLogins, dockerhost.TelemetryDir+"/") {
+		t.Errorf("%s reads its logins from %v; want dockerhost.TelemetryAppLogins %q, under %s", appLoginCheck, file, dockerhost.TelemetryAppLogins, dockerhost.TelemetryDir)
+	}
+	if started := namesIn(config["service"], "extensions"); !slices.Contains(started, appLoginCheck) {
+		t.Errorf("the service starts the extensions %v; want %s among them", started, appLoginCheck)
+	}
+}
+
+func TestTelemetryConfig_WritesEachAppRecordsAppAndSubscriptionFromItsLoginAndNeverTheHostsSubscription(t *testing.T) {
+	config := renderedConfig(t, withTraces(cockpit))
+
+	pipelines := section(config, "service", "pipelines")
+	for _, name := range append(slices.Clone(appPipelines), "traces/apps") {
+		pipeline := pipelines[name]
+		if receivers := namesIn(pipeline, "receivers"); !slices.Equal(receivers, []string{appReceiver}) {
+			t.Errorf("the %s pipeline takes records from %v; want %s alone", name, receivers, appReceiver)
+		}
+		processors := namesIn(pipeline, "processors")
+		redacted, tagged := slices.Index(processors, "redaction"), slices.Index(processors, "resource/app")
+		if redacted < 0 || tagged < redacted || !slices.Contains(processors, "transform/app") || slices.Contains(processors, "resource/subscription") {
+			t.Errorf("the %s pipeline runs the processors %v; want redaction, then resource/app and transform/app, and never resource/subscription", name, processors)
+		}
+		if exporters := namesIn(pipeline, "exporters"); !slices.Equal(exporters, []string{"otlp_http"}) {
+			t.Errorf("the %s pipeline exports through %v; want otlp_http alone", name, exporters)
+		}
+	}
+	for _, name := range []string{"logs", "metrics"} {
+		if receivers := namesIn(pipelines[name], "receivers"); slices.Contains(receivers, appReceiver) {
+			t.Errorf("the host's %s pipeline takes records from %v; want none from %s, whose records carry an app's own subscription", name, receivers, appReceiver)
+		}
+	}
+	if from := fromContextsIn(section(config, "processors", "resource/app")); !slices.Equal(from, []string{"auth.username"}) {
+		t.Errorf("resource/app reads the request's %v; want auth.username, the login the request passed", from)
+	}
+}
+
+func TestTelemetryConfig_ExportsAppTracesOnlyWhenTheBackendNamesATracesEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		export     dockerhost.TelemetryExport
+		wantTraces string
+	}{
+		{"a backend with no traces endpoint keeps the logs and metrics pipelines alone", cockpit, ""},
+		{"a backend with a traces endpoint gains the apps' traces pipeline", withTraces(cockpit), cockpitTraces},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := renderedConfig(t, tc.export)
+
+			pipelines := slices.Sorted(maps.Keys(section(config, "service", "pipelines")))
+			want := []string{"logs", "logs/apps", "metrics", "metrics/apps"}
+			if tc.wantTraces != "" {
+				want = append(want, "traces/apps")
+			}
+			if !slices.Equal(pipelines, want) {
+				t.Errorf("the config runs the pipelines %v; want %v", pipelines, want)
+			}
+			exporter := section(config, "exporters", "otlp_http")
+			if traces, _ := exporter["traces_endpoint"].(string); traces != tc.wantTraces {
+				t.Errorf("the exporter sends traces to %q; want %q", traces, tc.wantTraces)
+			}
+			if _, set := exporter["tls"]; set {
+				t.Errorf("the exporter sets tls %v; want the default, which verifies the backend's certificate", exporter["tls"])
+			}
+		})
+	}
+}
+
+func fromContextsIn(processor map[string]any) []string {
+	actions, _ := processor["attributes"].([]any)
+	var found []string
+	for _, action := range actions {
+		settings, _ := action.(map[string]any)
+		if from, set := settings["from_context"].(string); set {
+			found = append(found, from)
+		}
+	}
+	return found
 }
 
 func endpointsIn(v any) []string {
@@ -193,6 +318,9 @@ func TestTelemetryConfig_RefusesAnExportOrContainerItCannotTrust(t *testing.T) {
 			e.MetricsEndpoint = "http://6170692e.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
 		}},
 		{"no logs endpoint", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) { e.LogsEndpoint = "" }},
+		{"a traces endpoint over plain http", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) {
+			e.TracesEndpoint = "http://6170692e.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
+		}},
 		{"no token header", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) { e.TokenHeader = "" }},
 		{"a token header carrying a second line", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) {
 			e.TokenHeader = "X-TOKEN\r\nHost: evil.example.com"
@@ -238,7 +366,7 @@ func TestTelemetryUnit_RunsThePinnedCollectorWithEachContainersLogPath(t *testin
 }
 
 func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T) {
-	ran, out, err := runExecStart(t, `echo "/var/lib/docker/containers/$4/$4-json.log"`)
+	ran, out, err := runExecStart(t, logPathsOfDocker, bridgeGateway)
 
 	if err != nil || ran == "" {
 		t.Fatalf("the unit's start command = %v after docker run %q: %s; want docker run", err, ran, out)
@@ -263,7 +391,7 @@ func TestTelemetryUnit_FailsToStartWhileDockerNamesNoLogPathForAContainer(t *tes
 		"an inspect that prints none": `[ "$4" = pull-agent ] || echo "/var/lib/docker/containers/$4/$4-json.log"`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			ran, out, err := runExecStart(t, inspect)
+			ran, out, err := runExecStart(t, inspect, bridgeGateway)
 
 			if err == nil || ran != "" {
 				t.Errorf("after %s the unit's start command = %v after docker run %q: %s; want it failed before docker run, so systemd retries it", name, err, ran, out)
@@ -272,9 +400,79 @@ func TestTelemetryUnit_FailsToStartWhileDockerNamesNoLogPathForAContainer(t *tes
 	}
 }
 
-// runExecStart runs the unit's start command with a docker whose inspect runs the shell text inspect, and returns the
-// arguments of the docker run it made, one a line.
-func runExecStart(t *testing.T, inspect string) (string, []byte, error) {
+func TestTelemetryUnit_BindsTheAppReceiverToTheDefaultBridgesGatewayOnItsOwnPort(t *testing.T) {
+	ran, out, err := runExecStart(t, logPathsOfDocker, `[ "$2 $5" = "inspect bridge" ] || exit 1; echo 172.17.0.1`)
+
+	if err != nil || ran == "" {
+		t.Fatalf("the unit's start command = %v after docker run %q: %s; want docker run", err, ran, out)
+	}
+	args := strings.Split(strings.TrimSuffix(ran, "\n"), "\n")
+	env := "MITSTACK_APP_OTLP_ADDRESS=172.17.0.1:" + dockerhost.TelemetryAppPort
+	if i := slices.Index(args, env); i < 1 || args[i-1] != "-e" {
+		t.Errorf("docker run %q; want -e %s, the default bridge's gateway, which every app network reaches", args, env)
+	}
+	if port := dockerhost.TelemetryAppPort; port == "4318" || port == "4317" {
+		t.Errorf("TelemetryAppPort = %s; want a port apart from the loopback receiver's OTLP ports", port)
+	}
+}
+
+func TestTelemetryUnit_FailsToStartWhileDockerNamesNoGatewayForTheDefaultBridge(t *testing.T) {
+	for name, gateway := range map[string]string{
+		"a network inspect that fails":       `exit 1`,
+		"a network inspect that prints none": `:`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, out, err := runExecStart(t, logPathsOfDocker, gateway)
+
+			if err == nil || ran != "" {
+				t.Errorf("after %s the unit's start command = %v after docker run %q: %s; want it failed before docker run, so systemd retries it", name, err, ran, out)
+			}
+		})
+	}
+}
+
+func TestTelemetryUnit_MakesAnEmptyLoginFileOnlyWhileTheHostHoldsNone(t *testing.T) {
+	for _, tc := range []struct {
+		name, held, want string
+	}{
+		{"a host with no login file gets an empty one", "", ""},
+		{"a host whose agent wrote its apps' logins keeps them", "shop.sub_0000000shop1:{SHA}fixture\n", "shop.sub_0000000shop1:{SHA}fixture\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logins := filepath.Join(dir, filepath.Base(dockerhost.TelemetryAppLogins))
+			if tc.held != "" {
+				if err := os.WriteFile(logins, []byte(tc.held), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ran, out, err := runExecStartWith(t, logPathsOfDocker, bridgeGateway, strings.NewReplacer("$$", "$", dockerhost.TelemetryDir, dir))
+
+			if err != nil || ran == "" {
+				t.Fatalf("the unit's start command = %v after docker run %q: %s; want docker run", err, ran, out)
+			}
+			info, err := os.Stat(logins)
+			if err != nil {
+				t.Fatalf("after the unit's start command the login file: %v; want it present, since the Collector refuses to start without it", err)
+			}
+			got, _ := os.ReadFile(logins)
+			if string(got) != tc.want || info.Mode().Perm() != 0o600 {
+				t.Errorf("the login file holds %q with mode %v; want %q with mode 0600", got, info.Mode().Perm(), tc.want)
+			}
+		})
+	}
+}
+
+// runExecStart runs the unit's start command with a docker whose inspect runs the shell text inspect and whose network
+// inspect runs gateway, and returns the arguments of the docker run it made, one a line.
+func runExecStart(t *testing.T, inspect, gateway string) (string, []byte, error) {
+	t.Helper()
+	return runExecStartWith(t, inspect, gateway, strings.NewReplacer("$$", "$"))
+}
+
+// runExecStartWith is runExecStart with the start command rewritten by unescape, which turns systemd's $$ into $.
+func runExecStartWith(t *testing.T, inspect, gateway string, unescape *strings.Replacer) (string, []byte, error) {
 	t.Helper()
 	unit, err := hostTelemetry.Unit()
 	if err != nil {
@@ -283,11 +481,12 @@ func runExecStart(t *testing.T, inspect string) (string, []byte, error) {
 	var command string
 	for _, line := range strings.Split(unit.Content, "\n") {
 		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
-			command = strings.ReplaceAll(strings.TrimSuffix(rest, "'"), "$$", "$")
+			command = unescape.Replace(strings.TrimSuffix(rest, "'"))
 		}
 	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then " + inspect + "; exit 0; fi\nprintf '%s\\n' \"$@\" > " + calls + "\n"
+	fake := "#!/bin/sh\nif [ \"$1\" = inspect ]; then " + inspect + "; exit 0; fi\n" +
+		"if [ \"$1\" = network ]; then " + gateway + "; exit 0; fi\nprintf '%s\\n' \"$@\" > " + calls + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
