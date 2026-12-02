@@ -89,12 +89,13 @@ func TestTelemetryCollector_TagsAnAppsSpanLogRecordAndMetricPointWithItsLoginOve
 	next, _ := startCollector(t)
 	network := appNetwork(t)
 	records := map[string]string{
-		"/v1/traces": `{"resourceSpans":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",` +
+		"/v1/traces": `{"resourceSpans":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeSpans":[{` + claimingScope + `"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",` +
 			`"spanId":"eee19b7ec3c1b174","name":"checkout","kind":2,"startTimeUnixNano":"1764660000000000000","endTimeUnixNano":"1764660001000000000",` +
+			`"events":[{"name":"paid","timeUnixNano":"1764660000500000000","attributes":[` + intruderClaim + `]}],` +
 			`"attributes":[` + intruderClaim + `]}]}]}]}`,
-		"/v1/logs": `{"resourceLogs":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeLogs":[{"logRecords":[{"body":{"stringValue":"order 42 shipped"},` +
+		"/v1/logs": `{"resourceLogs":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeLogs":[{` + claimingScope + `"logRecords":[{"body":{"stringValue":"order 42 shipped"},` +
 			`"attributes":[` + intruderClaim + `]}]}]}]}`,
-		"/v1/metrics": `{"resourceMetrics":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeMetrics":[{"metrics":[{"name":"orders_shipped",` +
+		"/v1/metrics": `{"resourceMetrics":[{"resource":{"attributes":[` + intruderClaim + `]},"scopeMetrics":[{` + claimingScope + `"metrics":[{"name":"orders_shipped",` +
 			`"sum":{"aggregationTemporality":2,"isMonotonic":true,"dataPoints":[{"asInt":"42","timeUnixNano":"1764660000000000000","attributes":[` + intruderClaim + `]}]}}]}]}]}`,
 	}
 
@@ -187,7 +188,8 @@ const (
 	shopPassword     = "fixture-password-shop"
 	intruderClaim    = `{"key":"service.namespace","value":{"stringValue":"intruder"}},` +
 		`{"key":"mitstack.subscription.id","value":{"stringValue":"sub_0000intruder"}}`
-	curlImage = "docker.io/curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
+	claimingScope = `"scope":{"name":"shop-instrumentation","attributes":[` + intruderClaim + `]},`
+	curlImage     = "docker.io/curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
 )
 
 // htpasswdLine is one login in the {SHA} form the Collector's basicauth extension reads.
@@ -205,7 +207,7 @@ func bridgeGatewayOf(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// appNetwork makes a network as the host's agent makes one for an app, named app-<app>.
+// appNetwork makes a network like the one the host's agent makes for an app; the pid keeps two runs apart.
 func appNetwork(t *testing.T) string {
 	t.Helper()
 	name := "app-shop-" + strconv.Itoa(os.Getpid())
@@ -216,8 +218,6 @@ func appNetwork(t *testing.T) string {
 	return name
 }
 
-// postFromApp posts an OTLP/JSON request from a container on network to the apps' receiver, with login as user:password
-// or none when empty, and returns the HTTP status.
 func postFromApp(t *testing.T, network, login, path, body string) int {
 	t.Helper()
 	args := []string{"run", "--rm", "-i", "--network", network, curlImage, "-s", "-o", "/dev/null", "-w", "%{http_code}",
@@ -235,7 +235,6 @@ func postFromApp(t *testing.T, network, login, path, body string) int {
 	return status
 }
 
-// pushesUntil reads pushes until one to each path holds its text, and returns every push read, in order.
 func pushesUntil(next func() string, holding map[string]string) []string {
 	waiting := maps.Clone(holding)
 	var seen []string

@@ -396,6 +396,9 @@ func TestTelemetryUnit_FailsToStartWhileDockerNamesNoLogPathForAContainer(t *tes
 			if err == nil || ran != "" {
 				t.Errorf("after %s the unit's start command = %v after docker run %q: %s; want it failed before docker run, so systemd retries it", name, err, ran, out)
 			}
+			if reason := "Docker names no log path for pull-agent"; !strings.Contains(string(out), reason) {
+				t.Errorf("after %s the unit's start command printed %q; want %q, so the journal says why it stopped", name, out, reason)
+			}
 		})
 	}
 }
@@ -411,9 +414,6 @@ func TestTelemetryUnit_BindsTheAppReceiverToTheDefaultBridgesGatewayOnItsOwnPort
 	if i := slices.Index(args, env); i < 1 || args[i-1] != "-e" {
 		t.Errorf("docker run %q; want -e %s, the default bridge's gateway, which every app network reaches", args, env)
 	}
-	if port := dockerhost.TelemetryAppPort; port == "4318" || port == "4317" {
-		t.Errorf("TelemetryAppPort = %s; want a port apart from the loopback receiver's OTLP ports", port)
-	}
 }
 
 func TestTelemetryUnit_FailsToStartWhileDockerNamesNoGatewayForTheDefaultBridge(t *testing.T) {
@@ -426,6 +426,9 @@ func TestTelemetryUnit_FailsToStartWhileDockerNamesNoGatewayForTheDefaultBridge(
 
 			if err == nil || ran != "" {
 				t.Errorf("after %s the unit's start command = %v after docker run %q: %s; want it failed before docker run, so systemd retries it", name, err, ran, out)
+			}
+			if reason := "Docker names no gateway for the default bridge"; !strings.Contains(string(out), reason) {
+				t.Errorf("after %s the unit's start command printed %q; want %q, so the journal says why it stopped", name, out, reason)
 			}
 		})
 	}

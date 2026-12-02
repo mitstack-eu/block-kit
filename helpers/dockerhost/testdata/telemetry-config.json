@@ -79,6 +79,10 @@
           "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
           "delete_key(resource.attributes, \"mitstack.login\")"
         ]},
+        {"context": "scope", "statements": [
+          "delete_key(scope.attributes, \"service.namespace\")",
+          "delete_key(scope.attributes, \"mitstack.subscription.id\")"
+        ]},
         {"context": "log", "statements": [
           "delete_key(log.attributes, \"service.namespace\")",
           "delete_key(log.attributes, \"mitstack.subscription.id\")"
@@ -89,6 +93,10 @@
           "set(resource.attributes[\"service.namespace\"], Split(resource.attributes[\"mitstack.login\"], \".\")[0])",
           "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
           "delete_key(resource.attributes, \"mitstack.login\")"
+        ]},
+        {"context": "scope", "statements": [
+          "delete_key(scope.attributes, \"service.namespace\")",
+          "delete_key(scope.attributes, \"mitstack.subscription.id\")"
         ]},
         {"context": "datapoint", "statements": [
           "delete_key(datapoint.attributes, \"service.namespace\")",
@@ -101,9 +109,17 @@
           "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
           "delete_key(resource.attributes, \"mitstack.login\")"
         ]},
+        {"context": "scope", "statements": [
+          "delete_key(scope.attributes, \"service.namespace\")",
+          "delete_key(scope.attributes, \"mitstack.subscription.id\")"
+        ]},
         {"context": "span", "statements": [
           "delete_key(span.attributes, \"service.namespace\")",
           "delete_key(span.attributes, \"mitstack.subscription.id\")"
+        ]},
+        {"context": "spanevent", "statements": [
+          "delete_key(spanevent.attributes, \"service.namespace\")",
+          "delete_key(spanevent.attributes, \"mitstack.subscription.id\")"
         ]}
       ]
     },
