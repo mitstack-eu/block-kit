@@ -1328,6 +1328,21 @@ means it checks the backend's certificate. Before a log line leaves the host,
 the Collector masks any value shaped like a password, token, key, email
 address, IP address or card number.
 
+A program on the host can hand the Collector its own log records too, such as
+the result of a backup run. It posts them as OTLP over plain HTTP to
+`dockerhost.TelemetryOTLPLogs`, which is `http://127.0.0.1:4318/v1/logs`. The
+Collector listens there on the host's loopback address alone, so no other
+machine can reach it, and it opens no OTLP/gRPC port. Those records go through
+the same masking as the journal's. They also carry the subscription id that
+`Config` stamps on every record, which replaces any id a record names itself.
+
+A post carries an OTLP logs request as JSON, with
+`Content-Type: application/json`. This one sends a single line:
+
+```json
+{"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "backup done"}}]}]}]}
+```
+
 In this example, `t` ships the logs of a container named `pull-agent` beside
 the edge's, and renders the Collector's two files:
 
@@ -1356,6 +1371,7 @@ on the config.
 | `dockerhost.TelemetryImage` | The Collector image the unit runs, pinned by digest |
 | `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
 | `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics, `http://127.0.0.1:8888/metrics` |
+| `dockerhost.TelemetryOTLPLogs` | The address on the host where a program posts its own OTLP log records, `http://127.0.0.1:4318/v1/logs` |
 
 `Config` refuses an endpoint that is not HTTPS, a missing endpoint or header,
 a header that is no HTTP field name, and an empty subscription. Both `Config`

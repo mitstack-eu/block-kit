@@ -16,6 +16,9 @@ const (
 	TelemetryImage = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806"
 	// TelemetryMetrics serves the Collector's own metrics, its failed exports among them, to the host alone.
 	TelemetryMetrics = "http://127.0.0.1:8888/metrics"
+	// TelemetryOTLPLogs is where a program on the host posts its own OTLP/HTTP log records, an address no other machine reaches.
+	TelemetryOTLPLogs    = "http://" + telemetryOTLPAddress + "/v1/logs"
+	telemetryOTLPAddress = "127.0.0.1:4318"
 	// TelemetryDir sits on the memory-backed /run so the push token never reaches disk.
 	TelemetryDir      = "/run/mitstack-telemetry"
 	TelemetryUnitName = "mitstack-telemetry.service"
@@ -107,11 +110,13 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 	}
 	receivers := map[string]any{
 		"journald": map[string]any{"root_path": hostRoot, "journalctl_path": "/usr/bin/journalctl", "priority": "info", "start_at": "end"},
+		// The receiver opens only the protocols it names, so OTLP/gRPC stays shut.
+		"otlp": map[string]any{"protocols": map[string]any{"http": map[string]any{"endpoint": telemetryOTLPAddress}}},
 		"host_metrics": map[string]any{"root_path": hostRoot, "collection_interval": "60s", "scrapers": map[string]any{
 			"cpu": map[string]any{}, "disk": map[string]any{}, "filesystem": map[string]any{}, "load": map[string]any{},
 			"memory": map[string]any{}, "network": map[string]any{}}},
 	}
-	logReceivers := []string{"journald"}
+	logReceivers := []string{"journald", "otlp"}
 	for i, name := range names {
 		receivers["file_log/"+name] = map[string]any{
 			"include":   []string{"${env:MITSTACK_LOG_" + strconv.Itoa(i) + "}"},

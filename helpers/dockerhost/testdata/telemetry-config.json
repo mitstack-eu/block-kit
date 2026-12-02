@@ -13,6 +13,9 @@
       "root_path": "/hostfs",
       "start_at": "end"
     },
+    "otlp": {
+      "protocols": {"http": {"endpoint": "127.0.0.1:4318"}}
+    },
     "file_log/caddy": {
       "include": ["${env:MITSTACK_LOG_0}"],
       "operators": [{"add_metadata_from_filepath": false, "format": "docker", "type": "container"}],
@@ -77,7 +80,7 @@
       "logs": {
         "exporters": ["otlp_http"],
         "processors": ["memory_limiter", "redaction", "resource/subscription", "batch"],
-        "receivers": ["journald", "file_log/caddy", "file_log/pull-agent"]
+        "receivers": ["journald", "otlp", "file_log/caddy", "file_log/pull-agent"]
       },
       "metrics": {
         "exporters": ["otlp_http"],
