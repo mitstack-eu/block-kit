@@ -209,17 +209,19 @@ func addressesBeyondTheReceiver(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addresses, network := []string{net.JoinHostPort(receiver.Hostname(), otlpGRPCPort)}, false
+	addresses, beyondLoopback := []string{net.JoinHostPort(receiver.Hostname(), otlpGRPCPort)}, false
 	for _, a := range interfaces {
 		ip, isIP := a.(*net.IPNet)
 		if !isIP || ip.IP.String() == receiver.Hostname() || ip.IP.IsLinkLocalUnicast() {
 			continue
 		}
-		network = network || !ip.IP.IsLoopback()
-		addresses = append(addresses, net.JoinHostPort(ip.IP.String(), receiver.Port()), net.JoinHostPort(ip.IP.String(), otlpGRPCPort))
+		beyondLoopback = beyondLoopback || !ip.IP.IsLoopback()
+		for _, port := range []string{receiver.Port(), otlpGRPCPort} {
+			addresses = append(addresses, net.JoinHostPort(ip.IP.String(), port))
+		}
 	}
-	if !network {
-		t.Fatalf("the host has no address beyond loopback to dial; want one, as another machine on the network would reach")
+	if !beyondLoopback {
+		t.Fatalf("the host has no address beyond loopback, so no dial stands in for another machine on the network")
 	}
 	return addresses
 }

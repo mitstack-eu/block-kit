@@ -132,14 +132,21 @@ func TestTelemetryConfig_PassesOTLPRecordsThroughTheJournalsProcessorsInTheLogsP
 			takenBy = append(takenBy, name)
 		}
 	}
-	if names := slices.Sorted(maps.Keys(pipelines)); !slices.Equal(takenBy, []string{"logs"}) || !slices.Equal(names, []string{"logs", "metrics"}) {
-		t.Errorf("the otlp receiver feeds the pipelines %v of %v; want the logs pipeline alone, and no pipeline but logs and metrics", takenBy, names)
+	if names := slices.Sorted(maps.Keys(pipelines)); !slices.Equal(names, []string{"logs", "metrics"}) {
+		t.Errorf("the config runs the pipelines %v; want logs and metrics alone, so no traces pipeline", names)
+	}
+	if !slices.Equal(takenBy, []string{"logs"}) {
+		t.Errorf("the otlp receiver feeds the pipelines %v; want the logs pipeline alone", takenBy)
 	}
 	logs := pipelines["logs"]
-	processors := namesIn(logs, "processors")
-	if !slices.Contains(namesIn(logs, "receivers"), "journald") || !slices.Contains(processors, "redaction") ||
-		!slices.Contains(processors, "resource/subscription") || !slices.Equal(namesIn(logs, "exporters"), []string{"otlp_http"}) {
-		t.Errorf("the logs pipeline is %v; want the journal beside the otlp receiver, through redaction and resource/subscription, exported by otlp_http alone", logs)
+	if !slices.Contains(namesIn(logs, "receivers"), "journald") {
+		t.Errorf("the logs pipeline is %v; want the journal beside the otlp receiver", logs)
+	}
+	if processors := namesIn(logs, "processors"); !slices.Contains(processors, "redaction") || !slices.Contains(processors, "resource/subscription") {
+		t.Errorf("the logs pipeline runs the processors %v; want redaction and resource/subscription among them", processors)
+	}
+	if exporters := namesIn(logs, "exporters"); !slices.Equal(exporters, []string{"otlp_http"}) {
+		t.Errorf("the logs pipeline exports through %v; want otlp_http alone", exporters)
 	}
 }
 
