@@ -143,21 +143,17 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 	}
 	exporter := map[string]any{"metrics_endpoint": e.MetricsEndpoint, "logs_endpoint": e.LogsEndpoint,
 		"auth": map[string]any{"authenticator": "bearertokenauth"}}
-	appProcessors := []string{"memory_limiter", "redaction", "resource/app", "transform/app"}
 	pipelines := map[string]any{
 		"logs": map[string]any{"receivers": logReceivers, "exporters": []string{"otlp_http"},
 			"processors": []string{"memory_limiter", "redaction", "resource/subscription", "batch"}},
 		"metrics": map[string]any{"receivers": []string{"host_metrics"}, "exporters": []string{"otlp_http"},
 			"processors": []string{"memory_limiter", "redaction", "resource/subscription", "transform/datapoints", "batch"}},
-		"logs/apps": map[string]any{"receivers": []string{"otlp/apps"}, "exporters": []string{"otlp_http"},
-			"processors": append(slices.Clone(appProcessors), "batch")},
-		"metrics/apps": map[string]any{"receivers": []string{"otlp/apps"}, "exporters": []string{"otlp_http"},
-			"processors": append(slices.Clone(appProcessors), "transform/datapoints", "batch")},
+		"logs/apps":    appPipeline(),
+		"metrics/apps": appPipeline("transform/datapoints"),
 	}
 	if e.TracesEndpoint != "" {
 		exporter["traces_endpoint"] = e.TracesEndpoint
-		pipelines["traces/apps"] = map[string]any{"receivers": []string{"otlp/apps"}, "exporters": []string{"otlp_http"},
-			"processors": append(slices.Clone(appProcessors), "batch")}
+		pipelines["traces/apps"] = appPipeline()
 	}
 	config := map[string]any{
 		"extensions": map[string]any{
@@ -200,6 +196,14 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 		return File{}, err
 	}
 	return File{Path: TelemetryDir + "/config.yaml", Mode: readableMode, Content: string(raw) + "\n"}, nil
+}
+
+// appPipeline takes the apps' records, which never pass resource/subscription and so never carry the host's
+// subscription.
+func appPipeline(extra ...string) map[string]any {
+	processors := append([]string{"memory_limiter", "redaction", "resource/app", "transform/app"}, extra...)
+	return map[string]any{"receivers": []string{"otlp/apps"}, "exporters": []string{"otlp_http"},
+		"processors": append(processors, "batch")}
 }
 
 const (
