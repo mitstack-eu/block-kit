@@ -252,10 +252,12 @@ func pushesUntil(next func() string, holding map[string]string) []string {
 }
 
 // holdsAttribute finds the protobuf encoding of one string attribute, a KeyValue whose AnyValue holds the string, in a
-// push; it reads each length as one byte, which holds for a key and value under 128 bytes.
+// push, with its two fields in either order as protobuf allows; it reads each length as one byte, which holds for a key
+// and value under 128 bytes.
 func holdsAttribute(push, key, value string) bool {
 	anyValue := "\x0a" + string(rune(len(value))) + value
-	return strings.Contains(push, "\x0a"+string(rune(len(key)))+key+"\x12"+string(rune(len(anyValue)))+anyValue)
+	keyField, valueField := "\x0a"+string(rune(len(key)))+key, "\x12"+string(rune(len(anyValue)))+anyValue
+	return strings.Contains(push, keyField+valueField) || strings.Contains(push, valueField+keyField)
 }
 
 func holding(pushes []string, text string) string {
