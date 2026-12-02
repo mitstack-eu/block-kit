@@ -2,6 +2,8 @@ package dockerhost_test
 
 import (
 	"encoding/json"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +90,93 @@ func TestTelemetryConfig_ReadsThePushTokenFromMemoryNeverFromTheHostsDisk(t *tes
 	if token, _ := auth["filename"].(string); !strings.HasPrefix(token, "/run/") {
 		t.Errorf("the Collector reads the push token from %v; want a file under /run, which systemd keeps in memory", auth["filename"])
 	}
+}
+
+func TestTelemetryConfig_TakesOTLPLogRecordsOverHTTPOnTheHostsLoopbackAlone(t *testing.T) {
+	file, err := hostTelemetry.Config(cockpit, telemetrySub)
+
+	if err != nil {
+		t.Fatalf("Config(%+v, %q): %v", cockpit, telemetrySub, err)
+	}
+	receivers, _ := decodeJSON(t, []byte(file.Content))["receivers"].(map[string]any)
+	otlp, _ := receivers["otlp"].(map[string]any)
+	protocols, _ := otlp["protocols"].(map[string]any)
+	if _, http := protocols["http"]; len(protocols) != 1 || !http {
+		t.Errorf("the otlp receiver declares the protocols %v; want OTLP/HTTP alone", protocols)
+	}
+	for name, protocol := range protocols {
+		settings, _ := protocol.(map[string]any)
+		endpoint, _ := settings["endpoint"].(string)
+		if !onLoopback(endpoint) {
+			t.Errorf("the otlp receiver's %s protocol listens on %q; want 127.0.0.1 and a port, never the Collector's default", name, endpoint)
+		}
+	}
+	for _, endpoint := range endpointsIn(receivers) {
+		if !onLoopback(endpoint) {
+			t.Errorf("a receiver listens on %q; want 127.0.0.1 alone", endpoint)
+		}
+	}
+}
+
+func TestTelemetryConfig_PassesOTLPRecordsThroughTheJournalsProcessorsInTheLogsPipelineAlone(t *testing.T) {
+	file, err := hostTelemetry.Config(cockpit, telemetrySub)
+
+	if err != nil {
+		t.Fatalf("Config(%+v, %q): %v", cockpit, telemetrySub, err)
+	}
+	service, _ := decodeJSON(t, []byte(file.Content))["service"].(map[string]any)
+	pipelines, _ := service["pipelines"].(map[string]any)
+	var takenBy []string
+	for name, pipeline := range pipelines {
+		if slices.Contains(namesIn(pipeline, "receivers"), "otlp") {
+			takenBy = append(takenBy, name)
+		}
+	}
+	if names := slices.Sorted(maps.Keys(pipelines)); !slices.Equal(takenBy, []string{"logs"}) || !slices.Equal(names, []string{"logs", "metrics"}) {
+		t.Errorf("the otlp receiver feeds the pipelines %v of %v; want the logs pipeline alone, and no pipeline but logs and metrics", takenBy, names)
+	}
+	logs := pipelines["logs"]
+	processors := namesIn(logs, "processors")
+	if !slices.Contains(namesIn(logs, "receivers"), "journald") || !slices.Contains(processors, "redaction") ||
+		!slices.Contains(processors, "resource/subscription") || !slices.Equal(namesIn(logs, "exporters"), []string{"otlp_http"}) {
+		t.Errorf("the logs pipeline is %v; want the journal beside the otlp receiver, through redaction and resource/subscription, exported by otlp_http alone", logs)
+	}
+}
+
+// endpointsIn returns every endpoint value found at any depth under the decoded config section v.
+func endpointsIn(v any) []string {
+	var found []string
+	switch v := v.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if endpoint, isString := child.(string); key == "endpoint" && isString {
+				found = append(found, endpoint)
+			}
+			found = append(found, endpointsIn(child)...)
+		}
+	case []any:
+		for _, child := range v {
+			found = append(found, endpointsIn(child)...)
+		}
+	}
+	return found
+}
+
+func onLoopback(endpoint string) bool {
+	host, port, err := net.SplitHostPort(endpoint)
+	return err == nil && host == "127.0.0.1" && port != ""
+}
+
+// namesIn returns the names the decoded pipeline holds under key.
+func namesIn(pipeline any, key string) []string {
+	settings, _ := pipeline.(map[string]any)
+	values, _ := settings[key].([]any)
+	var names []string
+	for _, value := range values {
+		name, _ := value.(string)
+		names = append(names, name)
+	}
+	return names
 }
 
 func TestTelemetryConfig_RefusesAnExportOrContainerItCannotTrust(t *testing.T) {

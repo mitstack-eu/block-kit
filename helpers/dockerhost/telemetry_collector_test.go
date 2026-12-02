@@ -8,8 +8,10 @@ import (
 	"context"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,8 +23,80 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
 )
 
+// otlpGRPCPort is where the Collector's otlp receiver opens OTLP/gRPC by default.
+const otlpGRPCPort = "4317"
+
 // The pinned Collector masks a password before it leaves the host and counts a push the backend refused.
 func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
+	next, edgeLog := startCollector(t)
+	line := `{"log":"login ok password=hunter2 for user\n","stream":"stdout","time":"2026-12-01T20:00:00.000000000Z"}` + "\n"
+	if err := os.WriteFile(edgeLog, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs string
+	for !strings.Contains(logs, "login ok") {
+		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") {
+			logs = push
+		}
+	}
+	res, err := http.Get(dockerhost.TelemetryMetrics)
+
+	if err != nil {
+		t.Fatalf("GET %s: %v", dockerhost.TelemetryMetrics, err)
+	}
+	metrics, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if strings.Contains(logs, "hunter2") || !strings.Contains(logs, telemetrySub) || !strings.Contains(logs, "caddy") {
+		t.Errorf("the edge's log reached the backend as %q; want the password masked, the subscription id and the container name", logs)
+	}
+	failed := false
+	for _, l := range strings.Split(string(metrics), "\n") {
+		if rest, found := strings.CutPrefix(l, "otelcol_exporter_send_failed_metric_points{"); found && !strings.HasSuffix(rest, "} 0") {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Errorf("%s holds no failed metric points after a push answered 401:\n%s", dockerhost.TelemetryMetrics, metrics)
+	}
+}
+
+// A record a host process posts on loopback reaches the backend masked and tagged, and no other address answers.
+func TestTelemetryCollector_ExportsARecordPostedOnLoopbackAndAnswersNowhereElse(t *testing.T) {
+	next, _ := startCollector(t)
+	record := `{"resourceLogs":[{"resource":{"attributes":[{"key":"mitstack.subscription.id","value":{"stringValue":"sub_spoofed"}}]},` +
+		`"scopeLogs":[{"logRecords":[{"body":{"stringValue":"backup done password=hunter2"}}]}]}]}`
+
+	res, err := http.Post(dockerhost.TelemetryOTLPLogs, "application/json", strings.NewReader(record))
+
+	if err != nil {
+		t.Fatalf("POST %s: %v", dockerhost.TelemetryOTLPLogs, err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s answered %s; want 200 OK", dockerhost.TelemetryOTLPLogs, res.Status)
+	}
+	var logs string
+	for !strings.Contains(logs, "backup done") {
+		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") {
+			logs = push
+		}
+	}
+	if strings.Contains(logs, "hunter2") || strings.Contains(logs, "sub_spoofed") || !strings.Contains(logs, telemetrySub) {
+		t.Errorf("the posted record reached the backend as %q; want the password masked and the subscription id %s in place of the one it claimed", logs, telemetrySub)
+	}
+	for _, address := range addressesBeyondTheReceiver(t) {
+		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+			conn.Close()
+			t.Errorf("%s answered; want the Collector to take OTLP on %s alone", address, dockerhost.TelemetryOTLPLogs)
+		}
+	}
+}
+
+// startCollector runs the pinned Collector on the host as its unit does, pushing to a test backend that refuses every
+// metrics push, and returns once the first metrics push arrives, with the next push and the edge's log file.
+func startCollector(t *testing.T) (next func() string, edgeLog string) {
+	t.Helper()
 	pushes := make(chan string, 64)
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -65,7 +139,7 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edgeLog := filepath.Join(dir, "caddy-json.log")
+	edgeLog = filepath.Join(dir, "caddy-json.log")
 	// The runner owns these files, and root with every capability dropped reads only a file it owns or one open to all.
 	for name, content := range map[string]string{
 		"config.yaml": config.Content, "token": "push-token-for-the-test", "caddy-json.log": "", "pull-agent-json.log": "",
@@ -107,8 +181,8 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	next := func() string {
+	t.Cleanup(cancel)
+	next = func() string {
 		t.Helper()
 		select {
 		case push := <-pushes:
@@ -120,34 +194,32 @@ func TestTelemetryCollector_MasksSecretsAndCountsARefusedPush(t *testing.T) {
 	}
 	for !strings.HasPrefix(next(), "/otlp/v1/metrics ") {
 	}
-	line := `{"log":"login ok password=hunter2 for user\n","stream":"stdout","time":"2026-12-01T20:00:00.000000000Z"}` + "\n"
-	if err := os.WriteFile(edgeLog, []byte(line), 0o644); err != nil {
+	return next, edgeLog
+}
+
+// addressesBeyondTheReceiver returns the receiver's port and the OTLP/gRPC one on each of the host's addresses but
+// 127.0.0.1, and the OTLP/gRPC one on 127.0.0.1 itself.
+func addressesBeyondTheReceiver(t *testing.T) []string {
+	t.Helper()
+	receiver, err := url.Parse(dockerhost.TelemetryOTLPLogs)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	var logs string
-	for !strings.Contains(logs, "login ok") {
-		if push := next(); strings.HasPrefix(push, "/otlp/v1/logs ") {
-			logs = push
-		}
-	}
-	res, err := http.Get(dockerhost.TelemetryMetrics)
-
+	interfaces, err := net.InterfaceAddrs()
 	if err != nil {
-		t.Fatalf("GET %s: %v", dockerhost.TelemetryMetrics, err)
+		t.Fatal(err)
 	}
-	metrics, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if strings.Contains(logs, "hunter2") || !strings.Contains(logs, telemetrySub) || !strings.Contains(logs, "caddy") {
-		t.Errorf("the edge's log reached the backend as %q; want the password masked, the subscription id and the container name", logs)
-	}
-	failed := false
-	for _, l := range strings.Split(string(metrics), "\n") {
-		if rest, found := strings.CutPrefix(l, "otelcol_exporter_send_failed_metric_points{"); found && !strings.HasSuffix(rest, "} 0") {
-			failed = true
+	addresses, network := []string{net.JoinHostPort(receiver.Hostname(), otlpGRPCPort)}, false
+	for _, a := range interfaces {
+		ip, isIP := a.(*net.IPNet)
+		if !isIP || ip.IP.String() == receiver.Hostname() || ip.IP.IsLinkLocalUnicast() {
+			continue
 		}
+		network = network || !ip.IP.IsLoopback()
+		addresses = append(addresses, net.JoinHostPort(ip.IP.String(), receiver.Port()), net.JoinHostPort(ip.IP.String(), otlpGRPCPort))
 	}
-	if !failed {
-		t.Errorf("%s holds no failed metric points after a push answered 401:\n%s", dockerhost.TelemetryMetrics, metrics)
+	if !network {
+		t.Fatalf("the host has no address beyond loopback to dial; want one, as another machine on the network would reach")
 	}
+	return addresses
 }
