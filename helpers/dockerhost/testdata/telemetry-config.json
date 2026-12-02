@@ -89,6 +89,10 @@
           "set(resource.attributes[\"service.namespace\"], Split(resource.attributes[\"mitstack.login\"], \".\")[0])",
           "set(resource.attributes[\"mitstack.subscription.id\"], Split(resource.attributes[\"mitstack.login\"], \".\")[1])",
           "delete_key(resource.attributes, \"mitstack.login\")"
+        ]},
+        {"context": "datapoint", "statements": [
+          "delete_key(datapoint.attributes, \"service.namespace\")",
+          "delete_key(datapoint.attributes, \"mitstack.subscription.id\")"
         ]}
       ],
       "trace_statements": [

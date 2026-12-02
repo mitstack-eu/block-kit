@@ -447,7 +447,7 @@ func TestTelemetryUnit_MakesAnEmptyLoginFileOnlyWhileTheHostHoldsNone(t *testing
 				}
 			}
 
-			ran, out, err := runExecStartWith(t, logPathsOfDocker, bridgeGateway, strings.NewReplacer("$$", "$", dockerhost.TelemetryDir, dir))
+			ran, out, err := runExecStartWith(t, logPathsOfDocker, bridgeGateway, logins)
 
 			if err != nil || ran == "" {
 				t.Fatalf("the unit's start command = %v after docker run %q: %s; want docker run", err, ran, out)
@@ -468,11 +468,11 @@ func TestTelemetryUnit_MakesAnEmptyLoginFileOnlyWhileTheHostHoldsNone(t *testing
 // inspect runs gateway, and returns the arguments of the docker run it made, one a line.
 func runExecStart(t *testing.T, inspect, gateway string) (string, []byte, error) {
 	t.Helper()
-	return runExecStartWith(t, inspect, gateway, strings.NewReplacer("$$", "$"))
+	return runExecStartWith(t, inspect, gateway, filepath.Join(t.TempDir(), filepath.Base(dockerhost.TelemetryAppLogins)))
 }
 
-// runExecStartWith is runExecStart with the start command rewritten by unescape, which turns systemd's $$ into $.
-func runExecStartWith(t *testing.T, inspect, gateway string, unescape *strings.Replacer) (string, []byte, error) {
+// runExecStartWith is runExecStart with the host's login file at logins.
+func runExecStartWith(t *testing.T, inspect, gateway, logins string) (string, []byte, error) {
 	t.Helper()
 	unit, err := hostTelemetry.Unit()
 	if err != nil {
@@ -481,7 +481,7 @@ func runExecStartWith(t *testing.T, inspect, gateway string, unescape *strings.R
 	var command string
 	for _, line := range strings.Split(unit.Content, "\n") {
 		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
-			command = unescape.Replace(strings.TrimSuffix(rest, "'"))
+			command = strings.NewReplacer("$$", "$", dockerhost.TelemetryAppLogins, logins).Replace(strings.TrimSuffix(rest, "'"))
 		}
 	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")

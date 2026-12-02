@@ -339,6 +339,7 @@ func startCollector(t *testing.T) (next func() string, edgeLog string) {
 	for _, line := range strings.Split(unit.Content, "\n") {
 		if rest, found := strings.CutPrefix(line, "ExecStart=/bin/sh -c '"); found {
 			command = strings.NewReplacer("$$", "$", "--name mitstack-telemetry", "--name "+name+" -e SSL_CERT_FILE="+dockerhost.TelemetryDir+"/ca.pem",
+				dockerhost.TelemetryAppLogins, filepath.Join(dir, filepath.Base(dockerhost.TelemetryAppLogins)),
 				"-v "+dockerhost.TelemetryDir+":", "-v "+dir+":").Replace(strings.TrimSuffix(rest, "'"))
 		}
 	}
