@@ -1330,11 +1330,18 @@ address, IP address or card number.
 
 A program on the host can hand the Collector its own log records too, such as
 the result of a backup run. It posts them as OTLP over plain HTTP to
-`TelemetryOTLPLogs`, which is `http://127.0.0.1:4318/v1/logs`. The Collector
-listens there on the host's loopback address alone, so no other machine can
-reach it, and it opens no OTLP/gRPC port. Those records go through the same
-masking as the journal's and carry the host's subscription id, which replaces
-any id a record names itself.
+`dockerhost.TelemetryOTLPLogs`, which is `http://127.0.0.1:4318/v1/logs`. The
+Collector listens there on the host's loopback address alone, so no other
+machine can reach it, and it opens no OTLP/gRPC port. Those records go through
+the same masking as the journal's. They also carry the subscription id that
+`Config` stamps on every record, which replaces any id a record names itself.
+
+A post carries an OTLP logs request as JSON, with
+`Content-Type: application/json`. This one sends a single line:
+
+```json
+{"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "backup done"}}]}]}]}
+```
 
 In this example, `t` ships the logs of a container named `pull-agent` beside
 the edge's, and renders the Collector's two files:
