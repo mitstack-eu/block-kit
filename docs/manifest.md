@@ -258,9 +258,28 @@ under it. `kittest.AssertBlock` runs the block both ways, as the
 describes.
 
 `provides` names resources from the block's own `resources`, and never an
-entry marked many or carrying `when`, because a binding names one resource
-that exists. The outputs of a provided resource, such as a host's address,
-reach the other blocks of the app that require its type.
+entry marked many, because a binding names one resource. The outputs of a
+provided resource, such as a host's address, reach the other blocks of the app
+that require its type.
+
+A provided entry may carry `when`, so the block offers the resource only for
+the values that create it. The block from the `when` example above offers its
+spare volume only while `location` is `hel1`:
+
+```yaml
+resources:
+  - { name: server, type: hetzner.server }
+  - name: spare-volume
+    type: hetzner.volume
+    when: { input: location, values: [hel1] }
+provides: [server, spare-volume]
+```
+
+The platform lets another block bind such an offer only while the providing
+subscription's inputs include the entry. It refuses an update or upgrade
+whose inputs would leave the entry out while another block binds it, and the
+refusal names each of those blocks. The console shows the offer as available
+only while the inputs include the entry.
 
 A binding is one value the engine hands the block from a resource. It is
 written `requires.<reference>.outputs.<output>` for an output of the resource
