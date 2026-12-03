@@ -263,8 +263,8 @@ provided resource, such as a host's address, reach the other blocks of the app
 that require its type.
 
 A provided entry may carry `when`, so the block offers the resource only for
-the values that create it. The block from the `when` example above offers its
-spare volume only while `location` is `hel1`:
+the values that create it. The `spare-volume` example above, providing its
+volume, offers it only while `location` is `hel1`:
 
 ```yaml
 resources:
@@ -275,11 +275,13 @@ resources:
 provides: [server, spare-volume]
 ```
 
-The platform lets another block bind such an offer only while the providing
-subscription's inputs include the entry. It refuses an update or upgrade
-whose inputs would leave the entry out while another block binds it, and the
-refusal names each of those blocks. The console shows the offer as available
-only while the inputs include the entry.
+The platform hands such an offer to another block only while the providing
+subscription's inputs include the entry. While they leave it out, a block
+that requires the type gets nothing from that provider, so its requirement
+stays unmet unless another provider meets it or the requirement is
+`optional`. The platform refuses a change to the providing subscription's
+inputs or release that would leave the entry out while another block uses it,
+and the refusal names each of those blocks.
 
 A binding is one value the engine hands the block from a resource. It is
 written `requires.<reference>.outputs.<output>` for an output of the resource
