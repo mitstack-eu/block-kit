@@ -16,12 +16,12 @@ const usage = `usage: mitstack-cert authority <authority dir>
        mitstack-cert days-left <authority dir> <certificate dir>`
 
 const (
-	exitDone       = 0
-	exitFailed     = 1
-	exitUsage      = 2
-	argsOfOne      = 2
-	argsOfDaysLeft = 3
-	argsOfIssue    = 4
+	exitDone        = 0
+	exitFailed      = 1
+	exitUsage       = 2
+	argsOfAuthority = 2
+	argsOfDaysLeft  = 3
+	argsOfIssue     = 4
 )
 
 func main() {
@@ -31,7 +31,7 @@ func main() {
 // run prints only a result on out, so a shell reading the day count never reads a failure as one.
 func run(args []string, out, errOut io.Writer, now func() time.Time) int {
 	switch {
-	case len(args) == argsOfOne && args[0] == "authority":
+	case len(args) == argsOfAuthority && args[0] == "authority":
 		return ensureAuthority(out, errOut, args[1], now())
 	case len(args) == argsOfIssue && args[0] == "issue":
 		return issue(out, errOut, args[1], args[2], args[3], now())

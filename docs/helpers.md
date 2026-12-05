@@ -572,9 +572,10 @@ it, and trusts only that authority when it reaches the app. Nothing in the kit
 skips verifying a certificate.
 
 The kit supplies the program `mitstack-cert`, which does the certificate
-work. A host copies it out of the kit's tools image as it copies the probe,
-with `tools.Cert` naming its path, `tools.CertPath`, and its sha256, before
-the first step below. The program is built from `cmd/mitstack-cert` on the
+work. A host copies it out of the kit's tools image as
+[Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
+describes, with `tools.Cert` naming its path, `tools.CertPath`, and its
+sha256, before the first step below. The program is built from `cmd/mitstack-cert` on the
 package `helpers/hostca`.
 
 Steps 1 to 4 belong to the host's own setup. It runs steps 2 to 4 for every
@@ -593,10 +594,14 @@ belongs to the app's container definition.
    The certificate names the container, such as `shop-app`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
    `tls.key` at mode `0600`. The host mounts `<cert dir>` read-only into the
-   app's container, where the app serves those two files.
+   app's container at a path of the host's choosing, such as `/mitstack-cert`,
+   and tells the app, in the way the app takes its settings, to serve
+   `/mitstack-cert/tls.crt` and `/mitstack-cert/tls.key`.
 3. It runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
-   days the certificate has left. The host issues a new certificate before
-   that count runs out, and also whenever the command exits non-zero. It
+   days the certificate has left, such as `90` on the day of issue. Past the
+   certificate's end it prints `-1` for the first day or part of a day, and
+   lower after that. The host issues a new certificate when the count is 30
+   or less, and also whenever the command exits non-zero. It
    exits non-zero when the certificate or its key is missing or unreadable,
    when the authority did not sign the certificate, or when the key
    is not the certificate's. The host restarts the app only after `issue`
@@ -642,6 +647,10 @@ so even for root in the container, since it maps a container's users to other
 user ids on the host. The host then changes the owner of `<cert dir>` and of
 the key in it to the host user id the app runs as, with `chown`. It does so
 again after every `issue`, since each issue writes a new key file.
+
+The edge's `IPUpstream`, the site that answers on the host's public IP,
+always reaches its app over plain HTTP. It never names an app that serves only
+TLS.
 
 A route with `UpstreamCA` set renders the upstream as `https://` and names the
 container as the server. That name is the one the edge checks the app's
