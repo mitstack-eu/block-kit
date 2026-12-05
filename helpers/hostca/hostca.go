@@ -21,7 +21,6 @@ import (
 	"time"
 )
 
-// The files an authority's directory and an app's certificate directory hold.
 const (
 	AuthorityCertFile = "ca.crt"
 	AuthorityKeyFile  = "ca.key"
@@ -52,8 +51,8 @@ type authority struct {
 	key  crypto.Signer
 }
 
-// EnsureAuthority makes a ten-year authority of path length 0 in dir unless dir holds one already, and reports whether
-// it made one. It refuses a dir holding only one of the authority's two files.
+// EnsureAuthority makes an authority in dir unless dir holds one, refusing a dir holding only one of its two files so a
+// lost key is never quietly replaced.
 func EnsureAuthority(dir string, now time.Time) (bool, error) {
 	if err := named(dir); err != nil {
 		return false, err
@@ -107,8 +106,8 @@ func makeAuthority(dir string, now time.Time) error {
 	return writePair(dir, AuthorityCertFile, AuthorityKeyFile, der, key)
 }
 
-// Issue writes outDir's certificate and key for the container name and 127.0.0.1, signed by the authority in
-// authorityDir and ending 90 days from now. It refuses an authority that ends before the certificate would.
+// Issue writes outDir's certificate and key for the container name and 127.0.0.1, refusing an authority that ends
+// before the certificate would.
 func Issue(authorityDir, name, outDir string, now time.Time) error {
 	if err := named(authorityDir, outDir); err != nil {
 		return err
@@ -150,8 +149,8 @@ func Issue(authorityDir, name, outDir string, now time.Time) error {
 	return writePair(outDir, CertFile, KeyFile, der, key)
 }
 
-// DaysLeft is the number of whole days before the certificate in certDir ends, below zero once it has. It fails a
-// certificate the authority in authorityDir did not sign or whose key is not the one beside it, which a caller renews.
+// DaysLeft is the whole days before the certificate in certDir ends, below zero once it has, and fails a certificate
+// the authority did not sign or whose key is not its own, so a caller renews it.
 func DaysLeft(authorityDir, certDir string, now time.Time) (int, error) {
 	if err := named(authorityDir, certDir); err != nil {
 		return 0, err
@@ -267,7 +266,7 @@ func newSerial() (*big.Int, error) {
 	return serial, nil
 }
 
-// writePair writes the key before the certificate, each by rename, so a reader never sees a certificate without its key.
+// writePair writes the key before the certificate, each by rename, so a reader never reads a half-written file.
 func writePair(dir, certName, keyName string, certDER []byte, key *ecdsa.PrivateKey) error {
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {

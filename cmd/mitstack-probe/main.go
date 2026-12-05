@@ -1,4 +1,4 @@
-// Command mitstack-probe is the health check an app's container runs from a copy its host bind-mounts, so it needs no tool of the app's image: it exits 0 when its URL answers below 400, a redirect never followed, and 1 otherwise.
+// Command mitstack-probe is the health check an app's container runs from a copy its host bind-mounts, so it needs no tool of the app's image: it exits 0 when its URL answers below 400, a redirect never followed, 2 on a usage it does not know, and 1 otherwise, and with -ca it trusts only the authority file named.
 package main
 
 import (
