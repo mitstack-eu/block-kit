@@ -24,8 +24,8 @@ var ErrNotFastForward = errors.New("ghapi: the parent is no longer the tip of ma
 
 var fullSHA = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// checkRevision refuses anything but a full commit SHA, so no branch name, short prefix, "." or ".." reaches a request path or query.
-func checkRevision(revision string) error {
+// CheckRevision refuses anything but a full commit SHA, 40 lowercase hex or 64 for SHA-256, so no branch name, short prefix, "." or ".." reaches a request path or query.
+func CheckRevision(revision string) error {
 	if !fullSHA.MatchString(revision) {
 		return fmt.Errorf("ghapi: revision %q is not a full lowercase hex commit SHA", revision)
 	}
@@ -75,7 +75,7 @@ func (c *Client) CommitTree(ctx context.Context, repoFullName, revision string) 
 	if err != nil {
 		return "", err
 	}
-	if err := checkRevision(revision); err != nil {
+	if err := CheckRevision(revision); err != nil {
 		return "", err
 	}
 	return c.commitTree(ctx, repo, revision)
@@ -87,7 +87,7 @@ func (c *Client) CommittedAt(ctx context.Context, repoFullName, revision string)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if err := checkRevision(revision); err != nil {
+	if err := CheckRevision(revision); err != nil {
 		return time.Time{}, err
 	}
 	commit, err := c.gitCommit(ctx, repo, revision)
@@ -106,7 +106,7 @@ func (c *Client) ReadFileAt(ctx context.Context, repoFullName, revision, path st
 	if err != nil {
 		return nil, false, err
 	}
-	if err := checkRevision(revision); err != nil {
+	if err := CheckRevision(revision); err != nil {
 		return nil, false, err
 	}
 	escaped, err := escapeRepoPath(path)
@@ -148,7 +148,7 @@ func (c *Client) CommitChanges(ctx context.Context, repoFullName, parent, messag
 		return "", err
 	}
 	if parent != "" {
-		if err := checkRevision(parent); err != nil {
+		if err := CheckRevision(parent); err != nil {
 			return "", err
 		}
 	}
@@ -176,7 +176,7 @@ func (c *Client) BuildCommit(ctx context.Context, repoFullName, parent, message 
 		return BuiltCommit{}, err
 	}
 	if parent != "" {
-		if err := checkRevision(parent); err != nil {
+		if err := CheckRevision(parent); err != nil {
 			return BuiltCommit{}, err
 		}
 	}
@@ -215,7 +215,7 @@ func (c *Client) CommitParentAndPaths(ctx context.Context, repoFullName, revisio
 	if err != nil {
 		return "", nil, err
 	}
-	if err := checkRevision(revision); err != nil {
+	if err := CheckRevision(revision); err != nil {
 		return "", nil, err
 	}
 	base := "/repos/" + repo + "/commits/" + url.PathEscape(revision)
@@ -278,7 +278,7 @@ func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	if err := checkRevision(tree); err != nil {
+	if err := CheckRevision(tree); err != nil {
 		return nil, err
 	}
 	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)

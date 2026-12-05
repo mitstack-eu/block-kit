@@ -4,7 +4,6 @@ package upstream
 import (
 	"context"
 	"fmt"
-	"regexp"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
@@ -17,15 +16,15 @@ type Follow struct {
 	Limit   int
 }
 
-var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // NewestPassing returns the newest of the branch's Limit newest commits, newer than Since, that has at least one check run and whose every run completed as success, neutral or skipped, and "" when none has.
 func NewestPassing(ctx context.Context, c *ghapi.Client, f Follow) (string, error) {
 	if _, err := ghapi.SafeRepo(f.Project); err != nil {
 		return "", err
 	}
-	if f.Since != "" && !fullSHA.MatchString(f.Since) {
-		return "", fmt.Errorf("upstream: the followed commit %q is no full lowercase hex commit SHA", f.Since)
+	if f.Since != "" {
+		if err := ghapi.CheckRevision(f.Since); err != nil {
+			return "", fmt.Errorf("upstream: the followed commit: %w", err)
+		}
 	}
 	commits, err := c.RecentCommits(ctx, f.Project, f.Branch, f.Limit)
 	if err != nil {
