@@ -2377,8 +2377,9 @@ One call to `NewestPassing` costs one GitHub call to list the commits, plus
 one for each commit newer than `Since` it judges, and one more for each
 further page of that commit's runs. When the followed commit is still the
 newest, it costs that one call. When no recent commit has passed, a `Limit`
-of 20 costs 21 calls or more. So a block calls it once per request, from one
-place, and keeps the answer for the rest of that request.
+of 20 costs 21 calls or more. So a block calls it at most once in each call
+the platform sends it, such as one `validate`, and keeps the answer for the
+rest of that call.
 
 GitHub sends a project's followers no event, so the block adds no timer of
 its own, as
@@ -2391,8 +2392,9 @@ observer calls `NewestPassing` there. On a newer passing commit it reports
 `contract.Unknown` with `Redrive` set, the flag that asks the engine to send
 the `subscribe` again, as
 [Work that outlasts one call](handler.md#work-that-outlasts-one-call)
-explains. Until that `subscribe` lands, the platform shows the resource that
-observer reports on as failed. Set `Holds` on the client, as
+explains. Until that `subscribe` lands, the platform shows as failed the
+block's resource whose observation found the newer commit, such as the app's
+source. Set `Holds` on the client, as
 [Calling the GitHub API](#calling-the-github-api) shows, so a rate-limited
 read answers its call `pending:true`, with GitHub's reset as the time to look
 again.
@@ -2401,8 +2403,11 @@ again.
 
 `capabilities/github/landing` commits a block's files into an app's
 repository. Its `Propose` keeps a file set on the app's main through one pull
-request from the branch `mitstack/<subscription>/<name>`, and returns `nil`
-once main carries it:
+request from the branch `mitstack/<subscription>/<name>`. It returns `nil`
+once main carries the files, which is the first call when main requires no
+check. Until then it returns a `*handler.Waiting` naming what the pull request
+waits on, so the platform calls again. In this example `client` is the block's
+`*ghapi.Client`, and `commit` is the one `NewestPassing` returned:
 
 ```go
 err := landing.Propose(ctx, client, landing.Proposal{
@@ -2809,16 +2814,19 @@ header needs no transport of its own. `callhold.Transport` is an
 A held call returns the `Limited` error unsent. A call lost on the way, or
 answered `500` or above, leaves the hold for the next call to test. For a
 service that refuses with `429` and names its reset in a `RateLimit-Reset`
-header as Unix seconds, the three functions read like this. `YourHeldError`
-is your client's own error type carrying the hold's end. The Hetzner Cloud
+header as Unix seconds, the three functions read like this. The Hetzner Cloud
 client in `capabilities/hetzner/cloud/ratelimit.go` is built the same way.
 
-Give `YourHeldError` an `Unwrap` method that returns a `*handler.Waiting`
-whose `LookAgainAt` is the hold's end. The handler then answers the held step
+Make `Limited` return a `*callhold.Held`, or an error type of your own whose
+`Unwrap` returns one. A `callhold.Held` names the `Service` and the hold's end
+as `Until`. A zero `Until` means the hold has ended and no call has tested it
+yet, and its message says so. It unwraps to a `*handler.Waiting` whose
+`LookAgainAt` is the hold's end, so the handler answers the held step
 `pending:true` with that time to look again. An error that wraps no
 `*handler.Waiting` reads as a failure the platform retries at once, which
-spends the limit again. The GitHub client's `RateLimited` in
-`capabilities/github/ghapi/ratelimit.go` wraps one this way.
+spends the limit again. The GitHub and Hetzner Cloud clients each return their
+own `RateLimited`, which unwraps to a `callhold.Held`, so `errors.Is` also
+finds their `ErrRateLimited`.
 
 ```go
 func isRefusal(resp *http.Response) (bool, error) {
@@ -2833,7 +2841,7 @@ func resetAt(header http.Header, _ time.Time) (time.Time, bool) {
 	return time.Unix(secs, 0), err == nil && secs > 0
 }
 
-func limited(until time.Time) error { return &YourHeldError{Until: until} }
+func limited(until time.Time) error { return &callhold.Held{Service: "Example", Until: until} }
 
 var holds = callhold.New(time.Now, time.Minute, time.Hour)
 
@@ -2854,13 +2862,13 @@ after the code says what each one does. The code below is the body of
 its `RoundTrip(req *http.Request)` method, for a service that refuses with
 `429`. The transport type holds the
 `*callhold.Holds` as `holds`, the credential as `token`, and the transport
-that sends the call as `next`. `YourHeldError` is your client's own type
-implementing `error`, which carries when the pause ends:
+that sends the call as `next`. A held call returns a `*callhold.Held`, as
+above:
 
 ```go
 call, until, ok := holds.Admit(callhold.KeyOf(token))
 if !ok {
-	return nil, &YourHeldError{Until: until}
+	return nil, &callhold.Held{Service: "Example", Until: until}
 }
 defer call.Inconclusive()
 resp, err := next.RoundTrip(req)
@@ -2873,7 +2881,7 @@ case resp.StatusCode != http.StatusTooManyRequests:
 }
 _ = resp.Body.Close()
 until = call.Refused(func(now, until time.Time) time.Time { return until })
-return nil, &YourHeldError{Until: until}
+return nil, &callhold.Held{Service: "Example", Until: until}
 ```
 
 The refused answer is closed and dropped, so your client's caller sees only
@@ -2883,9 +2891,8 @@ the held error.
    ends, so your client returns at once and sends nothing.
 2. Once the pause ends, `Admit` lets one call out alone to test it. Every
    other call is refused at once with a zero `until` until that call is
-   answered. A zero `until` names no end, so your error should say the pause
-   is over but untested, as the Hetzner client's `RateLimited` does in the
-   next section.
+   answered. A zero `until` names no end, and a `callhold.Held` built with
+   it says the pause is over but untested.
 3. `Answered` ends the pause, since the service took the call.
 4. `Inconclusive` keeps the pause for the next call to test. A lost call or a
    server failure says nothing of the limit. Deferred, it does nothing once
