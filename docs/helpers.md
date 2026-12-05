@@ -596,8 +596,9 @@ own setup, which runs them:
    returns, since the key and the certificate are replaced one after the
    other.
 4. It copies `ca.crt` into the edge's `RouteDir` under the name
-   `dockerhost.HostAuthorityFile`, which is `mitstack-host-ca.crt`. Each route
-   to the app sets `UpstreamCA` to `dockerhost.EdgeHostAuthority`, which is
+   `dockerhost.HostAuthorityFile`, which is `mitstack-host-ca.crt`. Each
+   `dockerhost.Route` to the app sets its `UpstreamCA` field to
+   `dockerhost.EdgeHostAuthority`, which is
    `/etc/caddy/routes/mitstack-host-ca.crt`, the path the edge reads that copy
    at. The edge imports only the `.caddy` files of that directory, so the copy
    is never read as a site. The host copies `ca.crt` before it writes the
@@ -623,15 +624,17 @@ usage on standard error. It refuses these:
 - an authority that ends before a certificate issued now would
 
 The key belongs to the user who ran the program, at mode `0600`, and a
-directory the program makes is at mode `0700`. An app's container may run as
-a user that cannot read either. That happens under Docker's userns-remap,
-which maps a container's users to other user ids on the host. The host then
-changes the owner of `<cert dir>` and of the key in it to the host user id
-the app's user maps to, with `chown`. It does so again after every `issue`,
-since each issue writes a new key file.
+directory the program makes is at mode `0700`. An app whose user is not the
+user who ran the program cannot read either. Docker's userns-remap makes this
+so even for root in the container, since it maps a container's users to other
+user ids on the host. The host then changes the owner of `<cert dir>` and of
+the key in it to the host user id the app runs as, with `chown`. It does so
+again after every `issue`, since each issue writes a new key file.
 
 A route with `UpstreamCA` set renders the upstream as `https://` and names the
-container as the server. For an app behind its org's sign-in, the route still
+container as the server. That name is the one the edge checks the app's
+certificate against, so the host issues the certificate for the same
+container name the route's `Upstream` holds. For an app behind its org's sign-in, the route still
 asks the sign-in companion first, as it does without `UpstreamCA`, and then
 reaches the app over TLS. A route without sign-in renders like this:
 

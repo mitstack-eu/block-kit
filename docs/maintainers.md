@@ -36,12 +36,12 @@ go run ./verify/blockverify --standalone examples/hetzner-firewall
 The tools image builds with Docker from the repository's root, since it also
 holds the sign-in companion built from `cmd/mitstack-signin`, which [the helpers page](helpers.md#opening-an-app-only-to-its-orgs-members) describes, the health probe built from `cmd/mitstack-probe`, and the certificate program built from `cmd/mitstack-cert`. A test behind
 the `toolsimage` build tag checks each file it holds against
-`helpers/tools/tools.sha256` and runs the companion and the probe. CI runs them on every
-event:
+`helpers/tools/tools.sha256` and runs the companion, the probe and the
+certificate program. CI runs these tests on every event:
 
 ```sh
 docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools:ci .
-TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe)$' ./helpers/tools
+TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools
 ```
 
 A test behind the `edgecaddy` build tag runs the sign-in route `Edge.Site`
