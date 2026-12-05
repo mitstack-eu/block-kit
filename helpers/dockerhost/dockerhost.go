@@ -59,12 +59,22 @@ type File struct {
 }
 
 // Route sends one hostname's requests to an upstream, a container on appnet named with its port as name:port, and
-// with SignIn set only once the app's org has signed the visitor in.
+// with SignIn set only once the app's org has signed the visitor in. With UpstreamCA set, the path inside the edge of
+// an authority certificate, the edge reaches the upstream over TLS, naming the container as the server and trusting
+// only that authority.
 type Route struct {
-	Hostname string
-	Upstream string
-	SignIn   *SignIn
+	Hostname   string
+	Upstream   string
+	SignIn     *SignIn
+	UpstreamCA string
 }
+
+// HostAuthorityFile is the name a host gives its own authority's certificate in the edge's route directory, and
+// EdgeHostAuthority the path the edge reads it at, the UpstreamCA of a route to an app that authority signed.
+const (
+	HostAuthorityFile = "mitstack-host-ca.crt"
+	EdgeHostAuthority = edgeRouteDir + "/" + HostAuthorityFile
+)
 
 // Edge serves each route's hostname on a publicly trusted certificate, and PublicIP on caddy's internal CA to
 // IPUpstream, or with a 204 when IPUpstream is empty. Compress writes encode in every site, and RouteDir is a host
@@ -78,7 +88,7 @@ type Edge struct {
 }
 
 var (
-	routeDirRe = regexp.MustCompile(`^(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$`)
+	plainPathRe = regexp.MustCompile(`^(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$`)
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
 	upstreamRe = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?:([0-9]{1,5})$`)
 )
@@ -143,7 +153,17 @@ func (e Edge) site(r Route) string {
 	if r.SignIn != nil {
 		return e.signInSite(r)
 	}
-	return block(r.Hostname+" {", append(e.encoding(), "reverse_proxy "+r.Upstream)...)
+	return block(r.Hostname+" {", append(e.encoding(), proxy(r))...)
+}
+
+// proxy is the directive that sends a route's requests on to its upstream.
+func proxy(r Route) string {
+	if r.UpstreamCA == "" {
+		return "reverse_proxy " + r.Upstream
+	}
+	container, _, _ := strings.Cut(r.Upstream, ":")
+	return nest("reverse_proxy https://"+r.Upstream+" {",
+		nest("transport http {", "tls_trust_pool file "+r.UpstreamCA, "tls_server_name "+container))
 }
 
 func (e Edge) encoding() []string {
@@ -166,7 +186,7 @@ func (e Edge) check() error {
 			return err
 		}
 	}
-	if e.RouteDir != "" && !routeDirRe.MatchString(e.RouteDir) {
+	if e.RouteDir != "" && !plainPathRe.MatchString(e.RouteDir) {
 		return fmt.Errorf("edge: route directory %q is not an absolute path of plain names", e.RouteDir)
 	}
 	return checkRoutes(e.Routes)
@@ -205,6 +225,9 @@ func checkRoute(r Route) error {
 		if err := checkSignIn(r); err != nil {
 			return err
 		}
+	}
+	if r.UpstreamCA != "" && !plainPathRe.MatchString(r.UpstreamCA) {
+		return fmt.Errorf("edge: route %s names the authority file %q, which is not an absolute path of plain names", r.Hostname, r.UpstreamCA)
 	}
 	return checkUpstream(r.Upstream)
 }

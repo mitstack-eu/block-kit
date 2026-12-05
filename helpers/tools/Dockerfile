@@ -1,9 +1,9 @@
 # The kit's tools image holds each tool a block reads while it runs whose publisher ships no image of its own,
-# fetched here once and checked against tools.sha256, then copy-tool.sh, and two programs built from this repository's
-# source: the sign-in companion a Docker host runs from it and the probe a Docker host copies out of it for an
-# app's health check. Each tool sits in a layer of its own, so a reader over the registry's HTTP API reads only the layer
+# fetched here once and checked against tools.sha256, then copy-tool.sh, and three programs built from this repository's
+# source: the sign-in companion a Docker host runs from it, and the probe and the certificate program a Docker host
+# copies out of it. Each tool sits in a layer of its own, so a reader over the registry's HTTP API reads only the layer
 # it needs.
-# Build it from the repository's root, which holds the sources of the companion and the probe:
+# Build it from the repository's root, which holds the sources of the three programs:
 # docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools .
 FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS fetch
 RUN apk add --no-cache curl
@@ -63,6 +63,17 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w -buildid=
       -o /out/mitstack-probe/mitstack-probe ./cmd/mitstack-probe \
  && cd /out && grep '  mitstack-probe/' /tools.sha256 | sha256sum -c -
 
+# The certificate program a Docker host copies out to keep its own authority builds to pinned bytes as the probe does.
+FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS cert
+WORKDIR /src
+COPY go.mod ./
+COPY helpers/tools/tools.sha256 /tools.sha256
+COPY helpers/hostca helpers/hostca
+COPY cmd/mitstack-cert cmd/mitstack-cert
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w -buildid=' \
+      -o /out/mitstack-cert/mitstack-cert ./cmd/mitstack-cert \
+ && cd /out && grep '  mitstack-cert/' /tools.sha256 | sha256sum -c -
+
 FROM scratch
 COPY --from=age /out/age /age
 COPY --from=kubescape /out/kubescape /kubescape
@@ -71,3 +82,4 @@ COPY --from=kube-bench /out/kube-bench /kube-bench
 COPY helpers/tools/scripts/copy-tool.sh /copy-tool/copy-tool.sh
 COPY --from=signin /out/mitstack-signin /mitstack-signin
 COPY --from=probe /out/mitstack-probe /mitstack-probe
+COPY --from=cert /out/mitstack-cert /mitstack-cert
