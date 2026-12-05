@@ -1143,17 +1143,19 @@ A subscribe or an upgrade reads these inputs:
 | `dbMemory` | The memory it reserves, such as `512Mi` or `1Gi` | `512Mi` |
 | `dbDisk` | The size of its volume, such as `1Gi` | `1Gi` |
 | `groups` | The privilege groups to make, as a JSON list of entries with `name` and `rights`, such as `[{"name":"shop_owner","rights":"connect,create-schema"}]`. A group cannot log in, and holds only the rights listed, each one of the engine's `Roles.Rights` | none |
-| `logins` | The extra logins to make, as a JSON list of entries with `name` and `groups`, such as `[{"name":"shop_api","groups":"shop_owner"}]`. A login holds only the groups listed, each one named in `groups` | none |
+| `logins` | The extra logins to make, as a JSON list of entries with `name` and `groups`, such as `[{"name":"shop_api","groups":"shop_owner"}]`. A login joins only the groups its own `groups` field lists, and each must be a group the `groups` input asks for | none |
 
 A group or login name is a lowercase letter or underscore followed by up to 62
 lowercase letters, digits and underscores. Each name is used once across both
-lists. No name may be `app` or a name the engine reserves for itself. A login
-may not take the name of the secret the database's own password is kept under.
-Nor may a login be `db`, since an app reads a login by its name in capitals
-followed by `_USER` and `_PASSWORD`, and `DB_USER` and `DB_PASSWORD` are the
-names it reads the database's own login by. The observer checks the names and
-rights before it reads the app or the subscription, so a dry run made before
-the app exists refuses them too.
+lists. No name may be `app` or a name the engine's `Roles.Reserved` matches. A
+login may not take the name of the secret the database's own password is kept
+under, `password` unless the block's `PasswordSecret` names another. Nor may a
+login be `db`, since an app reads a login by its name in capitals followed by
+`_USER` and `_PASSWORD`, and `DB_USER` and `DB_PASSWORD` are the names it reads
+the database's own login by. The observer checks the names and rights before it
+reads the app or the subscription. So a validate request the platform sends
+before the app or its subscription exists, its dry run, gets the same
+`invalid-param` refusal.
 
 The `Database` then writes four files in the app's directory, in one commit:
 
@@ -1183,8 +1185,8 @@ three places:
   keep each object's owner and grants.
 
 The compose file keeps this form after a later request takes every group and
-login out, with both variables empty. The engine then drops at its next start
-what was taken out. A subscription that never asked for a group or a login
+login out, with both variables empty. At its next start the engine then drops
+each group and login it made earlier that the request no longer asks for. A subscription that never asked for a group or a login
 gets the four files exactly as they were before groups and logins existed.
 
 #### How the app reaches its database

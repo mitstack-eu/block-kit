@@ -17,7 +17,7 @@ type Roles struct {
 	Rights []string
 	// Reserved matches the role names the engine keeps for itself, nil when it keeps none.
 	Reserved *regexp.Regexp
-	// Entrypoint, Dump and Restore replace the Engine's once a subscription asks for roles; Dump and Restore keep owners and grants.
+	// Entrypoint, Dump and Restore replace the Engine's from a subscription's first ask for roles on, even after it takes them all out, so the engine can drop them; Dump and Restore keep owners and grants.
 	Entrypoint    []string
 	Dump, Restore string
 }
@@ -38,7 +38,7 @@ const (
 	appPasswordSuffix = "_PASSWORD"
 )
 
-var roleNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+var roleNameRe = regexp.MustCompile(fmt.Sprintf(`^[a-z_][a-z0-9_]{0,%d}$`, maxRoleNameLength-1))
 
 // role is one group with its rights, or one login with its groups, its items sorted.
 type role struct {
