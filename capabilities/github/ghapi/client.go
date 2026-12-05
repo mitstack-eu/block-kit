@@ -32,8 +32,8 @@ func NewClient(baseURL, token string, httpClient *http.Client) *Client {
 	return &Client{HTTP: httpClient, Base: baseURL, Token: token}
 }
 
-// routeSegments names every fixed segment of the routes this client calls, since an owner, repository or branch name reads as a word.
-var routeSegments = calllog.FixedSegments("actions", "branches", "check-runs", "commits", "contents", "git", "heads", "merge", "orgs", "public-key", "pulls", "ref", "refs", "repos", "rulesets", "secrets", "trees", "variables")
+// routeSegments names the fixed segments of the routes this client and landing call, since an owner, repository or branch name reads as a word; any other segment logs as {id}.
+var routeSegments = calllog.FixedSegments("actions", "branches", "check-runs", "commits", "contents", "git", "heads", "installation", "matching-refs", "merge", "orgs", "protection", "public-key", "pulls", "ref", "refs", "repos", "repositories", "reviews", "rules", "rulesets", "secrets", "status", "trees", "variables")
 
 var defaultClient = calllog.Client(http.DefaultClient, routeSegments)
 

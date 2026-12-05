@@ -1,4 +1,4 @@
-// Package landingtest is an in-memory fake of the GitHub REST routes the landing package calls, holding one repository's main, branches, pull requests and checks.
+// Package landingtest is an in-memory fake of the GitHub REST routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests and checks.
 package landingtest
 
 import (

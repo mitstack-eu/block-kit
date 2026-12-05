@@ -37,7 +37,7 @@ func (c *Client) ReadRepository(ctx context.Context, repoFullName string) (Repos
 		Private       bool   `json:"private"`
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := c.readJSON(ctx, "/repos/"+repo, maxRepoBody, &answer); err != nil {
+	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &answer); err != nil {
 		return Repository{}, err
 	}
 	if answer.FullName == "" || answer.DefaultBranch == "" {
@@ -63,8 +63,11 @@ func (c *Client) RecentCommits(ctx context.Context, repoFullName, branch string,
 	var answer []struct {
 		SHA string `json:"sha"`
 	}
-	if err := c.readJSON(ctx, path, maxCommitListBody, &answer); err != nil {
+	if err := c.ReadJSON(ctx, path, maxCommitListBody, &answer); err != nil {
 		return nil, err
+	}
+	if len(answer) == 0 {
+		return nil, fmt.Errorf("ghapi: GET %s listed no commit, though a branch always holds one", path)
 	}
 	shas := make([]string, 0, len(answer))
 	for _, commit := range answer {
@@ -77,8 +80,8 @@ func (c *Client) RecentCommits(ctx context.Context, repoFullName, branch string,
 	return shas, nil
 }
 
-// readJSON decodes a 200 answer into v, wrapping ErrRepoNotFound for a 404.
-func (c *Client) readJSON(ctx context.Context, path string, limit int64, v any) error {
+// ReadJSON decodes the 200 answer to a GET of path, read up to limit bytes, into v, wrapping ErrRepoNotFound for a 404 and refusing any other answer with its token-scrubbed body.
+func (c *Client) ReadJSON(ctx context.Context, path string, limit int64, v any) error {
 	status, raw, header, err := c.get(ctx, path, limit)
 	switch {
 	case err != nil:

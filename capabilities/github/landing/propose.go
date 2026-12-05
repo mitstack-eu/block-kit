@@ -2,6 +2,7 @@ package landing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -26,11 +27,10 @@ type Proposal struct {
 	Files map[string]string
 }
 
-// proposalName refuses "remove", since that branch is the subscription's removal pull request.
+// proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove", the subscription's removal branch.
 var proposalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// Propose brings p's files onto main through one pull request from the proposal's branch, merged under the subscription's trailer once main's required checks pass on it.
-// It writes nothing while main carries the files, moves the open pull request's branch onto a newer file set rather than opening another, and returns a handler.Waiting while a check holds the pull request or the repository cannot be read, so the step stays unsettled and is re-driven.
+// Propose keeps p's files on main through one pull request from the proposal's branch, merged under the subscription's trailer once main's required checks pass, returning a handler.Waiting while a check or a read holds it.
 func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	if err := checkProposal(p); err != nil {
 		return err
@@ -42,13 +42,13 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	head, err := c.HeadCommit(ctx, p.Repository)
 	switch {
 	case err != nil:
-		return handler.Wait("%s cannot be read, so its %s pull request is not proposed yet: %v", p.Repository, p.Name, err)
+		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	case head == "":
-		return handler.Wait("%s has no main branch yet, so its %s pull request is not proposed yet", p.Repository, p.Name)
+		return p.noMain(ctx, c)
 	}
 	carried, err := a.carries(ctx, head, p.Files)
 	if err != nil {
-		return handler.Wait("%s cannot be read, so its %s pull request is not proposed yet: %v", p.Repository, p.Name, err)
+		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	}
 	if carried {
 		return nil
@@ -67,11 +67,30 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	wait, err := a.requiredCheckWait(ctx, pr)
 	switch {
 	case err != nil:
-		return handler.Wait("%s waits until its checks can be read or it is merged or closed, since %v", a.named(pr), err)
+		return waitOn(err, "%s waits until its checks can be read or it is merged or closed", a.named(pr))
 	case wait.waitsOn != "":
 		return handler.Wait("%s", wait.waitsOn)
 	}
 	return a.merge(ctx, pr, p.Title, trailer)
+}
+
+// noMain tells a repository with no main branch yet, which a later push fixes, from one gone or hidden from the token, which no re-drive brings back.
+func (p Proposal) noMain(ctx context.Context, c *ghapi.Client) error {
+	if _, err := c.ReadRepository(ctx, p.Repository); err != nil {
+		if errors.Is(err, ghapi.ErrRepoNotFound) {
+			return fmt.Errorf("landing: propose %s on %s: %w", p.Name, p.Repository, err)
+		}
+		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
+	}
+	return handler.Wait("%s has no main branch yet, so its %s pull request is not proposed yet", p.Repository, p.Name)
+}
+
+// waitOn answers a failed read with a wait naming what it holds, keeping a wait the error already carries, such as a rate-limit hold's reset.
+func waitOn(err error, format string, args ...any) error {
+	if w := new(handler.Waiting); errors.As(err, &w) {
+		return fmt.Errorf(format+": %w", append(args, err)...)
+	}
+	return handler.Wait(format+": %v", append(args, err)...)
 }
 
 func checkProposal(p Proposal) error {
