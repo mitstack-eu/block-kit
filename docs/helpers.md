@@ -1143,6 +1143,20 @@ A subscribe or an upgrade reads these inputs:
 | `dbCpu` | The CPU the database reserves, such as `0.5` or `250m` | `0.5` |
 | `dbMemory` | The memory it reserves, such as `512Mi` or `1Gi` | `512Mi` |
 | `dbDisk` | The size of its volume, such as `1Gi` | `1Gi` |
+| `groups` | The privilege groups to make, as a JSON list of entries with `name` and `rights`, such as `[{"name":"shop_owner","rights":"connect,create-schema"}]`. A group cannot log in, and holds only the rights listed, each one of the engine's `Roles.Rights` | none |
+| `logins` | The extra logins to make, as a JSON list of entries with `name` and `groups`, such as `[{"name":"shop_api","groups":"shop_owner"}]`. A login joins only the groups its own `groups` field lists, and each must be a group the `groups` input asks for | none |
+
+A group or login name is a lowercase letter or underscore followed by up to 62
+lowercase letters, digits and underscores. Each name is used once across both
+lists. No name may be `app` or a name the engine's `Roles.Reserved` matches. A
+login may not take the name of the secret the database's own password is kept
+under, `password` unless the block's `PasswordSecret` names another. Nor may a
+login be `db`, since an app reads a login by its name in capitals followed by
+`_USER` and `_PASSWORD`, and `DB_USER` and `DB_PASSWORD` are the names it reads
+the database's own login by. The observer checks the names and rights before it
+reads the app or the subscription. So a validate request the platform sends
+before the app or its subscription exists, its dry run, gets the same
+`invalid-param` refusal.
 
 The `Database` then writes four files in the app's directory, in one commit:
 
@@ -1158,6 +1172,24 @@ The compose file's volume, `<Service>-data`, carries the label
 volume with that label as a file of that size, so the database can never
 fill more of the host's disk.
 
+Once a subscription asks for a group or a login, the four files change in
+three places:
+
+- The compose file runs the engine's `Roles.Entrypoint`, and sets
+  `DB_GROUPS` and `DB_LOGINS` in the container's environment. Each holds
+  space-separated `name=item,item` entries sorted by name, such as
+  `DB_LOGINS=shop_api=shop_owner,shop_reader`.
+- The `env.names` file adds one line per login,
+  `DB_PASSWORD_<LOGIN>=generated:<block>:<login>`, with the login's name in
+  upper case. The host makes and keeps a separate password for each login.
+- The backup file runs the engine's `Roles.Dump` and `Roles.Restore`, which
+  keep each object's owner and grants.
+
+The compose file keeps this form after a later request takes every group and
+login out, with both variables empty. At its next start the engine then drops
+each group and login it made earlier that the request no longer asks for. A subscription that never asked for a group or a login
+gets the four files exactly as they were before groups and logins existed.
+
 #### How the app reaches its database
 
 The `Database` hands the app's other blocks its connection only through the
@@ -1172,6 +1204,7 @@ read:
 | `dbName` | `app`, which `dockerhost.DatabaseName` names |
 | `username` | `app`, which `dockerhost.DatabaseUser` names |
 | `passwordSecret` | `generated:docker-postgres:password`, the host's name for the password |
+| `loginSecrets` | Comma-separated `LOGIN=generated:docker-postgres:LOGIN` entries, the host's name for each extra login's password. It is set only while the subscription asks for a login |
 
 An `env.names` file is the host's list of `NAME=SOURCE` lines: the app's own
 file, `env.names`, fills the app's environment, and a block's
@@ -1196,7 +1229,7 @@ any of these holds:
 | Class | When |
 |---|---|
 | `app-taken` | The app's directory already holds this block's compose file for another subscription |
-| `invalid-param` | An input does not parse, or the block's `PasswordSecret` names a secret that is neither a lowercase slug nor a variable name |
+| `invalid-param` | An input does not parse, or the block's `PasswordSecret` names a secret that is neither a lowercase slug nor a variable name. For `groups` and `logins` this covers an unknown field such as `superuser`, a name off the pattern or used twice, a reserved name, a right outside the engine's list, a login joining a group `groups` does not name, and an engine without `Roles` |
 | `disk-fixed` | An upgrade asks for a disk other than the volume's, which the host cannot resize |
 | `host-takes-no-backups` | The host's node report says its backups fail, such as for a host made without a backup public key |
 | `host-absent` | The platform reads the database's host absent |
@@ -1220,6 +1253,7 @@ An `Engine` names the rest:
 | `Command`, `Environment`, `Healthcheck` | The container's command, its fixed environment and its health check's test, as Compose takes them |
 | `Dump`, `Restore` | One command line each, which the engine writes to connect as `dockerhost.DatabaseUser` to `dockerhost.DatabaseName`, reading the password from `$DB_PASSWORD`. The host splits `Dump` into words as a shell would, runs it in the container without a shell, and keeps what it writes to its output as the backup, so a line that reads a variable calls `sh -c` itself. A host that replaces a lost one runs `Restore` through `sh -c` in the new container, with the newest backup on its input |
 | `Trouble` | A regular expression. While the database waits on a container that starts, or that is down before the database ever read active, the newest output line it matches is quoted in the status detail of that wait, and nil quotes none. A failure's detail quotes no output |
+| `Roles` | How the engine makes groups and logins, or nil for an engine that makes none. `Rights` lists the rights a group may hold. `Reserved` matches the names the engine keeps for itself. `Entrypoint`, `Dump` and `Restore` replace the engine's own once a subscription asks for roles. The entrypoint reads `DB_GROUPS`, `DB_LOGINS` and each login's `DB_PASSWORD_<LOGIN>` at every start |
 
 #### Removing the database and reading it
 
@@ -1303,6 +1337,7 @@ test after four minutes:
 | `Container.WaitForLine(text)` | A wait on the container's own output, followed as Docker streams it, for a line holding `text` |
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
+| `Container.Recreate(service, network, env...)` | The container removed and made again from a newly rendered service on the same volume, as the host does when the service's settings change |
 
 ### Shipping a host's journal, logs and metrics
 

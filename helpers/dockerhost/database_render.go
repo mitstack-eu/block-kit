@@ -3,6 +3,7 @@ package dockerhost
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 )
@@ -97,8 +98,18 @@ func (c Compose) Network(name string) string { return c.Networks[name].Name }
 // renderCompose writes JSON, which Compose reads as YAML, so no value needs quoting by hand; "$$" is Compose's "$".
 func (db Database) renderCompose(r request) (string, error) {
 	e := db.Engine
+	words, environment := e.Entrypoint, e.Environment
+	if r.makesRoles {
+		words = e.Roles.Entrypoint
+		environment = maps.Clone(e.Environment)
+		if environment == nil {
+			environment = map[string]string{}
+		}
+		environment[GroupsVariable] = entriesText(r.roles.groups)
+		environment[LoginsVariable] = entriesText(r.roles.logins)
+	}
 	var entrypoint []string
-	for _, word := range e.Entrypoint {
+	for _, word := range words {
 		entrypoint = append(entrypoint, strings.ReplaceAll(word, "$", "$$"))
 	}
 	c := Compose{
@@ -112,7 +123,7 @@ func (db Database) renderCompose(r request) (string, error) {
 			Entrypoint:    entrypoint,
 			Command:       e.Command,
 			EnvFile:       []composeEnvFile{{Path: agentEnvDir + "/" + r.app + "." + db.Block + ".env", Required: true}},
-			Environment:   e.Environment,
+			Environment:   environment,
 			Volumes:       []string{db.volume() + ":" + e.DataDir},
 			Healthcheck: ComposeHealth{
 				Test: e.Healthcheck, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
@@ -140,15 +151,23 @@ func sizeText(bytes int64) string {
 }
 
 // outputs are the connection the database hands its app's other blocks, with the host's name for the password and never the password itself.
-func (db Database) outputs(t target, passwordSource string) map[string]string {
-	return map[string]string{
+func (db Database) outputs(t target, passwordSource string, logins []role) map[string]string {
+	out := map[string]string{
 		"host": db.container(t), "port": db.Engine.Port, "dbName": DatabaseName, "username": DatabaseUser,
 		"passwordSecret": passwordSource,
 	}
+	if len(logins) > 0 {
+		out[outputLoginSecrets] = db.loginSecrets(logins)
+	}
+	return out
 }
 
-func (db Database) renderBackup() string {
-	return "service=" + db.Engine.Service + "\ncommand=" + db.Engine.Dump + "\nrestore=" + db.Engine.Restore + "\nevery=" + backupEvery + "\n"
+func (db Database) renderBackup(r request) string {
+	dump, restore := db.Engine.Dump, db.Engine.Restore
+	if r.makesRoles {
+		dump, restore = db.Engine.Roles.Dump, db.Engine.Roles.Restore
+	}
+	return "service=" + db.Engine.Service + "\ncommand=" + dump + "\nrestore=" + restore + "\nevery=" + backupEvery + "\n"
 }
 
 // renderFiles is every file a Database writes in the app's directory, the backup request aside.
@@ -163,8 +182,8 @@ func (db Database) renderFiles(r request) (map[string]string, error) {
 	}
 	return map[string]string{
 		appPath(r.app, db.fileCompose()):     composeText,
-		appPath(r.app, db.fileEnvNames()):    PasswordVariable + "=" + r.passwordSource + "\n",
-		appPath(r.app, db.fileBackup()):      db.renderBackup(),
+		appPath(r.app, db.fileEnvNames()):    PasswordVariable + "=" + r.passwordSource + "\n" + db.loginNames(r),
+		appPath(r.app, db.fileBackup()):      db.renderBackup(r),
 		appPath(r.app, db.fileReservation()): string(reservation) + "\n",
 	}, nil
 }
