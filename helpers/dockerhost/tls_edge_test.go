@@ -3,9 +3,10 @@
 package dockerhost_test
 
 import (
+	"bufio"
+	"context"
 	"crypto/tls"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,22 +98,33 @@ func runCaddy(t *testing.T, image string, mounts ...string) {
 		}
 		_ = exec.Command("docker", "rm", "-f", container).Run()
 	})
+	waitForLog(t, container, "serving initial configuration")
+}
+
+// waitForLog follows the container's log until a line holds want, which caddy writes once its listeners are bound.
+func waitForLog(t *testing.T, container, want string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	logs, w := io.Pipe()
+	defer logs.Close()
+	follow := exec.CommandContext(ctx, "docker", "logs", "-f", container)
+	follow.Stdout, follow.Stderr = w, w
+	if err := follow.Start(); err != nil {
+		t.Fatalf("docker logs -f %s: %v", container, err)
+	}
+	go func() { _ = w.CloseWithError(follow.Wait()) }()
+	lines := bufio.NewScanner(logs)
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), want) {
+			return
+		}
+	}
+	t.Fatalf("caddy logged no %q within 30 seconds: %v", want, lines.Err())
 }
 
 func throughEdge(t *testing.T, port, hostname string) *http.Response {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		conn, err := net.Dial("tcp", "127.0.0.1:"+port)
-		if err == nil {
-			conn.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("caddy did not listen on %s within 30 seconds", port)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 	r, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/", nil)
 	r.Host = hostname
 	res, err := http.DefaultClient.Do(r)
