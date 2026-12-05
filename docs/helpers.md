@@ -2392,8 +2392,8 @@ observer calls `NewestPassing` there. On a newer passing commit it reports
 `contract.Unknown` with `Redrive` set, the flag that asks the engine to send
 the `subscribe` again, as
 [Work that outlasts one call](handler.md#work-that-outlasts-one-call)
-explains. Until that `subscribe` lands, the platform shows as failed the
-block's resource whose observation found the newer commit, such as the app's
+explains. Until that `subscribe` lands, the platform shows the resource the
+observer reported on as failed. For app-source, that resource is the app's
 source. Set `Holds` on the client, as
 [Calling the GitHub API](#calling-the-github-api) shows, so a rate-limited
 read answers its call `pending:true`, with GitHub's reset as the time to look
@@ -2825,8 +2825,8 @@ yet, and its message says so. It unwraps to a `*handler.Waiting` whose
 `pending:true` with that time to look again. An error that wraps no
 `*handler.Waiting` reads as a failure the platform retries at once, which
 spends the limit again. The GitHub and Hetzner Cloud clients each return their
-own `RateLimited`, which unwraps to a `callhold.Held`, so `errors.Is` also
-finds their `ErrRateLimited`.
+own `RateLimited`. It unwraps to a `callhold.Held`, and its own `Is` method
+matches its package's `ErrRateLimited`.
 
 ```go
 func isRefusal(resp *http.Response) (bool, error) {
