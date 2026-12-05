@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,7 +52,24 @@ func storeEngine() dockerhost.Engine {
 		Dump:        "store dump --db=" + dockerhost.DatabaseName,
 		Restore:     "store load --db=" + dockerhost.DatabaseName,
 		Trouble:     regexp.MustCompile(`FATAL`),
+		Roles: &dockerhost.Roles{
+			Rights:     []string{"connect", "read", "write"},
+			Reserved:   regexp.MustCompile(`^(?:root|store_.*)$`),
+			Entrypoint: []string{"sh", "-c", `exec store --user=app --password="$` + dockerhost.PasswordVariable + `" --roles`},
+			Dump:       "store dump --with-owners --db=" + dockerhost.DatabaseName,
+			Restore:    "store load --with-owners --db=" + dockerhost.DatabaseName,
+		},
 	}
+}
+
+const (
+	twoGroups = `[{"name":"shop_owner","rights":"write, connect"},{"name":"shop_reader","rights":"connect,read"}]`
+	twoLogins = `[{"name":"shop_migrate","groups":"shop_owner"},{"name":"shop_api","groups":"shop_reader,shop_owner"}]`
+	oneLogin  = `[{"name":"shop_api","groups":"shop_reader"}]`
+)
+
+func withRoles(groups, logins string) map[string]string {
+	return map[string]string{"groups": groups, "logins": logins}
 }
 
 func refused(err error) string {
@@ -130,6 +149,42 @@ func TestDatabase_RefusesWhatItCannotLandAndWritesNothing(t *testing.T) {
 			before: func(_ *testing.T, e *dockerhosttest.Database) {
 				e.DB.PasswordSecret = func(contract.Desired) string { return "../blog/title" }
 			}},
+		{name: "a login joining the superuser", class: "invalid-param", says: "the login shop_api joins root, which is no group params[\"groups\"] names",
+			params: withRoles(twoGroups, `[{"name":"shop_api","groups":"shop_reader,root"}]`)},
+		{name: "a login joining the database's owner", class: "invalid-param", says: "the login shop_api joins app, which is no group params[\"groups\"] names",
+			params: withRoles(twoGroups, `[{"name":"shop_api","groups":"app"}]`)},
+		{name: "a login asking for superuser itself", class: "invalid-param", says: "the login shop_api asks for superuser, and a login holds only the fields name and groups",
+			params: withRoles(twoGroups, `[{"name":"shop_api","groups":"shop_reader","superuser":"true"}]`)},
+		{name: "a group asking to log in", class: "invalid-param", says: "the group shop_owner asks for login, and a group holds only the fields name and rights",
+			params: withRoles(`[{"name":"shop_owner","rights":"connect","login":"true"}]`, "")},
+		{name: "a login whose groups are not text", class: "invalid-param", says: "the login shop_api gives groups as something other than text",
+			params: withRoles(twoGroups, `[{"name":"shop_api","groups":["shop_reader"]}]`)},
+		{name: "a group asking for CREATEROLE", class: "invalid-param", says: "the group shop_owner asks for the right createrole, and a group holds only connect, read and write",
+			params: withRoles(`[{"name":"shop_owner","rights":"connect,createrole"}]`, "")},
+		{name: "a group asking for replication", class: "invalid-param", says: "the group shop_owner asks for the right replication",
+			params: withRoles(`[{"name":"shop_owner","rights":"replication"}]`, "")},
+		{name: "a group asking for ownership of the database", class: "invalid-param", says: "the group shop_owner asks for the right owner",
+			params: withRoles(`[{"name":"shop_owner","rights":"owner"}]`, "")},
+		{name: "a login named app", class: "invalid-param", says: "the login app takes the name of the database's own login app",
+			params: withRoles(twoGroups, `[{"name":"app","groups":"shop_reader"}]`)},
+		{name: "two logins of one name", class: "invalid-param", says: "the name shop_api is given twice",
+			params: withRoles(twoGroups, `[{"name":"shop_api","groups":"shop_reader"},{"name":"shop_api","groups":"shop_owner"}]`)},
+		{name: "a login named as a group", class: "invalid-param", says: "the name shop_reader is given twice",
+			params: withRoles(twoGroups, `[{"name":"shop_reader","groups":"shop_owner"}]`)},
+		{name: "a login named as the secret the database's password is kept under", class: "invalid-param",
+			says:   "the login password takes the name of the secret the database's own password is kept under",
+			params: withRoles(twoGroups, `[{"name":"password","groups":"shop_reader"}]`)},
+		{name: "a group named as the engine reserves", class: "invalid-param", says: "the group store_admin takes a name docker-store keeps for itself",
+			params: withRoles(`[{"name":"store_admin","rights":"connect"}]`, "")},
+		{name: "a login named off the pattern", class: "invalid-param", says: `the login "SC-Records" is not a lowercase letter or underscore followed by up to 62 lowercase letters, digits and underscores`,
+			params: withRoles(twoGroups, `[{"name":"SC-Records","groups":"shop_reader"}]`)},
+		{name: "logins that do not read as entries", class: "invalid-param", says: `params["logins"] does not read as a list of entries with the fields name and groups`,
+			params: withRoles(twoGroups, `shop_api`)},
+		{name: "groups that do not read as entries", class: "invalid-param", says: `params["groups"] does not read as a list of entries with the fields name and rights`,
+			params: withRoles(`{"name":"shop_owner"}`, "")},
+		{name: "a login and groups asked of an engine that makes none", class: "invalid-param", says: "docker-store makes no privilege group or extra login",
+			params: withRoles(twoGroups, twoLogins),
+			before: func(_ *testing.T, e *dockerhosttest.Database) { e.DB.Engine.Roles = nil }},
 		{name: "a GitHub API base off the allowlist", class: "untrusted-api-base", says: "github api base rejected",
 			edit: func(d *contract.Desired) {
 				d.Instances = map[string]contract.InstanceConfig{"github": {Endpoint: "https://api.github.example.org"}}
@@ -171,6 +226,76 @@ func TestDatabase_NamesThePasswordSecretTheBlockChoosesForASubscriptionAndPasswo
 		if got, out := e.Main()["shop/"+dbBlock+".env.names"], e.Observe(t, d).Outputs["passwordSecret"]; got != dockerhost.PasswordVariable+"="+source+"\n" || out != source {
 			t.Errorf("choosing %q, the env.names reads %q and passwordSecret %q; want %s=%s and %s", chosen, got, out, dockerhost.PasswordVariable, source, source)
 		}
+	}
+}
+
+func TestDatabase_RendersEachGroupAndLoginAskedIntoTheContainerItsEnvNamesAndItsOutputs(t *testing.T) {
+	e := newDBEnv(t)
+	d := e.Desired("shop", withRoles(twoGroups, twoLogins))
+
+	e.Land(t, d)
+
+	wantNames := "DB_PASSWORD=generated:docker-store:password\n" +
+		"DB_PASSWORD_SHOP_API=generated:docker-store:shop_api\n" +
+		"DB_PASSWORD_SHOP_MIGRATE=generated:docker-store:shop_migrate\n"
+	if got := e.Main()["shop/"+dbBlock+".env.names"]; got != wantNames {
+		t.Errorf("the env.names reads %q; want %q", got, wantNames)
+	}
+	s := e.Compose(t, "shop").Services["store"]
+	wantEnv := map[string]string{
+		dockerhost.GroupsVariable: "shop_owner=connect,write shop_reader=connect,read",
+		dockerhost.LoginsVariable: "shop_api=shop_owner,shop_reader shop_migrate=shop_owner",
+	}
+	if !maps.Equal(s.Environment, wantEnv) {
+		t.Errorf("the container's environment is %v; want %v", s.Environment, wantEnv)
+	}
+	if want := []string{"sh", "-c", `exec store --user=app --password="$$DB_PASSWORD" --roles`}; !slices.Equal(s.Entrypoint, want) {
+		t.Errorf("the entrypoint is %q; want the engine's roles entrypoint %q", s.Entrypoint, want)
+	}
+	for key, want := range map[string]string{"command": "store dump --with-owners --db=app", "restore": "store load --with-owners --db=app"} {
+		if got := e.BackupLine(t, "shop", key); got != want {
+			t.Errorf("the backup file's %s is %q; want the engine's %q, which keeps owners and grants", key, got, want)
+		}
+	}
+	out := e.Observe(t, d).Outputs
+	wantSecrets := "shop_api=generated:docker-store:shop_api,shop_migrate=generated:docker-store:shop_migrate"
+	if out["loginSecrets"] != wantSecrets || out["passwordSecret"] != "generated:docker-store:password" || out["username"] != "app" {
+		t.Errorf("the outputs are %v; want loginSecrets %q beside the app login's own", out, wantSecrets)
+	}
+}
+
+func TestDatabase_KeepsMakingRolesOnceAskedSoALoginTakenOutIsDroppedAtTheNextStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, logins, groups, wantLogins, wantNames, wantSecrets string
+	}{
+		{name: "one login taken out", groups: twoGroups, logins: oneLogin,
+			wantLogins:  "shop_api=shop_reader",
+			wantNames:   "DB_PASSWORD=generated:docker-store:password\nDB_PASSWORD_SHOP_API=generated:docker-store:shop_api\n",
+			wantSecrets: "shop_api=generated:docker-store:shop_api"},
+		{name: "every group and login taken out",
+			wantNames: "DB_PASSWORD=generated:docker-store:password\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDBEnv(t)
+			e.Land(t, e.Desired("shop", withRoles(twoGroups, twoLogins)))
+			d := e.Desired("shop", withRoles(tc.groups, tc.logins))
+
+			e.Land(t, d)
+
+			s := e.Compose(t, "shop").Services["store"]
+			if got := s.Environment[dockerhost.LoginsVariable]; got != tc.wantLogins || !slices.Contains(s.Entrypoint, `exec store --user=app --password="$$DB_PASSWORD" --roles`) {
+				t.Errorf("the container runs %q with %s %q; want the roles entrypoint with %q", s.Entrypoint, dockerhost.LoginsVariable, got, tc.wantLogins)
+			}
+			if _, set := s.Environment[dockerhost.LoginsVariable]; !set {
+				t.Errorf("the container's environment %v names no %s; want it set, so the engine drops what was taken out", s.Environment, dockerhost.LoginsVariable)
+			}
+			if got := e.Main()["shop/"+dbBlock+".env.names"]; got != tc.wantNames {
+				t.Errorf("the env.names reads %q; want %q", got, tc.wantNames)
+			}
+			if got, set := e.Observe(t, d).Outputs["loginSecrets"]; got != tc.wantSecrets || set != (tc.wantSecrets != "") {
+				t.Errorf("loginSecrets reads %q, set %v; want %q, set only while a login is asked", got, set, tc.wantSecrets)
+			}
+		})
 	}
 }
 
@@ -419,6 +544,34 @@ func TestDatabase_ObserveReadsTheDatabasePresentOnlyOnceTheHostRunsItsFilesHealt
 				t.Errorf("the outputs are %v; want host shop-store on port 7000", obs.Outputs)
 			}
 		})
+	}
+}
+
+var updateDatabaseFiles = flag.Bool("update-database-files", false, "write testdata/database-files.golden.json from what a Database renders")
+
+const databaseFilesGolden = "testdata/database-files.golden.json"
+
+func TestDatabase_WithNoGroupOrLoginAskedRendersTodaysFilesByteForByte(t *testing.T) {
+	e := newDBEnv(t)
+
+	e.Land(t, e.Desired("shop", nil))
+
+	got, err := json.MarshalIndent(e.Under("shop"), "", "  ")
+	if err != nil {
+		t.Fatalf("encoding shop's files: %v", err)
+	}
+	got = append(got, '\n')
+	if *updateDatabaseFiles {
+		if err := os.WriteFile(databaseFilesGolden, got, 0o644); err != nil {
+			t.Fatalf("writing %s: %v", databaseFilesGolden, err)
+		}
+	}
+	want, err := os.ReadFile(databaseFilesGolden)
+	if err != nil {
+		t.Fatalf("reading %s: %v", databaseFilesGolden, err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("shop's files with no group or login asked read\n%s\nwant them byte for byte as %s holds them\n%s", got, databaseFilesGolden, want)
 	}
 }
 
