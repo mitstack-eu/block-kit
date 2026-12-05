@@ -9,9 +9,6 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
-// This file holds the kit's one read of an external open-source project's check runs, which no block writes and no platform record holds.
-
-// runsPerPage is the most check runs GitHub lists on one page.
 const runsPerPage = 100
 
 // maxRunPages bounds the pages read for one commit, since a project reporting more than 1,000 checks on a commit is no project a block follows.
@@ -25,7 +22,7 @@ type checkRun struct {
 	Conclusion string `json:"conclusion"`
 }
 
-// checkRuns lists the latest run of each check GitHub holds for commit, refusing an answer that lists fewer or more runs than it counts, and wrapping ghapi.ErrRepoNotFound when the project or commit answers 404.
+// checkRuns is the kit's one read of an external project's check runs, which no block writes and no platform record holds: it lists the latest run of each check GitHub holds for commit, refusing an answer that lists fewer or more runs than it counts, and wrapping ghapi.ErrRepoNotFound when the project or commit answers 404.
 func checkRuns(ctx context.Context, c *ghapi.Client, project, commit string) ([]checkRun, error) {
 	var runs []checkRun
 	for page := 1; page <= maxRunPages; page++ {

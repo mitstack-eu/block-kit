@@ -25,9 +25,8 @@ const (
 // maxRefusalBytes bounds the read of a 403's body, which only says whether it names a rate limit.
 const maxRefusalBytes = 64 << 10
 
-// RateLimited is a refused or held call's error, which wraps a handler.Waiting so the kit's handler answers the step waiting until the hold ends.
+// RateLimited is a refused or held call's error, wrapping a handler.Waiting until Until, the hold's end, which is zero once the hold ended while no call has yet shown the limit passed.
 type RateLimited struct {
-	// Until is when the hold ends, and zero once it has ended while no call has yet shown the limit passed.
 	Until time.Time
 }
 

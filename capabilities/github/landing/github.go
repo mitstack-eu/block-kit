@@ -47,7 +47,6 @@ func statusOf(err error) int {
 	return 0
 }
 
-// repos calls path under the repository.
 func (a api) repos(ctx context.Context, method, path string, payload, out any) error {
 	return a.call(ctx, method, "/repos/"+a.repo+path, payload, out)
 }

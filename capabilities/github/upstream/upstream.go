@@ -9,14 +9,12 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
-// Follow names the project, the branch whose commits are examined, the commit followed now, and how many of the newest commits to examine.
+// Follow names the project, the branch examined, Since the commit followed now (empty before the first, and nothing at or older than it examined), and Limit the newest commits examined, at most 100.
 type Follow struct {
 	Project string
 	Branch  string
-	// Since is the commit followed now, empty before the first; no commit at or older than it is examined.
-	Since string
-	// Limit is how many of the newest commits are examined, at most one page of 100.
-	Limit int
+	Since   string
+	Limit   int
 }
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)

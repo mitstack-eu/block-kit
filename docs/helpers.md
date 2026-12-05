@@ -2306,16 +2306,17 @@ rate limit rather than spending its attempts on it. The block makes one
 builds. Once GitHub refuses a token for its rate limit, every call on that
 token returns a `*ghapi.RateLimited` unsent until the hold ends, and other
 tokens keep calling. A hold lasts a minute, doubled by each refusal in a row
-up to an hour, and ends sooner when GitHub names an earlier reset. The error matches
-`ghapi.ErrRateLimited` and wraps a `*handler.Waiting` whose `LookAgainAt` is
-that end, so the handler answers the step waiting until then. A client with
-no `Holds` sends every call, and a rate limit stays the plain error above.
+up to an hour, and ends sooner when GitHub names an earlier reset. The error
+matches `ghapi.ErrRateLimited` and wraps a `*handler.Waiting` whose
+`LookAgainAt` is that end, so the handler answers the step waiting until then.
+A client with no `Holds` sends every call, and its rate limit stays a plain
+error the platform retries, as the paragraph on `ghapi.AnswerError` describes.
 
 `client.ReadRepository(ctx, "acme/widget")` answers the repository's full
 name, whether it is private, and its default branch. A renamed repository
 answers its new name. `client.RecentCommits(ctx, repo, branch, n)` lists the
 `n` newest commits on a branch, newest first, up to the 100 one page holds,
-and refuses an empty listing. Both wrap `ghapi.ErrRepoNotFound` when GitHub
+and returns an error for an empty listing. Both wrap `ghapi.ErrRepoNotFound` when GitHub
 answers 404, which a deleted repository and one the token cannot see both
 do. `client.ReadJSON(ctx, path, limit, v)` is the read both go through, for a
 route the client has no method for.
@@ -2330,7 +2331,8 @@ its own, as [Running the block checks](block-checks.md) describes.
 open-source project on GitHub, so the app builds from a commit that project
 has proven. `upstream.NewestPassing(ctx, client, upstream.Follow{Project:
 "acme/tracker", Branch: "main", Since: followed, Limit: 20})` reads the
-branch's 20 newest commits. It returns the newest one that has at least one
+branch's 20 newest commits, where `followed` is the full SHA of the commit the
+block follows now, or `""` before its first. It returns the newest one that has at least one
 check run and whose every run completed as success, neutral or skipped. A
 commit with no check run proves nothing, so it never qualifies. The function
 stops at `Since`, the commit the block follows now, and returns `""` when no
@@ -2340,13 +2342,15 @@ newer commit qualifies. A project that answers 404 wraps
 That read is the kit's one read of another project's check runs, in
 `capabilities/github/upstream/checkruns.go`. No block writes those checks and
 no platform record holds them, which is why a block may read them at all. A
-block reads them through this one function and never on its own. The read takes every page of a commit's runs
-and refuses an answer whose runs differ from the count GitHub gives, so a run
-left unread never passes a commit.
+block reads them through this one function and never on its own. The read
+takes every page of a commit's runs and refuses an answer whose runs differ
+from the count GitHub gives, so a run left unread never passes a commit.
 
-A block reads the project on a timer, since GitHub sends no event to a
-project's followers. Set `Holds` on the client, so a rate-limited read answers
-the step waiting until GitHub's reset.
+GitHub sends a project's followers no event, so the block adds no timer of
+its own. Its verb answers pending and the engine asks again, as
+[Judging the waits a pull request adds](maintainers.md#judging-the-waits-a-pull-request-adds)
+explains. Set `Holds` on the client, so a rate-limited read answers the step
+waiting until GitHub's reset.
 
 ## Keeping files on main through a pull request
 
