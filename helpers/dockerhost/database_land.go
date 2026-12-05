@@ -61,10 +61,11 @@ func (db Database) land(ctx context.Context, d contract.Desired, repo *hostRepo,
 	if err != nil {
 		return err
 	}
-	owner, err := db.owner(ctx, repo, snap, r.app)
+	owner, heldRoles, err := db.held(ctx, repo, snap, r.app)
 	if err != nil {
 		return err
 	}
+	r.makesRoles = db.Engine.Roles != nil && (r.roles.asked() || heldRoles)
 	if heldByAnother(owner, r.target) {
 		return handler.Refuse("app-taken", "%s/%s belongs to the subscription %s, so %s cannot give the app a second database", r.app, db.fileCompose(), owner, r.subID)
 	}
@@ -123,19 +124,27 @@ func (db Database) commitMessage(verb string, t target) string {
 
 // owner is the subscription the database's compose file names, "" when the directory holds none.
 func (db Database) owner(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, error) {
+	owner, _, err := db.held(ctx, repo, snap, app)
+	return owner, err
+}
+
+// held is owner, with whether the held compose file already makes roles.
+func (db Database) held(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, bool, error) {
 	p := appPath(app, db.fileCompose())
 	if !snap.paths[p] {
-		return "", nil
+		return "", false, nil
 	}
 	text, err := repo.read(ctx, snap.head, p)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var c Compose
 	if err := json.Unmarshal([]byte(text), &c); err != nil || c.Services[db.Engine.Service].Labels[labelSub] == "" {
-		return foreignOwner, nil
+		return foreignOwner, false, nil
 	}
-	return c.Services[db.Engine.Service].Labels[labelSub], nil
+	s := c.Services[db.Engine.Service]
+	_, makesRoles := s.Environment[LoginsVariable]
+	return s.Labels[labelSub], makesRoles, nil
 }
 
 // refuseResize refuses a disk other than the volume's, since the host makes the volume once at its first size.

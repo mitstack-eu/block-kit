@@ -45,6 +45,33 @@ func TestCreateArgs_RunTheServiceAsTheHostWouldOnItsOwnVolumeWithItsLabelsAndEnv
 	}
 }
 
+func TestRecreate_RemovesTheContainerAndCreatesItAgainOnTheSameVolumeWithTheNewSettings(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	stubDocker(t, `echo "$*" >> `+calls+"\n")
+	s := dockerhost.ComposeService{
+		Image: "example.org/store:2.1@sha256:0f9e", CPUs: "0.5", MemLimit: 536870912, MemswapLimit: 536870912,
+		Entrypoint:  []string{"sh", "-c", "exec store"},
+		Volumes:     []string{"store-data:/data"},
+		Healthcheck: dockerhost.ComposeHealth{Test: []string{"CMD", "store", "ping"}},
+		Environment: map[string]string{"STORE_LOGINS": "shop_api=shop_reader"},
+	}
+	c := Container{t: t, Name: "scratch-db"}
+
+	c.Recreate(s, "scratch-net", "DB_PASSWORD=pw")
+
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("reading the docker calls: %v", err)
+	}
+	want := "rm --force scratch-db\n" + strings.Join(createArgs("scratch-db", s, "scratch-net", []string{"DB_PASSWORD=pw"}), " ") + "\n"
+	if string(raw) != want {
+		t.Errorf("Recreate ran\n%s\nwant\n%s", raw, want)
+	}
+	if strings.Contains(string(raw), "--volumes") || strings.Contains(string(raw), "volume rm") {
+		t.Errorf("Recreate ran %q; want the container's volume kept", raw)
+	}
+}
+
 // stubDocker puts first on PATH a docker that runs script, so a test reads a stream the waits follow without a daemon.
 func stubDocker(t *testing.T, script string) {
 	t.Helper()

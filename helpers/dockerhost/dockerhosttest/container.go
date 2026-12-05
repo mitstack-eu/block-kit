@@ -70,6 +70,13 @@ func Create(t testing.TB, s dockerhost.ComposeService, network string, env ...st
 	return c
 }
 
+// Recreate replaces the container with one running s, as the host does when the service's settings change, on the volume the first one wrote.
+func (c Container) Recreate(s dockerhost.ComposeService, network string, env ...string) {
+	c.t.Helper()
+	c.Must("rm", "--force", c.Name)
+	c.Must(createArgs(c.Name, s, network, env)...)
+}
+
 // createArgs reads Compose's "$$" back as the "$" the docker CLI passes through.
 func createArgs(name string, s dockerhost.ComposeService, network string, env []string) []string {
 	_, dataDir, _ := strings.Cut(s.Volumes[0], ":")
