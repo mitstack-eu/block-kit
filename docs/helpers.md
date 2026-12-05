@@ -2333,6 +2333,12 @@ answers 404, which a deleted repository and one the token cannot see both
 do. `client.ReadJSON(ctx, path, limit, v)` is the read both go through, for a
 route the client has no method for.
 
+`ghapi.WaitOn(err, "%s cannot be read", repo)` turns a failed read into a
+wait that names what it holds, so the step answers `pending:true` and the
+engine asks again. It keeps a refusal the error already carries, such as the
+`github-refused` 403 above, so a step a retry cannot fix still fails. It also
+keeps a rate-limit hold's wait, so the step looks again at GitHub's reset.
+
 blockverify holds a block that calls the GitHub API to this rule: it must
 resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv` or an allowlist of
 its own, as [Running the block checks](block-checks.md) describes.
@@ -2359,13 +2365,20 @@ qualifies. When `Since` is older than all 20, it judges all 20. A project
 that answers 404 returns an error wrapping `ghapi.ErrRepoNotFound`.
 
 That read is the kit's one read of another project's check runs, in
-`capabilities/github/upstream/checkruns.go`. A block otherwise reads another
-block's outcome only from the platform's delivery record. No block writes an
-external project's checks and no platform record holds them, so the kit
-allows this one read. A block reads them through this one function and never
-on its own. The read
-takes every page of a commit's runs and refuses an answer whose runs differ
-from the count GitHub gives, so a run left unread never passes a commit.
+`capabilities/github/upstream/checkruns.go`. A block learns another block's
+outcome only from what the platform reports to it, and never from GitHub's
+check runs. No block writes an external project's checks and the platform
+holds no record of them, so the kit allows this one read. A block reads them
+through this one function and never on its own. The read takes every page of
+a commit's runs and refuses an answer whose runs differ from the count GitHub
+gives, so a run left unread never passes a commit.
+
+One call to `NewestPassing` costs one GitHub call to list the commits, plus
+one for each commit newer than `Since` it judges, and one more for each
+further page of that commit's runs. When the followed commit is still the
+newest, it costs that one call. When no recent commit has passed, a `Limit`
+of 20 costs 21 calls or more. So a block calls it once per request, from one
+place, and keeps the answer for the rest of that request.
 
 GitHub sends a project's followers no event, so the block adds no timer of
 its own, as
