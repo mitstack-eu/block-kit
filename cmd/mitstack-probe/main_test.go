@@ -1,6 +1,6 @@
 package main
 
-// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection, a timeout or a certificate its authority did not sign, and 2 for anything but one URL.
+// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection, a timeout or a certificate its authority did not sign, and 2 for anything but one URL, or for -ca with an http URL.
 
 import (
 	"bytes"
@@ -71,7 +71,6 @@ func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
 	}
 }
 
-// tlsApp serves only over TLS, on a certificate the authority in dir issued for app-web and 127.0.0.1.
 func tlsApp(t *testing.T, dir string) *httptest.Server {
 	t.Helper()
 	issued := t.TempDir()

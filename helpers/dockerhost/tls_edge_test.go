@@ -21,9 +21,6 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/hostca"
 )
 
-// TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnother renders two TLS routes with Site and
-// runs them in the caddy image CADDY_IMAGE names, one in front of an app the host's authority signed and one in front
-// of an app another authority signed.
 func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnother(t *testing.T) {
 	image := os.Getenv("CADDY_IMAGE")
 	if image == "" {
@@ -58,7 +55,6 @@ func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnoth
 	}
 }
 
-// tlsOnlyApp serves only over TLS, on a certificate the authority in dir issued for localhost and 127.0.0.1.
 func tlsOnlyApp(t *testing.T, dir string) *httptest.Server {
 	t.Helper()
 	issued := t.TempDir()
@@ -101,7 +97,7 @@ func runCaddy(t *testing.T, image string, mounts ...string) {
 	waitForLog(t, container, "serving initial configuration")
 }
 
-// waitForLog follows the container's log until a line holds want, which caddy writes once its listeners are bound.
+// waitForLog waits for want, which caddy writes once its listeners are bound.
 func waitForLog(t *testing.T, container, want string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
