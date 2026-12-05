@@ -2303,7 +2303,19 @@ refused:github-refused: github POST /repos/acme/widget/rulesets returned 403: Up
 A block that sets the client's `Holds` gets a step that waits out GitHub's
 rate limit rather than spending its attempts on it. The block makes one
 `ghapi.NewHolds(time.Now)` for its process and sets it on every client it
-builds. Once GitHub refuses a token for its rate limit, every call on that
+builds:
+
+```go
+var holds = ghapi.NewHolds(time.Now)
+
+func client(base, token string) *ghapi.Client {
+	c := ghapi.NewClient(base, token, nil)
+	c.Holds = holds
+	return c
+}
+```
+
+Once GitHub refuses a token for its rate limit, every call on that
 token returns a `*ghapi.RateLimited` unsent until the hold ends, and other
 tokens keep calling. A hold lasts a minute, doubled by each refusal in a row
 up to an hour, and ends sooner when GitHub names an earlier reset. The error
@@ -2347,10 +2359,17 @@ takes every page of a commit's runs and refuses an answer whose runs differ
 from the count GitHub gives, so a run left unread never passes a commit.
 
 GitHub sends a project's followers no event, so the block adds no timer of
-its own. Its verb answers pending and the engine asks again, as
+its own, as
 [Judging the waits a pull request adds](maintainers.md#judging-the-waits-a-pull-request-adds)
-explains. Set `Holds` on the client, so a rate-limited read answers the step
-waiting until GitHub's reset.
+sets out. Instead, the platform calls the block's `validate` again from time
+to time on a schedule it sets for the block's type, even after the
+`subscribe` has finished. The block's observer calls `NewestPassing` there.
+On a newer passing commit it reports `contract.Unknown` with `Redrive`, and
+the engine then sends a fresh `subscribe`, as
+[Work that outlasts one call](handler.md#work-that-outlasts-one-call)
+explains. Until that `subscribe` lands, the platform shows the block's check
+as failed. Set `Holds` on the client, so a rate-limited read answers its call
+`pending:true`, with GitHub's reset as the time to look again.
 
 ## Keeping files on main through a pull request
 
@@ -2358,17 +2377,23 @@ waiting until GitHub's reset.
 app's main through one pull request from the branch
 `mitstack/<subscription>/<name>`. The proposal names its `Subscription`,
 `Repository`, `Name`, `Title` and `Files`. A `Name` is lowercase letters,
-digits and dashes, and never `remove`, which is the removal's branch. One
-subscription may keep several proposals, one per name.
+digits and dashes. It is never `remove`, because `mitstack/<subscription>/remove`
+is the branch `landing.Remove` opens at unsubscribe, as the next section
+describes. One subscription may keep several proposals, one per name.
 
 `Propose` writes nothing while main already carries the files. Otherwise it
 moves the proposal's branch onto the new file set, reusing the open pull
-request rather than opening another. The pull request merges under the
-subscription's trailer once main's required checks pass on it, as the removal
-pull request does in the next section. While a required check holds it, or
-the repository cannot be read, `Propose` returns a `*handler.Waiting`, so the
-step stays unsettled and is driven again. A rate-limited read keeps the
-wait's `LookAgainAt` at GitHub's reset. A repository with no main branch yet
+request rather than opening another. The pull request merges once main's
+required checks pass on it. Its commit message ends with the line
+`Mitstack-Subscription: <subscription>`, as a removal's does. That line stops
+a build only while the subscription is being removed, so a proposal's merge
+builds and deploys the app like any other. While a required check holds the
+pull request, or the repository cannot be read, `Propose` returns a
+`*handler.Waiting`. The block's `subscribe` then answers `pending:true`, and
+the engine asks again as it does for any pending answer, which
+[Errors, refusals and panics](handler.md#errors-refusals-and-panics)
+describes. A rate-limited read keeps the wait's `LookAgainAt` at GitHub's
+reset. A repository with no main branch yet
 waits for its first push. A repository gone or hidden from the token returns
 an error wrapping `ghapi.ErrRepoNotFound` instead, since no later call brings
 it back.
@@ -2714,7 +2739,8 @@ while rather than send again at once. Hetzner Cloud refuses with HTTP `429`,
 `helpers/callhold` keeps that pause for every call made with one credential,
 in every client of your block's operator, the program that serves its
 lifecycle calls, that shares one `*callhold.Holds`. The kit's Hetzner Cloud
-client is built on it, as the next section describes.
+client is built on it, as the next section describes, and so is the GitHub
+client's `Holds`.
 
 `callhold.New(now, first, longest)` returns the holds. `now` is a
 `func() time.Time`: `time.Now` in an operator, and a clock your test moves in
@@ -2723,9 +2749,24 @@ doubles the pause up to `longest`. A credential is named by
 `callhold.KeyOf(credential)`, its SHA-256, so the holds never keep the
 credential itself.
 
-Your client's `http.RoundTripper` asks before each call and reports its
-answer. The code below is the body of its `RoundTrip(req *http.Request)`
-method, for a service that refuses with `429`. The transport type holds the
+A service that takes its credential as a bearer token in the `Authorization`
+header needs no transport of its own. `callhold.Transport` holds each token
+for you, given three functions of your client. `IsRefusal` reads whether an
+answer below `500` is the service's rate-limit refusal, closing its body when
+it is. `ResetAt` reads when the refusal's headers say calls may resume, and a
+reset sooner than the doubled pause ends the hold early. `Limited` turns the
+hold's end into your client's own error. The Hetzner Cloud client builds it
+like this, in `capabilities/hetzner/cloud/ratelimit.go`:
+
+```go
+&callhold.Transport{Holds: holds, Next: next, IsRefusal: isRefusal, ResetAt: resetTime, Limited: limited}
+```
+
+A service whose credential sits elsewhere, such as an S3-compatible store's
+key pair, writes the transport itself. Your client's `http.RoundTripper` then
+asks before each call and reports its answer. The code below is the body of
+its `RoundTrip(req *http.Request)` method, for a service that refuses with
+`429`. The transport type holds the
 `*callhold.Holds` as `holds`, the credential as `token`, and the transport
 that sends the call as `next`. `YourHeldError` is your client's own type
 implementing `error`, which carries when the pause ends:
