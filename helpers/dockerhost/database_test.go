@@ -174,6 +174,15 @@ func TestDatabase_RefusesWhatItCannotLandAndWritesNothing(t *testing.T) {
 		{name: "a login named as the secret the database's password is kept under", class: "invalid-param",
 			says:   "the login password takes the name of the secret the database's own password is kept under",
 			params: withRoles(twoGroups, `[{"name":"password","groups":"shop_reader"}]`)},
+		{name: "a login whose variable names are the database's own login's", class: "invalid-param",
+			says:   "the login db reaches the app as DB_USER and DB_PASSWORD, the names the app reads the database's own login by",
+			params: withRoles(twoGroups, `[{"name":"db","groups":"shop_reader"}]`)},
+		{name: "an update taking out a group a login still joins", class: "invalid-param",
+			says:   "the login shop_api joins shop_reader, which is no group params[\"groups\"] names",
+			params: withRoles(`[{"name":"shop_owner","rights":"connect"}]`, oneLogin),
+			before: func(t *testing.T, e *dockerhosttest.Database) {
+				e.Land(t, e.Desired("shop", withRoles(twoGroups, oneLogin)))
+			}},
 		{name: "a group named as the engine reserves", class: "invalid-param", says: "the group store_admin takes a name docker-store keeps for itself",
 			params: withRoles(`[{"name":"store_admin","rights":"connect"}]`, "")},
 		{name: "a login named off the pattern", class: "invalid-param", says: `the login "SC-Records" is not a lowercase letter or underscore followed by up to 62 lowercase letters, digits and underscores`,
@@ -209,6 +218,30 @@ func TestDatabase_RefusesWhatItCannotLandAndWritesNothing(t *testing.T) {
 			}
 			if got := e.Under("shop"); !maps.Equal(got, held) {
 				t.Errorf("a refused subscribe left shop holding %v; want it as it was, %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(held)))
+			}
+		})
+	}
+}
+
+func TestDatabase_ADryRunBeforeAnyAppExistsRefusesAGroupOrLoginItCouldNotMake(t *testing.T) {
+	for name, tc := range map[string]struct{ params map[string]string }{
+		"a right outside the engine's list":   {withRoles(`[{"name":"shop_owner","rights":"superuser"}]`, "")},
+		"a login joining no group asked":      {withRoles(twoGroups, `[{"name":"shop_api","groups":"shop_admin"}]`)},
+		"a login reaching the app as DB_USER": {withRoles(twoGroups, `[{"name":"db","groups":"shop_reader"}]`)},
+		"a name given twice":                  {withRoles(twoGroups, `[{"name":"shop_reader","groups":"shop_owner"}]`)},
+		"a login named app":                   {withRoles(twoGroups, `[{"name":"app","groups":"shop_reader"}]`)},
+		"a name the engine reserves":          {withRoles(`[{"name":"store_admin","rights":"connect"}]`, "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newDBEnv(t)
+			d := e.Desired("shop", tc.params)
+			delete(d.Params, "appName")
+			d.AppID, d.SubscriptionID = "", ""
+
+			_, err := e.DB.ObserveResource(context.Background(), contract.ResourceRef{Name: dockerhost.DatabaseResource, Desired: d})
+
+			if refused(err) != "invalid-param" {
+				t.Errorf("ObserveResource = %v; want an invalid-param refusal before the app or its subscription is read", err)
 			}
 		})
 	}
