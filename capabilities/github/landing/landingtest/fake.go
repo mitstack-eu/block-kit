@@ -1,7 +1,8 @@
-// Package landingtest is an in-memory fake of the GitHub REST routes the landing package calls, holding one repository's main, branches, pull requests and checks.
+// Package landingtest is an in-memory fake of the GitHub REST routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests and checks.
 package landingtest
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
@@ -70,6 +71,18 @@ type Fake struct {
 	noStatus  bool
 	requests  []Request
 	before    func(method, path string) error
+	// private and renamed are what the repository answer reports, as MakePrivate and RenameTo set them.
+	private bool
+	renamed string
+	// limitedUntil is when the rate limit LimitRateUntil set ends.
+	limitedUntil time.Time
+	// onCommit holds the runs ReportCheckOn and RunCheckOn reported on one commit alone, by commit and check.
+	onCommit map[string]map[string]commitRun
+}
+
+type commitRun struct {
+	status, conclusion string
+	run                int
 }
 
 func New(t testing.TB, repo string) *Fake {
@@ -85,6 +98,7 @@ func New(t testing.TB, repo string) *Fake {
 		pages:     "https://github.com",
 		selection: "all",
 		answers:   map[string]int{},
+		onCommit:  map[string]map[string]commitRun{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -249,6 +263,50 @@ func (f *Fake) RunCheck(name, status string) {
 	f.runs[name] = f.lastRun
 }
 
+// ReportCheckOn reports the check with conclusion on commit alone, in a new run, as a project's own CI does.
+func (f *Fake) ReportCheckOn(commit, name, conclusion string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runOn(commit, name, commitRun{status: "completed", conclusion: conclusion})
+}
+
+// RunCheckOn reports the check on commit alone as status, queued or in_progress, with no conclusion yet, in a new run.
+func (f *Fake) RunCheckOn(commit, name, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runOn(commit, name, commitRun{status: status})
+}
+
+func (f *Fake) runOn(commit, name string, run commitRun) {
+	if f.onCommit[commit] == nil {
+		f.onCommit[commit] = map[string]commitRun{}
+	}
+	f.lastRun++
+	run.run = f.lastRun
+	f.onCommit[commit][name] = run
+}
+
+// MakePrivate makes the repository answer that it is private.
+func (f *Fake) MakePrivate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.private = true
+}
+
+// RenameTo makes the repository answer fullName as its name, as GitHub does for a repository renamed or moved while its old name redirects.
+func (f *Fake) RenameTo(fullName string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renamed = fullName
+}
+
+// LimitRateUntil answers every call 403 with no requests left and until as the reset, as GitHub does for a spent rate limit, until that time passes.
+func (f *Fake) LimitRateUntil(until time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limitedUntil = until
+}
+
 // RunURL is the html_url of the check's latest run, the page a reader opens to see its result.
 func (f *Fake) RunURL(name string) string {
 	f.mu.Lock()
@@ -350,6 +408,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.RequestURI(), Authorization: r.Header.Get("Authorization")})
+	if time.Now().Before(f.limitedUntil) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.limitedUntil.Unix(), 10))
+		reply(w, http.StatusForbidden, map[string]any{"message": "API rate limit exceeded for installation."})
+		return
+	}
 	if status, ok := f.answers[r.Method+" "+r.URL.Path]; ok {
 		w.WriteHeader(status)
 		return
@@ -378,7 +442,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) (int, any) {
 	switch {
 	case method == http.MethodGet && rest == "":
-		return http.StatusOK, map[string]any{"full_name": f.Repo}
+		return http.StatusOK, map[string]any{"full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
+	case method == http.MethodGet && rest == "/commits":
+		return f.listCommits(r.URL.Query().Get("sha"), r.URL.Query().Get("per_page"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/ref/"):
 		return f.readRef(strings.TrimPrefix(rest, "/git/ref/"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/matching-refs/"):
@@ -416,7 +482,7 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 	case method == http.MethodGet && rest == "/rules/branches/main":
 		return f.readRules()
 	case method == http.MethodGet && strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
-		return f.checkRuns()
+		return f.checkRuns(strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/status"):
 		return http.StatusOK, map[string]any{"state": "pending", "statuses": append([]any{}, f.statuses...)}
 	}
@@ -703,7 +769,8 @@ func (f *Fake) readRules() (int, any) {
 
 func (f *Fake) protected() bool { return len(f.required)+len(f.ruled) > 0 }
 
-func (f *Fake) checkRuns() (int, any) {
+// checkRuns lists the runs reported on every commit, then those reported on ref alone.
+func (f *Fake) checkRuns(ref string) (int, any) {
 	runs := []any{}
 	for _, name := range slices.Sorted(maps.Keys(f.checks)) {
 		runs = append(runs, map[string]any{"name": name, "status": "completed", "conclusion": f.checks[name], "html_url": f.runURL(name)})
@@ -711,7 +778,37 @@ func (f *Fake) checkRuns() (int, any) {
 	for _, name := range slices.Sorted(maps.Keys(f.running)) {
 		runs = append(runs, map[string]any{"name": name, "status": f.running[name], "conclusion": nil, "html_url": f.runURL(name)})
 	}
+	on := f.onCommit[ref]
+	for _, name := range slices.Sorted(maps.Keys(on)) {
+		run := on[name]
+		var conclusion any
+		if run.conclusion != "" {
+			conclusion = run.conclusion
+		}
+		runs = append(runs, map[string]any{"name": name, "status": run.status, "conclusion": conclusion,
+			"html_url": fmt.Sprintf("%s/%s/runs/%d", f.pages, f.Repo, run.run)})
+	}
 	return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}
+}
+
+// listCommits lists up to perPage commits from the branch or commit start, newest first, following each commit's parent.
+func (f *Fake) listCommits(start, perPage string) (int, any) {
+	n, err := strconv.Atoi(perPage)
+	if err != nil || n < 1 {
+		n = 30
+	}
+	sha, ok := f.refs["heads/"+cmp.Or(start, "main")]
+	if !ok {
+		sha = start
+	}
+	if _, ok := f.commits[sha]; !ok {
+		return http.StatusNotFound, map[string]any{"message": "No commit found for SHA: " + start}
+	}
+	out := []any{}
+	for ; sha != "" && len(out) < n; sha = f.commits[sha].parent {
+		out = append(out, map[string]any{"sha": sha})
+	}
+	return http.StatusOK, out
 }
 
 func (f *Fake) pullBody(p *Pull) map[string]any {

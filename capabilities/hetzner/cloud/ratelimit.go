@@ -5,10 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
 )
@@ -22,24 +20,20 @@ const (
 	longestHold = time.Hour
 )
 
-// RateLimited is a refused or held call's error, which wraps a handler.Waiting so the kit's handler answers the step waiting, and has no Timeout method, since hcloud-go's retry policy sends a call again when a net.Error reports a timeout.
+// RateLimited is a refused or held call's error until Until, read as callhold.Held describes, with no Timeout method, since hcloud-go's retry policy resends a call whose net.Error reports a timeout.
 type RateLimited struct {
-	// Until is when the hold ends, and zero once it has ended while no call has yet shown the limit passed, as for a call meeting the probe in flight or a refusal answered late.
 	Until time.Time
 }
 
-func (e *RateLimited) Error() string {
-	if e.Until.IsZero() {
-		return "Hetzner Cloud refused this token's calls for its rate limit, and no call has shown the limit passed since its hold ended"
-	}
-	return "Hetzner Cloud refused this token's calls for its rate limit, so none is sent until " + e.Until.UTC().Format(time.RFC3339)
+func (e *RateLimited) held() *callhold.Held {
+	return &callhold.Held{Service: "Hetzner Cloud", Until: e.Until}
 }
+
+func (e *RateLimited) Error() string { return e.held().Error() }
 
 func (e *RateLimited) Is(target error) bool { return target == ErrRateLimited }
 
-func (e *RateLimited) Unwrap() error {
-	return &handler.Waiting{Detail: e.Error(), LookAgainAt: e.Until}
-}
+func (e *RateLimited) Unwrap() error { return e.held() }
 
 type Holds struct{ held *callhold.Holds }
 
@@ -54,43 +48,26 @@ func HTTPClient() *http.Client { return processHolds.HTTPClient() }
 
 // HTTPClient answers a call on a held token with a RateLimited error, unsent, and wraps the call log, so a refusal's line reads its 429 and a held call writes no line.
 func (h *Holds) HTTPClient() *http.Client {
-	return &http.Client{Timeout: timeout, Transport: &holdTransport{holds: h, next: calllog.Transport(nil)}}
+	return &http.Client{Timeout: timeout, Transport: h.transport(calllog.Transport(nil))}
 }
 
 func (h *Holds) Client(base, token string) *Client {
 	return &Client{base: base, token: token, http: h.HTTPClient()}
 }
 
-type holdTransport struct {
-	holds *Holds
-	next  http.RoundTripper
+func (h *Holds) transport(next http.RoundTripper) http.RoundTripper {
+	return &callhold.Transport{Holds: h.held, Next: next, IsRefusal: isRefusal, ResetAt: resetTime, Limited: limited}
 }
 
-func (t *holdTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	call, until, ok := t.holds.held.Admit(callhold.KeyOf(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")))
-	if !ok {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, &RateLimited{Until: until}
-	}
-	defer call.Inconclusive()
-	resp, err := t.next.RoundTrip(req)
-	switch {
-	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
-		return resp, err
-	case resp.StatusCode != http.StatusTooManyRequests:
-		call.Answered()
-		return resp, nil
+func limited(until time.Time) error { return &RateLimited{Until: until} }
+
+func isRefusal(resp *http.Response) (bool, error) {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return false, nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswerBytes))
 	_ = resp.Body.Close()
-	return nil, &RateLimited{Until: call.Refused(func(now, until time.Time) time.Time {
-		if reset, ok := resetTime(resp.Header); ok && reset.After(now) && reset.Before(until) {
-			return reset
-		}
-		return until
-	})}
+	return true, nil
 }
 
 const (
@@ -101,7 +78,7 @@ const (
 // PollBackoff is the BackoffFunc a block hands hcloud-go's action waiter through hcloud.WithPollOpts: a short first wait sees a quick action soon, and the waits grow to longestPoll since every ask spends a call of the budget all operators on one address share.
 func PollBackoff(retries int) time.Duration { return callhold.Grow(firstPoll, longestPoll, retries) }
 
-func resetTime(header http.Header) (time.Time, bool) {
+func resetTime(header http.Header, _ time.Time) (time.Time, bool) {
 	secs, err := strconv.ParseInt(header.Get("RateLimit-Reset"), 10, 64)
 	if err != nil || secs <= 0 {
 		return time.Time{}, false

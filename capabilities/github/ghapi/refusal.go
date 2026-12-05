@@ -2,6 +2,7 @@ package ghapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,6 +21,14 @@ func AnswerError(route string, status int, header http.Header, body []byte, toke
 		return handler.Refuse(ClassGitHubRefused, "github %s returned %d: %s", route, status, text)
 	}
 	return fmt.Errorf("ghapi: github %s returned %d: %s", route, status, text)
+}
+
+func WaitOn(err error, format string, args ...any) error {
+	r, w := new(handler.Refused), new(handler.Waiting)
+	if errors.As(err, &r) || errors.As(err, &w) {
+		return fmt.Errorf(format+": %w", append(args, err)...)
+	}
+	return handler.Wait(format+": %v", append(args, err)...)
 }
 
 // refusesForGood reads a 403 as a rate limit when GitHub sends a reset signal or names one, since GitHub answers a spent rate limit 403 as often as 429.

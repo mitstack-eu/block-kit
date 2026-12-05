@@ -1,6 +1,7 @@
 package landing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -263,7 +264,7 @@ func (p pullAnswer) open() openPull {
 
 // named is the one name every wait gives pr, so the unsubscribe and the observer name it alike.
 func (a api) named(pr openPull) string {
-	return fmt.Sprintf("removal pull request #%d of %s (%s)", pr.number, a.repo, pr.address)
+	return fmt.Sprintf("%s pull request #%d of %s (%s)", cmp.Or(a.purpose, "removal"), pr.number, a.repo, pr.address)
 }
 
 // waitEndsOnce closes a wait on a removal pull request with what ends it, beside the pull request merging or closing.

@@ -1,0 +1,35 @@
+{
+  "total_count": 3,
+  "check_runs": [
+    {
+      "id": 31415926535,
+      "name": "test (ubuntu-latest)",
+      "head_sha": "c0ffee0000000000000000000000000000000003",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/upstream-org/tracker/actions/runs/1001/job/2001",
+      "started_at": "2026-12-05T09:58:01Z",
+      "completed_at": "2026-12-05T10:02:44Z"
+    },
+    {
+      "id": 31415926536,
+      "name": "lint",
+      "head_sha": "c0ffee0000000000000000000000000000000003",
+      "status": "completed",
+      "conclusion": "neutral",
+      "html_url": "https://github.com/upstream-org/tracker/actions/runs/1001/job/2002",
+      "started_at": "2026-12-05T09:58:01Z",
+      "completed_at": "2026-12-05T09:59:12Z"
+    },
+    {
+      "id": 31415926537,
+      "name": "deploy-docs",
+      "head_sha": "c0ffee0000000000000000000000000000000003",
+      "status": "completed",
+      "conclusion": "skipped",
+      "html_url": "https://github.com/upstream-org/tracker/actions/runs/1001/job/2003",
+      "started_at": null,
+      "completed_at": "2026-12-05T09:58:01Z"
+    }
+  ]
+}

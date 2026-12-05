@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -123,4 +124,32 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 			call:   func(c *ghapi.Client) (any, error) { return nil, c.DeleteRepo(context.Background(), "acme", "widget") },
 			err:    errAny, retryable: true, errHas: "returned 503", requests: []string{"DELETE " + widget}},
 	})
+}
+
+func TestWaitOn_KeepsARefusalAndAHoldsResetAndWaitsOnAnyOtherFailedRead(t *testing.T) {
+	reset := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
+	refused := ghapi.AnswerError(rulesetRoute, http.StatusForbidden, nil, []byte(planAnswer), "")
+	for _, tc := range []struct {
+		name    string
+		read    error
+		refused bool
+		until   time.Time
+	}{
+		{"a refusal no retry changes stays refused", refused, true, time.Time{}},
+		{"a rate-limit hold waits until its reset", &ghapi.RateLimited{Until: reset}, false, reset},
+		{"any other failed read waits", errors.New("github answered 502"), false, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ghapi.WaitOn(tc.read, "%s cannot be read", "acme/widget")
+
+			var r *handler.Refused
+			var w *handler.Waiting
+			if errors.As(err, &r) != tc.refused || errors.As(err, &w) == tc.refused || !strings.HasPrefix(err.Error(), "acme/widget cannot be read: ") {
+				t.Fatalf("WaitOn = %v; want refused %v, else waiting, opening with what cannot be read", err, tc.refused)
+			}
+			if !tc.refused && !w.LookAgainAt.Equal(tc.until) {
+				t.Errorf("WaitOn looks again at %v; want %v", w.LookAgainAt, tc.until)
+			}
+		})
+	}
 }

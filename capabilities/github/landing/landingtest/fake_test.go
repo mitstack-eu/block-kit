@@ -1,6 +1,6 @@
 package landingtest_test
 
-// The fake lists main's tree, names its head, removes files from it, lets a test act before each write, and answers a pull request's page under the host a test names.
+// The fake answers the routes landing, ghapi and upstream read the way GitHub does, and lets a test change what it holds.
 
 import (
 	"context"
@@ -8,9 +8,12 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
@@ -133,4 +136,139 @@ func TestFake_AnswersAPullRequestWithItsPageUnderTheHostItServesPagesOn(t *testi
 	if want := "https://code.acme.example/" + repo + "/pull/1"; err != nil || opened.HTMLURL != want || f.PullURL(1) != want {
 		t.Errorf("the opened pull request's html_url = %q, %v, and PullURL(1) = %q; want both %q", opened.HTMLURL, err, f.PullURL(1), want)
 	}
+}
+
+func TestFake_AnswersTheRepositorysNameVisibilityAndDefaultBranchAsItChanges(t *testing.T) {
+	f := landingtest.New(t, repo)
+	read := func() ghapi.Repository {
+		t.Helper()
+		got, err := client(f).ReadRepository(context.Background(), repo)
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		return got
+	}
+
+	public := read()
+	f.MakePrivate()
+	private := read()
+	f.RenameTo("acme/renamed")
+	renamed := read()
+
+	if want := (ghapi.Repository{FullName: repo, DefaultBranch: "main"}); public != want {
+		t.Errorf("the repository = %+v; want %+v", public, want)
+	}
+	if !private.Private {
+		t.Errorf("the repository after MakePrivate = %+v; want it private", private)
+	}
+	if renamed.FullName != "acme/renamed" {
+		t.Errorf("the repository after RenameTo = %+v; want it to answer its new name, as GitHub's redirect does", renamed)
+	}
+}
+
+func TestFake_ListsMainsCommitsNewestFirst(t *testing.T) {
+	f := landingtest.New(t, repo)
+	var pushed []string
+	for _, v := range []string{"1", "2", "3"} {
+		f.Seed(map[string]string{"VERSION": v})
+		pushed = append([]string{f.Head()}, pushed...)
+	}
+
+	got, err := client(f).RecentCommits(context.Background(), repo, "main", 2)
+
+	if err != nil || !slices.Equal(got, pushed[:2]) {
+		t.Errorf("RecentCommits(2) = %q, %v; want the two newest, %q", got, err, pushed[:2])
+	}
+}
+
+func TestFake_AnswersACommitsCheckRunsWithTheFieldsTheUpstreamGoldenRecords(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"VERSION": "1"})
+	f.ReportCheckOn(f.Head(), "test", "success")
+	f.RunCheckOn(f.Head(), "lint", "in_progress")
+	golden := goldenRunFields(t)
+
+	var answer map[string]any
+	status := getJSON(t, f, "/repos/"+repo+"/commits/"+f.Head()+"/check-runs?per_page=100", &answer)
+
+	runs, _ := answer["check_runs"].([]any)
+	if status != http.StatusOK || len(runs) != 2 {
+		t.Fatalf("the check-run answer = %d %v; want 200 with the two runs reported on the commit", status, answer)
+	}
+	for _, r := range runs {
+		run, _ := r.(map[string]any)
+		for _, field := range golden {
+			if _, ok := run[field]; !ok {
+				t.Errorf("the fake's run %v carries no %q; want every field the golden's runs carry that a reader decodes", run, field)
+			}
+		}
+	}
+}
+
+func TestFake_ReportsACommitsCheckOnThatCommitAlone(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"VERSION": "1"})
+	older := f.Head()
+	f.Seed(map[string]string{"VERSION": "2"})
+	f.ReportCheckOn(f.Head(), "test", "success")
+
+	var answer struct {
+		TotalCount int `json:"total_count"`
+	}
+	getJSON(t, f, "/repos/"+repo+"/commits/"+older+"/check-runs", &answer)
+
+	if answer.TotalCount != 0 {
+		t.Errorf("the older commit's check runs = %d; want none, since the check was reported on the newer commit alone", answer.TotalCount)
+	}
+}
+
+func TestFake_AnswersEveryCallWithGitHubsRateLimitUntilItsReset(t *testing.T) {
+	f := landingtest.New(t, repo)
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	f.LimitRateUntil(reset)
+
+	resp, err := f.Client().Get(f.URL + "/repos/" + repo)
+	if err != nil {
+		t.Fatalf("GET the repository: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-RateLimit-Remaining") != "0" || resp.Header.Get("X-RateLimit-Reset") != strconv.FormatInt(reset.Unix(), 10) {
+		t.Errorf("the answer = %d remaining %q reset %q; want 403, 0 and %d", resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("X-RateLimit-Reset"), reset.Unix())
+	}
+}
+
+// goldenRunFields are the fields a reader decodes that every run of the upstream golden carries.
+func goldenRunFields(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../upstream/testdata/upstream-check-runs.golden.json")
+	if err != nil {
+		t.Fatalf("reading the upstream golden: %v", err)
+	}
+	var answer struct {
+		Runs []map[string]any `json:"check_runs"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || len(answer.Runs) == 0 {
+		t.Fatalf("the upstream golden holds no run: %v", err)
+	}
+	var fields []string
+	for _, field := range []string{"name", "status", "conclusion", "html_url"} {
+		if _, ok := answer.Runs[0][field]; ok {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+func getJSON(t *testing.T, f *landingtest.Fake, path string, out any) int {
+	t.Helper()
+	resp, err := f.Client().Get(f.URL + path)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		t.Fatalf("decoding GET %s: %v", path, err)
+	}
+	return resp.StatusCode
 }
