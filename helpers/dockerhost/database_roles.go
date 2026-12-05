@@ -119,6 +119,7 @@ func listItems(list string) []string {
 func byName(a, b role) int { return strings.Compare(a.name, b.name) }
 
 func (db Database) checkRoles(r roles, passwordSource string) error {
+	passwordSecret := passwordSource[strings.LastIndex(passwordSource, ":")+1:]
 	seen := map[string]bool{}
 	groups := map[string]bool{}
 	for _, g := range r.groups {
@@ -136,7 +137,7 @@ func (db Database) checkRoles(r roles, passwordSource string) error {
 		if err := db.checkName("login", l.name, seen); err != nil {
 			return err
 		}
-		if l.name == passwordSource[strings.LastIndex(passwordSource, ":")+1:] {
+		if l.name == passwordSecret {
 			return handler.Refuse("invalid-param", "the login %s takes the name of the secret the database's own password is kept under", l.name)
 		}
 		for _, g := range l.items {
