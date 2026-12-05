@@ -84,7 +84,7 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 	c.headers(req)
 	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("ghapi: github unreachable: %w", err)
+		return "", SendError(http.MethodGet, "/repos/"+repo, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
@@ -155,7 +155,7 @@ func (c *Client) sendDelete(ctx context.Context, path string) (int, http.Header,
 	c.headers(req)
 	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("ghapi: github unreachable: %w", err)
+		return 0, nil, nil, SendError(http.MethodDelete, path, err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -387,7 +387,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, payload any) (
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("ghapi: github call failed: %w", err)
+		return nil, SendError(method, path, err)
 	}
 	return resp, nil
 }
