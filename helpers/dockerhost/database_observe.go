@@ -69,15 +69,16 @@ func (h databaseReport) database(name string, app string) (Container, bool) {
 // ObserveResource waits on the host's newest node report, since files at main's head show only intent, and a database
 // that has read active stays present, carrying Unhealthy, when its container stops or turns unhealthy.
 func (db Database) ObserveResource(ctx context.Context, r contract.ResourceRef) (contract.Observation, error) {
-	t, err := readTarget(r.Desired)
-	if err != nil {
-		return contract.Observation{}, err
-	}
 	source, err := db.passwordSource(r.Desired)
 	if err != nil {
 		return contract.Observation{}, err
 	}
+	// The roles are read first so a dry run naming no app or subscription yet still refuses one the database cannot make.
 	asked, err := db.readRoles(r.Desired, source)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	t, err := readTarget(r.Desired)
 	if err != nil {
 		return contract.Observation{}, err
 	}

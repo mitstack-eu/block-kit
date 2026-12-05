@@ -32,6 +32,10 @@ const (
 	paramLogins        = "logins"
 	outputLoginSecrets = "loginSecrets"
 	maxRoleNameLength  = 63
+
+	// appUserSuffix and appPasswordSuffix follow a login's name in capitals in the variables an app reads it by.
+	appUserSuffix     = "_USER"
+	appPasswordSuffix = "_PASSWORD"
 )
 
 var roleNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
@@ -140,6 +144,10 @@ func (db Database) checkRoles(r roles, passwordSource string) error {
 		if l.name == passwordSecret {
 			return handler.Refuse("invalid-param", "the login %s takes the name of the secret the database's own password is kept under", l.name)
 		}
+		if appVariable(l.name, appPasswordSuffix) == PasswordVariable {
+			return handler.Refuse("invalid-param", "the login %s reaches the app as %s and %s, the names the app reads the database's own login by",
+				l.name, appVariable(l.name, appUserSuffix), PasswordVariable)
+		}
 		for _, g := range l.items {
 			if !groups[g] {
 				return handler.Refuse("invalid-param", "the login %s joins %s, which is no group params[%q] names", l.name, g, paramGroups)
@@ -183,6 +191,8 @@ func entriesText(rs []role) string {
 func (db Database) loginSource(login string) string { return "generated:" + db.Block + ":" + login }
 
 func loginPasswordVariable(login string) string { return LoginPasswordPrefix + strings.ToUpper(login) }
+
+func appVariable(login, suffix string) string { return strings.ToUpper(login) + suffix }
 
 func (db Database) loginNames(r request) string {
 	var lines strings.Builder

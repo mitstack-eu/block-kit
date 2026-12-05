@@ -1147,8 +1147,13 @@ A subscribe or an upgrade reads these inputs:
 
 A group or login name is a lowercase letter or underscore followed by up to 62
 lowercase letters, digits and underscores. Each name is used once across both
-lists. No name may be `app`, the secret the database's own password is kept
-under, or a name the engine reserves for itself.
+lists. No name may be `app` or a name the engine reserves for itself. A login
+may not take the name of the secret the database's own password is kept under.
+Nor may a login be `db`, since an app reads a login by its name in capitals
+followed by `_USER` and `_PASSWORD`, and `DB_USER` and `DB_PASSWORD` are the
+names it reads the database's own login by. The observer checks the names and
+rights before it reads the app or the subscription, so a dry run made before
+the app exists refuses them too.
 
 The `Database` then writes four files in the app's directory, in one commit:
 
