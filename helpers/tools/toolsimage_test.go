@@ -2,7 +2,7 @@
 
 package tools_test
 
-// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion and its probe.
+// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, its probe and its certificate program.
 
 import (
 	"crypto/sha256"
@@ -122,5 +122,29 @@ func TestToolsImage_RunsTheProbe(t *testing.T) {
 	}
 	if redirectErr != nil || !strings.Contains(string(redirected), "302 Found") {
 		t.Errorf("%s copied out of %s exited %v on a 302, printing %q; want 0 and the answer named", tools.ProbePath, image, redirectErr, redirected)
+	}
+}
+
+func TestToolsImage_RunsTheCertProgram(t *testing.T) {
+	image := os.Getenv("TOOLS_IMAGE")
+	if runtime.GOOS+"/"+runtime.GOARCH != "linux/amd64" {
+		t.Fatalf("the program copied out of %s is a linux/amd64 program, so this test runs on linux/amd64, not %s/%s", image, runtime.GOOS, runtime.GOARCH)
+	}
+	copied, id := filepath.Join(t.TempDir(), "mitstack-cert"), docker(t, "create", "--entrypoint", tools.CertPath, image)
+	t.Cleanup(func() { docker(t, "rm", id) })
+	docker(t, "cp", id+":"+tools.CertPath, copied)
+	authority, app := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "shop")
+
+	var days []byte
+	for _, args := range [][]string{{"authority", authority}, {"issue", authority, "shop-web", app}, {"days-left", authority, app}} {
+		out, err := exec.Command(copied, args...).Output()
+		if err != nil {
+			t.Fatalf("%s %s copied out of %s: %v", tools.CertPath, strings.Join(args, " "), image, err)
+		}
+		days = out
+	}
+
+	if left, err := strconv.Atoi(strings.TrimSpace(string(days))); err != nil || left < 89 || left > 90 {
+		t.Errorf("days-left of a certificate just issued printed %q on stdout; want 89 or 90 alone", days)
 	}
 }

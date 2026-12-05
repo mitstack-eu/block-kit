@@ -4,15 +4,13 @@ package main
 
 import (
 	"bytes"
-	"crypto/x509"
-	"encoding/pem"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/hostca"
+	"github.com/mitstack-eu/block-kit/helpers/hostca/hostcatest"
 )
 
 func TestRun_MakesTheAuthorityIssuesAnAppsCertificateAndCountsItsDays(t *testing.T) {
@@ -44,13 +42,7 @@ func TestRun_MakesTheAuthorityIssuesAnAppsCertificateAndCountsItsDays(t *testing
 		}
 	}
 
-	raw, _ := os.ReadFile(filepath.Join(authority, hostca.AuthorityCertFile))
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		t.Fatalf("the authority's certificate holds no PEM block:\n%s", raw)
-	}
-	ca, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || !ca.IsCA || ca.MaxPathLen != 0 || !ca.MaxPathLenZero {
-		t.Errorf("the program's authority = %v; want a CA of path length 0", err)
+	if ca := hostcatest.ReadCert(t, filepath.Join(authority, hostca.AuthorityCertFile)); !ca.IsCA || ca.MaxPathLen != 0 || !ca.MaxPathLenZero {
+		t.Errorf("the program's authority has IsCA %v and MaxPathLen %d; want a CA of path length 0", ca.IsCA, ca.MaxPathLen)
 	}
 }

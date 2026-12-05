@@ -5,7 +5,6 @@ package dockerhost_test
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
 	"github.com/mitstack-eu/block-kit/helpers/hostca"
+	"github.com/mitstack-eu/block-kit/helpers/hostca/hostcatest"
 )
 
 func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnother(t *testing.T) {
@@ -27,7 +27,12 @@ func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnoth
 		t.Fatal("CADDY_IMAGE names no caddy image")
 	}
 	own, other := t.TempDir(), t.TempDir()
-	signed, foreign := tlsOnlyApp(t, own), tlsOnlyApp(t, other)
+	overTLS := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			w.Header().Set("X-Served-Over", "TLS")
+		}
+	})
+	signed, foreign := hostcatest.TLSServer(t, own, "localhost", overTLS), hostcatest.TLSServer(t, other, "localhost", overTLS)
 	const edgeAuthority = "/etc/caddy/tls/" + hostca.AuthorityCertFile
 	edgePort := strconv.Itoa(freePort(t))
 	caddyfile := "{\n  admin off\n  auto_https off\n}\n"
@@ -53,30 +58,6 @@ func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnoth
 	if refused.StatusCode != http.StatusBadGateway {
 		t.Errorf("the app another authority signed answered %d through the edge; want 502, the edge refusing its certificate", refused.StatusCode)
 	}
-}
-
-func tlsOnlyApp(t *testing.T, dir string) *httptest.Server {
-	t.Helper()
-	issued := t.TempDir()
-	if _, err := hostca.EnsureAuthority(dir, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := hostca.Issue(dir, "localhost", issued, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.LoadX509KeyPair(filepath.Join(issued, hostca.CertFile), filepath.Join(issued, hostca.KeyFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS != nil {
-			w.Header().Set("X-Served-Over", "TLS")
-		}
-	}))
-	app.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
-	app.StartTLS()
-	t.Cleanup(app.Close)
-	return app
 }
 
 func runCaddy(t *testing.T, image string, mounts ...string) {

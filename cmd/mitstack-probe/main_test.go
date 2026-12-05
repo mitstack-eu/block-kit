@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/hostca"
+	"github.com/mitstack-eu/block-kit/helpers/hostca/hostcatest"
 )
 
 func TestProbe_PassesBelow400NeverFollowingARedirectAndFailsOtherwise(t *testing.T) {
@@ -53,7 +53,8 @@ func TestProbe_PassesBelow400NeverFollowingARedirectAndFailsOtherwise(t *testing
 
 func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
 	own, other := t.TempDir(), t.TempDir()
-	signed, foreign := tlsApp(t, own), tlsApp(t, other)
+	answer := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	signed, foreign := hostcatest.TLSServer(t, own, "app-web", answer), hostcatest.TLSServer(t, other, "app-web", answer)
 	ca := filepath.Join(own, hostca.AuthorityCertFile)
 	for _, tc := range []struct {
 		args, says string
@@ -69,24 +70,4 @@ func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
 			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
 		}
 	}
-}
-
-func tlsApp(t *testing.T, dir string) *httptest.Server {
-	t.Helper()
-	issued := t.TempDir()
-	if _, err := hostca.EnsureAuthority(dir, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := hostca.Issue(dir, "app-web", issued, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.LoadX509KeyPair(filepath.Join(issued, hostca.CertFile), filepath.Join(issued, hostca.KeyFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	app.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
-	app.StartTLS()
-	t.Cleanup(app.Close)
-	return app
 }
