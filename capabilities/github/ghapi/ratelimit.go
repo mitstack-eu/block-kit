@@ -42,7 +42,6 @@ func (e *RateLimited) Unwrap() error {
 	return &handler.Waiting{Detail: e.Error(), LookAgainAt: e.Until}
 }
 
-// Holds keeps each token GitHub rate-limited held, for every Client that shares it.
 type Holds struct{ held *callhold.Holds }
 
 // NewHolds holds tokens by the clock now; a block keeps one for its process, so every client on a token shares its hold.
@@ -84,7 +83,6 @@ type readCloser struct {
 	io.Closer
 }
 
-// resetTime is when GitHub says calls may resume: Retry-After's seconds from now, else X-RateLimit-Reset's epoch second.
 func resetTime(header http.Header, now time.Time) (time.Time, bool) {
 	if secs, err := strconv.ParseInt(header.Get("Retry-After"), 10, 64); err == nil && secs > 0 {
 		return now.Add(time.Duration(secs) * time.Second), true
