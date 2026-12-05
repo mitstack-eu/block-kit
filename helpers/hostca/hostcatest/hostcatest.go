@@ -15,8 +15,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/hostca"
 )
 
-// TLSServer serves handler only over TLS, on a certificate for name and 127.0.0.1 from the authority in dir, which
-// it makes when dir holds none.
+// TLSServer serves handler only over TLS, on a certificate for name and 127.0.0.1 from the authority it ensures in dir.
 func TLSServer(t *testing.T, dir, name string, handler http.Handler) *httptest.Server {
 	t.Helper()
 	issued := t.TempDir()
