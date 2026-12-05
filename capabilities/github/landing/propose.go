@@ -42,13 +42,13 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	head, err := c.HeadCommit(ctx, p.Repository)
 	switch {
 	case err != nil:
-		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
+		return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	case head == "":
 		return p.noMain(ctx, c)
 	}
 	carried, err := a.carries(ctx, head, p.Files)
 	if err != nil {
-		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
+		return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	}
 	if carried {
 		return nil
@@ -67,7 +67,7 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	wait, err := a.requiredCheckWait(ctx, pr)
 	switch {
 	case err != nil:
-		return waitOn(err, "%s waits until its checks can be read or it is merged or closed", a.named(pr))
+		return ghapi.WaitOn(err, "%s waits until its checks can be read or it is merged or closed", a.named(pr))
 	case wait.waitsOn != "":
 		return handler.Wait("%s", wait.waitsOn)
 	}
@@ -80,17 +80,9 @@ func (p Proposal) noMain(ctx context.Context, c *ghapi.Client) error {
 		if errors.Is(err, ghapi.ErrRepoNotFound) {
 			return fmt.Errorf("landing: propose %s on %s: %w", p.Name, p.Repository, err)
 		}
-		return waitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
+		return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	}
 	return handler.Wait("%s has no main branch yet, so its %s pull request is not proposed yet", p.Repository, p.Name)
-}
-
-// waitOn answers a failed read with a wait naming what it holds, keeping a wait the error already carries, such as a rate-limit hold's reset.
-func waitOn(err error, format string, args ...any) error {
-	if w := new(handler.Waiting); errors.As(err, &w) {
-		return fmt.Errorf(format+": %w", append(args, err)...)
-	}
-	return handler.Wait(format+": %v", append(args, err)...)
 }
 
 func checkProposal(p Proposal) error {
