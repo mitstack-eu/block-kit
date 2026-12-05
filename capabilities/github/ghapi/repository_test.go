@@ -74,6 +74,14 @@ func TestRecentCommits_ListsTheNewestCommitsOnABranchNewestFirst(t *testing.T) {
 			requests: []string{get(list)},
 		},
 		{
+			name:     "an empty listing is refused, since a branch always holds a commit",
+			routes:   map[string][]reply{get(list): {{0, `[]`}}},
+			call:     recent("trunk", 3),
+			want:     []string(nil),
+			err:      errAny,
+			requests: []string{get(list)},
+		},
+		{
 			name:     "a deleted repository wraps ErrRepoNotFound",
 			routes:   map[string][]reply{get(list): {notFound}},
 			call:     recent("trunk", 3),

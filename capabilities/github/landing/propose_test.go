@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -76,7 +78,7 @@ func TestPropose_WritesNothingWhileMainAlreadyCarriesTheFiles(t *testing.T) {
 	}
 }
 
-func TestPropose_UnderARequiredCheckWaitsNamingThePullRequestTheCheckAndItsRunAndMergesOnceItPasses(t *testing.T) {
+func TestPropose_HoldsThePullRequestUnmergedUntilItsRequiredCheckPasses(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.RequireCheck("managed-ci")
@@ -159,6 +161,35 @@ func TestPropose_RefusesAMalformedProposalBeforeAnyRequest(t *testing.T) {
 				t.Errorf("requests = %+v; want none before the proposal is refused", got)
 			}
 		})
+	}
+}
+
+func TestPropose_ARateLimitedRepositoryWaitsUntilGitHubsReset(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+	reset := time.Now().Add(30 * time.Second).Truncate(time.Second)
+	f.LimitRateUntil(reset)
+	c := client(f)
+	c.Holds = ghapi.NewHolds(time.Now)
+
+	err := landing.Propose(context.Background(), c, proposal("COMMIT=1\n"))
+
+	var w *handler.Waiting
+	if !errors.As(err, &w) || !w.LookAgainAt.Equal(reset) || !errors.Is(err, ghapi.ErrRateLimited) {
+		t.Errorf("Propose = %v; want a handler.Waiting looking again at the reset %s and matching ghapi.ErrRateLimited", err, reset)
+	}
+}
+
+func TestPropose_ARepositoryGoneOrHiddenIsAnErrorRatherThanAWait(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+	f.DeleteRepository()
+
+	err := propose(f, "COMMIT=1\n")
+
+	var w *handler.Waiting
+	if errors.As(err, &w) || !errors.Is(err, ghapi.ErrRepoNotFound) {
+		t.Errorf("Propose = %v; want an error wrapping ghapi.ErrRepoNotFound, since no re-drive brings the repository back", err)
 	}
 }
 

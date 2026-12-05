@@ -1,6 +1,6 @@
 package landingtest_test
 
-// The fake lists main's tree, names its head, removes files from it, lets a test act before each write, and answers a pull request's page under the host a test names.
+// The fake answers the routes landing, ghapi and upstream read the way GitHub does, and lets a test change what it holds.
 
 import (
 	"context"

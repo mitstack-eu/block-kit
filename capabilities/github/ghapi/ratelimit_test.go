@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,9 +63,8 @@ func TestRateLimit_ARefusalAnswersTheStepWaitingUntilGitHubsResetAndSendsNoCallO
 	}
 }
 
-func TestRateLimit_AHeldTokenHoldsNoOtherTokenAndLetsOneCallOutOnceTheResetPasses(t *testing.T) {
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
+// limitedOnce is a client on a GitHub that refuses its first repository read for the rate limit until 20 seconds past now, then answers.
+func limitedOnce(t *testing.T, now *time.Time) *ghapi.Client {
 	route := get(widget)
 	f := &fakeGitHub{
 		routes: map[string][]reply{route: {
@@ -73,19 +73,51 @@ func TestRateLimit_AHeldTokenHoldsNoOtherTokenAndLetsOneCallOutOnceTheResetPasse
 		}},
 		headers: map[string]http.Header{route: {"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(20*time.Second).Unix(), 10)}}},
 	}
-	held := heldClient(t, f, token, clock)
+	return heldClient(t, f, token, func() time.Time { return *now })
+}
+
+func TestRateLimit_AHeldTokenHoldsNoOtherToken(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	held := limitedOnce(t, &now)
 	other := ghapi.NewClient(held.Base, "ghs_another-installation-token-123", held.HTTP)
 	other.Holds = held.Holds
 
 	_, _ = held.ReadRepository(context.Background(), "acme/widget")
-	_, otherErr := other.ReadRepository(context.Background(), "acme/widget")
-	now = now.Add(21 * time.Second)
-	repo, afterErr := held.ReadRepository(context.Background(), "acme/widget")
+	_, err := other.ReadRepository(context.Background(), "acme/widget")
 
-	if errors.Is(otherErr, ghapi.ErrRateLimited) {
-		t.Errorf("another token's call = %v; want it sent, since GitHub limits each installation token apart", otherErr)
+	if errors.Is(err, ghapi.ErrRateLimited) {
+		t.Errorf("another token's call = %v; want it sent, since GitHub limits each installation token apart", err)
 	}
-	if afterErr != nil || repo.FullName != "acme/widget" {
-		t.Errorf("the call after the reset = %+v, %v; want it sent and answered", repo, afterErr)
+}
+
+func TestRateLimit_AHeldTokenSendsItsNextCallOnceTheResetPasses(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	held := limitedOnce(t, &now)
+
+	_, _ = held.ReadRepository(context.Background(), "acme/widget")
+	now = now.Add(21 * time.Second)
+	repo, err := held.ReadRepository(context.Background(), "acme/widget")
+
+	if err != nil || repo.FullName != "acme/widget" {
+		t.Errorf("the call after the reset = %+v, %v; want it sent and answered", repo, err)
+	}
+}
+
+func TestRateLimit_A403ThatNamesNoRateLimitReachesTheCallerWithItsMessageAndHoldsNothing(t *testing.T) {
+	route := get(widget)
+	refusal := reply{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`}
+	f := &fakeGitHub{routes: map[string][]reply{route: {refusal, refusal}}}
+	c := heldClient(t, f, token, time.Now)
+
+	_, first := c.ReadRepository(context.Background(), "acme/widget")
+	_, second := c.ReadRepository(context.Background(), "acme/widget")
+
+	for i, err := range []error{first, second} {
+		if err == nil || errors.Is(err, ghapi.ErrRateLimited) || !strings.Contains(err.Error(), "Resource not accessible by integration") {
+			t.Errorf("call %d error = %v; want GitHub's refusal with its message, not a rate-limit hold", i+1, err)
+		}
+	}
+	if got := len(f.keys()); got != 2 {
+		t.Errorf("requests sent = %q; want both, since a refusal that is no rate limit holds nothing", f.keys())
 	}
 }

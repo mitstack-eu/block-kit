@@ -2,16 +2,20 @@ package upstream_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 	"github.com/mitstack-eu/block-kit/capabilities/github/upstream"
+	"github.com/mitstack-eu/block-kit/handler"
 )
 
 const (
@@ -132,6 +136,120 @@ func TestNewestPassing_ReadsGitHubsCheckRunAnswerAsTheGoldenRecordsIt(t *testing
 
 	if err != nil || got != sha {
 		t.Errorf("NewestPassing over the golden answer = %q, %v; want %q, whose runs completed as success, neutral and skipped", got, err, sha)
+	}
+}
+
+const oneCommit = "c0ffee0000000000000000000000000000000009"
+
+// serveChecks is a client on a project whose main holds oneCommit alone, its check runs answered page by page by answer.
+func serveChecks(t *testing.T, answer func(page string) (int, string)) *ghapi.Client {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + project + "/commits":
+			fmt.Fprintf(w, `[{"sha":%q}]`, oneCommit)
+		case "/repos/" + project + "/commits/" + oneCommit + "/check-runs":
+			status, body := answer(r.URL.Query().Get("page"))
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return ghapi.NewClient(srv.URL, token, nil)
+}
+
+// runsPage is a check-runs answer counting total runs and listing one completed run per conclusion.
+func runsPage(total int, conclusions ...string) string {
+	runs := make([]string, len(conclusions))
+	for i, c := range conclusions {
+		runs[i] = fmt.Sprintf(`{"status":"completed","conclusion":%q}`, c)
+	}
+	return fmt.Sprintf(`{"total_count":%d,"check_runs":[%s]}`, total, strings.Join(runs, ","))
+}
+
+func newest(c *ghapi.Client) (string, error) {
+	return upstream.NewestPassing(context.Background(), c, upstream.Follow{Project: project, Branch: "main", Limit: 20})
+}
+
+func TestNewestPassing_JudgesACommitByTheRunsOnEveryPageOfItsChecks(t *testing.T) {
+	full := slices.Repeat([]string{"success"}, 100)
+	for _, tc := range []struct {
+		name string
+		last string
+		want string
+	}{
+		{"a failed run on the second page fails the commit", "failure", ""},
+		{"a passing run on the second page passes it", "success", oneCommit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := serveChecks(t, func(page string) (int, string) {
+				if page == "2" {
+					return http.StatusOK, runsPage(101, tc.last)
+				}
+				return http.StatusOK, runsPage(101, full...)
+			})
+
+			got, err := newest(c)
+
+			if err != nil || got != tc.want {
+				t.Errorf("NewestPassing = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestNewestPassing_RefusesAnAnswerListingFewerRunsThanItCounts(t *testing.T) {
+	c := serveChecks(t, func(string) (int, string) { return http.StatusOK, runsPage(5, "success", "success") })
+
+	got, err := newest(c)
+
+	if err == nil {
+		t.Errorf("NewestPassing = %q, nil; want an error, since three of the five runs GitHub counts went unread", got)
+	}
+}
+
+func TestNewestPassing_ReturnsTheCauseWhenAProjectsChecksCannotBeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		is     error
+	}{
+		{"a commit GitHub no longer finds wraps ErrRepoNotFound", http.StatusNotFound, `{"message":"Not Found"}`, ghapi.ErrRepoNotFound},
+		{"a server error names GitHub's answer", http.StatusBadGateway, `{"message":"bad gateway for ` + token + `"}`, nil},
+		{"an answer that is no JSON object names the decode", http.StatusOK, `{"total_count":`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := serveChecks(t, func(string) (int, string) { return tc.status, tc.body })
+
+			got, err := newest(c)
+
+			switch {
+			case err == nil:
+				t.Fatalf("NewestPassing = %q, nil; want the read's error", got)
+			case tc.is != nil && !errors.Is(err, tc.is):
+				t.Errorf("error = %v; want it to wrap %v", err, tc.is)
+			case strings.Contains(err.Error(), token):
+				t.Errorf("error = %v; want the token scrubbed", err)
+			}
+		})
+	}
+}
+
+func TestNewestPassing_AnswersWaitingUntilGitHubsResetWhenTheProjectsReadsAreRateLimited(t *testing.T) {
+	f := landingtest.New(t, project)
+	pushed(f, 1)
+	reset := time.Now().Add(30 * time.Second).Truncate(time.Second)
+	f.LimitRateUntil(reset)
+	c := ghapi.NewClient(f.URL, token, nil)
+	c.Holds = ghapi.NewHolds(time.Now)
+
+	_, err := newest(c)
+
+	var w *handler.Waiting
+	if !errors.As(err, &w) || !w.LookAgainAt.Equal(reset) {
+		t.Errorf("NewestPassing error = %v; want a handler.Waiting looking again at the reset %s", err, reset)
 	}
 }
 
