@@ -1,0 +1,91 @@
+package ghapi_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/handler"
+)
+
+// heldClient is a client on f whose rate-limit holds start empty and read the clock now.
+func heldClient(t *testing.T, f *fakeGitHub, tok string, now func() time.Time) *ghapi.Client {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c := ghapi.NewClient(srv.URL, tok, srv.Client())
+	c.Holds = ghapi.NewHolds(now)
+	return c
+}
+
+func TestRateLimit_ARefusalAnswersTheStepWaitingUntilGitHubsResetAndSendsNoCallOnThatTokenBeforeIt(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	reset := now.Add(30 * time.Second)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers http.Header
+	}{
+		{"a 403 with no requests left", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(reset.Unix(), 10)}}},
+		{"a 429 asking to retry after a while", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}},
+		{"a 403 asking to retry after a while", http.StatusForbidden, http.Header{"Retry-After": {"30"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := get(widget)
+			f := &fakeGitHub{
+				routes:  map[string][]reply{route: {{tc.status, `{"message":"API rate limit exceeded for installation ID 1."}`}}},
+				headers: map[string]http.Header{route: tc.headers},
+			}
+			c := heldClient(t, f, token, func() time.Time { return now })
+
+			_, first := c.ReadRepository(context.Background(), "acme/widget")
+			_, second := c.ReadRepository(context.Background(), "acme/widget")
+
+			for i, err := range []error{first, second} {
+				var w *handler.Waiting
+				if !errors.As(err, &w) || !w.LookAgainAt.Equal(reset) {
+					t.Errorf("call %d error = %v; want a handler.Waiting looking again at the reset %s", i+1, err, reset)
+				}
+				if !errors.Is(err, ghapi.ErrRateLimited) {
+					t.Errorf("call %d error = %v; want it to match ghapi.ErrRateLimited", i+1, err)
+				}
+			}
+			if got := len(f.keys()); got != 1 {
+				t.Errorf("requests sent = %q; want the refused one alone, the second held unsent until the reset", f.keys())
+			}
+		})
+	}
+}
+
+func TestRateLimit_AHeldTokenHoldsNoOtherTokenAndLetsOneCallOutOnceTheResetPasses(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	route := get(widget)
+	f := &fakeGitHub{
+		routes: map[string][]reply{route: {
+			{http.StatusForbidden, `{"message":"API rate limit exceeded"}`},
+			{0, `{"full_name":"acme/widget","private":false,"default_branch":"main"}`},
+		}},
+		headers: map[string]http.Header{route: {"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(20*time.Second).Unix(), 10)}}},
+	}
+	held := heldClient(t, f, token, clock)
+	other := ghapi.NewClient(held.Base, "ghs_another-installation-token-123", held.HTTP)
+	other.Holds = held.Holds
+
+	_, _ = held.ReadRepository(context.Background(), "acme/widget")
+	_, otherErr := other.ReadRepository(context.Background(), "acme/widget")
+	now = now.Add(21 * time.Second)
+	repo, afterErr := held.ReadRepository(context.Background(), "acme/widget")
+
+	if errors.Is(otherErr, ghapi.ErrRateLimited) {
+		t.Errorf("another token's call = %v; want it sent, since GitHub limits each installation token apart", otherErr)
+	}
+	if afterErr != nil || repo.FullName != "acme/widget" {
+		t.Errorf("the call after the reset = %+v, %v; want it sent and answered", repo, afterErr)
+	}
+}
