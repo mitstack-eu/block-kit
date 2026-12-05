@@ -63,6 +63,7 @@ type Engine struct {
 	// Dump writes the database to its output and Restore loads a dump from its input, each one shell command line.
 	Dump, Restore string
 	Trouble       *regexp.Regexp
+	Roles         *Roles
 }
 
 var (
@@ -87,6 +88,8 @@ type request struct {
 	target
 	size           Reservation
 	passwordSource string
+	roles          roles
+	makesRoles     bool
 }
 
 func readTarget(d contract.Desired) (target, error) {
@@ -123,7 +126,11 @@ func (db Database) readRequest(d contract.Desired) (request, error) {
 	if err != nil {
 		return request{}, err
 	}
-	return request{target: t, size: size, passwordSource: source}, nil
+	asked, err := db.readRoles(d, source)
+	if err != nil {
+		return request{}, err
+	}
+	return request{target: t, size: size, passwordSource: source, roles: asked}, nil
 }
 
 func (db Database) passwordSource(d contract.Desired) (string, error) {

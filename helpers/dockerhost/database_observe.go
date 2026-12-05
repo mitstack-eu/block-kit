@@ -77,6 +77,10 @@ func (db Database) ObserveResource(ctx context.Context, r contract.ResourceRef) 
 	if err != nil {
 		return contract.Observation{}, err
 	}
+	asked, err := db.readRoles(r.Desired, source)
+	if err != nil {
+		return contract.Observation{}, err
+	}
 	repo, err := db.dial(r.Desired)
 	if err != nil {
 		return contract.Observation{}, err
@@ -137,7 +141,7 @@ func (db Database) ObserveResource(ctx context.Context, r contract.ResourceRef) 
 		runs = c.Name + " reads " + c.State
 	}
 	obs := contract.Observation{
-		State: contract.Present, Identity: db.identity(repo, t), Outputs: db.outputs(t, source),
+		State: contract.Present, Identity: db.identity(repo, t), Outputs: db.outputs(t, source, asked.logins),
 		StatusDetail: fmt.Sprintf("the host synced %s's database as main's head %s holds it, and %s", t.app, snap.head, runs),
 		Unhealthy:    unhealthy,
 	}
