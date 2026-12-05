@@ -63,6 +63,24 @@ func TestRateLimit_ARefusalAnswersTheStepWaitingUntilGitHubsResetAndSendsNoCallO
 	}
 }
 
+func TestRateLimit_AHeldCallToCreateDeleteOrSetAVariableNamesTheHoldAndNeverReadsAsGitHubUnreachable(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	c := limitedOnce(t, &now)
+	if _, err := c.ReadRepository(context.Background(), "acme/widget"); !errors.Is(err, ghapi.ErrRateLimited) {
+		t.Fatalf("the first read = %v; want GitHub's rate-limit refusal, which holds the token", err)
+	}
+
+	for call, err := range map[string]error{
+		"EnsureRepo":  func() error { _, err := c.EnsureRepo(context.Background(), "acme", "widget", "12345"); return err }(),
+		"DeleteRepo":  c.DeleteRepo(context.Background(), "acme", "widget"),
+		"SetVariable": c.SetVariable(context.Background(), "acme/widget", "PORT", "8080"),
+	} {
+		if !errors.Is(err, ghapi.ErrRateLimited) || strings.Contains(err.Error(), "unreachable") || strings.Contains(err.Error(), "call failed") {
+			t.Errorf("%s on the held token = %v; want the rate-limit hold named, never GitHub unreachable or a failed call", call, err)
+		}
+	}
+}
+
 // limitedOnce is a client on a GitHub that refuses its first repository read for the rate limit until 20 seconds past now, then answers.
 func limitedOnce(t *testing.T, now *time.Time) *ghapi.Client {
 	route := get(widget)
