@@ -44,6 +44,22 @@ func TestSite_WithSignInOffRendersTheRouteItRendersToday(t *testing.T) {
 	}
 }
 
+func TestSite_WithSignInAndAnAuthorityFileAsksTheCompanionAsTodayAndReachesTheAppOverTLS(t *testing.T) {
+	want, err := os.ReadFile("testdata/sign-in-tls.caddy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := dockerhost.Edge{PublicIP: publicIP, Compress: true, RouteDir: routeDir}
+	route := costs
+	route.UpstreamCA = dockerhost.EdgeHostAuthority
+
+	site, err := edge.Site(route)
+
+	if err != nil || site != string(want) {
+		t.Errorf("Site(%+v) = %v\n%s\nwant testdata/sign-in-tls.caddy:\n%s", route, err, site, want)
+	}
+}
+
 func TestCaddyfile_RendersASignInRouteAsSiteDoes(t *testing.T) {
 	edge := dockerhost.Edge{PublicIP: publicIP, Routes: []dockerhost.Route{costs}, Compress: true}
 	site, _ := edge.Site(costs)

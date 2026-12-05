@@ -238,6 +238,36 @@ func TestSite_RefusesARouteThatCouldBreakOutOfItsFile(t *testing.T) {
 	}
 }
 
+func TestSite_WithAnAuthorityFileReachesTheContainerOverTLSTrustingThatFile(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("testdata", "tls-upstream.caddy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := dockerhost.Edge{PublicIP: publicIP, Compress: true, RouteDir: routeDir}
+	route := shop
+	route.UpstreamCA = dockerhost.EdgeHostAuthority
+
+	site, err := edge.Site(route)
+
+	if err != nil || site != string(want) {
+		t.Errorf("Site(%+v) = %v\n%s\nwant testdata/tls-upstream.caddy:\n%s", route, err, site, want)
+	}
+}
+
+func TestSite_RefusesAnAuthorityFileThatCouldBreakOutOfItsFileNamingTheRoute(t *testing.T) {
+	edge := dockerhost.Edge{PublicIP: publicIP, RouteDir: routeDir}
+	for _, path := range []string{"mitstack-host-ca.crt", "/etc/caddy/routes/ca.crt {", "/etc/caddy/routes/my ca.crt", "/etc/caddy/routes/ca.crt\n  respond 200", "/etc/caddy/../ca.crt"} {
+		route := shop
+		route.UpstreamCA = path
+
+		site, err := edge.Site(route)
+
+		if err == nil || !strings.Contains(err.Error(), shop.Hostname) {
+			t.Errorf("Site with the authority file %q = %q, %v; want a refusal naming %s", path, site, err, shop.Hostname)
+		}
+	}
+}
+
 func TestCaddyfile_RefusesARouteDirectoryThatCouldBreakOutOfTheCaddyfile(t *testing.T) {
 	for _, dir := range []string{"routes", "/opt/app/routes {", "/opt/app/routes\nrespond 200", "/opt/app/../routes", "/opt/app/routes/"} {
 		edge := dockerhost.Edge{PublicIP: publicIP, IPUpstream: shop.Upstream, RouteDir: dir}

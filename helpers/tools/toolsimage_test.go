@@ -24,7 +24,7 @@ import (
 )
 
 func everyFile() []tools.File {
-	return append([]tools.File{tools.Age, tools.AgeKeygen, tools.NSAFramework, tools.NSAConfigInputs, tools.K3sInstaller, tools.SignInCA, tools.Probe,
+	return append([]tools.File{tools.Age, tools.AgeKeygen, tools.NSAFramework, tools.NSAConfigInputs, tools.K3sInstaller, tools.SignInCA, tools.Probe, tools.Cert,
 		{Path: tools.CopyScriptPath, SHA256: sha(tools.CopyScript)}}, tools.KubeBenchConfig...)
 }
 
