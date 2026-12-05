@@ -52,18 +52,23 @@ func TestReadRepository_AnswersTheNameVisibilityAndDefaultBranchGitHubGives(t *t
 
 func TestRecentCommits_ListsTheNewestCommitsOnABranchNewestFirst(t *testing.T) {
 	list := widget + "/commits?per_page=3&sha=trunk"
+	recent := func(branch string, n int) func(*ghapi.Client) (any, error) {
+		return func(c *ghapi.Client) (any, error) {
+			return c.RecentCommits(context.Background(), "acme/widget", branch, n)
+		}
+	}
 	runAPICases(t, []apiCase{
 		{
 			name:     "the newest commits",
 			routes:   map[string][]reply{get(list): {{0, fmt.Sprintf(`[{"sha":"%s"},{"sha":"%s"},{"sha":"%s"}]`, mainSHA(3), mainSHA(2), mainSHA(1))}}},
-			call:     func(c *ghapi.Client) (any, error) { return c.RecentCommits(context.Background(), "acme/widget", "trunk", 3) },
+			call:     recent("trunk", 3),
 			want:     []string{mainSHA(3), mainSHA(2), mainSHA(1)},
 			requests: []string{get(list)},
 		},
 		{
 			name:     "a commit GitHub answers with no full SHA is refused",
 			routes:   map[string][]reply{get(list): {{0, `[{"sha":"abc"}]`}}},
-			call:     func(c *ghapi.Client) (any, error) { return c.RecentCommits(context.Background(), "acme/widget", "trunk", 3) },
+			call:     recent("trunk", 3),
 			want:     []string(nil),
 			err:      errAny,
 			requests: []string{get(list)},
@@ -71,23 +76,21 @@ func TestRecentCommits_ListsTheNewestCommitsOnABranchNewestFirst(t *testing.T) {
 		{
 			name:     "a deleted repository wraps ErrRepoNotFound",
 			routes:   map[string][]reply{get(list): {notFound}},
-			call:     func(c *ghapi.Client) (any, error) { return c.RecentCommits(context.Background(), "acme/widget", "trunk", 3) },
+			call:     recent("trunk", 3),
 			want:     []string(nil),
 			err:      ghapi.ErrRepoNotFound,
 			requests: []string{get(list)},
 		},
 		{
 			name:     "more commits than one page holds is refused before any request",
-			call:     func(c *ghapi.Client) (any, error) { return c.RecentCommits(context.Background(), "acme/widget", "trunk", 101) },
+			call:     recent("trunk", 101),
 			want:     []string(nil),
 			err:      errAny,
 			requests: nil,
 		},
 		{
-			name: "a branch climbing out of the route is refused before any request",
-			call: func(c *ghapi.Client) (any, error) {
-				return c.RecentCommits(context.Background(), "acme/widget", strings.Repeat("../", 2), 3)
-			},
+			name:     "a branch climbing out of the route is refused before any request",
+			call:     recent(strings.Repeat("../", 2), 3),
 			want:     []string(nil),
 			err:      errAny,
 			requests: nil,
