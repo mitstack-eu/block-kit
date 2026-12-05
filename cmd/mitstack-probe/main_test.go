@@ -65,10 +65,7 @@ func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
 		{"-ca " + ca + " http://127.0.0.1:9/", "usage: mitstack-probe", 2},
 	} {
 		out := &bytes.Buffer{}
-
-		got := run(strings.Fields(tc.args), out, time.Second)
-
-		if got != tc.want || !strings.Contains(out.String(), tc.says) {
+		if got := run(strings.Fields(tc.args), out, time.Second); got != tc.want || !strings.Contains(out.String(), tc.says) {
 			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
 		}
 	}

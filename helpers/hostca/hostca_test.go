@@ -1,6 +1,6 @@
 package hostca_test
 
-// A host's authority lives ten years and signs no further authority, keeps its bytes once made, and issues an app a 90-day certificate for its container's name and 127.0.0.1.
+// A host's authority lives ten years and signs no further authority, keeps its bytes once made, issues an app a 90-day certificate for its container's name and 127.0.0.1, and counts the days of only a certificate it signed with its key beside it.
 
 import (
 	"crypto/x509"
