@@ -174,7 +174,6 @@ func TestDaysLeft_CountsTheWholeDaysBeforeTheCertificateEnds(t *testing.T) {
 	if err := hostca.Issue(authority, "shop-web", out, now); err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	cert := filepath.Join(out, hostca.CertFile)
 	for _, tc := range []struct {
 		at   time.Time
 		want int
@@ -183,13 +182,61 @@ func TestDaysLeft_CountsTheWholeDaysBeforeTheCertificateEnds(t *testing.T) {
 		{now.AddDate(0, 0, 60).Add(time.Hour), 29},
 		{now.AddDate(0, 0, 91), -1},
 	} {
-		got, err := hostca.DaysLeft(cert, tc.at)
+		got, err := hostca.DaysLeft(authority, out, tc.at)
 
 		if err != nil || got != tc.want {
 			t.Errorf("DaysLeft at %s = %d, %v; want %d", tc.at, got, err, tc.want)
 		}
 	}
-	if _, err := hostca.DaysLeft(filepath.Join(out, "none.crt"), now); err == nil {
-		t.Errorf("DaysLeft of a missing file gave no error")
+}
+
+// A certificate days-left cannot vouch for fails it, so a caller renews it rather than trust a count.
+func TestDaysLeft_FailsACertificateItsAuthorityCannotVouchFor(t *testing.T) {
+	authority := newAuthority(t)
+	issued := func(from, name string) string {
+		dir := t.TempDir()
+		if err := hostca.Issue(from, name, dir, now); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		return dir
+	}
+	foreign, rekeyed, corrupt, keyless := issued(newAuthority(t), "shop-web"), issued(authority, "shop-web"), issued(authority, "shop-web"), issued(authority, "shop-web")
+	swapped, _ := os.ReadFile(filepath.Join(issued(authority, "blog-web"), hostca.KeyFile))
+	_ = os.WriteFile(filepath.Join(rekeyed, hostca.KeyFile), swapped, 0o600)
+	_ = os.WriteFile(filepath.Join(corrupt, hostca.CertFile), nil, 0o644)
+	_ = os.Remove(filepath.Join(keyless, hostca.KeyFile))
+	for _, tc := range []struct{ name, authority, certDir string }{
+		{"no certificate yet", authority, t.TempDir()},
+		{"a certificate another authority signed", authority, foreign},
+		{"a key that is not the certificate's", authority, rekeyed},
+		{"an empty certificate", authority, corrupt},
+		{"a certificate with no key", authority, keyless},
+		{"a directory holding no authority", t.TempDir(), rekeyed},
+	} {
+		got, err := hostca.DaysLeft(tc.authority, tc.certDir, now)
+
+		if err == nil || got != 0 {
+			t.Errorf("DaysLeft of %s = %d, %v; want 0 and an error", tc.name, got, err)
+		}
+	}
+}
+
+func TestEveryCall_RefusesADirectoryItCannotUse(t *testing.T) {
+	authority, file := newAuthority(t), filepath.Join(t.TempDir(), "a-file")
+	_ = os.WriteFile(file, nil, 0o644)
+
+	madeEmpty, ensureEmpty := hostca.EnsureAuthority("", now)
+	madeUnder, ensureUnder := hostca.EnsureAuthority(filepath.Join(file, "authority"), now)
+	noAuthority := hostca.Issue("", "shop-web", t.TempDir(), now)
+	noOut := hostca.Issue(authority, "shop-web", "", now)
+	_, daysErr := hostca.DaysLeft(authority, "", now)
+
+	for name, err := range map[string]error{"EnsureAuthority": ensureEmpty, "Issue with no authority": noAuthority, "Issue with no certificate directory": noOut, "DaysLeft": daysErr} {
+		if err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("%s of an empty directory = %v; want a refusal naming the empty directory", name, err)
+		}
+	}
+	if madeEmpty || madeUnder || ensureUnder == nil {
+		t.Errorf("EnsureAuthority under a file = %v, %v, and of an empty directory made %v; want nothing made and an error", madeUnder, ensureUnder, madeEmpty)
 	}
 }

@@ -1,6 +1,6 @@
 package main
 
-// mitstack-cert makes a host's authority once, issues an app's certificate from it and prints a certificate's days left, exiting 1 on a failure it names and 2 on a usage it does not know.
+// mitstack-cert makes a host's authority once, issues an app's certificate from it and prints a certificate's days left on stdout, naming a failure on stderr with exit 1 and a usage it does not know with exit 2.
 
 import (
 	"bytes"
@@ -19,27 +19,28 @@ func TestRun_MakesTheAuthorityIssuesAnAppsCertificateAndCountsItsDays(t *testing
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	authority, app := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "shop")
 	cert := filepath.Join(app, hostca.CertFile)
+	none := t.TempDir()
 	for _, tc := range []struct {
-		args string
-		want int
-		says string
+		args       string
+		want       int
+		out, error string
 	}{
-		{"authority " + authority, 0, "made the authority in " + authority},
-		{"authority " + authority, 0, "kept the authority in " + authority},
-		{"issue " + authority + " shop-web " + app, 0, "issued " + cert + " for shop-web and 127.0.0.1"},
-		{"days-left " + cert, 0, "90\n"},
-		{"issue " + authority + " Shop " + app, 1, "Shop"},
-		{"days-left " + filepath.Join(app, "none.crt"), 1, "none.crt"},
-		{"", 2, "usage: mitstack-cert"},
-		{"renew " + cert, 2, "usage: mitstack-cert"},
-		{"issue " + authority + " shop-web", 2, "usage: mitstack-cert"},
+		{"authority " + authority, 0, "made the authority in " + authority + "\n", ""},
+		{"authority " + authority, 0, "kept the authority in " + authority + "\n", ""},
+		{"issue " + authority + " shop-web " + app, 0, "issued " + cert + " for shop-web and 127.0.0.1\n", ""},
+		{"days-left " + authority + " " + app, 0, "90\n", ""},
+		{"issue " + authority + " Shop " + app, 1, "", "Shop"},
+		{"days-left " + authority + " " + none, 1, "", none},
+		{"", 2, "", "usage: mitstack-cert"},
+		{"renew " + cert, 2, "", "usage: mitstack-cert"},
+		{"days-left " + cert, 2, "", "usage: mitstack-cert"},
 	} {
-		out := &bytes.Buffer{}
+		out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
 
-		got := run(strings.Fields(tc.args), out, func() time.Time { return now })
+		got := run(strings.Fields(tc.args), out, errOut, func() time.Time { return now })
 
-		if got != tc.want || !strings.Contains(out.String(), tc.says) {
-			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
+		if got != tc.want || out.String() != tc.out || !strings.Contains(errOut.String(), tc.error) || (tc.error == "") != (errOut.Len() == 0) {
+			t.Errorf("run(%q) = %d, printing %q and on stderr %q; want %d, printing %q and on stderr a line saying %q", tc.args, got, out, errOut, tc.want, tc.out, tc.error)
 		}
 	}
 
