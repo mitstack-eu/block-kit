@@ -43,7 +43,7 @@ func TestEnsureAuthority_MakesATenYearAuthorityThatSignsNoFurtherAuthority(t *te
 	if err != nil || !made {
 		t.Fatalf("EnsureAuthority(%s) = %v, %v; want a new authority", dir, made, err)
 	}
-	ca := hostcatest.ReadCert(t,filepath.Join(dir, hostca.AuthorityCertFile))
+	ca := hostcatest.ReadCert(t, filepath.Join(dir, hostca.AuthorityCertFile))
 	if !ca.IsCA || !ca.BasicConstraintsValid || ca.MaxPathLen != 0 || !ca.MaxPathLenZero {
 		t.Errorf("the authority has IsCA %v, MaxPathLen %d and MaxPathLenZero %v; want a CA of path length 0", ca.IsCA, ca.MaxPathLen, ca.MaxPathLenZero)
 	}
@@ -72,7 +72,7 @@ func TestEnsureAuthority_OfAHostWhoseAuthorityExistsKeepsItAndItSignsTheSecondAp
 	if string(certAfter) != string(certBefore) || string(keyAfter) != string(keyBefore) {
 		t.Errorf("the authority's files changed when it was ensured again")
 	}
-	if err := hostcatest.ReadCert(t,filepath.Join(second, hostca.CertFile)).CheckSignatureFrom(hostcatest.ReadCert(t,filepath.Join(dir, hostca.AuthorityCertFile))); err != nil {
+	if err := hostcatest.ReadCert(t, filepath.Join(second, hostca.CertFile)).CheckSignatureFrom(hostcatest.ReadCert(t, filepath.Join(dir, hostca.AuthorityCertFile))); err != nil {
 		t.Errorf("the second app's certificate is not signed by the kept authority: %v", err)
 	}
 }
@@ -106,7 +106,7 @@ func TestIssue_GivesTheContainerAndLoopbackA90DayCertificateTheAuthoritySigned(t
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
-	cert, ca := hostcatest.ReadCert(t,filepath.Join(out, hostca.CertFile)), hostcatest.ReadCert(t,filepath.Join(authority, hostca.AuthorityCertFile))
+	cert, ca := hostcatest.ReadCert(t, filepath.Join(out, hostca.CertFile)), hostcatest.ReadCert(t, filepath.Join(authority, hostca.AuthorityCertFile))
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	for _, name := range []string{"shop-web", "127.0.0.1"} {
