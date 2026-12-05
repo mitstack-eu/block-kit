@@ -2343,12 +2343,14 @@ its own, as [Running the block checks](block-checks.md) describes.
 open-source project on GitHub, so the app builds from a commit that project
 has proven. `upstream.NewestPassing(ctx, client, upstream.Follow{Project:
 "acme/tracker", Branch: "main", Since: followed, Limit: 20})` reads the
-branch's 20 newest commits, where `followed` is the full SHA of the commit the
-block follows now, or `""` before its first. It returns the newest one that has at least one
+branch's 20 newest commits through `client`, a `*ghapi.Client`. Here
+`followed` is the full SHA of the commit the block follows now, or `""` before
+its first. It returns the newest one that has at least one
 check run and whose every run completed as success, neutral or skipped. A
 commit with no check run proves nothing, so it never qualifies. The function
 stops at `Since`, the commit the block follows now, and returns `""` when no
-newer commit qualifies. A project that answers 404 wraps
+newer commit qualifies. When `Since` is older than all 20, it judges all 20.
+A project that answers 404 returns an error wrapping
 `ghapi.ErrRepoNotFound`.
 
 That read is the kit's one read of another project's check runs, in
@@ -2361,30 +2363,35 @@ from the count GitHub gives, so a run left unread never passes a commit.
 GitHub sends a project's followers no event, so the block adds no timer of
 its own, as
 [Judging the waits a pull request adds](maintainers.md#judging-the-waits-a-pull-request-adds)
-sets out. Instead, the platform calls the block's `validate` again from time
-to time on a schedule it sets for the block's type, even after the
-`subscribe` has finished. The block's observer calls `NewestPassing` there.
-On a newer passing commit it reports `contract.Unknown` with `Redrive`, and
-the engine then sends a fresh `subscribe`, as
+sets out. Instead, the platform calls the block's `validate` again after the
+`subscribe` has finished, at the shortest freshness limit its resource types
+declare, or every hour when they declare none. The block's observer calls
+`NewestPassing` there. On a newer passing commit it reports
+`contract.Unknown` with `Redrive` set, the flag that asks the engine to send
+the `subscribe` again, as
 [Work that outlasts one call](handler.md#work-that-outlasts-one-call)
 explains. Until that `subscribe` lands, the platform shows the block's check
-as failed. Set `Holds` on the client, so a rate-limited read answers its call
-`pending:true`, with GitHub's reset as the time to look again.
+as failed. Set `Holds` on the client, as
+[Calling the GitHub API](#calling-the-github-api) shows, so a rate-limited
+read answers its call `pending:true`, with GitHub's reset as the time to look
+again.
 
 ## Keeping files on main through a pull request
 
 `landing.Propose(ctx, client, landing.Proposal{...})` keeps a file set on an
 app's main through one pull request from the branch
-`mitstack/<subscription>/<name>`. The proposal names its `Subscription`,
-`Repository`, `Name`, `Title` and `Files`. A `Name` is lowercase letters,
+`mitstack/<subscription>/<name>`, and returns `nil` once main carries it.
+The proposal names its `Subscription`, its `Repository` as `owner/name`, its
+`Name`, the pull request's `Title`, and its `Files`, a map from each path to
+the content main carries once the pull request merges. A `Name` is lowercase letters,
 digits and dashes. It is never `remove`, because `mitstack/<subscription>/remove`
 is the branch `landing.Remove` opens at unsubscribe, as the next section
 describes. One subscription may keep several proposals, one per name.
 
 `Propose` writes nothing while main already carries the files. Otherwise it
 moves the proposal's branch onto the new file set, reusing the open pull
-request rather than opening another. The pull request merges once main's
-required checks pass on it. Its commit message ends with the line
+request rather than opening another. `Propose` merges the pull request
+itself, on the first call that finds main's required checks passed on it. Its commit message ends with the line
 `Mitstack-Subscription: <subscription>`, as a removal's does. That line stops
 a build only while the subscription is being removed, so a proposal's merge
 builds and deploys the app like any other. While a required check holds the
@@ -2750,16 +2757,45 @@ doubles the pause up to `longest`. A credential is named by
 credential itself.
 
 A service that takes its credential as a bearer token in the `Authorization`
-header needs no transport of its own. `callhold.Transport` holds each token
-for you, given three functions of your client. `IsRefusal` reads whether an
-answer below `500` is the service's rate-limit refusal, closing its body when
-it is. `ResetAt` reads when the refusal's headers say calls may resume, and a
-reset sooner than the doubled pause ends the hold early. `Limited` turns the
-hold's end into your client's own error. The Hetzner Cloud client builds it
-like this, in `capabilities/hetzner/cloud/ratelimit.go`:
+header needs no transport of its own. `callhold.Transport` is an
+`http.RoundTripper` that holds each token for you, given these fields:
+
+| Field | Type | What it does |
+|---|---|---|
+| `Holds` | `*callhold.Holds` | The holds every client of your operator shares |
+| `Next` | `http.RoundTripper` | Sends a call the hold admits, such as `http.DefaultTransport` or the call log's transport |
+| `IsRefusal` | `func(*http.Response) (bool, error)` | Reads whether an answer below `500` is the service's rate-limit refusal. It closes the body of a refusal and leaves any other answer readable |
+| `ResetAt` | `func(http.Header, time.Time) (time.Time, bool)` | Reads from a refusal's headers, given the time now, when calls may resume, and answers `false` when the headers name no time. A reset sooner than the doubled pause ends the hold early |
+| `Limited` | `func(time.Time) error` | Turns the hold's end into your client's own error. The end is zero once a hold has ended and no call has yet shown the limit passed |
+
+A held call returns the `Limited` error unsent. A call lost on the way, or
+answered `500` or above, leaves the hold for the next call to test. For a
+service that refuses with `429` and names its reset in a `RateLimit-Reset`
+header as Unix seconds, the three functions read like this, where
+`YourHeldError` is your client's own error type carrying the hold's end. The Hetzner Cloud
+client in `capabilities/hetzner/cloud/ratelimit.go` is built the same way.
 
 ```go
-&callhold.Transport{Holds: holds, Next: next, IsRefusal: isRefusal, ResetAt: resetTime, Limited: limited}
+func isRefusal(resp *http.Response) (bool, error) {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return false, nil
+	}
+	return true, resp.Body.Close()
+}
+
+func resetAt(header http.Header, _ time.Time) (time.Time, bool) {
+	secs, err := strconv.ParseInt(header.Get("RateLimit-Reset"), 10, 64)
+	return time.Unix(secs, 0), err == nil && secs > 0
+}
+
+func limited(until time.Time) error { return &YourHeldError{Until: until} }
+
+var holds = callhold.New(time.Now, time.Minute, time.Hour)
+
+var client = &http.Client{Transport: &callhold.Transport{
+	Holds: holds, Next: http.DefaultTransport,
+	IsRefusal: isRefusal, ResetAt: resetAt, Limited: limited,
+}}
 ```
 
 A service whose credential sits elsewhere, such as an S3-compatible store's
