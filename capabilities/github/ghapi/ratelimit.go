@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 )
 
@@ -24,23 +23,18 @@ const (
 // maxRefusalBytes bounds the read of a 403's body, which only says whether it names a rate limit.
 const maxRefusalBytes = 64 << 10
 
-// RateLimited is a refused or held call's error, wrapping a handler.Waiting until Until, the hold's end, which is zero once the hold ended while no call has yet shown the limit passed.
+// RateLimited is a refused or held call's error until Until, the hold's end, read as callhold.Held describes.
 type RateLimited struct {
 	Until time.Time
 }
 
-func (e *RateLimited) Error() string {
-	if e.Until.IsZero() {
-		return "GitHub refused this token's calls for its rate limit, and no call has shown the limit passed since its hold ended"
-	}
-	return "GitHub refused this token's calls for its rate limit, so none is sent until " + e.Until.UTC().Format(time.RFC3339)
-}
+func (e *RateLimited) held() *callhold.Held { return &callhold.Held{Service: "GitHub", Until: e.Until} }
+
+func (e *RateLimited) Error() string { return e.held().Error() }
 
 func (e *RateLimited) Is(target error) bool { return target == ErrRateLimited }
 
-func (e *RateLimited) Unwrap() error {
-	return &handler.Waiting{Detail: e.Error(), LookAgainAt: e.Until}
-}
+func (e *RateLimited) Unwrap() error { return e.held() }
 
 type Holds struct{ held *callhold.Holds }
 

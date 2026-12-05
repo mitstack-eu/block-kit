@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
 )
@@ -21,23 +20,20 @@ const (
 	longestHold = time.Hour
 )
 
-// RateLimited is a refused or held call's error until Until, zero once the hold ended untested, wrapping a handler.Waiting so the step waits, with no Timeout method, since hcloud-go's retry policy resends a call whose net.Error reports a timeout.
+// RateLimited is a refused or held call's error until Until, read as callhold.Held describes, with no Timeout method, since hcloud-go's retry policy resends a call whose net.Error reports a timeout.
 type RateLimited struct {
 	Until time.Time
 }
 
-func (e *RateLimited) Error() string {
-	if e.Until.IsZero() {
-		return "Hetzner Cloud refused this token's calls for its rate limit, and no call has shown the limit passed since its hold ended"
-	}
-	return "Hetzner Cloud refused this token's calls for its rate limit, so none is sent until " + e.Until.UTC().Format(time.RFC3339)
+func (e *RateLimited) held() *callhold.Held {
+	return &callhold.Held{Service: "Hetzner Cloud", Until: e.Until}
 }
+
+func (e *RateLimited) Error() string { return e.held().Error() }
 
 func (e *RateLimited) Is(target error) bool { return target == ErrRateLimited }
 
-func (e *RateLimited) Unwrap() error {
-	return &handler.Waiting{Detail: e.Error(), LookAgainAt: e.Until}
-}
+func (e *RateLimited) Unwrap() error { return e.held() }
 
 type Holds struct{ held *callhold.Holds }
 
