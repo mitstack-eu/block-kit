@@ -572,8 +572,15 @@ it, and trusts only that authority when it reaches the app. Nothing in the kit
 skips verifying a certificate.
 
 The kit supplies the program `mitstack-cert`, which does the certificate
-work. The block that sets up the host writes these five steps into the host's
-own setup, which runs them:
+work. A host copies it out of the kit's tools image as it copies the probe,
+with `tools.Cert` naming its path, `tools.CertPath`, and its sha256, before
+the first step below. The program is built from `cmd/mitstack-cert` on the
+package `helpers/hostca`.
+
+Steps 1 to 4 belong to the host's own setup. It runs steps 2 to 4 for every
+app each time it runs, and runs step 3 again on a schedule well inside a
+certificate's 90 days, so a certificate is replaced before it ends. Step 5
+belongs to the app's container definition.
 
 1. It runs `mitstack-cert authority <authority dir>`, which makes an
    authority that lives ten years and may sign no further authority. The
@@ -583,7 +590,7 @@ own setup, which runs them:
    it holds the key that signs every app's certificate.
 2. For each app it runs
    `mitstack-cert issue <authority dir> <container name> <cert dir>`.
-   The certificate names the container, such as `shop-web`, and `127.0.0.1`,
+   The certificate names the container, such as `shop-app`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
    `tls.key` at mode `0600`. The host mounts `<cert dir>` read-only into the
    app's container, where the app serves those two files.
@@ -600,17 +607,22 @@ own setup, which runs them:
    `dockerhost.Route` to the app sets its `UpstreamCA` field to
    `dockerhost.EdgeHostAuthority`, which is
    `/etc/caddy/routes/mitstack-host-ca.crt`, the path the edge reads that copy
-   at. The edge imports only the `.caddy` files of that directory, so the copy
+   at. The edge mounts that directory only when its `RouteDir` is set, so a
+   host using `UpstreamCA` sets it. The edge imports only the `.caddy` files
+   of that directory, so the copy
    is never read as a site. The host copies `ca.crt` before it writes the
    first such route, since caddy refuses its whole configuration while a
    route's trust file is missing.
-5. The app's health check runs the kit's health probe, `mitstack-probe`, with
-   `-ca` and an `https://` address, as
+5. The host copies `ca.crt` once more, into a directory of its own that holds
+   that copy alone, and mounts that directory read-only into the app's
+   container at `/mitstack-tls`. The app's health check runs the kit's health
+   probe, `mitstack-probe`, with `-ca /mitstack-tls/ca.crt` and an `https://`
+   address, as
    [Checking an app's answer from inside its container](#checking-an-apps-answer-from-inside-its-container)
    shows.
 
 On success, `authority` and `issue` each print one line saying what they did,
-such as `issued /var/lib/app/shop/tls.crt for shop-web and 127.0.0.1`, and
+such as `issued /var/lib/app/shop/tls.crt for shop-app and 127.0.0.1`, and
 `days-left` prints the bare count, such as `90`. Nothing else goes to standard
 output. When the program cannot do the work, it exits 1 and names the cause
 on standard error. For a command it does not know, it exits 2 and prints its
@@ -650,11 +662,10 @@ shop.apps.example.com {
 }
 ```
 
-A host copies the program out of the kit's tools image as it copies the
-probe, with `tools.Cert` naming its path, `tools.CertPath`, and its sha256.
-The program is built from `cmd/mitstack-cert` on the package `helpers/hostca`.
-A block's own tests can call that package's `EnsureAuthority`, `Issue` and
-`DaysLeft` to stand up an app the edge or the probe trusts.
+A block's own tests can call `hostcatest.TLSServer`, from
+`helpers/hostca/hostcatest`, to stand up an app serving a certificate the
+host's authority issued, and `hostca`'s `EnsureAuthority`, `Issue` and
+`DaysLeft` for the files themselves.
 
 ### Sizing an app against what the host holds
 

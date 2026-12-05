@@ -51,8 +51,8 @@ type authority struct {
 	key  crypto.Signer
 }
 
-// EnsureAuthority makes an authority in dir unless dir holds one, refusing a dir holding only one of its two files so a
-// lost key is never quietly replaced.
+// EnsureAuthority makes an authority in dir unless dir holds one, reporting whether it made one. It refuses a dir
+// holding only one of its two files, so a lost key is never quietly replaced.
 func EnsureAuthority(dir string, now time.Time) (bool, error) {
 	if err := named(dir); err != nil {
 		return false, err
