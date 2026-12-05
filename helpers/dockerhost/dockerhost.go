@@ -86,8 +86,8 @@ type Edge struct {
 
 var (
 	plainPathRe = regexp.MustCompile(`^(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$`)
-	hostnameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
-	upstreamRe = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?:([0-9]{1,5})$`)
+	hostnameRe  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
+	upstreamRe  = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?:([0-9]{1,5})$`)
 )
 
 func Setup() File {
