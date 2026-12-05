@@ -22,6 +22,8 @@ const maxBody = 1 << 20
 type api struct {
 	c    *ghapi.Client
 	repo string
+	// purpose names the pull request a wait names, "removal" when empty.
+	purpose string
 }
 
 // statusError is an answer outside 2xx, its body scrubbed of the token.
@@ -71,13 +73,9 @@ func (a api) call(ctx context.Context, method, path string, payload, out any) er
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("Content-Type", "application/json")
-	httpClient := a.c.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := a.c.HTTPClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("landing: github %s %s unreachable: %w", method, path, err)
+		return fmt.Errorf("landing: %w", ghapi.SendError(method, path, err))
 	}
 	defer resp.Body.Close()
 	raw, err := bounded.Read(resp, method+" "+path, maxBody)

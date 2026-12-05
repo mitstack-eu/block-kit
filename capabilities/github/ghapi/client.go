@@ -23,6 +23,8 @@ type Client struct {
 	HTTP  *http.Client
 	Base  string
 	Token string
+	// Holds, when set, answers every call on a token GitHub rate-limited with a RateLimited error, unsent, until the hold ends; nil sends every call.
+	Holds *Holds
 }
 
 // NewClient builds a Client from a resolved base URL, a token and an *http.Client where nil uses http.DefaultClient.
@@ -31,15 +33,30 @@ func NewClient(baseURL, token string, httpClient *http.Client) *Client {
 }
 
 // routeSegments names every fixed segment of the routes this client calls, since an owner, repository or branch name reads as a word.
-var routeSegments = calllog.FixedSegments("actions", "commits", "contents", "git", "heads", "orgs", "public-key", "ref", "refs", "repos", "rulesets", "secrets", "trees", "variables")
+var routeSegments = calllog.FixedSegments("actions", "branches", "check-runs", "commits", "contents", "git", "heads", "merge", "orgs", "public-key", "pulls", "ref", "refs", "repos", "rulesets", "secrets", "trees", "variables")
 
 var defaultClient = calllog.Client(http.DefaultClient, routeSegments)
 
-func (c *Client) httpClient() *http.Client {
+// HTTPClient is the client every call on c goes through, writing the call log and, when c has Holds, holding a rate-limited token.
+func (c *Client) HTTPClient() *http.Client {
+	logged := defaultClient
 	if c.HTTP != nil {
-		return calllog.Client(c.HTTP, routeSegments)
+		logged = calllog.Client(c.HTTP, routeSegments)
 	}
-	return defaultClient
+	if c.Holds == nil {
+		return logged
+	}
+	held := *logged
+	held.Transport = &holdTransport{holds: c.Holds, next: logged.Transport}
+	return &held
+}
+
+// SendError wraps the error of a call on method and path that got no answer, naming a rate-limit hold as one rather than as GitHub unreachable.
+func SendError(method, path string, err error) error {
+	if errors.Is(err, ErrRateLimited) {
+		return fmt.Errorf("ghapi: %s %s: %w", method, path, err)
+	}
+	return fmt.Errorf("ghapi: github %s %s unreachable: %w", method, path, err)
 }
 
 func (c *Client) headers(req *http.Request) {
@@ -65,7 +82,7 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 		return "", fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("ghapi: github unreachable: %w", err)
 	}
@@ -136,7 +153,7 @@ func (c *Client) sendDelete(ctx context.Context, path string) (int, http.Header,
 		return 0, nil, nil, fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("ghapi: github unreachable: %w", err)
 	}
@@ -368,7 +385,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, payload any) (
 	}
 	c.headers(req)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ghapi: github call failed: %w", err)
 	}

@@ -430,9 +430,9 @@ func (c *Client) get(ctx context.Context, path string, limit int64) (int, []byte
 		return 0, nil, nil, fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("ghapi: github unreachable: %w", err)
+		return 0, nil, nil, SendError(http.MethodGet, path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := bounded.Read(resp, "GET "+path, limit)
