@@ -35,8 +35,9 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
-| `capabilities/github/ghapi` | Calls the GitHub REST API, or reads the GitHub account or App id a request carries |
-| `capabilities/github/landing` | Lands files in an app's repository, and must remove them at unsubscribe |
+| `capabilities/github/ghapi` | Calls the GitHub REST API, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe |
+| `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
 | `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
 | `capabilities/s3store` | Lists the objects or folders an S3-compatible bucket holds, such as a backup's files |
@@ -2299,9 +2300,74 @@ like this, GitHub's message last:
 refused:github-refused: github POST /repos/acme/widget/rulesets returned 403: Upgrade to GitHub Pro or make this repository public to enable this feature.
 ```
 
+A block that sets the client's `Holds` gets a step that waits out GitHub's
+rate limit rather than spending its attempts on it. The block makes one
+`ghapi.NewHolds(time.Now)` for its process and sets it on every client it
+builds. Once GitHub refuses a token for its rate limit, every call on that
+token returns a `*ghapi.RateLimited` unsent until the hold ends, and other
+tokens keep calling. A hold lasts a minute, doubled by each refusal in a row
+up to an hour, and ends sooner when GitHub names an earlier reset. The error matches
+`ghapi.ErrRateLimited` and wraps a `*handler.Waiting` whose `LookAgainAt` is
+that end, so the handler answers the step waiting until then. A client with
+no `Holds` sends every call, and a rate limit stays the plain error above.
+
+`client.ReadRepository(ctx, "acme/widget")` answers the repository's full
+name, whether it is private, and its default branch. A renamed repository
+answers its new name. `client.RecentCommits(ctx, repo, branch, n)` lists the
+`n` newest commits on a branch, newest first, up to the 100 one page holds,
+and refuses an empty listing. Both wrap `ghapi.ErrRepoNotFound` when GitHub
+answers 404, which a deleted repository and one the token cannot see both
+do. `client.ReadJSON(ctx, path, limit, v)` is the read both go through, for a
+route the client has no method for.
+
 blockverify holds a block that calls the GitHub API to this rule: it must
 resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv` or an allowlist of
 its own, as [Running the block checks](block-checks.md) describes.
+
+## Following an open-source project
+
+`capabilities/github/upstream` serves a block whose app follows a public
+open-source project on GitHub, so the app builds from a commit that project
+has proven. `upstream.NewestPassing(ctx, client, upstream.Follow{Project:
+"acme/tracker", Branch: "main", Since: followed, Limit: 20})` reads the
+branch's 20 newest commits. It returns the newest one that has at least one
+check run and whose every run completed as success, neutral or skipped. A
+commit with no check run proves nothing, so it never qualifies. The function
+stops at `Since`, the commit the block follows now, and returns `""` when no
+newer commit qualifies. A project that answers 404 wraps
+`ghapi.ErrRepoNotFound`.
+
+That read is the kit's one read of another project's check runs, in
+`capabilities/github/upstream/checkruns.go`. No block writes those checks and
+no platform record holds them, which is why a block may read them at all. A
+block reads them through this one function and never on its own. The read takes every page of a commit's runs
+and refuses an answer whose runs differ from the count GitHub gives, so a run
+left unread never passes a commit.
+
+A block reads the project on a timer, since GitHub sends no event to a
+project's followers. Set `Holds` on the client, so a rate-limited read answers
+the step waiting until GitHub's reset.
+
+## Keeping files on main through a pull request
+
+`landing.Propose(ctx, client, landing.Proposal{...})` keeps a file set on an
+app's main through one pull request from the branch
+`mitstack/<subscription>/<name>`. The proposal names its `Subscription`,
+`Repository`, `Name`, `Title` and `Files`. A `Name` is lowercase letters,
+digits and dashes, and never `remove`, which is the removal's branch. One
+subscription may keep several proposals, one per name.
+
+`Propose` writes nothing while main already carries the files. Otherwise it
+moves the proposal's branch onto the new file set, reusing the open pull
+request rather than opening another. The pull request merges under the
+subscription's trailer once main's required checks pass on it, as the removal
+pull request does in the next section. While a required check holds it, or
+the repository cannot be read, `Propose` returns a `*handler.Waiting`, so the
+step stays unsettled and is driven again. A rate-limited read keeps the
+wait's `LookAgainAt` at GitHub's reset. A repository with no main branch yet
+waits for its first push. A repository gone or hidden from the token returns
+an error wrapping `ghapi.ErrRepoNotFound` instead, since no later call brings
+it back.
 
 ## Removing the files a block landed
 
