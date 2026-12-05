@@ -190,7 +190,6 @@ func TestDaysLeft_CountsTheWholeDaysBeforeTheCertificateEnds(t *testing.T) {
 	}
 }
 
-// A certificate days-left cannot vouch for fails it, so a caller renews it rather than trust a count.
 func TestDaysLeft_FailsACertificateItsAuthorityCannotVouchFor(t *testing.T) {
 	authority := newAuthority(t)
 	issued := func(from, name string) string {
