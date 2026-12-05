@@ -575,20 +575,23 @@ The kit supplies the program `mitstack-cert`, which does the certificate
 work. The block that sets up the host writes these five steps into the host's
 own setup, which runs them:
 
-1. It runs `mitstack-cert authority <dir>`, which makes an authority that
-   lives ten years and may sign no further authority. The authority's
-   certificate lands in `<dir>` as `ca.crt`, beside its key `ca.key` at mode
-   `0600`. Run again, the program keeps the authority it finds.
-2. For each app it runs `mitstack-cert issue <dir> <container name> <cert dir>`.
+1. It runs `mitstack-cert authority <authority dir>`, which makes an
+   authority that lives ten years and may sign no further authority. The
+   authority's certificate lands in `<authority dir>` as `ca.crt`, beside its
+   key `ca.key` at mode `0600`. Run again, the program keeps the authority it
+   finds. The authority directory never goes into an app's container, since
+   it holds the key that signs every app's certificate.
+2. For each app it runs
+   `mitstack-cert issue <authority dir> <container name> <cert dir>`.
    The certificate names the container, such as `shop-web`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
    `tls.key` at mode `0600`. The host mounts `<cert dir>` read-only into the
    app's container, where the app serves those two files.
-3. It runs `mitstack-cert days-left <dir> <cert dir>`, which prints the whole
+3. It runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
    days the certificate has left. The host issues a new certificate before
    that count runs out, and also whenever the command exits non-zero. It
    exits non-zero when the certificate or its key is missing or unreadable,
-   when the authority in `<dir>` did not sign the certificate, or when the key
+   when the authority did not sign the certificate, or when the key
    is not the certificate's. The host restarts the app only after `issue`
    returns, since the key and the certificate are replaced one after the
    other.
@@ -597,7 +600,9 @@ own setup, which runs them:
    to the app sets `UpstreamCA` to `dockerhost.EdgeHostAuthority`, which is
    `/etc/caddy/routes/mitstack-host-ca.crt`, the path the edge reads that copy
    at. The edge imports only the `.caddy` files of that directory, so the copy
-   is never read as a site.
+   is never read as a site. The host copies `ca.crt` before it writes the
+   first such route, since caddy refuses its whole configuration while a
+   route's trust file is missing.
 5. The app's health check runs the kit's health probe, `mitstack-probe`, with
    `-ca` and an `https://` address, as
    [Checking an app's answer from inside its container](#checking-an-apps-answer-from-inside-its-container)
@@ -617,11 +622,13 @@ usage on standard error. It refuses these:
   key is never quietly replaced by a new authority
 - an authority that ends before a certificate issued now would
 
-The key belongs to the user who ran the program, at mode `0600`. An app's
-container may run as a user that cannot read it. That happens under Docker's
-userns-remap, which maps a container's users to other user ids on the host.
-The host then hands the key to that user, and does so again after every
-`issue`, since each issue writes a new key file.
+The key belongs to the user who ran the program, at mode `0600`, and a
+directory the program makes is at mode `0700`. An app's container may run as
+a user that cannot read either. That happens under Docker's userns-remap,
+which maps a container's users to other user ids on the host. The host then
+changes the owner of `<cert dir>` and of the key in it to the host user id
+the app's user maps to, with `chown`. It does so again after every `issue`,
+since each issue writes a new key file.
 
 A route with `UpstreamCA` set renders the upstream as `https://` and names the
 container as the server. For an app behind its org's sign-in, the route still
@@ -1076,8 +1083,10 @@ writes, with the directory's path on the host in place of `<dir>`, that reads:
 
 An app reached over TLS, as
 [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network)
-describes, also gets the authority directory's `ca.crt` in a read-only mount,
-here at `/mitstack-tls/ca.crt`, and its health check reads:
+describes, also gets a copy of the authority's `ca.crt` in a read-only mount,
+here at `/mitstack-tls/ca.crt`. Mount a directory that holds that copy alone,
+never the authority directory, which holds the authority's key. Its health
+check reads:
 
 ```json
 "healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "-ca", "/mitstack-tls/ca.crt", "https://127.0.0.1:8080/"]}
