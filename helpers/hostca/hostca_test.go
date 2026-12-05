@@ -163,6 +163,7 @@ func TestDaysLeft_CountsTheWholeDaysBeforeTheCertificateEnds(t *testing.T) {
 	}{
 		{now, 90},
 		{now.AddDate(0, 0, 60).Add(time.Hour), 29},
+		{now.AddDate(0, 0, 90).Add(12 * time.Hour), -1},
 		{now.AddDate(0, 0, 91), -1},
 	} {
 		got, err := hostca.DaysLeft(authority, out, tc.at)
