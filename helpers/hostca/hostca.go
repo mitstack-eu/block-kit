@@ -55,6 +55,9 @@ type authority struct {
 // EnsureAuthority makes a ten-year authority of path length 0 in dir unless dir holds one already, and reports whether
 // it made one. It refuses a dir holding only one of the authority's two files.
 func EnsureAuthority(dir string, now time.Time) (bool, error) {
+	if err := named(dir); err != nil {
+		return false, err
+	}
 	certPath, keyPath := filepath.Join(dir, AuthorityCertFile), filepath.Join(dir, AuthorityKeyFile)
 	hasCert, err := present(certPath)
 	if err != nil {
@@ -72,7 +75,10 @@ func EnsureAuthority(dir string, now time.Time) (bool, error) {
 		return false, fmt.Errorf("the authority in %s holds only one of %s and %s; restore the other, or remove both to make a new authority",
 			dir, AuthorityCertFile, AuthorityKeyFile)
 	}
-	return true, makeAuthority(dir, now)
+	if err := makeAuthority(dir, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func makeAuthority(dir string, now time.Time) error {
@@ -104,6 +110,9 @@ func makeAuthority(dir string, now time.Time) error {
 // Issue writes outDir's certificate and key for the container name and 127.0.0.1, signed by the authority in
 // authorityDir and ending 90 days from now. It refuses an authority that ends before the certificate would.
 func Issue(authorityDir, name, outDir string, now time.Time) error {
+	if err := named(authorityDir, outDir); err != nil {
+		return err
+	}
 	if !containerNameRe.MatchString(name) {
 		return fmt.Errorf("%q is not a container name of 1 to 63 lowercase letters, digits and inner hyphens", name)
 	}
@@ -141,11 +150,30 @@ func Issue(authorityDir, name, outDir string, now time.Time) error {
 	return writePair(outDir, CertFile, KeyFile, der, key)
 }
 
-// DaysLeft is the number of whole days before the certificate in certFile ends, below zero once it has.
-func DaysLeft(certFile string, now time.Time) (int, error) {
-	cert, err := readCert(certFile)
+// DaysLeft is the number of whole days before the certificate in certDir ends, below zero once it has. It fails a
+// certificate the authority in authorityDir did not sign or whose key is not the one beside it, which a caller renews.
+func DaysLeft(authorityDir, certDir string, now time.Time) (int, error) {
+	if err := named(authorityDir, certDir); err != nil {
+		return 0, err
+	}
+	ca, err := loadAuthority(authorityDir)
 	if err != nil {
 		return 0, err
+	}
+	certPath := filepath.Join(certDir, CertFile)
+	cert, err := readCert(certPath)
+	if err != nil {
+		return 0, err
+	}
+	if err := cert.CheckSignatureFrom(ca.cert); err != nil {
+		return 0, fmt.Errorf("%s is not signed by the authority in %s: %w", certPath, authorityDir, err)
+	}
+	key, err := readKey(filepath.Join(certDir, KeyFile))
+	if err != nil {
+		return 0, err
+	}
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return 0, fmt.Errorf("the key beside %s is not the certificate's", certPath)
 	}
 	left := cert.NotAfter.Sub(now)
 	days := int(left / day)
@@ -160,20 +188,40 @@ func loadAuthority(dir string) (authority, error) {
 	if err != nil {
 		return authority{}, err
 	}
-	keyPath := filepath.Join(dir, AuthorityKeyFile)
-	der, err := readPEM(keyPath, keyPEMType)
+	key, err := readKey(filepath.Join(dir, AuthorityKeyFile))
 	if err != nil {
 		return authority{}, err
 	}
-	parsed, err := x509.ParsePKCS8PrivateKey(der)
-	if err != nil {
-		return authority{}, fmt.Errorf("parsing the authority's key %s: %w", keyPath, err)
-	}
-	key, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok || !key.PublicKey.Equal(cert.PublicKey) || !cert.IsCA {
+	if !key.PublicKey.Equal(cert.PublicKey) || !cert.IsCA {
 		return authority{}, fmt.Errorf("the authority in %s is no CA certificate with the key beside it", dir)
 	}
 	return authority{cert: cert, key: key}, nil
+}
+
+func readKey(path string) (*ecdsa.PrivateKey, error) {
+	der, err := readPEM(path, keyPEMType)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("parsing the key %s: %w", path, err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("%s holds no ECDSA key", path)
+	}
+	return key, nil
+}
+
+// named refuses an empty directory, which a shell's unset variable gives and the system reads as the working directory.
+func named(dirs ...string) error {
+	for _, dir := range dirs {
+		if dir == "" {
+			return errors.New("an empty directory names nothing; give the directory's path")
+		}
+	}
+	return nil
 }
 
 func readCert(path string) (*x509.Certificate, error) {
@@ -245,6 +293,10 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return fmt.Errorf("writing %s: %w", path, err)
 	}

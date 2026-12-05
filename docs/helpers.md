@@ -581,8 +581,12 @@ The host does it in five steps:
    The certificate names the container, such as `shop-web`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
    `tls.key` at mode `0600`.
-3. It runs `mitstack-cert days-left <cert dir>/tls.crt`, which prints the
-   whole days the certificate has left, and issues a new one before it ends.
+3. It runs `mitstack-cert days-left <dir> <cert dir>`, which prints the whole
+   days the certificate has left. The host issues a new certificate before
+   that count runs out, and also whenever the command exits non-zero. It
+   exits non-zero when the certificate or its key is missing or unreadable,
+   when the authority in `<dir>` did not sign the certificate, or when the key
+   is not the certificate's.
 4. It copies `ca.crt` into the edge's `RouteDir` under the name
    `dockerhost.HostAuthorityFile`, and each route to the app sets
    `UpstreamCA` to `dockerhost.EdgeHostAuthority`, the path the edge reads
@@ -592,10 +596,12 @@ The host does it in five steps:
    shows.
 
 The program prints one line saying what it did, such as
-`issued /var/lib/app/shop/tls.crt for shop-web and 127.0.0.1`. It exits 1 and
-names the cause when it cannot do it, and 2 with its usage for a command it
-does not know. It refuses these:
+`issued /var/lib/app/shop/tls.crt for shop-web and 127.0.0.1`, and prints
+nothing else on standard output. When it cannot do the work, it exits 1 and
+names the cause on standard error. For a command it does not know, it exits 2
+and prints its usage on standard error. It refuses these:
 
+- an empty directory, which an unset shell variable gives
 - a container name that is not 1 to 63 lowercase letters, digits and inner
   hyphens
 - an authority directory holding only one of `ca.crt` and `ca.key`, so a lost

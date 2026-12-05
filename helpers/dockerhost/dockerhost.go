@@ -58,10 +58,8 @@ type File struct {
 	Content string
 }
 
-// Route sends one hostname's requests to an upstream, a container on appnet named with its port as name:port, and
-// with SignIn set only once the app's org has signed the visitor in. With UpstreamCA set, the path inside the edge of
-// an authority certificate, the edge reaches the upstream over TLS, naming the container as the server and trusting
-// only that authority.
+// Route sends one hostname's requests to a container on appnet as name:port, with SignIn set only once the app's org
+// signed the visitor in, and with UpstreamCA set over TLS trusting only the authority file it names inside the edge.
 type Route struct {
 	Hostname   string
 	Upstream   string
@@ -69,8 +67,7 @@ type Route struct {
 	UpstreamCA string
 }
 
-// HostAuthorityFile is the name a host gives its own authority's certificate in the edge's route directory, and
-// EdgeHostAuthority the path the edge reads it at, the UpstreamCA of a route to an app that authority signed.
+// EdgeHostAuthority is where the edge reads the host's authority certificate, kept in its RouteDir as HostAuthorityFile.
 const (
 	HostAuthorityFile = "mitstack-host-ca.crt"
 	EdgeHostAuthority = edgeRouteDir + "/" + HostAuthorityFile
@@ -156,7 +153,6 @@ func (e Edge) site(r Route) string {
 	return block(r.Hostname+" {", append(e.encoding(), proxy(r))...)
 }
 
-// proxy is the directive that sends a route's requests on to its upstream.
 func proxy(r Route) string {
 	if r.UpstreamCA == "" {
 		return "reverse_proxy " + r.Upstream
