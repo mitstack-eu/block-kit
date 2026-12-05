@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
@@ -54,43 +53,27 @@ func HTTPClient() *http.Client { return processHolds.HTTPClient() }
 
 // HTTPClient answers a call on a held token with a RateLimited error, unsent, and wraps the call log, so a refusal's line reads its 429 and a held call writes no line.
 func (h *Holds) HTTPClient() *http.Client {
-	return &http.Client{Timeout: timeout, Transport: &holdTransport{holds: h, next: calllog.Transport(nil)}}
+	return &http.Client{Timeout: timeout, Transport: h.transport(calllog.Transport(nil))}
 }
 
 func (h *Holds) Client(base, token string) *Client {
 	return &Client{base: base, token: token, http: h.HTTPClient()}
 }
 
-type holdTransport struct {
-	holds *Holds
-	next  http.RoundTripper
+func (h *Holds) transport(next http.RoundTripper) http.RoundTripper {
+	return &callhold.Transport{Holds: h.held, Next: next, IsRefusal: isRefusal, ResetAt: resetTime, Limited: limited}
 }
 
-func (t *holdTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	call, until, ok := t.holds.held.Admit(callhold.KeyOf(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")))
-	if !ok {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, &RateLimited{Until: until}
-	}
-	defer call.Inconclusive()
-	resp, err := t.next.RoundTrip(req)
-	switch {
-	case err != nil || resp.StatusCode >= http.StatusInternalServerError:
-		return resp, err
-	case resp.StatusCode != http.StatusTooManyRequests:
-		call.Answered()
-		return resp, nil
+func limited(until time.Time) error { return &RateLimited{Until: until} }
+
+// isRefusal reads Hetzner's 429 as its rate-limit refusal, draining and closing its body.
+func isRefusal(resp *http.Response) (bool, error) {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return false, nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswerBytes))
 	_ = resp.Body.Close()
-	return nil, &RateLimited{Until: call.Refused(func(now, until time.Time) time.Time {
-		if reset, ok := resetTime(resp.Header); ok && reset.After(now) && reset.Before(until) {
-			return reset
-		}
-		return until
-	})}
+	return true, nil
 }
 
 const (
@@ -101,7 +84,8 @@ const (
 // PollBackoff is the BackoffFunc a block hands hcloud-go's action waiter through hcloud.WithPollOpts: a short first wait sees a quick action soon, and the waits grow to longestPoll since every ask spends a call of the budget all operators on one address share.
 func PollBackoff(retries int) time.Duration { return callhold.Grow(firstPoll, longestPoll, retries) }
 
-func resetTime(header http.Header) (time.Time, bool) {
+// resetTime reads RateLimit-Reset, the epoch second Hetzner names for its whole budget back.
+func resetTime(header http.Header, _ time.Time) (time.Time, bool) {
 	secs, err := strconv.ParseInt(header.Get("RateLimit-Reset"), 10, 64)
 	if err != nil || secs <= 0 {
 		return time.Time{}, false

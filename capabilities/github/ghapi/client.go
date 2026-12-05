@@ -47,7 +47,7 @@ func (c *Client) HTTPClient() *http.Client {
 		return logged
 	}
 	held := *logged
-	held.Transport = &holdTransport{holds: c.Holds, next: logged.Transport}
+	held.Transport = c.Holds.transport(logged.Transport)
 	return &held
 }
 

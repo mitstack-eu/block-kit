@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
@@ -51,39 +50,11 @@ func NewHolds(now func() time.Time) *Holds {
 	return &Holds{held: callhold.New(now, firstHold, longestHold)}
 }
 
-type holdTransport struct {
-	holds *Holds
-	next  http.RoundTripper
+func (h *Holds) transport(next http.RoundTripper) http.RoundTripper {
+	return &callhold.Transport{Holds: h.held, Next: next, IsRefusal: rateLimitedAnswer, ResetAt: resetTime, Limited: limited}
 }
 
-func (t *holdTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	call, until, ok := t.holds.held.Admit(callhold.KeyOf(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")))
-	if !ok {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, &RateLimited{Until: until}
-	}
-	defer call.Inconclusive()
-	resp, err := t.next.RoundTrip(req)
-	if err != nil || resp.StatusCode >= http.StatusInternalServerError {
-		return resp, err
-	}
-	limited, err := rateLimitedAnswer(resp)
-	if err != nil {
-		return nil, err
-	}
-	if !limited {
-		call.Answered()
-		return resp, nil
-	}
-	return nil, &RateLimited{Until: call.Refused(func(now, until time.Time) time.Time {
-		if reset, ok := resetTime(resp.Header, now); ok && reset.After(now) && reset.Before(until) {
-			return reset
-		}
-		return until
-	})}
-}
+func limited(until time.Time) error { return &RateLimited{Until: until} }
 
 // rateLimitedAnswer reads whether resp is GitHub's rate-limit refusal, closing its body when it is and restoring it for the caller when it is not.
 func rateLimitedAnswer(resp *http.Response) (bool, error) {
