@@ -2301,7 +2301,7 @@ refused:github-refused: github POST /repos/acme/widget/rulesets returned 403: Up
 ```
 
 A block that sets the client's `Holds` gets a step that waits out GitHub's
-rate limit rather than spending its attempts on it. The block makes one
+rate limit, rather than calling again at once and spending more of the limit. The block makes one
 `ghapi.NewHolds(time.Now)` for its process and sets it on every client it
 builds:
 
@@ -2345,18 +2345,25 @@ has proven. `upstream.NewestPassing(ctx, client, upstream.Follow{Project:
 "acme/tracker", Branch: "main", Since: followed, Limit: 20})` reads the
 branch's 20 newest commits through `client`, a `*ghapi.Client`. Here
 `followed` is the full SHA of the commit the block follows now, or `""` before
-its first. It returns the newest one that has at least one
-check run and whose every run completed as success, neutral or skipped. A
-commit with no check run proves nothing, so it never qualifies. The function
-stops at `Since`, the commit the block follows now, and returns `""` when no
-newer commit qualifies. When `Since` is older than all 20, it judges all 20.
-A project that answers 404 returns an error wrapping
-`ghapi.ErrRepoNotFound`.
+its first. `Limit` is how many of the newest commits it judges, at most the
+100 one page holds.
+
+A check run is one result the project's own CI reports on a commit, such as
+its test job. `NewestPassing` returns a `string` and an `error`. The string is
+the newest commit that has at least one check run and whose every run
+completed as success, neutral or skipped. A run still queued or in progress
+has not completed, so its commit does not qualify yet. A commit with no check
+run proves nothing, so it never qualifies. The function stops at `Since`, the
+commit the block follows now, and returns `""` when no newer commit
+qualifies. When `Since` is older than all 20, it judges all 20. A project
+that answers 404 returns an error wrapping `ghapi.ErrRepoNotFound`.
 
 That read is the kit's one read of another project's check runs, in
-`capabilities/github/upstream/checkruns.go`. No block writes those checks and
-no platform record holds them, which is why a block may read them at all. A
-block reads them through this one function and never on its own. The read
+`capabilities/github/upstream/checkruns.go`. A block otherwise reads another
+block's outcome only from the platform's delivery record. No block writes an
+external project's checks and no platform record holds them, so the kit
+allows this one read. A block reads them through this one function and never
+on its own. The read
 takes every page of a commit's runs and refuses an answer whose runs differ
 from the count GitHub gives, so a run left unread never passes a commit.
 
@@ -2365,22 +2372,35 @@ its own, as
 [Judging the waits a pull request adds](maintainers.md#judging-the-waits-a-pull-request-adds)
 sets out. Instead, the platform calls the block's `validate` again after the
 `subscribe` has finished, at the shortest freshness limit its resource types
-declare, or every hour when they declare none. The block's observer calls
-`NewestPassing` there. On a newer passing commit it reports
+declare, or every hour when they declare none. A freshness limit is the
+longest the platform lets its last reading of a resource stand. The block's
+observer calls `NewestPassing` there. On a newer passing commit it reports
 `contract.Unknown` with `Redrive` set, the flag that asks the engine to send
 the `subscribe` again, as
 [Work that outlasts one call](handler.md#work-that-outlasts-one-call)
-explains. Until that `subscribe` lands, the platform shows the block's check
-as failed. Set `Holds` on the client, as
+explains. Until that `subscribe` lands, the platform shows the resource that
+observer reports on as failed. Set `Holds` on the client, as
 [Calling the GitHub API](#calling-the-github-api) shows, so a rate-limited
 read answers its call `pending:true`, with GitHub's reset as the time to look
 again.
 
 ## Keeping files on main through a pull request
 
-`landing.Propose(ctx, client, landing.Proposal{...})` keeps a file set on an
-app's main through one pull request from the branch
-`mitstack/<subscription>/<name>`, and returns `nil` once main carries it.
+`capabilities/github/landing` commits a block's files into an app's
+repository. Its `Propose` keeps a file set on the app's main through one pull
+request from the branch `mitstack/<subscription>/<name>`, and returns `nil`
+once main carries it:
+
+```go
+err := landing.Propose(ctx, client, landing.Proposal{
+	Subscription: d.SubscriptionID,
+	Repository:   "acme/shop",
+	Name:         "upstream",
+	Title:        "Build acme/tracker at " + commit,
+	Files:        map[string]string{".mitstack/upstream.env": "UPSTREAM_COMMIT=" + commit + "\n"},
+})
+```
+
 The proposal names its `Subscription`, its `Repository` as `owner/name`, its
 `Name`, the pull request's `Title`, and its `Files`, a map from each path to
 the content main carries once the pull request merges. A `Name` is lowercase letters,
@@ -2390,11 +2410,16 @@ describes. One subscription may keep several proposals, one per name.
 
 `Propose` writes nothing while main already carries the files. Otherwise it
 moves the proposal's branch onto the new file set, reusing the open pull
-request rather than opening another. `Propose` merges the pull request
-itself, on the first call that finds main's required checks passed on it. Its commit message ends with the line
-`Mitstack-Subscription: <subscription>`, as a removal's does. That line stops
-a build only while the subscription is being removed, so a proposal's merge
-builds and deploys the app like any other. While a required check holds the
+request rather than opening another. A pull request someone closed unmerged
+is not reopened, and the next call opens a new one. `Propose` merges the pull
+request itself, on the first call that finds main's required checks passed on
+it.
+
+The merge's commit message ends with the line
+`Mitstack-Subscription: <subscription>`, as the commit of a removal pull
+request does. The app's build skips a commit carrying that line only while
+that subscription is being removed, so a proposal's merge builds and deploys
+the app like any other. While a required check holds the
 pull request, or the repository cannot be read, `Propose` returns a
 `*handler.Waiting`. The block's `subscribe` then answers `pending:true`, and
 the engine asks again as it does for any pending answer, which
@@ -2743,11 +2768,11 @@ hold.
 A service that refuses calls sent too fast expects the client to stop for a
 while rather than send again at once. Hetzner Cloud refuses with HTTP `429`,
 "too many requests", and an S3-compatible store with `503 SlowDown`.
-`helpers/callhold` keeps that pause for every call made with one credential,
-in every client of your block's operator, the program that serves its
-lifecycle calls, that shares one `*callhold.Holds`. The kit's Hetzner Cloud
-client is built on it, as the next section describes, and so is the GitHub
-client's `Holds`.
+`helpers/callhold` keeps that pause for every call made with one credential.
+The pause covers every client of your block's operator, the program that
+serves its lifecycle calls, as long as those clients share one
+`*callhold.Holds`. The kit's Hetzner Cloud client is built on it, as the next
+section describes, and so is the GitHub client's `Holds`.
 
 `callhold.New(now, first, longest)` returns the holds. `now` is a
 `func() time.Time`: `time.Now` in an operator, and a clock your test moves in
@@ -2771,9 +2796,16 @@ header needs no transport of its own. `callhold.Transport` is an
 A held call returns the `Limited` error unsent. A call lost on the way, or
 answered `500` or above, leaves the hold for the next call to test. For a
 service that refuses with `429` and names its reset in a `RateLimit-Reset`
-header as Unix seconds, the three functions read like this, where
-`YourHeldError` is your client's own error type carrying the hold's end. The Hetzner Cloud
+header as Unix seconds, the three functions read like this. `YourHeldError`
+is your client's own error type carrying the hold's end. The Hetzner Cloud
 client in `capabilities/hetzner/cloud/ratelimit.go` is built the same way.
+
+Give `YourHeldError` an `Unwrap` method that returns a `*handler.Waiting`
+whose `LookAgainAt` is the hold's end. The handler then answers the held step
+`pending:true` with that time to look again. An error that wraps no
+`*handler.Waiting` reads as a failure the platform retries at once, which
+spends the limit again. The GitHub client's `RateLimited` in
+`capabilities/github/ghapi/ratelimit.go` wraps one this way.
 
 ```go
 func isRefusal(resp *http.Response) (bool, error) {
@@ -2800,7 +2832,12 @@ var client = &http.Client{Transport: &callhold.Transport{
 
 A service whose credential sits elsewhere, such as an S3-compatible store's
 key pair, writes the transport itself. Your client's `http.RoundTripper` then
-asks before each call and reports its answer. The code below is the body of
+asks before each call and reports its answer. It asks with `holds.Admit`,
+which returns a `call` when the hold lets the call out. It then reports what
+the service answered with one of three methods of that `call`: `Answered` when
+the service took it, `Refused` when it refused for the rate, and
+`Inconclusive` when the answer says nothing of the limit. The numbered list
+after the code says what each one does. The code below is the body of
 its `RoundTrip(req *http.Request)` method, for a service that refuses with
 `429`. The transport type holds the
 `*callhold.Holds` as `holds`, the credential as `token`, and the transport
@@ -2846,9 +2883,10 @@ the held error.
    `Retry-After` header. The function runs while the holds are locked, so it
    must not call them. An end at or before the current time lets the next
    call out at once to test the limit.
-6. Two calls can be refused for one pause, the later one sent before the
-   earlier refusal arrived. That later refusal keeps the pause already set
-   and returns its end, or the zero time once that end has passed.
+6. Two calls sent close together can both be refused, when the second left
+   before the first refusal arrived. The second refusal then starts no new
+   pause. Its `Refused` keeps the pause the first one set and returns that
+   pause's end, or the zero time once that end has passed.
 
 A client for another service changes which answers count as what. An
 S3-compatible store's client reads the body of each `503` and calls `Refused`
