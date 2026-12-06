@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
 	"github.com/mitstack-eu/block-kit/helpers/signin"
@@ -96,19 +94,7 @@ func TestEdge_ARealCaddyRunsTheSignInRoute(t *testing.T) {
 	if err := os.WriteFile(caddyfile, []byte("{\n  admin off\n  auto_https off\n}\n"+site), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("docker", "run", "-d", "--rm", "--network", "host",
-		"-v", caddyfile+":/etc/caddy/Caddyfile:ro", image).CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker run %s: %v\n%s", image, err, out)
-	}
-	container := strings.TrimSpace(string(out))
-	t.Cleanup(func() {
-		if t.Failed() {
-			logs, _ := exec.Command("docker", "logs", container).CombinedOutput()
-			t.Logf("caddy logs:\n%s", logs)
-		}
-		_ = exec.Command("docker", "rm", "-f", container).Run()
-	})
+	runCaddy(t, image, "-v", caddyfile+":/etc/caddy/Caddyfile:ro")
 
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	send := func(method, path, cookie, body string) *http.Response {
@@ -130,18 +116,6 @@ func TestEdge_ARealCaddyRunsTheSignInRoute(t *testing.T) {
 		res.Body.Close()
 		return res
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if conn, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(edgePort)); err == nil {
-			conn.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("caddy did not listen on %d within 30 seconds", edgePort)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-
 	t.Run("a member reaches the app with only the companion's headers", func(t *testing.T) {
 		res := send(http.MethodPost, "/plan", "member=yes", "week=3")
 		r, body, _ := app.last()
