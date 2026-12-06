@@ -617,7 +617,8 @@ writes a new key and certificate, replacing the pair already in
    and tells the app, in the way the app takes its settings, to serve
    `/app-tls/tls.crt` and `/app-tls/tls.key`.
 3. The host runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
-   days the certificate has left, such as `90` on the day of issue. Past the
+   days the certificate has left, such as `89` straight after issue, since a
+   certificate issued a moment ago has a little less than 90 whole days left. Past the
    certificate's end it prints `-1` for the first day or part of a day, and
    lower after that. The host issues a new certificate when the count is 30
    or less, and also whenever the command exits non-zero. It
@@ -648,7 +649,7 @@ writes a new key and certificate, replacing the pair already in
 
 On success, `authority` and `issue` each print one line saying what they did,
 such as `issued /var/lib/app/shop/tls.crt for shop-app and 127.0.0.1`, and
-`days-left` prints the bare count, such as `90`. Nothing else goes to standard
+`days-left` prints the bare count, such as `89`. Nothing else goes to standard
 output. When the program cannot do the work, it exits 1 and names the cause
 on standard error. For a command it does not know, it exits 2 and prints its
 usage on standard error. It refuses these:
