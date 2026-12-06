@@ -1,0 +1,9 @@
+shop.apps.example.com {
+  encode zstd gzip
+  reverse_proxy https://shop-app:8080 {
+    transport http {
+      tls_trust_pool file /etc/caddy/routes/mitstack-host-ca.crt
+      tls_server_name shop-app
+    }
+  }
+}

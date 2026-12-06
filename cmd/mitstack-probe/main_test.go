@@ -1,15 +1,19 @@
 package main
 
-// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection or a timeout, and 2 for anything but one URL.
+// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection, a timeout or a certificate its authority did not sign, and 2 for anything but one URL, or for -ca with an http URL.
 
 import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mitstack-eu/block-kit/helpers/hostca"
+	"github.com/mitstack-eu/block-kit/helpers/hostca/hostcatest"
 )
 
 func TestProbe_PassesBelow400NeverFollowingARedirectAndFailsOtherwise(t *testing.T) {
@@ -39,6 +43,27 @@ func TestProbe_PassesBelow400NeverFollowingARedirectAndFailsOtherwise(t *testing
 		{app.URL + "/slow", "Client.Timeout", 1},
 		{"", "usage: mitstack-probe <url>", 2},
 		{app.URL + "/200 " + app.URL + "/200", "usage: mitstack-probe <url>", 2},
+	} {
+		out := &bytes.Buffer{}
+		if got := run(strings.Fields(tc.args), out, time.Second); got != tc.want || !strings.Contains(out.String(), tc.says) {
+			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
+		}
+	}
+}
+
+func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
+	own, other := t.TempDir(), t.TempDir()
+	answer := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	signed, foreign := hostcatest.TLSServer(t, own, "app-web", answer), hostcatest.TLSServer(t, other, "app-web", answer)
+	ca := filepath.Join(own, hostca.AuthorityCertFile)
+	for _, tc := range []struct {
+		args, says string
+		want       int
+	}{
+		{"-ca " + ca + " " + signed.URL + "/", "200 OK", 0},
+		{"-ca " + ca + " " + foreign.URL + "/", "certificate signed by unknown authority", 1},
+		{"-ca " + filepath.Join(own, "none.crt") + " " + signed.URL + "/", "none.crt", 1},
+		{"-ca " + ca + " http://127.0.0.1:9/", "usage: mitstack-probe", 2},
 	} {
 		out := &bytes.Buffer{}
 		if got := run(strings.Fields(tc.args), out, time.Second); got != tc.want || !strings.Contains(out.String(), tc.says) {

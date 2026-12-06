@@ -34,20 +34,22 @@ go run ./verify/blockverify --standalone examples/hetzner-firewall
 ```
 
 The tools image builds with Docker from the repository's root, since it also
-holds the sign-in companion built from `cmd/mitstack-signin`, which [the helpers page](helpers.md#opening-an-app-only-to-its-orgs-members) describes, and the health probe built from `cmd/mitstack-probe`. A test behind
+holds the sign-in companion built from `cmd/mitstack-signin`, which [the helpers page](helpers.md#opening-an-app-only-to-its-orgs-members) describes, the health probe built from `cmd/mitstack-probe`, and the certificate program built from `cmd/mitstack-cert`, which [the helpers page's TLS section](helpers.md#reaching-an-app-over-tls-on-the-hosts-own-network) describes. A test behind
 the `toolsimage` build tag checks each file it holds against
-`helpers/tools/tools.sha256` and runs the companion and the probe. CI runs them on every
-event:
+`helpers/tools/tools.sha256` and runs the companion, the probe and the
+certificate program. CI runs these tests on every event:
 
 ```sh
 docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools:ci .
-TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe)$' ./helpers/tools
+TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools
 ```
 
 A test behind the `edgecaddy` build tag runs the sign-in route `Edge.Site`
 renders in a real caddy, on the host's network, and proves that a header a
-visitor sends under a member header's name never reaches the app. CI runs it
-against `caddy:2`, the image every Docker host's edge pulls:
+visitor sends under a member header's name never reaches the app. It also runs
+a route with `UpstreamCA`, and proves the edge reaches an app over TLS only when
+the host's authority signed the app's certificate. CI runs both against
+`caddy:2`, the image every Docker host's edge pulls:
 
 ```sh
 CADDY_IMAGE=caddy:2 go test -tags edgecaddy -run '^TestEdge_' ./helpers/dockerhost

@@ -11,10 +11,11 @@ const Image = ""
 
 const CopyScriptPath = "/copy-tool/copy-tool.sh"
 
-// The programs in the tools image: a Docker host runs the sign-in companion as a container, and copies the health probe out for an app's container to run at ProbePath.
+// The programs in the tools image: a Docker host runs the sign-in companion as a container, copies the health probe out for an app's container to run at ProbePath, and copies the certificate program out to keep its own authority.
 const (
 	SignInPath = "/mitstack-signin/mitstack-signin"
 	ProbePath  = "/mitstack-probe/mitstack-probe"
+	CertPath   = "/mitstack-cert/mitstack-cert"
 )
 
 //go:embed tools.sha256 scripts/copy-tool.sh
@@ -38,6 +39,7 @@ var (
 	KubeBenchConfig = pinnedUnder("/kube-bench/cfg/")
 	SignInCA        = pinned("/mitstack-signin/ca-certificates.crt")
 	Probe           = pinned(ProbePath)
+	Cert            = pinned(CertPath)
 )
 
 func pinned(path string) File {

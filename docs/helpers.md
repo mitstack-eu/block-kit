@@ -26,6 +26,7 @@ package has [a page of its own](gitops.md).
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
+| `helpers/hostca` | Keeps a Docker host's own certificate authority, and issues and checks the certificates its apps serve over TLS, as [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network) describes |
 | `helpers/signin` | Builds the sign-in companion, a program a Docker host runs to open an app only to its org's members, as [Opening an app only to its org's members](#opening-an-app-only-to-its-orgs-members) describes. A block reads only its constants, such as `signin.ContainerName` |
 | `helpers/age` | Encrypts or decrypts a file in the age v1 format with an X25519 key, so the public `age` tool opens what a block wrote |
 | `helpers/continuity` | Keeps state that must survive a replacement of its server, such as a volume or an OpenBao store, and serves the `snapshot` and `restore` operations |
@@ -464,7 +465,8 @@ a route that `Caddyfile` would refuse.
   character other than a lowercase letter, a digit, a dot or a hyphen
 - an upstream with no port, or a port outside 1 to 65535
 - a hostname routed twice
-- a `RouteDir` that is not an absolute path of plain names
+- a `RouteDir` or a route's `UpstreamCA` that is not an absolute path of
+  plain names
 
 ```go
 edge := dockerhost.Edge{
@@ -560,6 +562,149 @@ hcloud-docker-host block runs it from that image as a container named
 sessions signed out across restarts. It holds no mitstack credential. Each
 call it makes carries the token mitstack issued for that one member and app,
 which opens only `GET /oauth/userinfo`.
+
+### Reaching an app over TLS on the host's own network
+
+Some apps refuse to serve plain HTTP beyond their own container, so the edge
+and the app's health check must reach them over TLS. For such an app the host
+keeps a certificate authority of its own, issues the app a certificate from
+it, and trusts only that authority when it reaches the app. Nothing in the kit
+skips verifying a certificate.
+
+The kit supplies the program `mitstack-cert`, which does the certificate
+work. Before the first step below, the host copies the program out of the
+kit's tools image, `tools.Image`, which is empty on main and names the image
+by tag and digest in each tagged kit release, so a block takes it from the
+kit release it pins. The block writes the kit's
+script `copy-tool.sh`, whose text is `tools.CopyScript`, onto the host. The
+value `tools.Cert` in `helpers/tools` is the program's entry in the tools
+image: its path there, `/mitstack-cert/mitstack-cert`, and the sha256 that
+`helpers/tools/tools.sha256` pins it to. `tools.Cert.Args(dest)` returns the
+script's four arguments, where `dest` is the path of the file on the host
+that the program lands in, such as `/usr/local/bin/mitstack-cert`. The host
+runs `bash copy-tool.sh` followed by those arguments, and the script checks
+the program against its sha256 before it writes `dest`, as
+[Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
+describes. Each step below runs the program from `dest`, written there as
+`mitstack-cert`. The program is built from
+`cmd/mitstack-cert` on the package `helpers/hostca`. The `<authority dir>`
+and `<cert dir>` in the steps are directories on the host that the host
+chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
+
+Steps 1 to 4 belong to the host's own setup. Each time the setup runs, it
+runs step 1 once, and steps 3 and 4 for every app. It also runs step 3 on a schedule well
+inside a certificate's 90 days, so a certificate is replaced before it ends.
+The host runs step 2 for an app only when step 3 calls for a new
+certificate, which it does for an app that has none yet. Each run of step 2
+writes a new key and certificate, replacing the pair already in
+`<cert dir>`. Step 5 belongs to the app's container definition.
+
+1. The host runs `mitstack-cert authority <authority dir>`, which makes an
+   authority that lives ten years and may sign no further authority. The
+   authority's certificate lands in `<authority dir>` as `ca.crt`, beside its
+   key `ca.key` at mode `0600`. Run again, the program keeps the authority it
+   finds. The authority directory never goes into an app's container, since
+   it holds the key that signs every app's certificate.
+2. For each app the host runs
+   `mitstack-cert issue <authority dir> <container name> <cert dir>`.
+   The certificate names the container, such as `shop-app`, and `127.0.0.1`,
+   lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
+   `tls.key` at mode `0600`. Straight after each `issue`, the host gives
+   `<cert dir>` and the new `tls.key` to the app's user with `chown`, as
+   [Who may read the app's key](#who-may-read-the-apps-key) describes,
+   since the app cannot read the key until then. The host mounts `<cert dir>` read-only into the
+   app's container at a path of the host's choosing, such as `/app-tls`,
+   and tells the app, in the way the app takes its settings, to serve
+   `/app-tls/tls.crt` and `/app-tls/tls.key`.
+3. The host runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
+   days the certificate has left, such as `89` straight after issue, since a
+   certificate issued a moment ago has a little less than 90 whole days left. Past the
+   certificate's end it prints `-1` for the first day or part of a day, and
+   lower after that. The host issues a new certificate when the count is 30
+   or less, and also whenever the command exits non-zero. It
+   exits non-zero when the certificate or its key is missing or unreadable,
+   when the authority did not sign the certificate, or when the key
+   is not the certificate's. The host restarts the app only after `issue`
+   returns and the `chown` of step 2 is done, since `issue` replaces the key
+   and the certificate one after the other, and the app cannot read the new
+   key before the `chown`.
+4. The host copies `ca.crt` into the edge's `RouteDir` under the name
+   `dockerhost.HostAuthorityFile`, which is `mitstack-host-ca.crt`. Each
+   `dockerhost.Route` to the app sets its `UpstreamCA` field to
+   `dockerhost.EdgeHostAuthority`, which is
+   `/etc/caddy/routes/mitstack-host-ca.crt`, the path the edge reads that copy
+   at, because the edge mounts `RouteDir` at `/etc/caddy/routes`. The edge mounts that directory only when its `RouteDir` is set, so a
+   host using `UpstreamCA` sets it. The edge imports only the `.caddy` files
+   of that directory, so the copy
+   is never read as a site. The host copies `ca.crt` before it writes the
+   first such route, since caddy refuses its whole configuration while a
+   route's trust file is missing.
+5. The host copies `ca.crt` once more, into a directory of its own that holds
+   that copy alone, and mounts that directory read-only into the app's
+   container at `/mitstack-tls`. The app's health check runs the kit's health
+   probe, `mitstack-probe`, with `-ca /mitstack-tls/ca.crt` and an `https://`
+   address, as
+   [Checking an app's answer from inside its container](#checking-an-apps-answer-from-inside-its-container)
+   shows.
+
+On success, `authority` and `issue` each print one line saying what they did,
+such as `issued /var/lib/app/shop/tls.crt for shop-app and 127.0.0.1`, and
+`days-left` prints the bare count, such as `89`. Nothing else goes to standard
+output. When the program cannot do the work, it exits 1 and names the cause
+on standard error. For a command it does not know, it exits 2 and prints its
+usage on standard error. It refuses these:
+
+- an empty directory, which an unset shell variable gives
+- a container name that is not 1 to 63 lowercase letters, digits and inner
+  hyphens
+- an authority directory holding only one of `ca.crt` and `ca.key`, so a lost
+  key is never quietly replaced by a new authority
+- an authority that ends before a certificate issued now would
+
+#### Who may read the app's key
+
+The key belongs to the user who ran the program, at mode `0600`, and a
+directory the program makes is at mode `0700`. An app whose user is not the
+user who ran the program cannot read either. Docker's userns-remap makes this
+so even for root in the container, since it maps a container's users to other
+user ids on the host. The host then changes the owner of `<cert dir>` and of
+the key in it, with `chown`, to the user id on the host that the app's
+container user maps to. That id is the start of the remap range Docker reads
+from `/etc/subuid` for its remap user, plus the user id the app runs as inside
+its container. The remap user is `dockremap` when the daemon's `userns-remap`
+setting is `default`, and its line in `/etc/subuid` reads
+`dockremap:<start>:<count>`. The host runs this `chown` after every `issue`
+and before it restarts the app, since each issue writes a new key file.
+
+#### How the edge reaches an app over TLS
+
+The edge's `IPUpstream`, the site that answers on the host's public IP,
+always reaches its app over plain HTTP. A host therefore never points
+`IPUpstream` at an app that serves only TLS.
+
+A route with `UpstreamCA` set renders the upstream as `https://` and names the
+container as the server, in Caddy's `tls_server_name` setting. That name is the one the edge checks the app's
+certificate against, so the host issues the certificate for the same
+container name the route's `Upstream` holds. For an app behind its org's sign-in, the route still
+asks the sign-in companion first, as it does without `UpstreamCA`, and then
+reaches the app over TLS. A route without sign-in renders like this:
+
+```text
+shop.apps.example.com {
+  encode zstd gzip
+  reverse_proxy https://shop-app:8080 {
+    transport http {
+      tls_trust_pool file /etc/caddy/routes/mitstack-host-ca.crt
+      tls_server_name shop-app
+    }
+  }
+}
+```
+
+A block's own tests can call `hostcatest.TLSServer`, from
+`helpers/hostca/hostcatest`, to stand up an app serving a certificate the
+host's authority issued, and `hostca`'s `EnsureAuthority`, `Issue` and
+`DaysLeft` for the files themselves.
 
 ### Sizing an app against what the host holds
 
@@ -968,6 +1113,11 @@ redirect by its own status without following it. It exits 1 for an answer of
 prints one line saying which. Given no URL or more than one, it prints its
 usage and exits 2.
 
+Given `-ca <file>` before an `https://` URL, the probe trusts only the
+authority certificates in that file. An app whose certificate they did not
+sign fails it with exit 1, as does a file it cannot read. Given `-ca` with an
+`http://` URL, it prints its usage and exits 2.
+
 A block copies the probe out of the tools image into a directory of its own on
 the host, with the image named by digest as
 [Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
@@ -984,14 +1134,25 @@ writes, with the directory's path on the host in place of `<dir>`, that reads:
 "healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "http://127.0.0.1:8080/"]}
 ```
 
-Mount the directory, not the copy itself. A bind mount of a file holds that
-file, so a running container keeps the old probe after `copy-tool.sh` replaces
-the copy by rename. A mount of the directory shows the new copy at once, and
+An app reached over TLS, as
+[Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network)
+describes, also gets a copy of the authority's `ca.crt` in a read-only mount,
+here at `/mitstack-tls/ca.crt`. Mount a directory that holds that copy alone,
+never the authority directory, which holds the authority's key. Its health
+check reads:
+
+```json
+"healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "-ca", "/mitstack-tls/ca.crt", "https://127.0.0.1:8080/"]}
+```
+
+Mount the probe's directory, not the probe's copy itself. A bind mount of a
+file holds that file, so a running container keeps the old probe after
+`copy-tool.sh` replaces the probe's copy by rename. A mount of the directory shows the new copy at once, and
 the container's next health check runs it. Keep the directory in place, since
 its mount holds the directory the same way.
 
 Under userns-remap the container's users map to unprivileged users on the
-host. Both the copy and its directory must therefore be open to every user,
+host. Both the probe's copy and its directory must therefore be open to every user,
 mode `0755` for instance. With the directory at `0700`, the probe fails with
 `permission denied`. On Docker 29.1.3 with the overlay2 storage driver and
 userns-remap, the mount survives a restart of the Docker daemon, and the probe
@@ -1730,6 +1891,7 @@ registry's HTTP API downloads only the layer it needs.
 | `tools.KubeBenchConfig` | `/kube-bench/cfg/config.yaml` and `/kube-bench/cfg/k3s-cis-1.11/` with `config.yaml`, `master.yaml`, `etcd.yaml`, `controlplane.yaml`, `node.yaml` and `policies.yaml` | kube-bench's config at commit `e278a5915a982f2756026de6e2f9ca77077ef9f9`, since its releases stop at k3s-cis-1.9 |
 | `tools.CopyScriptPath` | `/copy-tool/copy-tool.sh` | The helper itself, for an image build to copy with `COPY --from` |
 | `tools.Probe`, at `tools.ProbePath` | `/mitstack-probe/mitstack-probe` | The health probe an app's container runs from a copy on its host, as [Checking an app's answer from inside its container](#checking-an-apps-answer-from-inside-its-container) says, built from `cmd/mitstack-probe` and checked against its pin |
+| `tools.Cert`, at `tools.CertPath` | `/mitstack-cert/mitstack-cert` | The program a Docker host keeps its own certificate authority with, as [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network) says, built from `cmd/mitstack-cert` and checked against its pin |
 
 A tool whose publisher ships an image comes from that image instead, named by
 digest, such as k3s from `registry.rancher.com/rancher/k3s-upgrade` at

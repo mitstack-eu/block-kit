@@ -32,7 +32,7 @@ func (e Edge) signInSite(r Route) string {
 	ask := append(append([]string{"uri /.mitstack/check"}, told...), "copy_headers "+strings.Join(signin.MemberHeaders, " "))
 	directives = append(directives,
 		nest("handle /.mitstack/* {", nest("reverse_proxy "+signin.Upstream+" {", told...)),
-		nest("handle {", nest("forward_auth "+signin.Upstream+" {", ask...), "reverse_proxy "+r.Upstream),
+		nest("handle {", nest("forward_auth "+signin.Upstream+" {", ask...), proxy(r)),
 	)
 	return block(r.Hostname+" {", directives...)
 }
