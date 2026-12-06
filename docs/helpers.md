@@ -574,9 +574,12 @@ skips verifying a certificate.
 The kit supplies the program `mitstack-cert`, which does the certificate
 work. A host copies it out of the kit's tools image as
 [Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
-describes, with `tools.Cert` naming its path, `tools.CertPath`, and its
-sha256, before the first step below. The program is built from `cmd/mitstack-cert` on the
-package `helpers/hostca`.
+describes, before the first step below. The value `tools.Cert` in
+`helpers/tools` is the program's entry in that image: its path,
+`tools.CertPath`, and the sha256 it is pinned to. The program is built from
+`cmd/mitstack-cert` on the package `helpers/hostca`. The `<authority dir>`
+and `<cert dir>` in the steps are directories on the host that the host
+chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
 
 Steps 1 to 4 belong to the host's own setup. It runs steps 2 to 4 for every
 app each time it runs, and runs step 3 again on a schedule well inside a
@@ -612,7 +615,7 @@ belongs to the app's container definition.
    `dockerhost.Route` to the app sets its `UpstreamCA` field to
    `dockerhost.EdgeHostAuthority`, which is
    `/etc/caddy/routes/mitstack-host-ca.crt`, the path the edge reads that copy
-   at. The edge mounts that directory only when its `RouteDir` is set, so a
+   at, because the edge mounts `RouteDir` at `/etc/caddy/routes`. The edge mounts that directory only when its `RouteDir` is set, so a
    host using `UpstreamCA` sets it. The edge imports only the `.caddy` files
    of that directory, so the copy
    is never read as a site. The host copies `ca.crt` before it writes the
@@ -645,7 +648,8 @@ directory the program makes is at mode `0700`. An app whose user is not the
 user who ran the program cannot read either. Docker's userns-remap makes this
 so even for root in the container, since it maps a container's users to other
 user ids on the host. The host then changes the owner of `<cert dir>` and of
-the key in it to the host user id the app runs as, with `chown`. It does so
+the key in it, with `chown`, to the user id on the host that the app's
+container user maps to. It does so
 again after every `issue`, since each issue writes a new key file.
 
 The edge's `IPUpstream`, the site that answers on the host's public IP,
@@ -653,7 +657,7 @@ always reaches its app over plain HTTP. It never names an app that serves only
 TLS.
 
 A route with `UpstreamCA` set renders the upstream as `https://` and names the
-container as the server. That name is the one the edge checks the app's
+container as the server, in Caddy's `tls_server_name` setting. That name is the one the edge checks the app's
 certificate against, so the host issues the certificate for the same
 container name the route's `Upstream` holds. For an app behind its org's sign-in, the route still
 asks the sign-in companion first, as it does without `UpstreamCA`, and then

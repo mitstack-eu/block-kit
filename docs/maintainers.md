@@ -34,7 +34,7 @@ go run ./verify/blockverify --standalone examples/hetzner-firewall
 ```
 
 The tools image builds with Docker from the repository's root, since it also
-holds the sign-in companion built from `cmd/mitstack-signin`, which [the helpers page](helpers.md#opening-an-app-only-to-its-orgs-members) describes, the health probe built from `cmd/mitstack-probe`, and the certificate program built from `cmd/mitstack-cert`. A test behind
+holds the sign-in companion built from `cmd/mitstack-signin`, which [the helpers page](helpers.md#opening-an-app-only-to-its-orgs-members) describes, the health probe built from `cmd/mitstack-probe`, and the certificate program built from `cmd/mitstack-cert`, which [the helpers page](helpers.md#reaching-an-app-over-tls-on-the-hosts-own-network) describes. A test behind
 the `toolsimage` build tag checks each file it holds against
 `helpers/tools/tools.sha256` and runs the companion, the probe and the
 certificate program. CI runs these tests on every event:
