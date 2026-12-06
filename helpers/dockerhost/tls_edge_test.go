@@ -63,9 +63,14 @@ func TestEdge_ARealCaddyReachesATLSOnlyAppItsHostsAuthoritySignedAndRefusesAnoth
 func runCaddy(t *testing.T, image string, mounts ...string) {
 	t.Helper()
 	args := append(append([]string{"run", "-d", "--rm", "--network", "host"}, mounts...), image)
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	// Only stdout holds the container id; a first pull writes its progress to stderr.
+	out, err := exec.Command("docker", args...).Output()
 	if err != nil {
-		t.Fatalf("docker run %s: %v\n%s", image, err, out)
+		var stderr []byte
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = exit.Stderr
+		}
+		t.Fatalf("docker run %s: %v\n%s", image, err, stderr)
 	}
 	container := strings.TrimSpace(string(out))
 	t.Cleanup(func() {
