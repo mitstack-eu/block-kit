@@ -572,11 +572,16 @@ it, and trusts only that authority when it reaches the app. Nothing in the kit
 skips verifying a certificate.
 
 The kit supplies the program `mitstack-cert`, which does the certificate
-work. A host copies it out of the kit's tools image as
+work. Before the first step below, the host copies the program out of the
+kit's tools image, `tools.Image`, with the kit's script `copy-tool.sh`. The
+value `tools.Cert` in `helpers/tools` is the program's entry in that image:
+its path there, `/mitstack-cert/mitstack-cert`, and the sha256 that
+`helpers/tools/tools.sha256` pins it to. `tools.Cert.Args(dest)` returns the
+script's four arguments for a destination on the host, so the copy runs as
+`bash copy-tool.sh` followed by those arguments. The script checks the
+program against its sha256 before it writes it, as
 [Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
-describes, before the first step below. The value `tools.Cert` in
-`helpers/tools` is the program's entry in that image: its path,
-`tools.CertPath`, and the sha256 it is pinned to. The program is built from
+describes. The program is built from
 `cmd/mitstack-cert` on the package `helpers/hostca`. The `<authority dir>`
 and `<cert dir>` in the steps are directories on the host that the host
 chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
@@ -652,7 +657,9 @@ user who ran the program cannot read either. Docker's userns-remap makes this
 so even for root in the container, since it maps a container's users to other
 user ids on the host. The host then changes the owner of `<cert dir>` and of
 the key in it, with `chown`, to the user id on the host that the app's
-container user maps to. It does so
+container user maps to. That id is the start of the remap range Docker reads
+from `/etc/subuid` for its remap user, plus the user id the app runs as inside
+its container. It does so
 again after every `issue`, since each issue writes a new key file.
 
 The edge's `IPUpstream`, the site that answers on the host's public IP,
