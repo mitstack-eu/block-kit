@@ -573,15 +573,19 @@ skips verifying a certificate.
 
 The kit supplies the program `mitstack-cert`, which does the certificate
 work. Before the first step below, the host copies the program out of the
-kit's tools image, `tools.Image`, with the kit's script `copy-tool.sh`. The
-value `tools.Cert` in `helpers/tools` is the program's entry in that image:
-its path there, `/mitstack-cert/mitstack-cert`, and the sha256 that
+kit's tools image, `tools.Image`, which is empty on main and names the image
+by tag and digest in each tagged kit release. The block writes the kit's
+script `copy-tool.sh`, whose text is `tools.CopyScript`, onto the host. The
+value `tools.Cert` in `helpers/tools` is the program's entry in the tools
+image: its path there, `/mitstack-cert/mitstack-cert`, and the sha256 that
 `helpers/tools/tools.sha256` pins it to. `tools.Cert.Args(dest)` returns the
-script's four arguments for a destination on the host, so the copy runs as
-`bash copy-tool.sh` followed by those arguments. The script checks the
-program against its sha256 before it writes it, as
+script's four arguments, where `dest` is the path of the file on the host
+that the program lands in, such as `/usr/local/bin/mitstack-cert`. The host
+runs `bash copy-tool.sh` followed by those arguments, and the script checks
+the program against its sha256 before it writes `dest`, as
 [Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
-describes. The program is built from
+describes. Each step below runs the program from `dest`, written there as
+`mitstack-cert`. The program is built from
 `cmd/mitstack-cert` on the package `helpers/hostca`. The `<authority dir>`
 and `<cert dir>` in the steps are directories on the host that the host
 chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
@@ -659,7 +663,9 @@ user ids on the host. The host then changes the owner of `<cert dir>` and of
 the key in it, with `chown`, to the user id on the host that the app's
 container user maps to. That id is the start of the remap range Docker reads
 from `/etc/subuid` for its remap user, plus the user id the app runs as inside
-its container. It does so
+its container. The remap user is `dockremap` when the daemon's `userns-remap`
+setting is `default`, and its line in `/etc/subuid` reads
+`dockremap:<start>:<count>`. It does so
 again after every `issue`, since each issue writes a new key file.
 
 The edge's `IPUpstream`, the site that answers on the host's public IP,
