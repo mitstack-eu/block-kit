@@ -56,6 +56,11 @@ func ErrorCode(err error) string {
 	return ""
 }
 
+// NoCapacity reports whether code, the error code of a refused order, means the order's location has no room for it.
+func NoCapacity(code string) bool {
+	return code == "resource_unavailable" || code == "placement_error"
+}
+
 // WaitForActions waits for actions through wait, the block's own Hetzner Cloud client's waiter such as hcloud-go's Client.Action.WaitFor, for as long as ctx allows, and names what the actions do in the error it wraps.
 func WaitForActions[A any](ctx context.Context, wait func(context.Context, ...A) error, what string, actions ...A) error {
 	if err := wait(ctx, actions...); err != nil {

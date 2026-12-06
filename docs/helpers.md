@@ -39,7 +39,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/github/ghapi` | Calls the GitHub REST API, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
-| `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
+| `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
 | `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
 | `capabilities/s3store` | Lists the objects or folders an S3-compatible bucket holds, such as a backup's files |
 
@@ -2977,6 +2977,45 @@ wait and the seven asks against hcloud-go's 120. The schedule and the hold
 grow by one rule, `callhold.Grow` in `helpers/callhold`, which doubles a first
 wait up to a ceiling: fifteen seconds for the schedule and an hour for the
 hold.
+
+## Telling a full location from another refused order
+
+Hetzner Cloud refuses an order, such as a server create, when the location the
+order names has no room for it. Asking again soon gives the same answer, so a
+block that treats it as an ordinary failure has the engine repeat a create that
+cannot succeed. The block refuses such an order instead, with
+`handler.Refuse` and a message that names the location and tells the user to
+choose another location or try again later. A refusal is final for that run,
+so the engine does not retry it, and the user decides when to try again, as
+[Errors, refusals and panics](handler.md#errors-refusals-and-panics) explains.
+
+`cloud.NoCapacity` takes the error code of a refused order and reports whether
+it means the location has no room. It holds for the two codes below and for
+no other.
+
+| Code | Why it counts |
+|---|---|
+| `resource_unavailable` | Hetzner gives it when a location has no capacity for the server type ordered |
+| `placement_error` | hcloud-go v2.49.0 describes it only as "An error during the placement occurred", and blocks that create servers treat it as no capacity |
+
+The check takes the code rather than the error, so the kit does not import
+hcloud-go. A block built on hcloud-go reads the code from hcloud-go's
+`hcloud.Error`:
+
+```go
+res, _, err := client.Server.Create(ctx, opts)
+var apiErr hcloud.Error
+if errors.As(err, &apiErr) && cloud.NoCapacity(string(apiErr.Code)) {
+	return handler.Refuse("server-location-full", "%s has no room for a %s server; choose another location or try again later", opts.Location.Name, opts.ServerType.Name)
+}
+```
+
+A block that calls Hetzner through the kit's own client, made with
+`cloud.New(token)`, passes `cloud.ErrorCode(err)`. That function returns the
+code of Hetzner's error answer as a string, or an empty string for any other
+error, which `cloud.NoCapacity` reads as false. Each other code, such as `rate_limit_exceeded` or `server_error`, keeps the
+handling the block gives it, and the check never moves an order to another
+location. The check lives in `capabilities/hetzner/cloud/client.go`.
 
 ## Holding calls after a service refuses them for their rate
 
