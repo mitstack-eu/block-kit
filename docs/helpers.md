@@ -574,7 +574,8 @@ skips verifying a certificate.
 The kit supplies the program `mitstack-cert`, which does the certificate
 work. Before the first step below, the host copies the program out of the
 kit's tools image, `tools.Image`, which is empty on main and names the image
-by tag and digest in each tagged kit release. The block writes the kit's
+by tag and digest in each tagged kit release, so a block takes it from the
+kit release it pins. The block writes the kit's
 script `copy-tool.sh`, whose text is `tools.CopyScript`, onto the host. The
 value `tools.Cert` in `helpers/tools` is the program's entry in the tools
 image: its path there, `/mitstack-cert/mitstack-cert`, and the sha256 that
@@ -591,28 +592,31 @@ and `<cert dir>` in the steps are directories on the host that the host
 chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
 
 Steps 1 to 4 belong to the host's own setup. Each time the setup runs, it
-runs steps 1, 3 and 4 for every app. It also runs step 3 on a schedule well
+runs step 1 once, and steps 3 and 4 for every app. It also runs step 3 on a schedule well
 inside a certificate's 90 days, so a certificate is replaced before it ends.
 The host runs step 2 for an app only when step 3 calls for a new
 certificate, which it does for an app that has none yet. Each run of step 2
 writes a new key and certificate, replacing the pair already in
 `<cert dir>`. Step 5 belongs to the app's container definition.
 
-1. It runs `mitstack-cert authority <authority dir>`, which makes an
+1. The host runs `mitstack-cert authority <authority dir>`, which makes an
    authority that lives ten years and may sign no further authority. The
    authority's certificate lands in `<authority dir>` as `ca.crt`, beside its
    key `ca.key` at mode `0600`. Run again, the program keeps the authority it
    finds. The authority directory never goes into an app's container, since
    it holds the key that signs every app's certificate.
-2. For each app it runs
+2. For each app the host runs
    `mitstack-cert issue <authority dir> <container name> <cert dir>`.
    The certificate names the container, such as `shop-app`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
-   `tls.key` at mode `0600`. The host mounts `<cert dir>` read-only into the
+   `tls.key` at mode `0600`. Straight after each `issue`, the host gives
+   `<cert dir>` and the new `tls.key` to the app's user with `chown`, as
+   [Who may read the app's key](#who-may-read-the-apps-key) describes,
+   since the app cannot read the key until then. The host mounts `<cert dir>` read-only into the
    app's container at a path of the host's choosing, such as `/app-tls`,
    and tells the app, in the way the app takes its settings, to serve
    `/app-tls/tls.crt` and `/app-tls/tls.key`.
-3. It runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
+3. The host runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
    days the certificate has left, such as `90` on the day of issue. Past the
    certificate's end it prints `-1` for the first day or part of a day, and
    lower after that. The host issues a new certificate when the count is 30
@@ -620,9 +624,10 @@ writes a new key and certificate, replacing the pair already in
    exits non-zero when the certificate or its key is missing or unreadable,
    when the authority did not sign the certificate, or when the key
    is not the certificate's. The host restarts the app only after `issue`
-   returns, since the key and the certificate are replaced one after the
-   other.
-4. It copies `ca.crt` into the edge's `RouteDir` under the name
+   returns and the `chown` of step 2 is done, since `issue` replaces the key
+   and the certificate one after the other, and the app cannot read the new
+   key before the `chown`.
+4. The host copies `ca.crt` into the edge's `RouteDir` under the name
    `dockerhost.HostAuthorityFile`, which is `mitstack-host-ca.crt`. Each
    `dockerhost.Route` to the app sets its `UpstreamCA` field to
    `dockerhost.EdgeHostAuthority`, which is
@@ -655,6 +660,8 @@ usage on standard error. It refuses these:
   key is never quietly replaced by a new authority
 - an authority that ends before a certificate issued now would
 
+#### Who may read the app's key
+
 The key belongs to the user who ran the program, at mode `0600`, and a
 directory the program makes is at mode `0700`. An app whose user is not the
 user who ran the program cannot read either. Docker's userns-remap makes this
@@ -665,8 +672,10 @@ container user maps to. That id is the start of the remap range Docker reads
 from `/etc/subuid` for its remap user, plus the user id the app runs as inside
 its container. The remap user is `dockremap` when the daemon's `userns-remap`
 setting is `default`, and its line in `/etc/subuid` reads
-`dockremap:<start>:<count>`. It does so
-again after every `issue`, since each issue writes a new key file.
+`dockremap:<start>:<count>`. The host runs this `chown` after every `issue`
+and before it restarts the app, since each issue writes a new key file.
+
+#### How the edge reaches an app over TLS
 
 The edge's `IPUpstream`, the site that answers on the host's public IP,
 always reaches its app over plain HTTP. A host therefore never points
