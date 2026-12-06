@@ -581,10 +581,13 @@ describes, before the first step below. The value `tools.Cert` in
 and `<cert dir>` in the steps are directories on the host that the host
 chooses, such as `/var/lib/app/ca` and `/var/lib/app/shop`.
 
-Steps 1 to 4 belong to the host's own setup. It runs steps 2 to 4 for every
-app each time it runs, and runs step 3 again on a schedule well inside a
-certificate's 90 days, so a certificate is replaced before it ends. Step 5
-belongs to the app's container definition.
+Steps 1 to 4 belong to the host's own setup. Each time the setup runs, it
+runs steps 1, 3 and 4 for every app. It also runs step 3 on a schedule well
+inside a certificate's 90 days, so a certificate is replaced before it ends.
+The host runs step 2 for an app only when step 3 calls for a new
+certificate, which it does for an app that has none yet. Each run of step 2
+writes a new key and certificate, replacing the pair already in
+`<cert dir>`. Step 5 belongs to the app's container definition.
 
 1. It runs `mitstack-cert authority <authority dir>`, which makes an
    authority that lives ten years and may sign no further authority. The
@@ -597,9 +600,9 @@ belongs to the app's container definition.
    The certificate names the container, such as `shop-app`, and `127.0.0.1`,
    lives 90 days, and lands in `<cert dir>` as `tls.crt`, beside its key
    `tls.key` at mode `0600`. The host mounts `<cert dir>` read-only into the
-   app's container at a path of the host's choosing, such as `/mitstack-cert`,
+   app's container at a path of the host's choosing, such as `/app-tls`,
    and tells the app, in the way the app takes its settings, to serve
-   `/mitstack-cert/tls.crt` and `/mitstack-cert/tls.key`.
+   `/app-tls/tls.crt` and `/app-tls/tls.key`.
 3. It runs `mitstack-cert days-left <authority dir> <cert dir>`, which prints the whole
    days the certificate has left, such as `90` on the day of issue. Past the
    certificate's end it prints `-1` for the first day or part of a day, and
@@ -653,8 +656,8 @@ container user maps to. It does so
 again after every `issue`, since each issue writes a new key file.
 
 The edge's `IPUpstream`, the site that answers on the host's public IP,
-always reaches its app over plain HTTP. It never names an app that serves only
-TLS.
+always reaches its app over plain HTTP. A host therefore never points
+`IPUpstream` at an app that serves only TLS.
 
 A route with `UpstreamCA` set renders the upstream as `https://` and names the
 container as the server, in Caddy's `tls_server_name` setting. That name is the one the edge checks the app's
@@ -1119,14 +1122,14 @@ check reads:
 "healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "-ca", "/mitstack-tls/ca.crt", "https://127.0.0.1:8080/"]}
 ```
 
-Mount the directory, not the copy itself. A bind mount of a file holds that
-file, so a running container keeps the old probe after `copy-tool.sh` replaces
-the copy by rename. A mount of the directory shows the new copy at once, and
+Mount the probe's directory, not the probe's copy itself. A bind mount of a
+file holds that file, so a running container keeps the old probe after
+`copy-tool.sh` replaces the probe's copy by rename. A mount of the directory shows the new copy at once, and
 the container's next health check runs it. Keep the directory in place, since
 its mount holds the directory the same way.
 
 Under userns-remap the container's users map to unprivileged users on the
-host. Both the copy and its directory must therefore be open to every user,
+host. Both the probe's copy and its directory must therefore be open to every user,
 mode `0755` for instance. With the directory at `0700`, the probe fails with
 `permission denied`. On Docker 29.1.3 with the overlay2 storage driver and
 userns-remap, the mount survives a restart of the Docker daemon, and the probe
