@@ -1380,8 +1380,11 @@ writes anything:
    database cannot report its tables, so the change is refused as
    `version-unchecked`. The refusal tells you to name the version it runs
    first, and the new one once the database reads active again.
-2. When the host's newest report shows no number from the check yet, the
-   change waits for the next report.
+2. The change takes the number only from a report the host sent within its
+   report interval and a minute, whose agent synced main's head and whose
+   container reads healthy. An older number may miss what the app has
+   written since. Without such a report, or when the check has printed no
+   number yet, the change waits for the next report.
 3. When the number is above zero, the change is refused as
    `version-holds-data`. At zero, the database lands on the new version.
 

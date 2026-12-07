@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -75,7 +76,7 @@ func (db Database) land(ctx context.Context, d contract.Desired, repo *hostRepo,
 	if err := db.refuseResize(ctx, repo, snap, r); err != nil {
 		return err
 	}
-	if err := db.refuseVersionChange(ctx, d, r, held); err != nil {
+	if err := db.refuseVersionChange(ctx, d, r, held, snap.head); err != nil {
 		return err
 	}
 	others, err := otherReservations(ctx, repo, snap, appPath(r.app, db.fileReservation()))
@@ -164,7 +165,7 @@ func (db Database) held(ctx context.Context, repo *hostRepo, snap snapshot, app 
 
 // refuseVersionChange lets a database change version only once its health check reports the app's database holding no
 // table, since the other version starts on empty data.
-func (db Database) refuseVersionChange(ctx context.Context, d contract.Desired, r request, held heldCompose) error {
+func (db Database) refuseVersionChange(ctx context.Context, d contract.Desired, r request, held heldCompose, head string) error {
 	v := db.Engine.Versions
 	if v == nil || held.owner == "" {
 		return nil
@@ -178,7 +179,7 @@ func (db Database) refuseVersionChange(ctx context.Context, d contract.Desired, 
 			"%s's database runs version %s, whose health check does not count its tables, so it cannot change to version %s yet; set params[%q] to %s first, which makes %s's database report how many tables it holds, and to %s once it reads active",
 			r.app, from, to, v.Input, from, r.app, to)
 	}
-	tables, err := db.heldTables(ctx, d, r)
+	tables, err := db.heldTables(ctx, d, r, head)
 	if err != nil {
 		return err
 	}
@@ -189,9 +190,12 @@ func (db Database) refuseVersionChange(ctx context.Context, d contract.Desired, 
 	return nil
 }
 
-// heldTables reads how many tables the app's database holds from the newest output of its health check, which the host's
-// node report carries.
-func (db Database) heldTables(ctx context.Context, d contract.Desired, r request) (int, error) {
+// countFresh is how old a report's count may be: the host's report interval, and a minute for the report to arrive.
+const countFresh = agentReportInterval + time.Minute
+
+// heldTables reads how many tables the app's database holds from the newest output of its health check, taking it only
+// from a recent report of the head's database running healthy, since an older count may miss what the app wrote since.
+func (db Database) heldTables(ctx context.Context, d contract.Desired, r request, head string) (int, error) {
 	report, found, err := db.readReport(ctx, d, r.hostSub)
 	if err != nil {
 		return 0, err
@@ -200,9 +204,11 @@ func (db Database) heldTables(ctx context.Context, d contract.Desired, r request
 	c, listed := report.database(name, r.app)
 	said := strings.TrimSpace(c.HealthCheck.Output)
 	tables, err := strconv.Atoi(said)
-	if !found || !listed || err != nil || tables < 0 {
-		return 0, handler.WaitForSignal("%s's database waits for the host's report of how many tables %s holds before it changes version, and its health check last printed %q",
-			r.app, name, said)
+	synced, unsynced := report.SyncedCommit()
+	age := db.now().Sub(report.receivedAt)
+	if !found || !listed || err != nil || tables < 0 || unsynced != nil || synced != head || c.Read() != ContainerHealthy || age > countFresh {
+		return 0, handler.WaitForSignal("%s's database waits for a report, newer than %s, of %s running healthy on main's head %s and counting the tables it holds before it changes version; the newest report is %s old and synced %q, the container reads %q and its health check last printed %q",
+			r.app, countFresh, name, head, age.Round(time.Second), synced, c.Health, said)
 	}
 	return tables, nil
 }

@@ -66,8 +66,7 @@ type Engine struct {
 	Dump, Restore string
 	Trouble       *regexp.Regexp
 	Roles         *Roles
-	// Versions, when set, lets a subscription choose which of the engine's versions it runs.
-	Versions *Versions
+	Versions      *Versions
 }
 
 // Versions are the versions of an engine a subscription chooses between through one input, none reading another's data.
@@ -75,13 +74,12 @@ type Versions struct {
 	// Input is the param naming the version; a request leaving it empty runs Default with the Engine's own files.
 	Input   string
 	Default string
-	// Each holds every version but Default, which runs the Engine's own Image, DataDir and Environment.
-	Each map[string]Version
+	Each    map[string]Version
 	// Tables is the health check of a database naming its version, which prints how many tables the app's database holds.
 	Tables []string
 }
 
-// Version is what one of an engine's versions runs in place of the Engine's own; its Environment adds to the Engine's.
+// Version is what a version other than Default runs in place of the Engine's own; its Environment adds to the Engine's.
 type Version struct {
 	Image, DataDir string
 	Environment    map[string]string
@@ -92,7 +90,6 @@ func (v *Versions) runs(name string) bool {
 	return name == v.Default || other
 }
 
-// named lists the versions in order, as "1 and 2" or "1, 2 and 3".
 func (v *Versions) named() string {
 	names := append(slices.Collect(maps.Keys(v.Each)), v.Default)
 	slices.Sort(names)
@@ -127,8 +124,7 @@ type request struct {
 	passwordSource string
 	roles          roles
 	makesRoles     bool
-	// version is the engine version the request names, "" when it names none.
-	version string
+	version        string
 }
 
 func readTarget(d contract.Desired) (target, error) {
@@ -176,7 +172,6 @@ func (db Database) readRequest(d contract.Desired) (request, error) {
 	return request{target: t, size: size, passwordSource: source, roles: asked, version: version}, nil
 }
 
-// readVersion is the version the request names, "" when it names none, refusing one the engine does not run.
 func (db Database) readVersion(d contract.Desired) (string, error) {
 	v := db.Engine.Versions
 	if v == nil {
