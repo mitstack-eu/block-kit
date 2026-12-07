@@ -96,7 +96,7 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 		{"a caller adds one extra check", fieldOf(all, "on.workflow_call.inputs.extra-check.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-check.default"), "string ''"},
 		{"a caller sets its coverage floor", fieldOf(all, "on.workflow_call.inputs.coverage-floor.type"), "number"},
 		{"the template hands the pushed digests to its caller", fieldOf(all, "on.workflow_call.outputs.digests.value"), "${{ jobs.push.outputs.digests }}"},
-		{"the template runs the security workflow from its own commit", fieldOf(all, "jobs.security.uses"), "./.github/workflows/security.yml"},
+		{"the template runs the security workflow from its own repository and commit, not its caller's", fieldOf(all, "jobs.security.uses"), "$/.github/workflows/security.yml"},
 		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
 	}
 	checkFields(t, "ci-go.yml", "", cases)

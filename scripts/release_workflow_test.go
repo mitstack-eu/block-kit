@@ -130,7 +130,7 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"it runs on a push to main", fieldOf(all, "on.push.branches"), "[main]"},
 		{"it runs on a dispatch", fieldOf(all, "on.workflow_dispatch"), ""},
 		{"every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository", fieldOf(all, "jobs.test.runs-on") + " " + fieldOf(all, "jobs.delivery.runs-on") + " " + fieldOf(all, "jobs.comment-check.runs-on") + " " + fieldOf(all, "jobs.release.runs-on") + " " + fieldOf(all, "jobs.record-delivery.runs-on") + " " + fieldOf(all, "jobs.security.runs-on"), "ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest"},
-		{"the go job runs the kit's own Go template from this commit", fieldOf(all, "jobs.go.uses"), "./.github/workflows/ci-go.yml"},
+		{"the go job runs the kit's own Go template from this commit", fieldOf(all, "jobs.go.uses"), "$/.github/workflows/ci-go.yml"},
 		{"the go job hands the template the tools image to build, scan and push", fieldOf(all, "jobs.go.with.images"), "'" + toolsImages + "'"},
 		{"the go job pushes to the organisation's packages with the run's own token", fieldOf(all, "jobs.go.with.registry") + " " + fieldOf(all, "jobs.go.with.login"), "ghcr.io/mitstack-eu github-packages"},
 		{"the go job pushes only from main, by a push or a dispatch", fieldOf(all, "jobs.go.with.push"), "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}"},
