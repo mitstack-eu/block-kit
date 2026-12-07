@@ -17,8 +17,8 @@ func TestImmutable_ReadsOnceInARequestAndEveryTimeOutsideOne(t *testing.T) {
 	var inRequest, bare atomic.Int64
 	ctx := reqcache.With(context.Background())
 	for range 3 {
-		reqcache.Immutable(ctx, "k", counted(&inRequest))
-		reqcache.Immutable(context.Background(), "k", counted(&bare))
+		_, _ = reqcache.Immutable(ctx, "k", counted(&inRequest))
+		_, _ = reqcache.Immutable(context.Background(), "k", counted(&bare))
 	}
 	if inRequest.Load() != 1 || bare.Load() != 3 {
 		t.Errorf("three reads made %d reads in a request and %d outside one, want 1 and 3", inRequest.Load(), bare.Load())
@@ -44,8 +44,8 @@ func TestViewed_RemembersOnlyUnderASnapshot(t *testing.T) {
 	ctx := reqcache.With(context.Background())
 	snapshot := reqcache.Snapshot(ctx)
 	for range 3 {
-		reqcache.Viewed(ctx, "k", counted(&outside))
-		reqcache.Viewed(snapshot, "k", counted(&inside))
+		_, _ = reqcache.Viewed(ctx, "k", counted(&outside))
+		_, _ = reqcache.Viewed(snapshot, "k", counted(&inside))
 	}
 	if outside.Load() != 3 || inside.Load() != 1 {
 		t.Errorf("three reads made %d reads outside a snapshot and %d under one, want 3 and 1", outside.Load(), inside.Load())
@@ -55,8 +55,8 @@ func TestViewed_RemembersOnlyUnderASnapshot(t *testing.T) {
 func TestWith_KeepsTheScopeTheContextAlreadyHolds(t *testing.T) {
 	var calls atomic.Int64
 	ctx := reqcache.With(context.Background())
-	reqcache.Immutable(ctx, "k", counted(&calls))
-	reqcache.Immutable(reqcache.With(ctx), "k", counted(&calls))
+	_, _ = reqcache.Immutable(ctx, "k", counted(&calls))
+	_, _ = reqcache.Immutable(reqcache.With(ctx), "k", counted(&calls))
 	if calls.Load() != 1 {
 		t.Errorf("a read through With of a context already holding a scope made %d reads, want the first one's answer", calls.Load())
 	}

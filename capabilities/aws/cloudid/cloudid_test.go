@@ -38,7 +38,7 @@ type awsCall struct {
 }
 
 // resolve runs Resolve against a stub aws CLI on PATH that records its call and then runs script.
-func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credentials, error, awsCall) {
+func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credentials, awsCall, error) {
 	t.Helper()
 	dir := t.TempDir()
 	record := filepath.Join(dir, "record")
@@ -60,7 +60,7 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 			call.vars[k] = v
 		}
 	}
-	return creds, err, call
+	return creds, call, err
 }
 
 func TestProviderARN(t *testing.T) {
@@ -130,7 +130,7 @@ func TestResolve_Succeeds(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			creds, err, call := resolve(t, exportOK, identity())
+			creds, call, err := resolve(t, exportOK, identity())
 
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
@@ -162,7 +162,7 @@ func TestResolve_FailsWithoutLeakingTheToken(t *testing.T) {
 				tc.mutate(&id)
 			}
 
-			_, err, _ := resolve(t, tc.script, id)
+			_, _, err := resolve(t, tc.script, id)
 
 			if err == nil {
 				t.Fatal("Resolve succeeded; want an error")

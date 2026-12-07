@@ -40,7 +40,7 @@ func (waitingReporter) EnsureResources(context.Context, contract.Desired) ([]con
 	return []contract.CreatedResource{{Name: "r", Type: "aws.vpc", Identity: map[string]string{"vpcId": "vpc-1"}}}, handler.Wait("%s", waitDetail)
 }
 
-type signalWaitingBlock struct{ waitingBlock }
+type signalWaitingBlock struct{}
 
 func (signalWaitingBlock) Ensure(context.Context, contract.Desired) error {
 	return fmt.Errorf("reading the host's report: %w", handler.WaitForSignal("%s", waitDetail))

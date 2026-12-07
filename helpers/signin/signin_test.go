@@ -200,7 +200,7 @@ func (v *visitor) signIn(host, uri string) (string, *http.Response) {
 	res := v.check(host, http.MethodGet, uri)
 	host, res = v.follow(host, res)
 	if host != signInHost {
-		host, res = v.follow(host, res)
+		_, res = v.follow(host, res)
 	}
 	host, res = v.authorize(res)
 	if loc, _ := url.Parse(res.Header.Get("Location")); res.StatusCode == http.StatusFound && loc.Host != "" {

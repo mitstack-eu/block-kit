@@ -233,7 +233,12 @@ func TestRateLimited_NamesNoEndOnceItsHoldHasPassed(t *testing.T) {
 			probe := make(chan error, 1)
 			go func() { probe <- c.KeepPrimaryIPs(ctx, ours) }()
 			<-reached
-			defer func() { release(); <-probe }()
+			defer func() {
+				release()
+				if err := <-probe; err == nil {
+					t.Error("the probe was answered, want it refused for the limit like every call")
+				}
+			}()
 			return c.KeepPrimaryIPs(ctx, ours)
 		},
 		"a refusal answered after the hold another call's refusal started has ended": func(t *testing.T) error {

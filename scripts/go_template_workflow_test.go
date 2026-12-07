@@ -1,0 +1,230 @@
+package scripts_test
+
+// The Go CI template and its security workflows push only what every gate passed, sign in a job that runs no caller code, and give a caller no input or file that loosens a scan.
+
+import (
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func templateFields(t *testing.T, name string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile("../.github/workflows/" + name)
+	if err != nil {
+		t.Fatalf("reading %s: %v", name, err)
+	}
+	return workflowFields(string(raw))
+}
+
+// jobSteps returns the fields of every step of job, one map per step, keyed below the step.
+func jobSteps(all map[string]string, job string) []map[string]string {
+	var steps []map[string]string
+	for i := 0; ; i++ {
+		prefix := "jobs." + job + ".steps." + strconv.Itoa(i)
+		if _, ok := all[prefix]; !ok {
+			return steps
+		}
+		step := map[string]string{}
+		for path, v := range all {
+			if rest, ok := strings.CutPrefix(path, prefix+"."); ok {
+				step[rest] = v
+			}
+		}
+		steps = append(steps, step)
+	}
+}
+
+func jobsOf(all map[string]string) []string {
+	var jobs []string
+	for path := range all {
+		parts := strings.Split(path, ".")
+		if len(parts) == 2 && parts[0] == "jobs" {
+			jobs = append(jobs, parts[1])
+		}
+	}
+	slices.Sort(jobs)
+	return jobs
+}
+
+func needsOf(all map[string]string, job string) []string {
+	v := strings.Trim(fieldOf(all, "jobs."+job+".needs"), "[]")
+	var needs []string
+	for _, n := range strings.Split(v, ",") {
+		if n = strings.TrimSpace(n); n != "" && n != "<absent>" {
+			needs = append(needs, n)
+		}
+	}
+	return needs
+}
+
+var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
+
+func TestGoTemplateWorkflows_PinEveryActionKeepNoCheckoutTokenAndPutNoExpressionInARunLine(t *testing.T) {
+	for _, name := range []string{"ci-go.yml", "security.yml", "scan-sbom.yml"} {
+		all := templateFields(t, name)
+		for _, job := range jobsOf(all) {
+			for i, step := range jobSteps(all, job) {
+				where := name + " " + job + " step " + strconv.Itoa(i)
+				if uses := step["uses"]; uses != "" && !pinnedAction.MatchString(uses) {
+					t.Errorf("%s uses %q; want an action pinned by its full commit sha", where, uses)
+				}
+				if strings.HasPrefix(step["uses"], "actions/checkout@") && step["with.persist-credentials"] != "false" {
+					t.Errorf("%s checks out with persist-credentials %q; want false", where, step["with.persist-credentials"])
+				}
+				if strings.Contains(step["run"], "${{") {
+					t.Errorf("%s run line holds an expression; want each value passed through env:\n%s", where, step["run"])
+				}
+			}
+		}
+		if fieldOf(all, "permissions") != "{}" {
+			t.Errorf("%s top-level permissions = %q; want {}, so each job grants only what it needs", name, fieldOf(all, "permissions"))
+		}
+	}
+}
+
+func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	cases := []struct{ name, got, want string }{
+		{"a caller passes its images as JSON", fieldOf(all, "on.workflow_call.inputs.images.required") + " " + fieldOf(all, "on.workflow_call.inputs.images.type"), "true string"},
+		{"a caller passes the registry address, naming no vendor by default", fieldOf(all, "on.workflow_call.inputs.registry.type") + " " + fieldOf(all, "on.workflow_call.inputs.registry.default"), "string ''"},
+		{"a caller passes a login method", fieldOf(all, "on.workflow_call.inputs.login.type") + " " + fieldOf(all, "on.workflow_call.inputs.login.default"), "string ''"},
+		{"a caller turns signing off only by its sign input", fieldOf(all, "on.workflow_call.inputs.sign.type") + " " + fieldOf(all, "on.workflow_call.inputs.sign.default"), "boolean true"},
+		{"a caller adds one extra check", fieldOf(all, "on.workflow_call.inputs.extra-check.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-check.default"), "string ''"},
+		{"a caller sets its coverage floor", fieldOf(all, "on.workflow_call.inputs.coverage-floor.type"), "number"},
+		{"the template hands the pushed digests to its caller", fieldOf(all, "on.workflow_call.outputs.digests.value"), "${{ jobs.push.outputs.digests }}"},
+		{"the template runs the security workflow from its own commit", fieldOf(all, "jobs.security.uses"), "./.github/workflows/security.yml"},
+		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
+	}
+	checkFields(t, "ci-go.yml", "", cases)
+	for _, input := range []string{"severity", "ignore-unfixed", "exceptions", "skip", "trivyignore", "config"} {
+		if v := fieldOf(all, "on.workflow_call.inputs."+input); v != "<absent>" {
+			t.Errorf("ci-go.yml takes an input %q; want no input that loosens a scan", input)
+		}
+	}
+}
+
+func TestGoTemplate_PushesOnlyAfterEveryGateAndNeverOnAPullRequestOrMergeQueue(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	needs := needsOf(all, "push")
+	for _, gate := range []string{"build", "govulncheck", "image", "security"} {
+		if !slices.Contains(needs, gate) {
+			t.Errorf("ci-go.yml push needs %q; want it to need %s", needs, gate)
+		}
+	}
+	cond := fieldOf(all, "jobs.push.if")
+	for _, want := range []string{"github.event_name != 'pull_request'", "github.event_name != 'pull_request_target'", "github.event_name != 'merge_group'", "inputs.push"} {
+		if !strings.Contains(cond, want) {
+			t.Errorf("ci-go.yml push if = %q; want it to hold %q", cond, want)
+		}
+	}
+	if strings.Contains(cond, "always()") || strings.Contains(cond, "failure()") {
+		t.Errorf("ci-go.yml push if = %q; want no condition that runs it past a failed gate", cond)
+	}
+	if v := fieldOf(all, "jobs.sign.needs"); v != "push" {
+		t.Errorf("ci-go.yml sign needs %q; want push, so only a pushed digest is signed", v)
+	}
+}
+
+func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	if v := fieldOf(all, "jobs.sign.permissions.id-token"); v != "write" {
+		t.Errorf("ci-go.yml sign permissions.id-token = %q; want write, for the keyless signature", v)
+	}
+	for _, job := range jobsOf(all) {
+		if job != "sign" && fieldOf(all, "jobs."+job+".permissions.id-token") == "write" && job != "push" {
+			t.Errorf("ci-go.yml %s grants id-token: write; want it on sign and push alone", job)
+		}
+	}
+	steps := jobSteps(all, "sign")
+	if len(steps) == 0 {
+		t.Fatal("ci-go.yml has no sign job")
+	}
+	for i, step := range steps {
+		if strings.HasPrefix(step["uses"], "actions/checkout@") && step["with.repository"] != "mitstack-eu/block-kit" {
+			t.Errorf("ci-go.yml sign step %d checks out %q; want the kit alone, so no caller code runs beside the signing token", i, step["with.repository"])
+		}
+		if strings.HasPrefix(step["uses"], "actions/download-artifact@") || strings.Contains(step["run"], "EXTRA_CHECK") {
+			t.Errorf("ci-go.yml sign step %d runs caller material: %v", i, step)
+		}
+	}
+	var signs bool
+	for _, step := range steps {
+		signs = signs || strings.Contains(step["run"], "scripts/sign-images.sh")
+	}
+	if !signs {
+		t.Error("ci-go.yml sign job never runs scripts/sign-images.sh, which signs and verifies")
+	}
+}
+
+func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForADay(t *testing.T) {
+	all := templateFields(t, "security.yml")
+	if v := fieldOf(all, "on.workflow_call"); v == "<absent>" {
+		t.Fatal("security.yml is not callable")
+	}
+	tools := fieldOf(all, "jobs.scan.strategy.matrix.tool")
+	for _, tool := range []string{"gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"} {
+		if !strings.Contains(tools, tool) {
+			t.Errorf("security.yml scan matrix = %q; want %s", tools, tool)
+		}
+	}
+	if v := fieldOf(all, "jobs.scan.strategy.fail-fast"); v != "false" {
+		t.Errorf("security.yml fail-fast = %q; want false, so every scanner reports", v)
+	}
+	if !slices.Contains(needsOf(all, "scan"), "policy") {
+		t.Errorf("security.yml scan needs %q; want policy, which refuses a silencing file first", needsOf(all, "scan"))
+	}
+	var policy, cache bool
+	for _, step := range jobSteps(all, "policy") {
+		policy = policy || strings.Contains(step["run"], "scripts/refuse-silencers.sh")
+	}
+	for _, step := range jobSteps(all, "scan") {
+		cache = cache || strings.HasPrefix(step["uses"], "actions/cache@") && strings.Contains(step["with.key"], "-db-") && strings.Contains(step["with.key"], "steps.day.outputs.day")
+	}
+	if !policy {
+		t.Error("security.yml policy job never runs scripts/refuse-silencers.sh")
+	}
+	if !cache {
+		t.Error("security.yml scan job caches no scanner database under a daily key")
+	}
+}
+
+func TestScanSBOMWorkflow_ScansAStoredSBOMWithTheTemplatesGate(t *testing.T) {
+	all := templateFields(t, "scan-sbom.yml")
+	if v := fieldOf(all, "on.workflow_call.inputs.sbom.required"); v != "true" {
+		t.Errorf("scan-sbom.yml sbom input required = %q; want true", v)
+	}
+	var scans bool
+	for _, job := range jobsOf(all) {
+		for _, step := range jobSteps(all, job) {
+			scans = scans || strings.Contains(step["run"], "scripts/scan-sbom.sh")
+		}
+	}
+	if !scans {
+		t.Error("scan-sbom.yml never runs scripts/scan-sbom.sh")
+	}
+}
+
+func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
+	sbom := t.TempDir() + "/app.cdx.json"
+	writeFile(t, sbom, `{"bomFormat":"CycloneDX","components":[]}`)
+	for _, c := range []struct {
+		name, report string
+		exit         int
+	}{{"a clean SBOM passes", `{"Results":[]}`, 0}, {"a fixable vulnerability fails", fixableImage, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", []string{"trivy"})
+			g.answer("trivy", c.report, "0")
+
+			text, exit := g.run(nil, "scan-sbom.sh", sbom, t.TempDir())
+
+			wantNaming(t, "scan-sbom.sh", text, exit, c.exit)
+			if args := g.args("trivy"); args[0] != "sbom" || !slices.Contains(args, sbom) {
+				t.Errorf("trivy args = %q; want trivy sbom on the stored file", args)
+			}
+		})
+	}
+}

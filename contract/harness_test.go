@@ -73,13 +73,6 @@ func wantField(t *testing.T, field string, got, want any) {
 	}
 }
 
-func requireLen(t *testing.T, field string, v any, n int) {
-	t.Helper()
-	if got := reflect.ValueOf(v).Len(); got != n {
-		t.Fatalf("%s has %d items, want %d", field, got, n)
-	}
-}
-
 func decodeGolden(t *testing.T, name string) contract.Request {
 	t.Helper()
 	valid, err := contract.ValidGoldens()

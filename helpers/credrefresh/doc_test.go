@@ -1,10 +1,11 @@
 package credrefresh_test
 
 import (
+	"go/ast"
 	"go/doc"
 	"go/parser"
 	"go/token"
-	"io/fs"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,17 +43,25 @@ func TestMentionsProviderName_MatchesWholeWordsOnlyNotSubstrings(t *testing.T) {
 
 func TestPackageMakesNoProviderSpecificClaim(t *testing.T) {
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, parser.ParseComments)
+	names, err := filepath.Glob("*.go")
 	if err != nil {
-		t.Fatalf("parsing credrefresh sources: %v", err)
+		t.Fatal(err)
 	}
-	pkg, ok := pkgs["credrefresh"]
-	if !ok {
-		t.Fatal(`no "credrefresh" package found among the non-test .go files in this directory`)
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("parsing credrefresh sources: %v", err)
+		}
+		files = append(files, f)
 	}
-	docPkg := doc.New(pkg, "", doc.AllDecls)
+	docPkg, err := doc.NewFromFiles(fset, files, "credrefresh", doc.AllDecls)
+	if err != nil || docPkg.Name != "credrefresh" {
+		t.Fatalf(`no "credrefresh" package found among the non-test .go files in this directory (err %v)`, err)
+	}
 
 	check := func(where, text string) {
 		if name, found := mentionsProviderName(text); found {

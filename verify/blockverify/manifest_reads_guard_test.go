@@ -3,11 +3,14 @@ package main
 // The guard pins that manifest content under blockverify/ and handler/ is only handed to contract.ParseManifest, measured with len, compared with nil, closed or hashed with sha256.Sum256.
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,6 +53,36 @@ type manifestReadGuard struct {
 	record     bool
 	sources    map[token.Pos]string
 	violations map[token.Pos]string
+	info       *types.Info
+}
+
+// noImports leaves every import unresolved, since the guard needs only which declaration each name in a function refers to.
+type noImports struct{}
+
+func (noImports) Import(string) (*types.Package, error) {
+	return nil, errors.New("the guard resolves no import")
+}
+
+func (g *manifestReadGuard) objectOf(id *ast.Ident) types.Object {
+	if obj := g.info.Defs[id]; obj != nil {
+		return obj
+	}
+	return g.info.Uses[id]
+}
+
+// local is the variable a name declared inside a function refers to, or nil, since only those values are followed.
+func (g *manifestReadGuard) local(id *ast.Ident) types.Object {
+	v, ok := g.objectOf(id).(*types.Var)
+	if !ok || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
+		return nil
+	}
+	return v
+}
+
+// universal reports a name that is unresolved or means the language's own predeclared object.
+func (g *manifestReadGuard) universal(id *ast.Ident) bool {
+	obj := g.objectOf(id)
+	return obj == nil || obj.Parent() == types.Universe
 }
 
 func guardManifestReads(fset *token.FileSet, pkgs []*guardPackage) (map[string]int, []string) {
@@ -61,6 +94,12 @@ func guardManifestReads(fset *token.FileSet, pkgs []*guardPackage) (map[string]i
 		consts:     map[string]map[string]ast.Expr{},
 		sources:    map[token.Pos]string{},
 		violations: map[token.Pos]string{},
+		info:       &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}},
+	}
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}}
+	for _, p := range pkgs {
+		// With every import unresolved the check always errs; the names it resolved are recorded regardless.
+		_, _ = conf.Check(p.path, fset, p.files, g.info)
 	}
 	for _, p := range pkgs {
 		g.pkgs[p.path] = p
@@ -179,17 +218,11 @@ func (st *funcState) constString(e ast.Expr, depth int) (string, bool) {
 		y, okY := st.constString(e.Y, depth+1)
 		return x + y, okX && okY
 	case *ast.Ident:
-		if e.Obj != nil {
-			if e.Obj.Kind != ast.Con {
-				return "", false
-			}
-			if vs, ok := e.Obj.Decl.(*ast.ValueSpec); ok {
-				for i, name := range vs.Names {
-					if name.Name == e.Name && i < len(vs.Values) {
-						return st.constString(vs.Values[i], depth+1)
-					}
-				}
-			}
+		if c, ok := st.g.objectOf(e).(*types.Const); ok && c.Val().Kind() == constant.String {
+			return constant.StringVal(c.Val()), true
+		}
+		if st.g.local(e) != nil {
+			return "", false
 		}
 		if v, ok := st.g.consts[st.fn.pkg.path][e.Name]; ok {
 			return st.constString(v, depth+1)
@@ -218,21 +251,25 @@ func isByteSlice(e ast.Expr) bool {
 type funcState struct {
 	g       *manifestReadGuard
 	fn      *guardFunc
-	content map[*ast.Object]bool
-	path    map[*ast.Object]bool
+	content map[types.Object]bool
+	path    map[types.Object]bool
 }
 
 func (g *manifestReadGuard) analyse(fn *guardFunc) {
-	st := &funcState{g: g, fn: fn, content: map[*ast.Object]bool{}, path: map[*ast.Object]bool{}}
+	st := &funcState{g: g, fn: fn, content: map[types.Object]bool{}, path: map[types.Object]bool{}}
 	for i, p := range fn.params {
-		if p == nil || p.Obj == nil {
+		if p == nil {
+			continue
+		}
+		obj := g.local(p)
+		if obj == nil {
 			continue
 		}
 		if fn.contentParam[i] {
-			st.content[p.Obj] = true
+			st.content[obj] = true
 		}
 		if fn.pathParam[i] {
-			st.path[p.Obj] = true
+			st.path[obj] = true
 		}
 	}
 	for {
@@ -311,8 +348,10 @@ func (st *funcState) propagatePath(lhs, rhs []ast.Expr) {
 			targets = lhs
 		}
 		for _, t := range targets {
-			if id, ok := t.(*ast.Ident); ok && id.Obj != nil {
-				st.path[id.Obj] = true
+			if id, ok := t.(*ast.Ident); ok {
+				if obj := st.g.local(id); obj != nil {
+					st.path[obj] = true
+				}
 			}
 		}
 	}
@@ -329,8 +368,13 @@ func (st *funcState) inFuncLit(stack []ast.Node) bool {
 
 func (st *funcState) pkgOf(x ast.Expr) (string, bool) {
 	id, ok := x.(*ast.Ident)
-	if !ok || id.Obj != nil {
+	if !ok {
 		return "", false
+	}
+	if obj := st.g.objectOf(id); obj != nil {
+		if _, isPkg := obj.(*types.PkgName); !isPkg {
+			return "", false
+		}
 	}
 	path, ok := st.g.imports[st.fn.file][id.Name]
 	return path, ok
@@ -348,8 +392,10 @@ func (st *funcState) isPkgFunc(fun ast.Expr, pkgPath, name string) bool {
 func (st *funcState) resolve(call *ast.CallExpr) []*guardFunc {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		if fun.Obj != nil && fun.Obj.Kind != ast.Fun {
-			return nil
+		if obj := st.g.objectOf(fun); obj != nil {
+			if _, isFunc := obj.(*types.Func); !isFunc {
+				return nil
+			}
 		}
 		return st.g.byKey[st.fn.pkg.path+"."+fun.Name]
 	case *ast.SelectorExpr:
@@ -367,7 +413,8 @@ func (st *funcState) isPath(e ast.Expr) bool {
 	}
 	switch e := e.(type) {
 	case *ast.Ident:
-		return saysManifest(e.Name) || e.Obj != nil && st.path[e.Obj]
+		obj := st.g.local(e)
+		return saysManifest(e.Name) || obj != nil && st.path[obj]
 	case *ast.BasicLit:
 		v, err := strconv.Unquote(e.Value)
 		return e.Kind == token.STRING && err == nil && saysManifest(v)
@@ -400,7 +447,8 @@ var fileReads = map[string]int{
 func (st *funcState) isContent(e ast.Expr) bool {
 	switch e := e.(type) {
 	case *ast.Ident:
-		return e.Obj != nil && st.content[e.Obj]
+		obj := st.g.local(e)
+		return obj != nil && st.content[obj]
 	case *ast.ParenExpr:
 		return st.isContent(e.X)
 	case *ast.SelectorExpr:
@@ -444,7 +492,7 @@ func (st *funcState) isConversion(call *ast.CallExpr) bool {
 	}
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		return fun.Name == "string" && fun.Obj == nil
+		return fun.Name == "string" && st.g.universal(fun)
 	case *ast.ArrayType:
 		return fun.Len == nil
 	}
@@ -482,7 +530,7 @@ func (st *funcState) checkUse(stack []ast.Node) {
 			st.isPkgFunc(p.Fun, "io", "ReadAll"):
 			return
 		}
-		if id, ok := p.Fun.(*ast.Ident); ok && id.Name == "len" && id.Obj == nil {
+		if id, ok := p.Fun.(*ast.Ident); ok && id.Name == "len" && st.g.universal(id) {
 			return
 		}
 		if targets := st.resolve(p); len(targets) > 0 && arg >= 0 {
@@ -519,17 +567,22 @@ func (st *funcState) checkUse(stack []ast.Node) {
 			if len(p.Lhs) == len(p.Rhs) {
 				lhs = p.Lhs[j]
 			}
-			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "_" || id.Obj != nil) {
-				if id.Obj != nil {
-					st.content[id.Obj] = true
+			if id, ok := lhs.(*ast.Ident); ok {
+				if obj := st.g.local(id); id.Name == "_" || obj != nil {
+					if obj != nil {
+						st.content[obj] = true
+					}
+					return
 				}
-				return
 			}
 		}
 	case *ast.ValueSpec:
 		for j, v := range p.Values {
-			if v == child && j < len(p.Names) && p.Names[j].Obj != nil {
-				st.content[p.Names[j].Obj] = true
+			if v != child || j >= len(p.Names) {
+				continue
+			}
+			if obj := st.g.local(p.Names[j]); obj != nil {
+				st.content[obj] = true
 				return
 			}
 		}
@@ -579,7 +632,7 @@ func loadGuardPackage(t *testing.T, fset *token.FileSet, dir, importPath string)
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parsing %s: %v", filepath.Join(dir, name), err)
 		}
@@ -663,7 +716,7 @@ func TestManifestReadGuard_CatchesEveryHandReaderAndPassesAParserRead(t *testing
 			fset := token.NewFileSet()
 			parse := func(pkg, file string) *ast.File {
 				src := "package " + pkg + "\n\n" + snippets[file+"-preamble.go"] + "\n" + snippets[tc.slug+"/"+file+".go"]
-				f, err := parser.ParseFile(fset, file+".go", src, 0)
+				f, err := parser.ParseFile(fset, file+".go", src, parser.SkipObjectResolution)
 				if err != nil {
 					t.Fatalf("parsing the %s case: %v", file, err)
 				}
