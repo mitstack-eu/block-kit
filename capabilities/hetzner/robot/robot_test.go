@@ -223,7 +223,7 @@ func TestWriteFirewall_GivesUpOnAFirewallStuckInProcessOnceTheKitsBoundRunsOut(t
 
 			err := c.WriteFirewall(ctx, number, robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()})
 
-			want := "waiting for the firewall of server 3041839 to settle: Robot read it in process after 20ms"
+			want := "waiting for the firewall of server 3041839 to settle: the Robot API read it in process after 20ms"
 			if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("WriteFirewall = %v; want an error naming %q that matches context.DeadlineExceeded", err, want)
 			}
