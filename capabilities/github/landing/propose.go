@@ -124,7 +124,7 @@ func (a api) carries(ctx context.Context, commit string, p Proposal) (bool, erro
 	return err == nil && len(held) == 0, err
 }
 
-// heldPaths returns the paths among paths that commit holds, so a commit deletes only what its parent has.
+// heldPaths returns which of paths commit holds, so the proposal commit deletes only a path its parent has.
 func (a api) heldPaths(ctx context.Context, commit string, paths []string) ([]string, error) {
 	var held []string
 	for _, path := range paths {
