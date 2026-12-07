@@ -1,12 +1,15 @@
 package dockerhost
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -61,15 +64,18 @@ func (db Database) land(ctx context.Context, d contract.Desired, repo *hostRepo,
 	if err != nil {
 		return err
 	}
-	owner, heldRoles, err := db.held(ctx, repo, snap, r.app)
+	held, err := db.held(ctx, repo, snap, r.app)
 	if err != nil {
 		return err
 	}
-	r.makesRoles = db.Engine.Roles != nil && (r.roles.asked() || heldRoles)
-	if heldByAnother(owner, r.target) {
-		return handler.Refuse("app-taken", "%s/%s belongs to the subscription %s, so %s cannot give the app a second database", r.app, db.fileCompose(), owner, r.subID)
+	r.makesRoles = db.Engine.Roles != nil && (r.roles.asked() || held.makesRoles())
+	if heldByAnother(held.owner, r.target) {
+		return handler.Refuse("app-taken", "%s/%s belongs to the subscription %s, so %s cannot give the app a second database", r.app, db.fileCompose(), held.owner, r.subID)
 	}
 	if err := db.refuseResize(ctx, repo, snap, r); err != nil {
+		return err
+	}
+	if err := db.refuseVersionChange(ctx, d, r, held); err != nil {
 		return err
 	}
 	others, err := otherReservations(ctx, repo, snap, appPath(r.app, db.fileReservation()))
@@ -124,27 +130,88 @@ func (db Database) commitMessage(verb string, t target) string {
 
 // owner is the subscription the database's compose file names, "" when the directory holds none.
 func (db Database) owner(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, error) {
-	owner, _, err := db.held(ctx, repo, snap, app)
-	return owner, err
+	held, err := db.held(ctx, repo, snap, app)
+	return held.owner, err
 }
 
-// held is owner, with whether the held compose file already makes roles.
-func (db Database) held(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, bool, error) {
+// heldCompose is the database's service in the compose file main holds, with its owner, "" when main holds none.
+type heldCompose struct {
+	owner   string
+	service ComposeService
+}
+
+func (h heldCompose) makesRoles() bool {
+	_, makes := h.service.Environment[LoginsVariable]
+	return makes
+}
+
+func (db Database) held(ctx context.Context, repo *hostRepo, snap snapshot, app string) (heldCompose, error) {
 	p := appPath(app, db.fileCompose())
 	if !snap.paths[p] {
-		return "", false, nil
+		return heldCompose{}, nil
 	}
 	text, err := repo.read(ctx, snap.head, p)
 	if err != nil {
-		return "", false, err
+		return heldCompose{}, err
 	}
 	var c Compose
 	if err := json.Unmarshal([]byte(text), &c); err != nil || c.Services[db.Engine.Service].Labels[labelSub] == "" {
-		return foreignOwner, false, nil
+		return heldCompose{owner: foreignOwner}, nil
 	}
 	s := c.Services[db.Engine.Service]
-	_, makesRoles := s.Environment[LoginsVariable]
-	return s.Labels[labelSub], makesRoles, nil
+	return heldCompose{owner: s.Labels[labelSub], service: s}, nil
+}
+
+// refuseVersionChange lets a database change version only once its health check reports the app's database holding no
+// table, since the other version starts on empty data.
+func (db Database) refuseVersionChange(ctx context.Context, d contract.Desired, r request, held heldCompose) error {
+	v := db.Engine.Versions
+	if v == nil || held.owner == "" {
+		return nil
+	}
+	from, to := cmp.Or(held.service.Labels[labelVersion], v.Default), cmp.Or(r.version, v.Default)
+	if from == to {
+		return nil
+	}
+	if !slices.Equal(held.service.Healthcheck.Test, v.Tables) {
+		return handler.Refuse("version-unchecked",
+			"%s's database runs version %s, whose health check does not count its tables, so it cannot change to version %s yet; set params[%q] to %s first, which makes %s's database report how many tables it holds, and to %s once it reads active",
+			r.app, from, to, v.Input, from, r.app, to)
+	}
+	tables, err := db.heldTables(ctx, d, r)
+	if err != nil {
+		return err
+	}
+	if tables > 0 {
+		return handler.Refuse("version-holds-data", "%s's database holds %s on version %s, whose data version %s cannot read, so params[%q] stays %s while it holds one",
+			r.app, tableCount(tables), from, to, v.Input, from)
+	}
+	return nil
+}
+
+// heldTables reads how many tables the app's database holds from the newest output of its health check, which the host's
+// node report carries.
+func (db Database) heldTables(ctx context.Context, d contract.Desired, r request) (int, error) {
+	report, found, err := db.readReport(ctx, d, r.hostSub)
+	if err != nil {
+		return 0, err
+	}
+	name := db.container(r.target)
+	c, listed := report.database(name, r.app)
+	said := strings.TrimSpace(c.HealthCheck.Output)
+	tables, err := strconv.Atoi(said)
+	if !found || !listed || err != nil || tables < 0 {
+		return 0, handler.WaitForSignal("%s's database waits for the host's report of how many tables %s holds before it changes version, and its health check last printed %q",
+			r.app, name, said)
+	}
+	return tables, nil
+}
+
+func tableCount(n int) string {
+	if n == 1 {
+		return "1 table"
+	}
+	return strconv.Itoa(n) + " tables"
 }
 
 // refuseResize refuses a disk other than the volume's, since the host makes the volume once at its first size.

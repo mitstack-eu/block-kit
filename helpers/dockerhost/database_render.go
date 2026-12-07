@@ -19,6 +19,7 @@ const (
 	agentEnvDir   = "/var/lib/mitstack-agent/env"
 	labelSub      = "mitstack.dev/subscription"
 	labelApp      = "mitstack.dev/app"
+	labelVersion  = "mitstack.dev/engine-version"
 	restartPolicy = "unless-stopped"
 	backupEvery   = "24h"
 	healthRetries = 5
@@ -97,16 +98,18 @@ func (c Compose) Network(name string) string { return c.Networks[name].Name }
 
 // renderCompose writes JSON, which Compose reads as YAML, so no value needs quoting by hand; "$$" is Compose's "$".
 func (db Database) renderCompose(r request) (string, error) {
-	e := db.Engine
-	words, environment := e.Entrypoint, e.Environment
+	e, run := db.Engine, db.engineRun(r.version)
+	words, environment := e.Entrypoint, run.environment
 	if r.makesRoles {
 		words = e.Roles.Entrypoint
-		environment = maps.Clone(e.Environment)
-		if environment == nil {
-			environment = map[string]string{}
-		}
-		environment[GroupsVariable] = entriesText(r.roles.groups)
-		environment[LoginsVariable] = entriesText(r.roles.logins)
+		environment = withVariables(run.environment, map[string]string{
+			GroupsVariable: entriesText(r.roles.groups),
+			LoginsVariable: entriesText(r.roles.logins),
+		})
+	}
+	labels := map[string]string{labelSub: r.subID, labelApp: r.app}
+	if r.version != "" {
+		labels[labelVersion] = r.version
 	}
 	var entrypoint []string
 	for _, word := range words {
@@ -114,7 +117,7 @@ func (db Database) renderCompose(r request) (string, error) {
 	}
 	c := Compose{
 		Services: map[string]ComposeService{e.Service: {
-			Image:         e.Image,
+			Image:         run.image,
 			ContainerName: db.container(r.target),
 			Restart:       restartPolicy,
 			CPUs:          json.Number(strconv.FormatFloat(float64(r.size.CPUMillis)/millisPerCPU, 'f', -1, 64)),
@@ -124,12 +127,12 @@ func (db Database) renderCompose(r request) (string, error) {
 			Command:       e.Command,
 			EnvFile:       []composeEnvFile{{Path: agentEnvDir + "/" + r.app + "." + db.Block + ".env", Required: true}},
 			Environment:   environment,
-			Volumes:       []string{db.volume() + ":" + e.DataDir},
+			Volumes:       []string{db.volume() + ":" + run.dataDir},
 			Healthcheck: ComposeHealth{
-				Test: e.Healthcheck, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
+				Test: run.healthcheck, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
 			},
 			SecurityOpt: []string{"no-new-privileges:true"},
-			Labels:      map[string]string{labelSub: r.subID, labelApp: r.app},
+			Labels:      labels,
 			Networks:    []string{"default"},
 		}},
 		Networks: map[string]composeNetwork{"default": {Name: "app-" + r.app}},
@@ -140,6 +143,38 @@ func (db Database) renderCompose(r request) (string, error) {
 		return "", fmt.Errorf("rendering %s's database compose file: %w", r.app, err)
 	}
 	return string(out) + "\n", nil
+}
+
+// engineRun is what a database's container runs: the Engine's own, or the version a request names.
+type engineRun struct {
+	image, dataDir string
+	environment    map[string]string
+	healthcheck    []string
+}
+
+// engineRun is the Engine's own run for a request naming no version; a named one counts its tables in its health check.
+func (db Database) engineRun(version string) engineRun {
+	e := db.Engine
+	run := engineRun{image: e.Image, dataDir: e.DataDir, environment: e.Environment, healthcheck: e.Healthcheck}
+	if version == "" {
+		return run
+	}
+	run.healthcheck = e.Versions.Tables
+	if other, ok := e.Versions.Each[version]; ok {
+		run.image, run.dataDir = other.Image, other.DataDir
+		run.environment = withVariables(e.Environment, other.Environment)
+	}
+	return run
+}
+
+// withVariables is a copy of environment holding added too, leaving environment as it was.
+func withVariables(environment, added map[string]string) map[string]string {
+	out := maps.Clone(environment)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, added)
+	return out
 }
 
 // sizeText writes bytes as the whole GiB or MiB the agent's size label takes.
