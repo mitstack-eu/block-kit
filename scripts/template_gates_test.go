@@ -202,7 +202,7 @@ func TestScanSource_RunsGitleaksWithTheKitsConfigOverTheRangeAndRefusesALeak(t *
 		naming             []string
 	}{
 		{"a clean range passes", `[]`, "0", 0, nil},
-		{"a leak fails, naming the rule and file", `[{"RuleID":"aws-access-token","File":"config.env","StartLine":1}]`, "1", 1, []string{"gitleaks:aws-access-token", "config.env"}},
+		{"a leak fails, naming the rule and file", `[{"RuleID":"aws-access-token","File":"config.env","StartLine":1}]`, "0", 1, []string{"gitleaks:aws-access-token", "config.env"}},
 		{"gitleaks failing with no report fails the gate", "", "2", 2, []string{"report"}},
 	}
 	for _, c := range cases {
