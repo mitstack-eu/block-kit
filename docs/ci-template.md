@@ -83,24 +83,36 @@ in the kit, against one stop rule per scanner.
 | govulncheck | A vulnerable function your code calls; an imported package alone is reported |
 | Trivy, image | A vulnerability with a fix, a licence in the forbidden category, and any secret |
 | Trivy, settings | A high or critical misconfiguration, such as a privileged Kubernetes container |
-| Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep` |
+| Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep`, in code outside test files |
 | zizmor | A medium or higher finding in a workflow, an ignored one included, and one of a severity the kit does not know |
 
 A scanner that writes no report fails its job too, and so does one that exits
 with an error. So does one that reads no file while your repository holds files
 it should read, since such a pass would prove nothing.
 
+Semgrep keeps its own default of leaving test code out. It reads no file
+ending in `_test.go` and nothing under a folder named `test` or `tests`. Keep
+code that ships out of such folders, since Semgrep never reads it there.
+
 ## Accepting a finding you cannot fix yet
 
 The scanners read ignore files and inline ignore comments from the tree they
-scan, so a pull request could hide its own finding. The security job therefore
-fails a repository that tracks a file such as `.gitleaksignore`,
-`.trivyignore`, `trivy-secret.yaml` or `.semgrepignore`, or a `trivy:ignore`
-or `tfsec:ignore` comment.
+scan, so a pull request could hide its own finding. Such a file or comment is
+called a silencer here. The security job fails a repository that tracks a
+silencer: a file such as `.gitleaksignore`, `.trivyignore`,
+`trivy-secret.yaml` or `.semgrepignore`, or a `trivy:ignore` or
+`tfsec:ignore` comment.
 
 The one place to accept a finding is `security/exceptions.yaml` in your
 repository. Each entry names the rule and the object of one finding, says why
 it cannot be fixed yet, links the proof over https, and expires on a date.
+
+Every scanner names a finding in its job log the same way, as
+`FAIL: <scanner> <rule> on <object> (<severity>)`. Copy the rule and the
+object from that line. The rule starts with the scanner's own prefix, such as
+`gitleaks:`, `osv:`, `trivy:`, `semgrep:` or `zizmor:`. The object is a file
+path for a secret, a setting, a code pattern or a workflow, and a package at
+its version for a vulnerability.
 
 ```yaml
 exceptions:
@@ -133,6 +145,11 @@ The image job stores each image's SBOM in the run's `security-report`
 artifact for 90 days. The `scan-sbom.yml` workflow rescans one of them against
 today's vulnerability database, with no pull and no build, and judges it by the
 image's stop rule and your exceptions.
+
+`run-id` names the earlier run of your repository that stored the artifact.
+Its id is the number at the end of that run's page address. `sbom` names the
+file inside the artifact, which the image job calls after the image, such as
+`app.cdx.json` for an image named `app`.
 
 ```yaml
 jobs:
