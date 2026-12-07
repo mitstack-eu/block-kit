@@ -2,27 +2,31 @@
 # push-images.sh pushes each image tarball the image gates saved to <registry>/<name>:<tag> and prints the
 # pushed digests as JSON.
 #
-# Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag>
+# Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
-#   exit 0  every image is pushed, or its tag already names the same digest; {"<name>": "<ref>@<digest>"}
+#   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
+#           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
 #           is printed and written to GITHUB_OUTPUT as digests when that is set
-#   exit 1  a tag already names another digest, so it is refused and nothing is pushed for it, or a push failed
+#   exit 1  a tag already names another digest the template did not sign, so it is refused and nothing is
+#           pushed for it, or a push failed
 #   exit 2  the login method is not one the template lists
 #
 # Why this exists. A tag never moves to new bytes, so what a caller pulled by tag stays what was scanned,
-# and no long-lived registry secret is ever stored.
+# and no long-lived registry secret is ever stored. A re-run builds the same commit to other bytes, so it
+# reuses the digest the earlier run's gates passed and signed rather than fail.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
 main() {
-  [ "$#" -eq 4 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag>" >&2; exit 2; }
-  local dir="$1" registry="${2%/}" login="$3" tag="$4" crane tar name built existing ref pushed status=0 digests='{}' err
+  [ "$#" -eq 5 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>" >&2; exit 2; }
+  local dir="$1" registry="${2%/}" login="$3" tag="$4" identity="$5" crane cosign tar name built existing ref pushed status=0 digests='{}' err
   known_login "$login" || exit 2
   crane=$(template_tool crane) || exit 1
+  cosign=$(template_tool cosign) || exit 1
   registry_login "$crane" "$registry" "$login" || exit 1
   err=$(mktemp)
   for tar in "$dir"/*.tar; do
@@ -35,12 +39,16 @@ main() {
       continue
     fi
     if existing=$("$crane" digest "$ref" 2>"$err"); then
-      if [ "$existing" != "$built" ]; then
-        echo "FAIL: $ref already names $existing, not $built; moving it is refused"
+      if [ "$existing" != "$built" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing"; then
+        echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
+        built=$existing
+      elif [ "$existing" != "$built" ]; then
+        echo "FAIL: $ref already names $existing, not $built, and it carries no signature as $identity; moving it is refused"
         status=1
         continue
+      else
+        echo "ok: $ref already names $built"
       fi
-      echo "ok: $ref already names $built"
     elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|404' "$err"; then
       echo "FAIL: $name: whether $ref exists cannot be read: $(cat "$err")"
       status=1

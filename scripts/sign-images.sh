@@ -14,8 +14,6 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-readonly ISSUER=https://token.actions.githubusercontent.com
-
 main() {
   [ "$#" -eq 2 ] || { echo "Usage: sign-images.sh <digests json> <certificate identity>" >&2; exit 2; }
   local digests="$1" identity="$2" cosign ref status=0 refs
@@ -38,7 +36,7 @@ main() {
     if ! "$cosign" sign --yes "$ref"; then
       echo "FAIL: signing $ref failed"
       status=1
-    elif ! "$cosign" verify --certificate-identity "$identity" --certificate-oidc-issuer "$ISSUER" "$ref" >/dev/null; then
+    elif ! signed_as "$cosign" "$identity" "$ref"; then
       echo "FAIL: the signature on $ref does not verify as $identity"
       status=1
     else

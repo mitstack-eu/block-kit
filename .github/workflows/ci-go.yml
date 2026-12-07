@@ -209,6 +209,7 @@ jobs:
       contents: read
     with:
       report: false
+      go-version: ${{ inputs.go-version }}
 
   # A job runs only once each job it needs succeeded, so reaching this one means every gate passed.
   push:
@@ -244,7 +245,8 @@ jobs:
           LOGIN: ${{ inputs.login }}
           REGISTRY_TOKEN: ${{ github.token }}
           AWS_REGION: ${{ inputs.aws-region }}
-        run: bash scripts/push-images.sh "$RUNNER_TEMP/images" "$REGISTRY" "$LOGIN" "$GITHUB_SHA"
+          IDENTITY: ${{ github.server_url }}/${{ job.workflow_ref }}
+        run: bash scripts/push-images.sh "$RUNNER_TEMP/images" "$REGISTRY" "$LOGIN" "$GITHUB_SHA" "$IDENTITY"
 
   # The signing token sits in a job that checks out only the kit and downloads nothing, so no caller code
   # runs beside it.

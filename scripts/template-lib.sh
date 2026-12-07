@@ -71,6 +71,15 @@ registry_login() {
   return "$status"
 }
 
+# A keyless signature from a GitHub Actions run carries a certificate this issuer granted.
+readonly SIGNER_ISSUER=https://token.actions.githubusercontent.com
+
+# signed_as succeeds when the signature on ref verifies as the certificate identity.
+signed_as() {
+  local cosign="$1" identity="$2" ref="$3"
+  "$cosign" verify --certificate-identity "$identity" --certificate-oidc-issuer "$SIGNER_ISSUER" "$ref" >/dev/null
+}
+
 tracked_count() {
   local files
   files=$(git -C "$1" ls-files 2>/dev/null) || return 2

@@ -57,6 +57,9 @@ COPY cmd/mitstack-signin cmd/mitstack-signin
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w -buildid=' \
       -o /out/mitstack-signin/mitstack-signin ./cmd/mitstack-signin
 COPY --from=ca /out/mitstack-signin/ca-certificates.crt /out/mitstack-signin/
+# Docker gives a new volume mounted on /data this directory's owner, so the companion, running as the
+# image's user with every capability dropped, can write its key there.
+RUN mkdir /out/data && chown 65532:65532 /out/data
 
 # The probe builds to the same bytes from the same source and Go image, so tools.sha256 pins it for a host's copy, and
 # a change to either changes the pin.
@@ -86,7 +89,7 @@ COPY --from=kubescape /out/kubescape /kubescape
 COPY --from=k3s /out/k3s /k3s
 COPY --from=kube-bench /out/kube-bench /kube-bench
 COPY helpers/tools/scripts/copy-tool.sh /copy-tool/copy-tool.sh
-COPY --from=signin /out/mitstack-signin /mitstack-signin
+COPY --from=signin /out/ /
 COPY --from=probe /out/mitstack-probe /mitstack-probe
 COPY --from=cert /out/mitstack-cert /mitstack-cert
 USER 65532:65532

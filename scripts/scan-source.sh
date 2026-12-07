@@ -4,7 +4,9 @@
 #
 # Usage: scan-source.sh <gitleaks|osv-scanner|zizmor|trivy-config|semgrep> <repository> <out dir>
 #
-#   SCAN_RANGE  the commits gitleaks scans, such as <base>..<head>; without it gitleaks scans the tree
+#   SCAN_RANGE        the commits gitleaks scans, such as <base>..<head>, when both ends are in the clone
+#   SCAN_DEFAULT_REF  the default branch, such as origin/main; without a usable range gitleaks scans the
+#                     commits since the head left it, or the head commit alone, and never the whole tree
 #
 #   exit 0  no finding stops the run
 #   exit 1  a finding stops it, or an exception is invalid
@@ -25,17 +27,50 @@ usage() {
   exit 2
 }
 
+has_commit() {
+  [ -n "$2" ] && git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null
+}
+
+# gitleaks_range names the commits gitleaks scans. A force-push names an old head the clone no longer
+# holds, and a new branch or a manual run names none, so those scan from where the head left the default
+# branch; a tree scan would report every test fixture the history already carried.
+gitleaks_range() {
+  local repo="$1" given="${SCAN_RANGE:-}" head base parent
+  local start="${given%%..*}" end="${given##*..}"
+  if [[ "$given" == *..* ]] && has_commit "$repo" "$start" && has_commit "$repo" "$end"; then
+    echo "$given"
+    return 0
+  fi
+  if [[ "$given" == *..* ]] && has_commit "$repo" "$end"; then
+    head=$(git -C "$repo" rev-parse --verify "$end^{commit}") || return 2
+  else
+    head=$(git -C "$repo" rev-parse --verify HEAD) || return 2
+  fi
+  if [ -n "${SCAN_DEFAULT_REF:-}" ]; then
+    if ! base=$(git -C "$repo" merge-base "$SCAN_DEFAULT_REF" "$head" 2>/dev/null); then
+      echo "ERROR: where $head left the default branch $SCAN_DEFAULT_REF cannot be found, so the commits to scan are unknown" >&2
+      return 2
+    fi
+    if [ "$base" != "$head" ]; then
+      echo "$base..$head"
+      return 0
+    fi
+  fi
+  if parent=$(git -C "$repo" rev-parse --verify -q "$head^"); then
+    echo "$parent..$head"
+  else
+    echo "$head"
+  fi
+}
+
 scan_gitleaks() {
-  local repo="$1" report="$2" bin noignore
+  local repo="$1" report="$2" bin noignore range
+  range=$(gitleaks_range "$repo") || return 2
+  echo "gitleaks scans the commits $range"
   bin=$(template_tool gitleaks) || return 2
   noignore=$(mktemp -d)
-  local common=(--config "$TEMPLATE_KIT/security/gitleaks.toml" --gitleaks-ignore-path "$noignore" --ignore-gitleaks-allow
-    --redact --no-banner --exit-code 0 --report-format json --report-path "$report")
-  if [ -n "${SCAN_RANGE:-}" ]; then
-    "$bin" git "${common[@]}" "--log-opts=$SCAN_RANGE" "$repo"
-  else
-    "$bin" dir "${common[@]}" "$repo"
-  fi
+  "$bin" git --config "$TEMPLATE_KIT/security/gitleaks.toml" --gitleaks-ignore-path "$noignore" --ignore-gitleaks-allow \
+    --redact --no-banner --exit-code 0 --report-format json --report-path "$report" "--log-opts=$range" "$repo"
 }
 
 scan_osv() {
