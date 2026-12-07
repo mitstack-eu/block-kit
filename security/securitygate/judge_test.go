@@ -159,6 +159,19 @@ func TestJudge_ZizmorStopsOnAMediumOrHigherFinding(t *testing.T) {
 	})
 }
 
+func TestJudge_ZizmorStopsOnASeverityItDoesNotKnow(t *testing.T) {
+	const report = `[
+	  {"ident":"new-audit","determinations":{"severity":"Unknown","confidence":"High"},"ignored":false,"locations":[{"symbolic":{"key":{"Local":{"verbatim_path":".github/workflows/ci.yml"}}}}]},
+	  {"ident":"obfuscation","determinations":{"severity":"Informational","confidence":"High"},"ignored":false,"locations":[{"symbolic":{"key":{"Local":{"verbatim_path":".github/workflows/ci.yml"}}}}]}]`
+
+	got := findingsOf(t, "zizmor", report)
+
+	sameFindings(t, "zizmor", got, []judged{
+		{"zizmor:new-audit", ".github/workflows/ci.yml", "unknown", true},
+		{"zizmor:obfuscation", ".github/workflows/ci.yml", "informational", false},
+	})
+}
+
 func TestJudge_RefusesAnUnreadableReportOrAnUnknownTool(t *testing.T) {
 	for _, c := range []struct{ tool, report string }{
 		{"gitleaks", ""}, {"trivy-image", "not json"}, {"semgrep", `{"results":[]}`}, {"osv-scanner", `[]`}, {"codeql", `[]`},

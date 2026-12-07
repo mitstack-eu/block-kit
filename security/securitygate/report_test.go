@@ -35,7 +35,6 @@ gitleaks 8.30.1 tar https://example.com/gitleaks.tar.gz gitleaks 88f91962aa2f93a
 semgrep 1.188.0 image docker.io/semgrep/semgrep:1.188.0 - 6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
 `
 
-// judgedInto writes the findings file judge writes for tool, from report.
 func judgedInto(t *testing.T, dir, tool, report string) {
 	t.Helper()
 	in := writeTemp(t, t.TempDir(), "report.json", report)

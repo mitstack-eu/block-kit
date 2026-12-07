@@ -116,10 +116,13 @@ func TestGoTemplate_PushesOnlyAfterEveryGateAndNeverOnAPullRequestOrMergeQueue(t
 		}
 	}
 	cond := fieldOf(all, "jobs.push.if")
-	for _, want := range []string{"github.event_name != 'pull_request'", "github.event_name != 'pull_request_target'", "github.event_name != 'merge_group'", "inputs.push"} {
+	for _, want := range []string{"github.event_name == 'push'", "github.event_name == 'workflow_dispatch'", "inputs.push"} {
 		if !strings.Contains(cond, want) {
 			t.Errorf("ci-go.yml push if = %q; want it to hold %q", cond, want)
 		}
+	}
+	if strings.Contains(cond, "github.event_name !=") {
+		t.Errorf("ci-go.yml push if = %q; want only the events it names to push, so an event added later never pushes", cond)
 	}
 	if strings.Contains(cond, "always()") || strings.Contains(cond, "failure()") {
 		t.Errorf("ci-go.yml push if = %q; want no condition that runs it past a failed gate", cond)
@@ -212,18 +215,24 @@ func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
 	sbom := t.TempDir() + "/app.cdx.json"
 	writeFile(t, sbom, `{"bomFormat":"CycloneDX","components":[]}`)
 	for _, c := range []struct {
-		name, report string
-		exit         int
-	}{{"a clean SBOM passes", `{"Results":[]}`, 0}, {"a fixable vulnerability fails", fixableImage, 1}} {
+		name, report, trivyExit string
+		exit                    int
+	}{{"a clean SBOM passes", `{"Results":[]}`, "0", 0}, {"a fixable vulnerability fails", fixableImage, "0", 1}, {"a scan exiting 1 with a clean report fails", `{"Results":[]}`, "1", 2}} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGateRun(t, "", []string{"trivy"})
-			g.answer("trivy", c.report, "0")
+			g.answer("trivy", c.report, c.trivyExit)
 
 			text, exit := g.run(nil, "scan-sbom.sh", sbom, t.TempDir())
 
 			wantNaming(t, "scan-sbom.sh", text, exit, c.exit)
-			if args := g.args("trivy"); args[0] != "sbom" || !slices.Contains(args, sbom) {
+			args := g.args("trivy")
+			if args[0] != "sbom" || !slices.Contains(args, sbom) {
 				t.Errorf("trivy args = %q; want trivy sbom on the stored file", args)
+			}
+			for _, flag := range []string{"--config", "--ignorefile"} {
+				if !emptyFlag(args, flag) {
+					t.Errorf("trivy sbom args %q; want %s \"\", so no file where the rescan runs is read", args, flag)
+				}
 			}
 		})
 	}

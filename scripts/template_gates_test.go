@@ -172,8 +172,12 @@ func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t 
 		{name: "each other silencing file fails", repo: []change{writes(".semgrepignore", "*\n"), writes("osv-scanner.toml", "[[IgnoredVulns]]\n"),
 			writes("trivy.yaml", "severity: CRITICAL\n"), writes(".gitleaks.toml", "title = 'x'\n"), writes(".github/zizmor.yml", "rules: {}\n")},
 			exit: 1, naming: []string{".semgrepignore", "osv-scanner.toml", "trivy.yaml", ".gitleaks.toml", ".github/zizmor.yml"}},
+		{name: "a trivy secret config fails, since trivy reads it to allow a secret", repo: []change{writes("trivy-secret.yaml", "allow-rules: []\n")}, exit: 1,
+			naming: []string{"trivy-secret.yaml"}},
 		{name: "an inline trivy ignore in a Kubernetes file fails", repo: []change{writes("deploy/pod.yaml", "#trivy:ignore:KSV-0017\nkind: Pod\n")}, exit: 1,
 			naming: []string{"deploy/pod.yaml", "trivy:ignore"}},
+		{name: "an inline tfsec ignore in a Terraform file fails, since trivy honours it too", repo: []change{writes("infra/main.tf", "#tfsec:ignore:AVD-AWS-0086\nresource \"x\" \"y\" {}\n")}, exit: 1,
+			naming: []string{"infra/main.tf", "tfsec:ignore"}},
 		{name: "an expired exception fails, naming it", repo: []change{writes("security/exceptions.yaml",
 			"exceptions:\n  - rule: trivy:CVE-2026-1\n    object: stdlib@v1.26.0\n    reason: r\n    proof: https://example.com/1\n    expires: 2026-01-01\n")},
 			exit: 1, naming: []string{"trivy:CVE-2026-1", "expired"}},
@@ -249,8 +253,8 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		tool, stub, report string
 		want               []string
 	}{
-		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages"}},
-		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json"}},
+		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore"}},
+		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
 		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json"}},
 		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json"}},
 	}
@@ -279,6 +283,13 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 					t.Errorf("osv-scanner --config = %q; want the kit's own, so no osv-scanner.toml in the repository applies", config)
 				}
 			}
+			if c.tool == "trivy-config" {
+				for _, flag := range []string{"--config", "--ignorefile"} {
+					if !emptyFlag(args, flag) {
+						t.Errorf("trivy config args %q; want %s \"\", so no file where it runs is read", args, flag)
+					}
+				}
+			}
 			if c.tool == "semgrep" {
 				for _, rules := range []string{"/kit/security/semgrep/go", "/kit/security/semgrep/shell"} {
 					if valueAfter(args, "--config") != rules && !slices.Contains(args, rules) {
@@ -298,6 +309,65 @@ func TestScanSource_FailsAScanThatReadNothingWhereFilesExist(t *testing.T) {
 	text, exit := g.run(nil, "scan-source.sh", "semgrep", repo, t.TempDir())
 
 	wantNaming(t, "scan-source.sh semgrep", text, exit, 2, "zero")
+}
+
+// emptyFlag reports whether flag is passed with an empty value, which turns off a file Trivy would otherwise read from where it runs.
+func emptyFlag(args []string, flag string) bool {
+	i := slices.Index(args, flag)
+	return i >= 0 && i+1 < len(args) && args[i+1] == ""
+}
+
+func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(t *testing.T) {
+	repo, _ := gitRepo(t, writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", "FROM scratch\n"))
+	const vulnerable = `{"results":[{"source":{"path":"go.mod"},"packages":[{"package":{"name":"golang.org/x/text","version":"0.2.0"},"vulnerabilities":[{"id":"GO-2026-7"}],"groups":[]}]}]}`
+	cases := []struct {
+		name, tool, stub, report, exit string
+		wantExit                       int
+		naming                         []string
+	}{
+		{"gitleaks exiting 2", "gitleaks", "gitleaks", `[]`, "2", 2, []string{"gitleaks", "exited 2"}},
+		{"osv-scanner exiting 127", "osv-scanner", "osv-scanner", `{"results":[]}`, "127", 2, []string{"osv-scanner", "exited 127"}},
+		{"zizmor exiting 1", "zizmor", "zizmor", `[]`, "1", 2, []string{"zizmor", "exited 1"}},
+		{"trivy config exiting 1", "trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, "1", 2, []string{"trivy-config", "exited 1"}},
+		{"semgrep exiting 2", "semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go"]},"errors":[]}`, "2", 2, []string{"semgrep", "exited 2"}},
+		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var g *gateRun
+			if c.stub == "docker" {
+				g = newGateRun(t, repo, nil, "docker")
+				g.answer("docker-run", c.report, c.exit)
+			} else {
+				g = newGateRun(t, repo, []string{c.stub})
+				g.answer(c.stub, c.report, c.exit)
+			}
+
+			text, exit := g.run(nil, "scan-source.sh", c.tool, repo, t.TempDir())
+
+			wantNaming(t, "scan-source.sh "+c.tool, text, exit, c.wantExit, c.naming...)
+		})
+	}
+}
+
+func TestScanSource_FailsARepositoryGitCannotList(t *testing.T) {
+	notRepo := t.TempDir()
+	writeFile(t, filepath.Join(notRepo, "main.go"), "package main\n")
+	g := newGateRun(t, notRepo, nil, "docker")
+	g.answer("docker-run", `{"results":[],"paths":{"scanned":[]},"errors":[]}`, "0")
+
+	text, exit := g.run(nil, "scan-source.sh", "semgrep", notRepo, t.TempDir())
+
+	wantNaming(t, "scan-source.sh semgrep", text, exit, 2, "cannot list")
+}
+
+func TestRefuseSilencers_FailsARepositoryGitCannotList(t *testing.T) {
+	notRepo := t.TempDir()
+	writeFile(t, filepath.Join(notRepo, ".trivyignore"), "CVE-2026-1\n")
+
+	out, exit := runBash(t, nil, "refuse-silencers.sh", notRepo)
+
+	wantNaming(t, "refuse-silencers.sh", out, exit, 2, "cannot list")
 }
 
 func TestScanSource_RefusesAnUnknownScanner(t *testing.T) {
@@ -377,6 +447,60 @@ func TestScanGovulncheck_FailsAModuleCallingAVulnerableFunction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScanGovulncheck_FailsAModuleWhoseScanExitedWithAnError(t *testing.T) {
+	repo, _ := gitRepo(t, goModule("", "example.com/m")...)
+	g := newGateRun(t, repo, []string{"govulncheck"})
+	g.answer("govulncheck", `{"config":{"scanner_name":"govulncheck"}}`, "1")
+
+	text, exit := g.run(nil, "scan-govulncheck.sh", repo, t.TempDir())
+
+	wantNaming(t, "scan-govulncheck.sh", text, exit, 2, "exited 1")
+}
+
+func TestImageGates_FailsAnImageWhoseScanExitedWithAnErrorAndReadsNoTrivyFileWhereItRuns(t *testing.T) {
+	for _, c := range []struct {
+		name, exit string
+		wantExit   int
+		naming     []string
+	}{{"a scan that ends cleanly passes", "0", 0, nil}, {"a scan exiting 1 with a clean report fails", "1", 1, []string{"trivy-image", "exited 1"}}} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, writes("Dockerfile", "FROM scratch\n"))
+			g := newGateRun(t, repo, []string{"trivy"}, "docker")
+			g.answer("trivy", `{"Results":[]}`, c.exit)
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			out := t.TempDir()
+
+			text, exit := g.run(nil, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, out)
+
+			wantNaming(t, "image-gates.sh", text, exit, c.wantExit, c.naming...)
+			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.wantExit == 0) {
+				t.Errorf("image tarball saved = %v; want it saved only when the scan ended cleanly", err == nil)
+			}
+			for _, line := range strings.Split(g.calls(), "\n") {
+				if !strings.HasPrefix(line, "image ") {
+					continue
+				}
+				for _, flag := range []string{"--config", "--ignorefile", "--secret-config"} {
+					if !strings.Contains(line, flag+"  ") {
+						t.Errorf("trivy image call %q; want %s \"\", so no file where it runs is read", line, flag)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSignImages_FailsADigestListHoldingAnImageNotNamedByDigest(t *testing.T) {
+	digests, _ := json.Marshal(map[string]string{"app": "ghcr.io/example/app@sha256:aaaa", "worker": "ghcr.io/example/worker:latest"})
+	g := newGateRun(t, "", []string{"cosign"})
+	writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
+		"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n")
+
+	text, exit := g.run(nil, "sign-images.sh", string(digests), "https://github.com/example/app/.github/workflows/ci.yml@refs/heads/main")
+
+	wantNaming(t, "sign-images.sh", text, exit, 1, "worker", "ghcr.io/example/worker:latest")
 }
 
 const fixableImage = `{"Results":[{"Target":"app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}]}]}`

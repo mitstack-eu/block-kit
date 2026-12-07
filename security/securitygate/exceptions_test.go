@@ -73,6 +73,8 @@ func TestValidateExceptions_RefusesAnIncompleteOrExpiredEntry(t *testing.T) {
 		{"an entry with no reason", func(e *Exception) { e.Reason = "" }, "reason"},
 		{"an entry with no proof", func(e *Exception) { e.Proof = "" }, "proof"},
 		{"an entry whose proof is no https link", func(e *Exception) { e.Proof = "see the ticket" }, "proof"},
+		{"an entry whose proof link names no host", func(e *Exception) { e.Proof = "https:///GO-2026-1" }, "proof"},
+		{"an entry whose reason is only spaces", func(e *Exception) { e.Reason = "   " }, "reason"},
 		{"an entry with no expiry", func(e *Exception) { e.Expires = "" }, "expires"},
 		{"an entry whose expiry is no date", func(e *Exception) { e.Expires = "next month" }, "expires"},
 		{"an entry past its date", func(e *Exception) { e.Expires = "2026-12-06" }, "expired"},
