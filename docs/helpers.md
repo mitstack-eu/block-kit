@@ -1354,10 +1354,19 @@ gets the four files exactly as they were before groups and logins existed.
 #### Choosing the engine's version
 
 An engine whose `Versions` is set lets a subscription choose which of its
-versions it runs through one input, `Versions.Input`, such as
-`postgresVersion` for docker-postgres. No version reads another's data, so a
-change of version starts the database empty, and the `Database` refuses one
-while the app's database holds a table.
+versions it runs through one input. `Versions` has four fields, which the
+`Versions` row of [What the engine gives](#what-the-engine-gives) also lists:
+
+- `Input` names the param that picks the version, such as `storeVersion`.
+- `Default` is the version the engine's own `Image`, `DataDir` and
+  `Environment` run.
+- `Each` maps every other version's name to a `dockerhost.Version`, which
+  holds that version's own `Image`, `DataDir` and `Environment`.
+- `Tables` is a health check that prints how many tables the app's database
+  holds.
+
+No version reads another's data, so a change of version starts the database
+empty, and the `Database` refuses one while the app's database holds a table.
 
 A request that leaves the input empty gets the four files exactly as they
 were before versions existed, running `Versions.Default` with the engine's own
@@ -1372,27 +1381,35 @@ compose file in three places:
   node report carries that number as the check's newest output.
 - The label `mitstack.dev/engine-version` names the version.
 
-A change of version reads the version the held compose file names, or
-`Versions.Default` when it names none, and checks three things before it
-writes anything:
+A change of version starts from the compose file the host's repository holds
+for the database at the head of main. It reads the version that file's label
+names, or `Versions.Default` when it names none, and checks three things
+before it writes anything:
 
-1. When the held compose file runs the engine's own health check, the
-   database cannot report its tables, so the change is refused as
+1. When that compose file runs the engine's own health check, the database
+   cannot report its tables, so the change is refused as
    `version-unchecked`. The refusal tells you to name the version it runs
    first, and the new one once the database reads active again.
-2. The change takes the number only from a report the host sent within its
-   report interval and a minute, whose agent synced main's head and whose
-   container reads healthy. An older number may miss what the app has
-   written since. Without such a report, or when the check has printed no
-   number yet, the change waits for the next report.
+2. The change takes the number only from a node report the host sent within
+   six minutes, its five-minute report interval and a minute, whose agent
+   synced main's head and whose container reads healthy. Without such a
+   report, or when the check has printed no number yet, the change waits
+   for the next report. A database whose container is unhealthy or keeps
+   restarting therefore cannot change version until it runs healthy again.
 3. When the number is above zero, the change is refused as
    `version-holds-data`. At zero, the database lands on the new version.
 
-For docker-postgres, moving a database whose version was never set from 18
-to 17 takes two upgrades. The first sets `postgresVersion` to `18`, which
-restarts the database with the counting health check. The second sets it to
-`17` once the database reads active, and lands only while the app's database
-holds no table.
+Even a number that passes may be a few minutes old by the time the container
+restarts: up to six minutes for the report, 30 seconds for the health check,
+and the agent's next sync. An app writing in that span writes into the old
+version, whose data stays in its own data directory on the volume, since no
+change of version deletes data.
+
+So for an engine `store` whose `Default` is `2`, moving a database whose
+version was never set to `1` takes two upgrades. The first sets
+`storeVersion` to `2`, which restarts the database with the counting health
+check and keeps its data. The second sets it to `1` once the database reads
+active, and lands only while the app's database holds no table.
 
 #### How the app reaches its database
 
@@ -1444,7 +1461,9 @@ any of these holds:
 A host that has sent no node report giving its capacity yet gets no refusal.
 The subscribe writes nothing and waits for that report, as
 [Sizing an app against what the host holds](#sizing-an-app-against-what-the-host-holds)
-describes.
+describes. A change of version waits the same way, writing nothing, until a
+recent report counts the database's tables, as
+[Choosing the engine's version](#choosing-the-engines-version) describes.
 
 #### What the engine gives
 
@@ -1460,7 +1479,7 @@ An `Engine` names the rest:
 | `Dump`, `Restore` | One command line each, which the engine writes to connect as `dockerhost.DatabaseUser` to `dockerhost.DatabaseName`, reading the password from `$DB_PASSWORD`. The host splits `Dump` into words as a shell would, runs it in the container without a shell, and keeps what it writes to its output as the backup, so a line that reads a variable calls `sh -c` itself. A host that replaces a lost one runs `Restore` through `sh -c` in the new container, with the newest backup on its input |
 | `Trouble` | A regular expression. While the database waits on a container that starts, or that is down before the database ever read active, the newest output line it matches is quoted in the status detail of that wait, and nil quotes none. A failure's detail quotes no output |
 | `Roles` | How the engine makes groups and logins, or nil for an engine that makes none. `Rights` lists the rights a group may hold. `Reserved` matches the names the engine keeps for itself. `Entrypoint`, `Dump` and `Restore` replace the engine's own once a subscription asks for roles. The entrypoint reads `DB_GROUPS`, `DB_LOGINS` and each login's `DB_PASSWORD_<LOGIN>` at every start |
-| `Versions` | The versions a subscription may choose between, or nil for an engine that runs one. `Input` names the param, `Default` is the version the engine's own fields run, `Each` gives every other version's `Image`, `DataDir` and `Environment`, and `Tables` is the health check that prints how many tables the app's database holds, as [Choosing the engine's version](#choosing-the-engines-version) describes |
+| `Versions` | The versions a subscription may choose between, or nil for an engine that runs one. `Input` names the param, `Default` is the version the engine's own fields run, `Each` maps every other version's name to a `dockerhost.Version` holding its `Image`, `DataDir` and `Environment`, and `Tables` is the health check that prints how many tables the app's database holds, as [Choosing the engine's version](#choosing-the-engines-version) describes |
 
 #### Removing the database and reading it
 
