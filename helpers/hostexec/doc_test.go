@@ -2,45 +2,25 @@ package hostexec_test
 
 import (
 	"go/ast"
-	"go/doc"
 	"go/parser"
 	"go/token"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // RunOutput sends the script exactly as Run does, so a reader who finds it without Run's doc must not miss the CloudTrail constraint.
 func TestRunOutputDocCarriesTheSameCloudTrailConstraintAsRun(t *testing.T) {
-	fset := token.NewFileSet()
-	names, err := filepath.Glob("*.go")
+	f, err := parser.ParseFile(token.NewFileSet(), "hostexec.go", nil, parser.ParseComments)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("parsing hostexec.go: %v", err)
 	}
-	var files []*ast.File
-	for _, name := range names {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments)
-		if err != nil {
-			t.Fatalf("parsing the hostexec sources: %v", err)
-		}
-		files = append(files, f)
-	}
-	pkg, err := doc.NewFromFiles(fset, files, "hostexec", doc.AllDecls)
-	if err != nil || pkg.Name != "hostexec" {
-		t.Fatalf("parsing the hostexec sources: %v", err)
-	}
-
-	var runOutput *doc.Func
-	for _, fn := range pkg.Funcs {
-		if fn.Name == "RunOutput" {
-			runOutput = fn
+	var doc string
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "RunOutput" {
+			doc = fn.Doc.Text()
 		}
 	}
-
-	if runOutput == nil || !strings.Contains(runOutput.Doc, "CloudTrail") {
-		t.Errorf("RunOutput doc = %+v, want an exported RunOutput whose doc names CloudTrail, since it shares sendSSMCommand with Run", runOutput)
+	if !strings.Contains(doc, "CloudTrail") {
+		t.Errorf("the doc of RunOutput in hostexec.go is %q, want it to name CloudTrail, since RunOutput shares sendSSMCommand with Run", doc)
 	}
 }

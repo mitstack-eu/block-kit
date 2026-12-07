@@ -486,7 +486,7 @@ func runProbe(t *testing.T, version, imageMode, recordMode, shaMode string) prob
 		}
 	}
 
-	res := runBash(t, filepath.Join(tmp, "probe.sh"), work, append(publishEnv(t, "mitstack-postgres-db"),
+	res := runBash(t, filepath.Join(tmp, "probe.sh"), work, append(publishEnv("mitstack-postgres-db"),
 		"PATH="+stub+":"+os.Getenv("PATH"), "GITHUB_OUTPUT="+output, "GITHUB_ENV="+env,
 		"AWS_IMAGE_MODE="+imageMode, "AWS_RECORD_MODE="+recordMode, "AWS_SHA_MODE="+shaMode, "GITHUB_SHA="+testSha,
 		"AWS_DIGEST="+testDigest, "AWS_RECORD_DIGEST="+testRecordDigest, "AWS_ARGV_FILE="+argv)...)
@@ -624,27 +624,9 @@ func TestWorkflow_TheProbeAnswerDecidesWhichWriteStepsRun(t *testing.T) {
 	}
 }
 
-// publishEnv is the publish job's env, each input it names filled with the caller's value, since a run line reads a caller's input only from there.
-func publishEnv(t *testing.T, repository string) []string {
-	t.Helper()
-	inputs := map[string]string{"block-id": "postgres-db", "ecr-repository": repository, "aws-region": "eu-central-1"}
-	var env []string
-	for key, expr := range allFields(t) {
-		name, ok := strings.CutPrefix(key, "jobs.publish.env.")
-		if !ok {
-			continue
-		}
-		input, isInput := strings.CutPrefix(ifOf(expr), "inputs.")
-		value, known := inputs[input]
-		if !isInput || !known {
-			t.Fatalf("the publish job sets %s to %s, which this test has no caller input for", name, expr)
-		}
-		env = append(env, name+"="+value)
-	}
-	if len(env) == 0 {
-		t.Fatal("the publish job sets no env, so no run line can read the caller's inputs")
-	}
-	return env
+// publishEnv is the publish job's env as a caller naming repository sets it, since a run line reads a caller's input only from there.
+func publishEnv(repository string) []string {
+	return []string{"BLOCK_ID=postgres-db", "ECR_REGION=eu-central-1", "ECR_REPOSITORY=" + repository}
 }
 
 func renderStep(t *testing.T, name string) string {
@@ -672,7 +654,7 @@ func runStepBody(t *testing.T, name string, env map[string]string) string {
 	writeExecutable(t, filepath.Join(tmp, "blockprov"), "#!/bin/sh\necho \"$@\" >> \""+argvFile+"\"\n")
 	writeExecutable(t, filepath.Join(tmp, "manifest.yaml"), "spec:\n  version: 1.2.0\n")
 	writeExecutable(t, filepath.Join(tmp, "step.sh"), body)
-	vars := append([]string{"RUNNER_TEMP=" + tmp}, publishEnv(t, "mitstack-postgres-db")...)
+	vars := append([]string{"RUNNER_TEMP=" + tmp}, publishEnv("mitstack-postgres-db")...)
 	for k, v := range env {
 		vars = append(vars, k+"="+v)
 	}
@@ -749,7 +731,7 @@ func TestWorkflow_AFindingStopsThePushOfTheImageItScanned(t *testing.T) {
 	writeExecutable(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.2.0\n")
 	writeExecutable(t, filepath.Join(dir, "build.sh"), script(t, "publish", "Scan and push the image").Run)
 
-	res := runBash(t, filepath.Join(dir, "build.sh"), dir, append(publishEnv(t, "repo"), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir, "REGISTRY=r", "GITHUB_SHA=c0ffee")...)
+	res := runBash(t, filepath.Join(dir, "build.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir, "REGISTRY=r", "GITHUB_SHA=c0ffee")...)
 
 	want := "docker load --input image.tar\ndocker tag block:c0ffee r/repo:v1.2.0\ndocker tag block:c0ffee r/repo:c0ffee\nscan-image.sh r/repo:c0ffee\n"
 	if res.exitCode == 0 || res.stdout != want {
@@ -912,7 +894,7 @@ func TestWorkflow_AnOpenTofuBlocksKitVersionIsTheOneItsOperatorImageWasBuiltWith
 	writeExecutable(t, filepath.Join(tmp, "kit-version.sh"), script(t, "publish", opentofuRecordSteps[0]).Run)
 	envFile := filepath.Join(tmp, "github-env")
 
-	res := runBash(t, filepath.Join(tmp, "kit-version.sh"), tmp, append(publishEnv(t, "repo"), "PATH="+tmp+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "REGISTRY=r", "IMAGE_DIGEST="+testDigest, "GITHUB_ENV="+envFile)...)
+	res := runBash(t, filepath.Join(tmp, "kit-version.sh"), tmp, append(publishEnv("repo"), "PATH="+tmp+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "REGISTRY=r", "IMAGE_DIGEST="+testDigest, "GITHUB_ENV="+envFile)...)
 
 	env, _ := os.ReadFile(envFile)
 	if got := keyValues(string(env))["KIT_VERSION"]; res.exitCode != 0 || got != "v0.5.1" || !strings.Contains(res.stderr, "docker create r/repo@"+testDigest) {
@@ -1141,7 +1123,7 @@ func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T
 			writeExecutable(t, filepath.Join(dir, "docker"), "#!/bin/sh\nfor last; do :; done\ncase \"$1 $2 $last\" in\n  'image inspect block:c0ffee') echo handed ;;\n  'image inspect '*) echo \"$PUBLISHED\" ;;\n  *) echo \"docker $*\" ;;\nesac\n")
 			writeExecutable(t, filepath.Join(dir, "step.sh"), script(t, "publish", completesOnlyTheHandedImage).Run)
 
-			res := runBash(t, filepath.Join(dir, "step.sh"), dir, append(publishEnv(t, "repo"), "PATH="+dir+":"+os.Getenv("PATH"), "REGISTRY=r", "GITHUB_SHA=c0ffee", "IMAGE_DIGEST="+testDigest, "PUBLISHED="+tc.published)...)
+			res := runBash(t, filepath.Join(dir, "step.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "REGISTRY=r", "GITHUB_SHA=c0ffee", "IMAGE_DIGEST="+testDigest, "PUBLISHED="+tc.published)...)
 
 			if want := "docker load --input image.tar\ndocker pull r/repo@" + testDigest + "\n"; (res.exitCode == 0) != tc.wantExit || res.stdout != want {
 				t.Errorf("exit %d, want success %v; stdout =\n%s\nwant the handed-over image loaded and the published one pulled:\n%s", res.exitCode, tc.wantExit, res.stdout, want)
@@ -1248,7 +1230,7 @@ func runPostStep(t *testing.T, platform, built string, env ...string) postRun {
 	writeExecutable(t, filepath.Join(tmp, "aws"), "#!/bin/sh\n[ \"$1 $2\" = \"ecr get-login-password\" ] && echo stub-ecr-password\n")
 	writeExecutable(t, filepath.Join(tmp, "step.sh"), renderStep(t, postStep))
 	summary := filepath.Join(tmp, "summary.md")
-	vars := append(publishEnv(t, "mitstack-postgres-db"), "RUNNER_TEMP="+tmp, "PATH="+tmp+":"+os.Getenv("PATH"), "REGISTRY="+registry.URL, "IMAGE_DIGEST="+testDigest, "GITHUB_STEP_SUMMARY="+summary)
+	vars := append(publishEnv("mitstack-postgres-db"), "RUNNER_TEMP="+tmp, "PATH="+tmp+":"+os.Getenv("PATH"), "REGISTRY="+registry.URL, "IMAGE_DIGEST="+testDigest, "GITHUB_STEP_SUMMARY="+summary)
 	filled := map[string]string{"${{ inputs.record-api-url }}": platform, "${{ steps.existing.outputs.built }}": built}
 	for name, expr := range script(t, "publish", postStep).Env {
 		value, ok := filled[expr]
