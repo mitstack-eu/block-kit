@@ -3,6 +3,7 @@ package scripts_test
 // Each Semgrep rule the template runs flags every line its test file marks ruleid, no line it marks ok, and names the weakness it catches.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,11 @@ func TestSemgrepRules_FlagEveryRuleidLineAndNoOkLine(t *testing.T) {
 
 			if err != nil {
 				t.Errorf("semgrep --test on the %s rules: %v\n%s", lang, err, out)
+			}
+			// semgrep --test exits 0 when it finds no rule to test, so the count it reports must match the rules.
+			rules, _ := filepath.Glob("../security/semgrep/" + lang + "/*.yaml")
+			if want := fmt.Sprintf("%d/%d: ✓ All tests passed", len(rules), len(rules)); len(rules) == 0 || !strings.Contains(string(out), want) {
+				t.Errorf("semgrep --test on the %s rules did not report %q, so not every rule ran against its test file:\n%s", lang, want, out)
 			}
 		})
 	}
