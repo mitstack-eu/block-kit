@@ -2612,7 +2612,8 @@ err := landing.Propose(ctx, client, landing.Proposal{
 	Repository:   "acme/shop",
 	Name:         "upstream",
 	Title:        "Build acme/tracker at " + commit,
-	Files:        map[string]string{".mitstack/upstream.env": "UPSTREAM_COMMIT=" + commit + "\n"},
+	Files:        map[string]string{"upstream.env": "UPSTREAM_COMMIT=" + commit + "\n"},
+	Removes:      []string{"build/upstream.env"},
 })
 ```
 
@@ -2623,7 +2624,14 @@ digits and dashes. It is never `remove`, because `mitstack/<subscription>/remove
 is the branch `landing.Remove` opens at unsubscribe, as the next section
 describes. One subscription may keep several proposals, one per name.
 
-`Propose` writes nothing while main already carries the files. Otherwise it
+`Removes` is optional. It lists the paths main no longer holds once the pull
+request merges, such as a file the block kept at an earlier path. The commit
+that writes `Files` deletes each listed path main holds, and skips one main
+does not hold. A path in `Removes` must not be empty or also appear in
+`Files`, or `Propose` refuses the proposal before any request.
+
+`Propose` writes nothing while main already carries the files and holds none
+of the paths in `Removes`. Otherwise it
 moves the proposal's branch onto the new file set, reusing the open pull
 request rather than opening another. A pull request someone closed unmerged
 is not reopened, and the next call opens a new one. `Propose` merges the pull

@@ -25,6 +25,8 @@ type Proposal struct {
 	Title string
 	// Files maps each path to the content main carries once the pull request merges.
 	Files map[string]string
+	// Removes names each path main no longer holds once the pull request merges, deleted by the commit that writes Files.
+	Removes []string
 }
 
 // proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove", the subscription's removal branch.
@@ -46,20 +48,24 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	case head == "":
 		return p.noMain(ctx, c)
 	}
-	carried, err := a.carries(ctx, head, p.Files)
+	carried, err := a.carries(ctx, head, p)
 	if err != nil {
 		return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 	}
 	if carried {
 		return nil
 	}
+	removed, err := a.heldPaths(ctx, head, p.Removes)
+	if err != nil {
+		return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
+	}
 	branch := BranchPrefix(p.Subscription) + p.Name
 	trailer := observe.GitHubSubscriptionTrailer(p.Subscription)
-	commit, err := a.proposalCommit(ctx, branch, head, p.Title+"\n\n"+trailer, p.Files)
+	commit, err := a.proposalCommit(ctx, branch, head, p.Title+"\n\n"+trailer, p, removed)
 	if err != nil {
 		return err
 	}
-	pr, err := a.pullRequest(ctx, branch, p.Title, proposalBody(p.Files))
+	pr, err := a.pullRequest(ctx, branch, p.Title, proposalBody(p.Files, removed))
 	if err != nil {
 		return err
 	}
@@ -98,22 +104,43 @@ func checkProposal(p Proposal) error {
 	if len(p.Files) == 0 {
 		return fmt.Errorf("landing: proposal %s holds no file", p.Name)
 	}
+	for _, path := range p.Removes {
+		if _, written := p.Files[path]; written || path == "" {
+			return fmt.Errorf("landing: proposal %s removes %q, which is empty or a path it writes", p.Name, path)
+		}
+	}
 	return nil
 }
 
-// carries reports whether commit holds every file at its content.
-func (a api) carries(ctx context.Context, commit string, files map[string]string) (bool, error) {
-	for _, path := range slices.Sorted(maps.Keys(files)) {
+// carries reports whether commit holds every file of p at its content and none of the paths p removes.
+func (a api) carries(ctx context.Context, commit string, p Proposal) (bool, error) {
+	for _, path := range slices.Sorted(maps.Keys(p.Files)) {
 		content, found, err := a.c.ReadFileAt(ctx, a.repo, commit, path)
-		if err != nil || !found || string(content) != files[path] {
+		if err != nil || !found || string(content) != p.Files[path] {
 			return false, err
 		}
 	}
-	return true, nil
+	held, err := a.heldPaths(ctx, commit, p.Removes)
+	return err == nil && len(held) == 0, err
 }
 
-// proposalCommit returns the branch's commit when it already carries the files onto main's head, and otherwise builds one and points the branch at it.
-func (a api) proposalCommit(ctx context.Context, branch, head, message string, files map[string]string) (string, error) {
+// heldPaths returns the paths among paths that commit holds, so a commit deletes only what its parent has.
+func (a api) heldPaths(ctx context.Context, commit string, paths []string) ([]string, error) {
+	var held []string
+	for _, path := range paths {
+		found, err := heldAt(ctx, a.c, a.repo, commit, path)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			held = append(held, path)
+		}
+	}
+	return held, nil
+}
+
+// proposalCommit returns the branch's commit when it already carries p onto main's head, and otherwise builds one writing p's files and deleting removed, and points the branch at it.
+func (a api) proposalCommit(ctx context.Context, branch, head, message string, p Proposal, removed []string) (string, error) {
 	current, err := a.branchCommit(ctx, branch)
 	if err != nil {
 		return "", err
@@ -124,15 +151,18 @@ func (a api) proposalCommit(ctx context.Context, branch, head, message string, f
 			return "", err
 		}
 		if onHead {
-			carried, err := a.carries(ctx, current, files)
+			carried, err := a.carries(ctx, current, p)
 			if err != nil || carried {
 				return current, err
 			}
 		}
 	}
-	changes := make(map[string]*string, len(files))
-	for path, content := range files {
+	changes := make(map[string]*string, len(p.Files)+len(removed))
+	for path, content := range p.Files {
 		changes[path] = &content
+	}
+	for _, path := range removed {
+		changes[path] = nil
 	}
 	built, err := a.c.BuildCommit(ctx, a.repo, head, message, changes)
 	if err != nil {
@@ -144,11 +174,17 @@ func (a api) proposalCommit(ctx context.Context, branch, head, message string, f
 	return built.SHA, a.repos(ctx, http.MethodPatch, "/git/refs/heads/"+branch, map[string]any{"sha": built.SHA, "force": true}, nil)
 }
 
-func proposalBody(files map[string]string) string {
+func proposalBody(files map[string]string, removed []string) string {
 	var b strings.Builder
 	b.WriteString("This pull request brings these files, which a mitstack subscription keeps, onto main:\n\n")
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(&b, "- `%s`\n", path)
+	}
+	if len(removed) > 0 {
+		b.WriteString("\nIt removes these files from main:\n\n")
+		for _, path := range slices.Sorted(slices.Values(removed)) {
+			fmt.Fprintf(&b, "- `%s`\n", path)
+		}
 	}
 	return b.String()
 }
