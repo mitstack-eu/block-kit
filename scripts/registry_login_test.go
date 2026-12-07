@@ -5,6 +5,7 @@ package scripts_test
 import (
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,6 +57,7 @@ type fakeOpenBao struct {
 	refuseRead bool // the token's policy does not reach the role's credentials
 	refuseEnd  bool // the revoke answers 403
 	hang       bool // OpenBao accepts the connection and never answers
+	release    chan struct{}
 
 	mu  sync.Mutex
 	rec baoRecord
@@ -63,12 +65,13 @@ type fakeOpenBao struct {
 
 func newFakeOpenBao(t *testing.T, configure func(*fakeOpenBao)) *fakeOpenBao {
 	t.Helper()
-	f := &fakeOpenBao{}
+	f := &fakeOpenBao{release: make(chan struct{})}
 	if configure != nil {
 		configure(f)
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(f.release) })
 	f.url = srv.URL
 	f.caFile = filepath.Join(t.TempDir(), "ca.pem")
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
@@ -98,7 +101,12 @@ func (f *fakeOpenBao) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.hang {
-		<-r.Context().Done()
+		// The body is drained first, since the server notices a closed connection only once it reads past the request.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-f.release:
+		}
 		return
 	}
 	switch {
