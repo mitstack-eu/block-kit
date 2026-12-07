@@ -5,7 +5,8 @@
 # Usage: refuse-silencers.sh <repository>
 #
 #   exit 0  no silencing file, and every exception is complete and unexpired
-#   exit 1  a silencing file or an inline trivy ignore is tracked, or an exception is invalid, each named
+#   exit 1  a silencing file or an inline trivy or tfsec ignore is tracked, or an exception is invalid, each named
+#   exit 2  git cannot list the repository's files
 #
 # Why this exists. The scanners read ignore files and inline ignores from the tree they scan, so a pull
 # request could hide its own finding; security/exceptions.yaml, with a reason, a proof and an expiry, is the
@@ -15,19 +16,26 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-readonly SILENCERS='(^|/)(\.gitleaksignore|\.gitleaks\.toml|\.trivyignore(\.yaml)?|trivy\.ya?ml|\.semgrepignore|osv-scanner\.toml|\.?zizmor\.ya?ml)$'
+readonly SILENCERS='(^|/)(\.gitleaksignore|\.gitleaks\.toml|\.trivyignore(\.yaml)?|trivy\.ya?ml|trivy-secret\.ya?ml|\.semgrepignore|osv-scanner\.toml|\.?zizmor\.ya?ml)$'
 readonly CONFIG_FILES='(^|/)(Dockerfile|Containerfile)[^/]*$|\.(ya?ml|tf|json)$'
+readonly INLINE_IGNORES='trivy:ignore|tfsec:ignore'
 
 main() {
-  local repo="${1:?usage: refuse-silencers.sh <repository>}" status=0 path
+  local repo="${1:?usage: refuse-silencers.sh <repository>}" status=0 path marker listed
+  listed=$(mktemp)
+  if ! git -C "$repo" ls-files -z > "$listed" 2>/dev/null; then
+    echo "ERROR: git cannot list the files of $repo, so a silencing file there would go unseen"
+    return 2
+  fi
   while IFS= read -r path; do
     echo "FAIL: $path would silence a scan; accept a finding in security/exceptions.yaml instead"
     status=1
-  done < <(git -C "$repo" ls-files | grep -E "$SILENCERS")
-  while IFS= read -r path; do
-    echo "FAIL: $path holds a trivy:ignore comment, which would silence the config scan"
+  done < <(grep -zE "$SILENCERS" "$listed" | tr '\0' '\n')
+  while IFS=: read -r path marker; do
+    echo "FAIL: $path holds a $marker comment, which would silence the config scan"
     status=1
-  done < <(git -C "$repo" ls-files -z | grep -zE "$CONFIG_FILES" | (cd "$repo" && xargs -0r grep -l 'trivy:ignore' --))
+  done < <(grep -zE "$CONFIG_FILES" "$listed" | (cd "$repo" && xargs -0r grep -oHE "$INLINE_IGNORES" --) | sort -u)
+  rm -f "$listed"
   if [ -f "$repo/security/exceptions.yaml" ]; then
     securitygate exceptions -file "$repo/security/exceptions.yaml" 2>&1 || status=1
   fi

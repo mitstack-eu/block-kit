@@ -58,7 +58,7 @@ jobs:
 | `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
 | `login` | How the push logs in: `github-packages` with the run's token, or `ecr` through the run's OIDC token; any other value is refused | Empty |
 | `aws-role`, `aws-region` | The role and region of an `ecr` login | Empty, `eu-central-1` |
-| `push` | Push the images once every check passed | `false` |
+| `push` | Push the images once every check passed, on a push or a manual run only | `false` |
 | `sign` | Sign each pushed digest | `true` |
 | `extra-check` | A script in your repository run with each local image reference; a non-zero exit fails the image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
@@ -84,18 +84,19 @@ in the kit, against one stop rule per scanner.
 | Trivy, image | A vulnerability with a fix, a licence in the forbidden category, and any secret |
 | Trivy, settings | A high or critical misconfiguration, such as a privileged Kubernetes container |
 | Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep` |
-| zizmor | A medium or higher finding in a workflow, an ignored one included |
+| zizmor | A medium or higher finding in a workflow, an ignored one included, and one of a severity the kit does not know |
 
-A scanner that writes no report fails its job too. So does one that reads no
-file while your repository holds files it should read, since such a pass would
-prove nothing.
+A scanner that writes no report fails its job too, and so does one that exits
+with an error. So does one that reads no file while your repository holds files
+it should read, since such a pass would prove nothing.
 
 ## Accepting a finding you cannot fix yet
 
 The scanners read ignore files and inline ignore comments from the tree they
 scan, so a pull request could hide its own finding. The security job therefore
 fails a repository that tracks a file such as `.gitleaksignore`,
-`.trivyignore` or `.semgrepignore`, or a `trivy:ignore` comment.
+`.trivyignore`, `trivy-secret.yaml` or `.semgrepignore`, or a `trivy:ignore`
+or `tfsec:ignore` comment.
 
 The one place to accept a finding is `security/exceptions.yaml` in your
 repository. Each entry names the rule and the object of one finding, says why

@@ -191,10 +191,7 @@ jobs:
   # unreachable to every block importing it. A thin caller by design: the
   # script owns the decision and the version arithmetic, and no copy of
   # either lives here.
-  # A release also tags the tools image the go job pushed and signed, in the
-  # public package ghcr.io/mitstack-eu/block-kit-tools, with the planned
-  # version, pulls it with no login, and copies every tool out of it. A digest
-  # cannot sit in the commit its image is built from, so the script tags a
+  # A digest cannot sit in the commit its image is built from, so the script tags a
   # commit on top of main's that writes the reference into tools.Image, and
   # main's tools.Image names no image.
   release:

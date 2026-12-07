@@ -31,11 +31,16 @@ securitygate() {
   "$TEMPLATE_SECURITYGATE" "$@"
 }
 
-# judge_scan judges one scanner's report into <out>/<tool>.findings.json, refusing a missing or empty report.
+# A scanner that wrote no report did not run to the end, so it is never read as clean.
 judge_scan() {
   local tool="$1" report="$2" out="$3" repo="$4" expect="${5:--1}" exit="${6:-0}"
   if [ ! -s "$report" ]; then
     echo "ERROR: $tool wrote no report (exit $exit), so it did not run to the end"
+    return 2
+  fi
+  # Every scanner runs with its findings kept out of its exit status, save osv-scanner, whose 1 means it found some.
+  if [ "$exit" -ne 0 ] && ! { [ "$tool" = osv-scanner ] && [ "$exit" -eq 1 ]; }; then
+    echo "ERROR: $tool exited $exit, so its report cannot be read as complete"
     return 2
   fi
   securitygate judge -tool "$tool" -report "$report" -out "$out/$tool.findings.json" \
@@ -66,7 +71,8 @@ registry_login() {
   return "$status"
 }
 
-# tracked_count counts the files the repository tracks whose path matches the extended regular expression.
 tracked_count() {
-  git -C "$1" ls-files | grep -Ec "$2" || true
+  local files
+  files=$(git -C "$1" ls-files 2>/dev/null) || return 2
+  grep -Ec "$2" <<<"$files" || true
 }

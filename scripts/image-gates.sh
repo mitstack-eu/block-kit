@@ -39,10 +39,11 @@ main() {
   trivy=$(template_tool trivy) || exit 1
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
   rm -f "$report" "$sbom"
-  "$trivy" image --scanners vuln,license,secret --list-all-pkgs --format json --output "$report" "$ref" || rc=$?
+  "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
+    --format json --output "$report" "$ref" || rc=$?
   judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" || status=1
   [ ! -f "$out/trivy-image.findings.json" ] || mv "$out/trivy-image.findings.json" "$out/$name.trivy-image.findings.json"
-  "$trivy" convert --format cyclonedx --output "$sbom" "$report"
+  "$trivy" convert --config "" --ignorefile "" --format cyclonedx --output "$sbom" "$report"
   if ! jq -e '.bomFormat == "CycloneDX"' "$sbom" >/dev/null 2>&1; then
     echo "FAIL: $name: the CycloneDX SBOM is empty or unreadable"
     status=1

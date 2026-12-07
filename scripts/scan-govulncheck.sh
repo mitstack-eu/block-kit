@@ -8,10 +8,10 @@
 #
 #   exit 0  no module calls a vulnerable function
 #   exit 1  one does, naming the advisory and the module at its version
-#   exit 2  govulncheck wrote no report for a module
+#   exit 2  govulncheck wrote no report for a module or exited with an error, or the repository holds no Go module
 #
-# Why this exists. Every module is scanned, a nested one included, so none is left out by a list
-# someone forgot to extend.
+# Why this exists. Every module is scanned, a nested one included and a fixture under testdata or vendor
+# left out, so none is missed by a list someone forgot to extend.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -32,6 +32,11 @@ main() {
     (cd "$repo/$dir" && "$bin" -json "${db[@]}" ./...) > "$reports/$n.json" || rc=$?
     if [ ! -s "$reports/$n.json" ]; then
       echo "ERROR: govulncheck wrote no report for $dir (exit $rc)"
+      exit 2
+    fi
+    # In -json mode govulncheck exits 0 whatever it finds, so any other status is an error.
+    if [ "$rc" -ne 0 ]; then
+      echo "ERROR: govulncheck exited $rc for $dir, so its report cannot be read as complete"
       exit 2
     fi
   done < <(git -C "$repo" ls-files | grep -E '(^|/)go\.mod$' | grep -Ev '(^|/)(testdata|vendor)/' | xargs -r -n1 dirname)

@@ -214,7 +214,7 @@ jobs:
   push:
     name: push
     needs: [build, govulncheck, image, security]
-    if: inputs.push && inputs.images != '[]' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'
+    if: inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read

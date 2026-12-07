@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -111,7 +112,7 @@ func unquote(v string) string {
 	return v
 }
 
-// validateExceptions returns one error per entry that is incomplete, names no silenceable scanner, or expired before today.
+// validateExceptions returns one error per invalid entry.
 func validateExceptions(entries []Exception, today time.Time) []error {
 	var errs []error
 	for _, e := range entries {
@@ -129,15 +130,15 @@ func validateException(e Exception, today time.Time) error {
 	}
 	values := map[string]string{"rule": e.Rule, "object": e.Object, "reason": e.Reason, "proof": e.Proof, "expires": e.Expires}
 	for _, f := range exceptionFields {
-		if values[f] == "" {
+		if strings.TrimSpace(values[f]) == "" {
 			return fmt.Errorf("%s: no %s", name, f)
 		}
 	}
 	if !hasSilenceablePrefix(e.Rule) {
 		return fmt.Errorf("%s: the rule names no scanner an exception can silence (%s)", name, strings.Join(silenceable, " "))
 	}
-	if !strings.HasPrefix(e.Proof, "https://") {
-		return fmt.Errorf("%s: the proof %q is no https link", name, e.Proof)
+	if proof, err := url.Parse(e.Proof); err != nil || proof.Scheme != "https" || proof.Host == "" {
+		return fmt.Errorf("%s: the proof %q is no https link to a host", name, e.Proof)
 	}
 	expires, err := time.Parse(time.DateOnly, e.Expires)
 	if err != nil {

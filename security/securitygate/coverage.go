@@ -14,7 +14,6 @@ type coverBlock struct {
 	covered    bool
 }
 
-// mergeProfiles counts each block once across every profile, covered when any profile ran it.
 func mergeProfiles(paths []string) (covered, total int, err error) {
 	blocks := map[string]*coverBlock{}
 	var order []string

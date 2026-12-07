@@ -12,8 +12,9 @@
 #
 # It writes <out>/<tool>.json, the scanner's report, and <out>/<tool>.findings.json, the judged findings.
 #
-# Why this exists. Every config and ignore path comes from the kit, never the scanned repository, so no
-# file a pull request adds can loosen a scan, and a scanner that read nothing is not read as clean.
+# Why this exists. Every config and ignore path the scanners take is the kit's, and refuse-silencers.sh
+# fails a repository tracking a file a scanner would read in its place, so no file a pull request adds can
+# loosen a scan, and a scanner that read nothing is not read as clean.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -40,20 +41,20 @@ scan_gitleaks() {
 scan_osv() {
   local repo="$1" report="$2" bin
   bin=$(template_tool osv-scanner) || return 2
-  "$bin" scan --recursive --all-packages --allow-no-lockfiles --format json \
+  "$bin" scan --recursive --all-packages --allow-no-lockfiles --no-ignore --format json \
     --config "$TEMPLATE_KIT/security/osv-scanner-config.toml" --output-file "$report" "$repo"
 }
 
 scan_zizmor() {
   local repo="$1" report="$2" bin
   bin=$(template_tool zizmor) || return 2
-  "$bin" --no-config --no-ignores --offline --format json "$repo" > "$report"
+  "$bin" --no-config --no-ignores --offline --format json --no-exit-codes "$repo" > "$report"
 }
 
 scan_trivy_config() {
   local repo="$1" report="$2" bin
   bin=$(template_tool trivy) || return 2
-  "$bin" config --include-non-failures --format json --output "$report" "$repo"
+  "$bin" config --config "" --ignorefile "" --include-non-failures --format json --output "$report" "$repo"
 }
 
 scan_semgrep() {
@@ -62,6 +63,13 @@ scan_semgrep() {
   docker run --rm --network none -v "$repo:/src:ro" -v "$TEMPLATE_KIT:/kit:ro" -w /src "$image" \
     semgrep scan --config /kit/security/semgrep/go --config /kit/security/semgrep/shell \
     --disable-nosem --no-git-ignore --metrics=off --json . > "$report"
+}
+
+# A directory git cannot list would count no files, which reads as nothing to scan.
+count_or_stop() {
+  tracked_count "$1" "$2" && return 0
+  echo "ERROR: git cannot list the files of $1, so what the scanner must read is unknown" >&2
+  return 2
 }
 
 main() {
@@ -75,16 +83,16 @@ main() {
   case "$tool" in
     gitleaks) scan_gitleaks "$repo" "$report" || status=$? ;;
     osv-scanner)
-      expect=$(tracked_count "$repo" '(^|/)(go\.mod|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|requirements\.txt)$')
+      expect=$(count_or_stop "$repo" '(^|/)(go\.mod|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|requirements\.txt)$') || exit 2
       scan_osv "$repo" "$report" || status=$?
       ;;
     zizmor) scan_zizmor "$repo" "$report" || status=$? ;;
     trivy-config)
-      expect=$(tracked_count "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$')
+      expect=$(count_or_stop "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$') || exit 2
       scan_trivy_config "$repo" "$report" || status=$?
       ;;
     semgrep)
-      expect=$(tracked_count "$repo" '\.(go|sh|bash)$')
+      expect=$(count_or_stop "$repo" '\.(go|sh|bash)$') || exit 2
       scan_semgrep "$repo" "$report" || status=$?
       ;;
     *)

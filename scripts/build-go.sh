@@ -7,7 +7,7 @@
 #   exit 0  every module built, vetted, linted and tested, and coverage meets the floor
 #   exit 1  a step failed, each named, or coverage is below the floor
 #
-# A module under a testdata directory is a fixture and is left out. Each module's coverage profile is
+# A module under a testdata or vendor directory is left out. Each module's coverage profile is
 # written to <out>/coverage-<n>.out.
 #
 # Why this exists. A repository with several modules is gated whole, with the kit's golangci-lint

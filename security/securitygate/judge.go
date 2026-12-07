@@ -232,7 +232,6 @@ type trivyReport struct {
 	}
 }
 
-// judgeTrivyImage stops on a vulnerability with a fix, a licence in the forbidden category and any secret.
 func judgeTrivyImage(raw []byte) (Result, error) {
 	var rep trivyReport
 	if err := strictJSON(raw, &rep); err != nil {
@@ -333,12 +332,12 @@ func judgeZizmor(raw []byte) (Result, error) {
 		}
 		severity := strings.ToLower(f.Determinations.Severity)
 		res.Findings = append(res.Findings, Finding{Rule: "zizmor:" + f.Ident, Object: object, Severity: severity,
-			Stops: severity == "medium" || severity == "high"})
+			Stops: severity != "informational" && severity != "low"})
 	}
 	return res, nil
 }
 
-// applyExceptions marks each finding an entry names by rule and object, and returns the entries that matched.
+// An exception matches on rule and object together, never on a rule alone.
 func applyExceptions(findings []Finding, entries []Exception) ([]Finding, []Exception) {
 	out := append([]Finding(nil), findings...)
 	var applied []Exception

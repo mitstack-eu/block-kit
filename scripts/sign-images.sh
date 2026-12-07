@@ -5,7 +5,7 @@
 # Usage: sign-images.sh '{"<name>": "<registry>/<name>@sha256:<digest>", ...}' <certificate identity>
 #
 #   exit 0  every digest is signed and its signature verifies as <certificate identity>
-#   exit 1  a signature could not be made or does not verify
+#   exit 1  an image is not named by digest, or a signature could not be made or does not verify
 #
 # Why this exists. A signature that verifies only as the template's own workflow tells a cluster the
 # image came from a run that passed every gate.
@@ -19,7 +19,17 @@ readonly ISSUER=https://token.actions.githubusercontent.com
 main() {
   [ "$#" -eq 2 ] || { echo "Usage: sign-images.sh <digests json> <certificate identity>" >&2; exit 2; }
   local digests="$1" identity="$2" cosign ref status=0 refs
-  if ! refs=$(jq -er 'to_entries | map(.value | select(test("@sha256:[0-9a-f]+$"))) | .[]' <<<"$digests"); then
+  local undigested
+  if ! undigested=$(jq -r 'to_entries[] | select(.value | type != "string" or (test("@sha256:[0-9a-f]+$") | not))
+                           | "\(.key) \(.value)"' <<<"$digests"); then
+    echo "FAIL: $digests is no JSON object of image digests, so nothing can be signed"
+    exit 1
+  fi
+  if [ -n "$undigested" ]; then
+    echo "FAIL: an image is not named by digest, so none of the list is signed: $undigested"
+    exit 1
+  fi
+  if ! refs=$(jq -er '.[]' <<<"$digests"); then
     echo "FAIL: $digests names no image by digest, so nothing can be signed"
     exit 1
   fi

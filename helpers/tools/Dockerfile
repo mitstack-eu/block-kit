@@ -89,3 +89,4 @@ COPY helpers/tools/scripts/copy-tool.sh /copy-tool/copy-tool.sh
 COPY --from=signin /out/mitstack-signin /mitstack-signin
 COPY --from=probe /out/mitstack-probe /mitstack-probe
 COPY --from=cert /out/mitstack-cert /mitstack-cert
+USER 65532:65532
