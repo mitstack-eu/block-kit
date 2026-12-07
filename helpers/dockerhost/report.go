@@ -32,6 +32,7 @@ const SyncedCommitSince = "0.8.0"
 type Report struct {
 	body, state json.RawMessage
 	absence     *contract.Absence
+	receivedAt  time.Time
 }
 
 // NewestReport reads the newest of the host subscription's node reports, found false while the host has sent none, except that a host the platform attests absent answers a report holding no volume without reading any.
@@ -61,6 +62,7 @@ func NewestReport(ctx context.Context, api observe.NodeReportsAPI, d contract.De
 	if err != nil {
 		return Report{}, false, fmt.Errorf("reading the host's newest node report: %w", err)
 	}
+	report.receivedAt = newest.ReceivedAt
 	return report, true, nil
 }
 

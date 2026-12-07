@@ -1,7 +1,9 @@
 package dockerhost
 
 import (
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +66,38 @@ type Engine struct {
 	Dump, Restore string
 	Trouble       *regexp.Regexp
 	Roles         *Roles
+	Versions      *Versions
+}
+
+// Versions are the versions of an engine a subscription chooses between through one input, none reading another's data.
+type Versions struct {
+	// Input is the param naming the version; a request leaving it empty runs Default with the Engine's own files.
+	Input   string
+	Default string
+	Each    map[string]Version
+	// Tables is the health check of a database naming its version, which prints how many tables the app's database holds.
+	Tables []string
+}
+
+// Version is what a version other than Default runs in place of the Engine's own; its Environment adds to the Engine's.
+type Version struct {
+	Image, DataDir string
+	Environment    map[string]string
+}
+
+func (v *Versions) runs(name string) bool {
+	_, other := v.Each[name]
+	return name == v.Default || other
+}
+
+func (v *Versions) named() string {
+	names := append(slices.Collect(maps.Keys(v.Each)), v.Default)
+	slices.Sort(names)
+	last := len(names) - 1
+	if last == 0 {
+		return names[0]
+	}
+	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 var (
@@ -90,6 +124,7 @@ type request struct {
 	passwordSource string
 	roles          roles
 	makesRoles     bool
+	version        string
 }
 
 func readTarget(d contract.Desired) (target, error) {
@@ -130,7 +165,23 @@ func (db Database) readRequest(d contract.Desired) (request, error) {
 	if err != nil {
 		return request{}, err
 	}
-	return request{target: t, size: size, passwordSource: source, roles: asked}, nil
+	version, err := db.readVersion(d)
+	if err != nil {
+		return request{}, err
+	}
+	return request{target: t, size: size, passwordSource: source, roles: asked, version: version}, nil
+}
+
+func (db Database) readVersion(d contract.Desired) (string, error) {
+	v := db.Engine.Versions
+	if v == nil {
+		return "", nil
+	}
+	named := strings.TrimSpace(d.Params[v.Input])
+	if named == "" || v.runs(named) {
+		return named, nil
+	}
+	return "", handler.Refuse("invalid-param", `params["%s"] is %q; %s runs only %s`, v.Input, named, db.Block, v.named())
 }
 
 func (db Database) passwordSource(d contract.Desired) (string, error) {

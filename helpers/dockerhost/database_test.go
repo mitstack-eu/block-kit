@@ -11,10 +11,12 @@ import (
 	"flag"
 	"maps"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -24,8 +26,10 @@ import (
 )
 
 const (
-	dbBlock    = "docker-store"
-	storeImage = "example.org/store:2.1@sha256:0f9e"
+	dbBlock     = "docker-store"
+	storeImage  = "example.org/store:2.1@sha256:0f9e"
+	storeImage1 = "example.org/store:1.9@sha256:7a2c"
+	tablesCheck = "store count-tables --db=app"
 )
 
 var (
@@ -59,7 +63,20 @@ func storeEngine() dockerhost.Engine {
 			Dump:       "store dump --with-owners --db=" + dockerhost.DatabaseName,
 			Restore:    "store load --with-owners --db=" + dockerhost.DatabaseName,
 		},
+		Versions: &dockerhost.Versions{
+			Input: "storeVersion", Default: "2",
+			Each:   map[string]dockerhost.Version{"1": {Image: storeImage1, DataDir: "/data/1", Environment: map[string]string{"STORE_DATA": "/data/1/db"}}},
+			Tables: []string{"CMD-SHELL", tablesCheck},
+		},
 	}
+}
+
+func withVersion(version string) map[string]string {
+	return map[string]string{"storeVersion": version}
+}
+
+func holdingTables(e *dockerhosttest.Database, count string) {
+	e.Containers["shop"] = map[string]any{"healthCheck": map[string]any{"exitCode": 0, "output": count}}
 }
 
 const (
@@ -194,6 +211,19 @@ func TestDatabase_RefusesWhatItCannotLandAndWritesNothing(t *testing.T) {
 		{name: "a login and groups asked of an engine that makes none", class: "invalid-param", says: "docker-store makes no privilege group or extra login",
 			params: withRoles(twoGroups, twoLogins),
 			before: func(_ *testing.T, e *dockerhosttest.Database) { e.DB.Engine.Roles = nil }},
+		{name: "a version the engine does not run", class: "invalid-param", says: `params["storeVersion"] is "0"; docker-store runs only 1 and 2`,
+			params: withVersion("0")},
+		{name: "a change of version on a database landed before it named one", class: "version-unchecked",
+			says:   `set params["storeVersion"] to 2 first, which makes shop's database report how many tables it holds, and to 1 once it reads active`,
+			params: withVersion("1"),
+			before: func(t *testing.T, e *dockerhosttest.Database) { e.Land(t, e.Desired("shop", nil)) }},
+		{name: "a change of version on a database holding a table", class: "version-holds-data",
+			says:   `shop's database holds 3 tables on version 2, whose data version 1 cannot read, so params["storeVersion"] stays 2`,
+			params: withVersion("1"),
+			before: func(t *testing.T, e *dockerhosttest.Database) {
+				e.Land(t, e.Desired("shop", withVersion("2")))
+				holdingTables(e, "3")
+			}},
 		{name: "a GitHub API base off the allowlist", class: "untrusted-api-base", says: "github api base rejected",
 			edit: func(d *contract.Desired) {
 				d.Instances = map[string]contract.InstanceConfig{"github": {Endpoint: "https://api.github.example.org"}}
@@ -380,6 +410,79 @@ func TestDatabase_UpgradeKeepsTheVolumesDiskAndAnUnchangedOneWritesNothing(t *te
 	}
 	if refused(err) != "disk-fixed" || !strings.Contains(err.Error(), `keep params["dbDisk"] at 2Gi`) {
 		t.Errorf("an upgrade to 3Gi = %v; want a disk-fixed refusal keeping 2Gi", err)
+	}
+}
+
+func TestDatabase_RendersTheVersionItsInputNamesWithTheHealthCheckCountingTheTablesItHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, image, volume string
+		environment                  map[string]string
+	}{
+		{name: "the default version named", version: "2", image: storeImage, volume: "store-data:/data"},
+		{name: "the other version", version: "1", image: storeImage1, volume: "store-data:/data/1", environment: map[string]string{"STORE_DATA": "/data/1/db"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDBEnv(t)
+
+			e.Land(t, e.Desired("shop", withVersion(tc.version)))
+
+			s := e.Compose(t, "shop").Services["store"]
+			want := []any{tc.image, []string{tc.volume}, tc.environment, []string{"CMD-SHELL", tablesCheck},
+				map[string]string{"mitstack.dev/subscription": "sub_db_shop", "mitstack.dev/app": "shop", "mitstack.dev/engine-version": tc.version}}
+			got := []any{s.Image, s.Volumes, s.Environment, s.Healthcheck.Test, s.Labels}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("version %s renders the image, volume, environment, health check and labels %q; want %q", tc.version, got, want)
+			}
+		})
+	}
+}
+
+func TestDatabase_ChangesVersionOnceItsHealthCheckReportsNoTableAndWaitsWhileItReportsNone(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, image string
+		waits               bool
+		edit                func(e *dockerhosttest.Database)
+	}{
+		{name: "a database holding no table lands the other version and reads active", output: "0", image: storeImage1},
+		{name: "a health check that has printed no count yet waits with nothing written", output: "?column? 1 (1 row)", image: storeImage, waits: true},
+		{name: "a count from before the host synced main's head waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) { e.Lagging = "c0ffee" }},
+		{name: "a count from a container still starting waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) { e.Containers["shop"]["health"] = "starting" }},
+		{name: "a count in a report older than the host's report interval waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) {
+				e.DB.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
+			}},
+		{name: "a count in a report within the host's report interval lands the other version", output: "0", image: storeImage1,
+			edit: func(e *dockerhosttest.Database) {
+				e.DB.Now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDBEnv(t)
+			e.Land(t, e.Desired("shop", withVersion("2")))
+			holdingTables(e, tc.output)
+			if tc.edit != nil {
+				tc.edit(e)
+			}
+			held := e.Under("shop")
+			d := e.Desired("shop", withVersion("1"))
+
+			_, err := e.DB.EnsureResources(context.Background(), d)
+
+			if waited := waitsForSignal(err); waited != tc.waits || (!tc.waits && err != nil) {
+				t.Fatalf("EnsureResources to version 1 with the health check printing %q = %v; want a wait %v", tc.output, err, tc.waits)
+			}
+			if got := e.Compose(t, "shop").Services["store"].Image; got != tc.image {
+				t.Errorf("shop's database runs %s; want %s", got, tc.image)
+			}
+			if tc.waits && !maps.Equal(e.Under("shop"), held) {
+				t.Errorf("a waiting change of version left shop holding %v; want it as it was", e.Under("shop"))
+			}
+			if !tc.waits && e.Observe(t, d).State != contract.Present {
+				t.Errorf("shop's database on version 1 reads %s; want present", e.Observe(t, d).State)
+			}
+		})
 	}
 }
 
