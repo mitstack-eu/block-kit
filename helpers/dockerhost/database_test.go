@@ -453,6 +453,10 @@ func TestDatabase_ChangesVersionOnceItsHealthCheckReportsNoTableAndWaitsWhileItR
 			edit: func(e *dockerhosttest.Database) {
 				e.DB.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
 			}},
+		{name: "a count in a report within the host's report interval lands the other version", output: "0", image: storeImage1,
+			edit: func(e *dockerhosttest.Database) {
+				e.DB.Now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDBEnv(t)
