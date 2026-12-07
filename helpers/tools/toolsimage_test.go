@@ -2,7 +2,7 @@
 
 package tools_test
 
-// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, its probe and its certificate program.
+// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, which keeps its key on a fresh volume, its probe and its certificate program.
 
 import (
 	"crypto/sha256"
@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/tools"
 	"github.com/mitstack-eu/block-kit/helpers/tools/toolstest"
@@ -99,6 +100,32 @@ func TestToolsImage_RunsTheSignInCompanion(t *testing.T) {
 
 	if !strings.HasPrefix(out, "mitstack-signin ") {
 		t.Errorf("%s -version in %s printed %q; want it to name itself", tools.SignInPath, image, out)
+	}
+}
+
+func TestToolsImage_SignInCompanionKeepsItsKeyOnAFreshVolumeWithEveryCapabilityDropped(t *testing.T) {
+	image := os.Getenv("TOOLS_IMAGE")
+	volume := docker(t, "volume", "create")
+	t.Cleanup(func() { docker(t, "volume", "rm", volume) })
+	id := docker(t, "run", "-d", "--cap-drop", "ALL", "--network", "none", "-v", volume+":/data", "--entrypoint", tools.SignInPath, image)
+	t.Cleanup(func() { docker(t, "rm", "-f", id) })
+
+	key := filepath.Join(t.TempDir(), "key")
+	var copied []byte
+	var err error
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		if copied, err = exec.Command("docker", "cp", id+":/data/key", key).CombinedOutput(); err == nil {
+			break
+		}
+	}
+
+	if err != nil {
+		logs, _ := exec.Command("docker", "logs", id).CombinedOutput()
+		t.Fatalf("the companion in %s wrote no /data/key on a fresh volume with every capability dropped: %v %s\nits log:\n%s", image, err, copied, logs)
+	}
+	if state := docker(t, "inspect", "-f", "{{.State.Running}}", id); state != "true" {
+		logs, _ := exec.Command("docker", "logs", id).CombinedOutput()
+		t.Errorf("the companion in %s stopped after writing its key; running = %s\nits log:\n%s", image, state, logs)
 	}
 }
 

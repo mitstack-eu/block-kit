@@ -233,16 +233,49 @@ func TestScanSource_RunsGitleaksWithTheKitsConfigOverTheRangeAndRefusesALeak(t *
 	}
 }
 
-func TestScanSource_GitleaksScansTheTreeWhenNoRangeIsGiven(t *testing.T) {
-	repo, _ := gitRepo(t, writes("main.go", "package main\n"))
+func TestScanSource_GitleaksScansOnlyCommitsAndNeverTheWholeTree(t *testing.T) {
+	const gone = "ffffffffffffffffffffffffffffffffffffffff"
+	repo, shas := gitRepo(t, writes("README.md", "# app\n"), writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n"))
+	single, root := gitRepo(t, writes("main.go", "package main\n"))
+	cases := []struct {
+		name, repo, defaultAt, scanRange, want string
+	}{
+		{"a force-push whose old head is gone scans from where the branch left the default branch", repo, shas[0], gone + ".." + shas[2], shas[0] + ".." + shas[2]},
+		{"a run with no range on a branch scans from where it left the default branch", repo, shas[0], "", shas[0] + ".." + shas[2]},
+		{"a run on the default branch scans its head commit", repo, shas[2], "", shas[1] + ".." + shas[2]},
+		{"a run with no default branch to compare scans its head commit", repo, "", "", shas[1] + ".." + shas[2]},
+		{"a repository's only commit is scanned alone", single, "", "", root[0]},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := []string{"SCAN_RANGE=" + c.scanRange, "SCAN_DEFAULT_REF="}
+			if c.defaultAt != "" {
+				git(t, c.repo, "update-ref", "refs/remotes/origin/main", c.defaultAt)
+				env[1] = "SCAN_DEFAULT_REF=origin/main"
+			}
+			g := newGateRun(t, c.repo, []string{"gitleaks"})
+			g.answer("gitleaks", `[]`, "0")
+
+			text, exit := g.run(env, "scan-source.sh", "gitleaks", c.repo, t.TempDir())
+
+			wantNaming(t, "scan-source.sh gitleaks", text, exit, 0, c.want)
+			if args := g.args("gitleaks"); args[0] != "git" || !slices.Contains(args, "--log-opts="+c.want) || !slices.Contains(args, "--ignore-gitleaks-allow") {
+				t.Errorf("gitleaks args = %q; want a git scan of %s that ignores gitleaks:allow", args, c.want)
+			}
+		})
+	}
+}
+
+func TestScanSource_GitleaksFailsADefaultBranchItCannotFind(t *testing.T) {
+	repo, _ := gitRepo(t, writes("README.md", "# app\n"), writes("main.go", "package main\n"))
 	g := newGateRun(t, repo, []string{"gitleaks"})
 	g.answer("gitleaks", `[]`, "0")
 
-	text, exit := g.run(nil, "scan-source.sh", "gitleaks", repo, t.TempDir())
+	text, exit := g.run([]string{"SCAN_DEFAULT_REF=origin/absent"}, "scan-source.sh", "gitleaks", repo, t.TempDir())
 
-	wantNaming(t, "scan-source.sh gitleaks", text, exit, 0)
-	if args := g.args("gitleaks"); args[0] != "dir" || !slices.Contains(args, "--ignore-gitleaks-allow") {
-		t.Errorf("gitleaks args = %q; want a dir scan that ignores gitleaks:allow", args)
+	wantNaming(t, "scan-source.sh gitleaks", text, exit, 2, "origin/absent")
+	if strings.Contains(g.calls(), "--log-opts") || strings.Contains(g.calls(), "dir ") {
+		t.Errorf("gitleaks ran though the commits to scan are unknown:\n%s", g.calls())
 	}
 }
 
@@ -558,22 +591,28 @@ func TestImageGates_BuildsLocallyScansOncePassesTheExtraCheckAndSavesOnlyAPassin
 
 func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
+	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
 	cases := []struct {
-		name, login, existing string
-		exit                  int
-		naming                []string
-		pushed                bool
+		name, login, existing, verifyExit string
+		exit                              int
+		naming                            []string
+		pushed, verified                  bool
 	}{
-		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
-		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", exit: 0, naming: []string{"sha256:aaaa"}},
-		{name: "a tag naming another digest is refused and nothing is pushed", login: "github-packages", existing: "sha256:bbbb", exit: 1, naming: []string{"sha256:bbbb", "refused"}},
-		{name: "an unlisted login method is refused before any push", login: "docker-hub-password", exit: 2, naming: []string{"docker-hub-password", "github-packages", "ecr"}},
+		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", verifyExit: "1", exit: 0, naming: []string{"sha256:aaaa"}},
+		{name: "a re-run reuses the digest its tag names when the template signed it, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", verifyExit: "0", exit: 0,
+			naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
+		{name: "a tag naming another digest the template did not sign is refused and nothing is pushed", login: "github-packages", existing: "sha256:bbbb", verifyExit: "1", exit: 1,
+			naming: []string{"sha256:bbbb", "refused"}, verified: true},
+		{name: "an unlisted login method is refused before any push", login: "docker-hub-password", verifyExit: "0", exit: 2, naming: []string{"docker-hub-password", "github-packages", "ecr"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			images := t.TempDir()
 			writeFile(t, filepath.Join(images, "app.tar"), "image")
-			g := newGateRun(t, "", []string{"crane"})
+			g := newGateRun(t, "", []string{"crane", "cosign"})
+			writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
+				"#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
 			writeFile(t, filepath.Join(g.cache, "block-kit", "crane-"+mustVersion(t, "crane"), "crane"), `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 case "$1" in
@@ -584,11 +623,15 @@ esac
 `)
 
 			text, exit := g.run([]string{"EXISTING=" + c.existing, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
-				"push-images.sh", images, "ghcr.io/example", c.login, commit)
+				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
 			if pushed := strings.Contains(g.calls(), "push "); pushed != c.pushed {
 				t.Errorf("crane push ran = %v; want %v\n%s", pushed, c.pushed, g.calls())
+			}
+			verify := "cosign verify --certificate-identity " + identity + " --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/example/app@sha256:bbbb"
+			if verified := strings.Contains(g.calls(), verify); verified != c.verified {
+				t.Errorf("the existing digest's signature was checked = %v; want %v\n%s", verified, c.verified, g.calls())
 			}
 			if c.pushed && !strings.Contains(g.calls(), "ghcr.io/example/app:"+commit) {
 				t.Errorf("crane calls do not push ghcr.io/example/app tagged with the full commit:\n%s", g.calls())
@@ -664,8 +707,12 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 				t.Errorf("crane tag ran = %v; want %v\n%s", tagged, c.tagged, calls)
 			}
 			if c.tagged {
-				if verify, tag := strings.Index(calls, "cosign verify"), strings.Index(calls, "crane tag"); verify < 0 || verify > tag {
+				login, verify, tag := strings.Index(calls, "crane auth login"), strings.Index(calls, "cosign verify"), strings.Index(calls, "crane tag")
+				if verify < 0 || verify > tag {
 					t.Errorf("the signature was not verified before the tag:\n%s", calls)
+				}
+				if login < 0 || login > verify {
+					t.Errorf("the registry login did not come before the signature check, which reads the registry:\n%s", calls)
 				}
 				if out := readLog(t, output); !strings.Contains(out, "ref=ghcr.io/example/block-kit-tools:v1.2.3@sha256:aaaa\n") {
 					t.Errorf("GITHUB_OUTPUT = %q; want ref= the tagged reference named by digest", out)

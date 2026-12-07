@@ -195,6 +195,36 @@ func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForA
 	}
 }
 
+func TestSecurityWorkflow_HandsGitleaksTheDefaultBranchAndNeverScansTheWholeTree(t *testing.T) {
+	all := templateFields(t, "security.yml")
+	var named bool
+	for i, step := range jobSteps(all, "scan") {
+		named = named || strings.Contains(step["env.SCAN_DEFAULT_REF"], "github.event.repository.default_branch")
+		if strings.Contains(step["run"], "whole tree") {
+			t.Errorf("security.yml scan step %d still falls back to the whole tree: %q", i, step["run"])
+		}
+	}
+	if !named {
+		t.Error("security.yml scan job hands gitleaks no SCAN_DEFAULT_REF naming the default branch, so a run with no range cannot find where its branch began")
+	}
+}
+
+func TestGoTemplate_HandsItsGoVersionAndSignerToTheScansAndThePush(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	if v := fieldOf(all, "jobs.security.with.go-version"); v != "${{ inputs.go-version }}" {
+		t.Errorf("ci-go.yml security with.go-version = %q; want the caller's go-version, so the scans build with the Go the build used", v)
+	}
+	var push bool
+	for _, step := range jobSteps(all, "push") {
+		if strings.Contains(step["run"], "scripts/push-images.sh") {
+			push = strings.Contains(step["run"], `"$IDENTITY"`) && step["env.IDENTITY"] == "${{ github.server_url }}/${{ job.workflow_ref }}"
+		}
+	}
+	if !push {
+		t.Error("ci-go.yml push never hands push-images.sh the template's signer identity, so a re-run cannot tell a signed tag it may reuse")
+	}
+}
+
 func TestScanSBOMWorkflow_ScansAStoredSBOMWithTheTemplatesGate(t *testing.T) {
 	all := templateFields(t, "scan-sbom.yml")
 	if v := fieldOf(all, "on.workflow_call.inputs.sbom.required"); v != "true" {
