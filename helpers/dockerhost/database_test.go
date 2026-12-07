@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -74,7 +75,6 @@ func withVersion(version string) map[string]string {
 	return map[string]string{"storeVersion": version}
 }
 
-// holdingTables makes the host report the database's newest health check printing count.
 func holdingTables(e *dockerhosttest.Database, count string) {
 	e.Containers["shop"] = map[string]any{"healthCheck": map[string]any{"exitCode": 0, "output": count}}
 }
@@ -441,14 +441,26 @@ func TestDatabase_ChangesVersionOnceItsHealthCheckReportsNoTableAndWaitsWhileItR
 	for _, tc := range []struct {
 		name, output, image string
 		waits               bool
+		edit                func(e *dockerhosttest.Database)
 	}{
 		{name: "a database holding no table lands the other version and reads active", output: "0", image: storeImage1},
 		{name: "a health check that has printed no count yet waits with nothing written", output: "?column? 1 (1 row)", image: storeImage, waits: true},
+		{name: "a count from before the host synced main's head waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) { e.Lagging = "c0ffee" }},
+		{name: "a count from a container still starting waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) { e.Containers["shop"]["health"] = "starting" }},
+		{name: "a count in a report older than the host's report interval waits with nothing written", output: "0", image: storeImage, waits: true,
+			edit: func(e *dockerhosttest.Database) {
+				e.DB.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDBEnv(t)
 			e.Land(t, e.Desired("shop", withVersion("2")))
 			holdingTables(e, tc.output)
+			if tc.edit != nil {
+				tc.edit(e)
+			}
 			held := e.Under("shop")
 			d := e.Desired("shop", withVersion("1"))
 
