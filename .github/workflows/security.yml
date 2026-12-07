@@ -1,0 +1,162 @@
+name: security
+
+# The shared scan entry. It refuses a tracked file able to silence a scanner, then runs every source
+# scanner of the security standard with the kit's own config: gitleaks over the commits the run brings,
+# osv-scanner over every lockfile, Trivy over settings, Semgrep CE over Go and shell code, and zizmor over
+# the workflows. Each scanner stops the run on a finding the standard names, unless the caller's
+# security/exceptions.yaml accepts it.
+#
+# ci-go.yml calls it beside the build. A repository with no Go calls it alone, at a release tag:
+#
+#   jobs:
+#     security:
+#       uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
+#       permissions: {contents: read}
+on:
+  workflow_call:
+    inputs:
+      report:
+        description: Write security-report.json from these scans; ci-go.yml writes one report for its whole run instead
+        type: boolean
+        default: true
+      go-version:
+        type: string
+        default: '1.26.11'
+
+permissions: {}
+
+jobs:
+  policy:
+    name: no silencing file
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # job.workflow_sha is the commit of this workflow, whichever tag or branch the caller named.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit-template
+          persist-credentials: false
+      - name: Move the kit out of the caller's tree
+        run: mv block-kit-template "$RUNNER_TEMP/block-kit"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - name: Refuse a file that would silence a scan, and check every exception
+        run: bash "$RUNNER_TEMP/block-kit/scripts/refuse-silencers.sh" .
+
+  scan:
+    name: ${{ matrix.tool }}
+    needs: policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [gitleaks, osv-scanner, trivy-config, semgrep, zizmor]
+    steps:
+      # gitleaks reads the history the run brings, so every commit must be present.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit-template
+          persist-credentials: false
+      - name: Move the kit out of the caller's tree
+        run: mv block-kit-template "$RUNNER_TEMP/block-kit"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - name: Name the day the scanner's database is cached for
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.tool == 'trivy-config'
+        with:
+          path: ~/.cache/trivy
+          key: ${{ matrix.tool }}-db-${{ steps.day.outputs.day }}
+      - name: Name the commits this run brings
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request|pull_request_target) base=$PR_BASE head=$PR_HEAD ;;
+            merge_group) base=$QUEUE_BASE head=$QUEUE_HEAD ;;
+            push) base=$BEFORE head=$GITHUB_SHA ;;
+            *) base='' head='' ;;
+          esac
+          sha='^[0-9a-f]{40}$'
+          if [[ $base =~ $sha && $head =~ $sha && $base != 0000000000000000000000000000000000000000 ]]; then
+            echo "SCAN_RANGE=$base..$head" >> "$GITHUB_ENV"
+          else
+            echo "No commit range for a $EVENT run, so gitleaks scans the whole tree"
+          fi
+      - name: Run ${{ matrix.tool }} and judge its findings
+        env:
+          TOOL: ${{ matrix.tool }}
+        run: bash "$RUNNER_TEMP/block-kit/scripts/scan-source.sh" "$TOOL" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/scan"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: findings-${{ matrix.tool }}
+          path: ${{ runner.temp }}/scan/*.findings.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    name: security report
+    needs: [policy, scan]
+    if: always() && inputs.report
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: findings-*
+          path: ${{ runner.temp }}/findings
+      - name: Write security-report.json and render it as the run summary
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/findings"
+          gates=$(jq -c 'map_values(.result)' <<<"$NEEDS")
+          go run ./security/securitygate report -findings "$RUNNER_TEMP/findings" -tools security/tools.pin \
+            -gates "$gates" -images '[]' -expect gitleaks,osv-scanner,trivy-config,semgrep,zizmor \
+            -repository "$GITHUB_REPOSITORY" -commit "$GITHUB_SHA" \
+            -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            -out "$RUNNER_TEMP/findings/security-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: security-report
+          path: ${{ runner.temp }}/findings/security-report.json
+          retention-days: 90

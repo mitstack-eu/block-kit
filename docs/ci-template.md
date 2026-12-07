@@ -1,0 +1,159 @@
+# The Go CI template
+
+This page is for a maintainer who wires the continuous integration of a Go
+repository, a block, an app or the kit itself, to block-kit's shared
+workflows. It says what one run checks, how to call it, what stops it, and how
+a finding you cannot fix yet is accepted.
+
+## How a run works
+
+The template runs every check a Go repository needs in one call, and it pushes
+an image only after every check has passed. A pull request therefore shows the
+same verdict the merged commit gets.
+
+1. The build job builds, vets, lints and tests every Go module in your
+   repository, and fails when statement coverage drops below your floor.
+2. The govulncheck job looks for a known vulnerability in a function your code
+   calls.
+3. The security job runs the source scanners: gitleaks over the commits the run
+   brings, osv-scanner over every lockfile, Trivy over settings files, Semgrep
+   over Go and shell code, and zizmor over your workflows.
+4. The image job builds each image on the runner, scans it once with Trivy for
+   vulnerabilities, licences and secrets, and writes its CycloneDX SBOM, the
+   list of every package inside the image.
+5. Only when all four jobs pass, and the run is no pull request or merge queue
+   run, the push job pushes each image under its commit.
+6. The sign job signs each pushed digest keyless with cosign, which ties the
+   signature to the run's identity instead of a stored key, then verifies it.
+   It runs only the kit's own scripts, so nothing from your repository runs
+   beside the signing token.
+7. The report job writes `security-report.json` with every finding and every
+   job's result, and shows it as the run's summary.
+
+Each tool the template runs is fixed by version and sha256 in
+`security/tools.pin`. A tool that cannot be downloaded, or whose file does not
+match its pin, fails its job.
+
+## How to call it
+
+Call the template from a job of your own workflow, at a release tag of the
+kit. Every job then runs the scripts and pins of that one commit.
+
+```yaml
+jobs:
+  go:
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    permissions: {contents: read, packages: write, id-token: write}
+    with:
+      images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
+      registry: ghcr.io/example
+      login: github-packages
+      push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      coverage-floor: 60
+```
+
+| Input | What it sets | Default |
+|---|---|---|
+| `images` | The images to build, as a JSON list of `name`, `dockerfile`, `context` and an optional `platform`; `[]` builds none | Required |
+| `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
+| `login` | How the push logs in: `github-packages` with the run's token, or `ecr` through the run's OIDC token; any other value is refused | Empty |
+| `aws-role`, `aws-region` | The role and region of an `ecr` login | Empty, `eu-central-1` |
+| `push` | Push the images once every check passed | `false` |
+| `sign` | Sign each pushed digest | `true` |
+| `extra-check` | A script in your repository run with each local image reference; a non-zero exit fails the image | Empty |
+| `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
+| `go-version` | The Go release every job installs | `1.26.11` |
+
+The `digests` output lists each pushed image with its digest, so a later job
+can tag or deploy exactly what was checked. The kit's own `ci.yml` calls the
+template this way and tags the pushed digest with the release version.
+
+No input loosens a scan. A run that should report a finding always fails until
+the code is fixed or the finding is accepted as the next section shows.
+
+## What stops a run
+
+Each scanner's report is judged by `security/securitygate`, a small Go program
+in the kit, against one stop rule per scanner.
+
+| Scanner | What stops the run |
+|---|---|
+| gitleaks | Any secret in the commits the run brings |
+| osv-scanner | Any known vulnerability in a locked dependency |
+| govulncheck | A vulnerable function your code calls; an imported package alone is reported |
+| Trivy, image | A vulnerability with a fix, a licence in the forbidden category, and any secret |
+| Trivy, settings | A high or critical misconfiguration, such as a privileged Kubernetes container |
+| Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep` |
+| zizmor | A medium or higher finding in a workflow, an ignored one included |
+
+A scanner that writes no report fails its job too. So does one that reads no
+file while your repository holds files it should read, since such a pass would
+prove nothing.
+
+## Accepting a finding you cannot fix yet
+
+The scanners read ignore files and inline ignore comments from the tree they
+scan, so a pull request could hide its own finding. The security job therefore
+fails a repository that tracks a file such as `.gitleaksignore`,
+`.trivyignore` or `.semgrepignore`, or a `trivy:ignore` comment.
+
+The one place to accept a finding is `security/exceptions.yaml` in your
+repository. Each entry names the rule and the object of one finding, says why
+it cannot be fixed yet, links the proof over https, and expires on a date.
+
+```yaml
+exceptions:
+  - rule: osv:GO-2026-1234
+    object: example.com/lib@v1.4.0
+    reason: No release of the library fixes it yet, and the call sits behind an admin login.
+    proof: https://github.com/example/lib/issues/88
+    expires: 2027-01-31
+```
+
+An entry past its date fails the run, so an accepted finding comes back for a
+decision.
+
+## Scanning a repository with no Go
+
+A repository with no Go code calls the security workflow alone. It runs the
+same source scanners and silencer check, and writes its own
+`security-report.json`.
+
+```yaml
+jobs:
+  security:
+    uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
+    permissions: {contents: read}
+```
+
+## Rescanning a stored SBOM
+
+The image job stores each image's SBOM in the run's `security-report`
+artifact for 90 days. The `scan-sbom.yml` workflow rescans one of them against
+today's vulnerability database, with no pull and no build, and judges it by the
+image's stop rule and your exceptions.
+
+```yaml
+jobs:
+  rescan:
+    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@v1.2.3
+    permissions: {contents: read, actions: read}
+    with:
+      sbom: app.cdx.json
+      run-id: '1234567890'
+```
+
+## Where each part lives
+
+| Part | File |
+|---|---|
+| The template and its jobs | `.github/workflows/ci-go.yml` |
+| The source scanners on their own | `.github/workflows/security.yml` |
+| The SBOM rescan | `.github/workflows/scan-sbom.yml` |
+| Build, vet, lint, test and the coverage floor | `scripts/build-go.sh` |
+| Each source scanner's run | `scripts/scan-source.sh` and `scripts/scan-govulncheck.sh` |
+| The image build, scan and SBOM | `scripts/image-gates.sh` |
+| The push, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
+| The silencer check | `scripts/refuse-silencers.sh` |
+| The stop rules, the exceptions and the report | `security/securitygate`, in `judge.go`, `exceptions.go` and `report.go` |
+| The pinned tools and the scanners' own settings | `security/tools.pin` and the other files in `security/` |

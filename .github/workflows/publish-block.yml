@@ -358,6 +358,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # A caller's input reaches a run line only through the environment.
+    env:
+      ECR_REGION: ${{ inputs.aws-region }}
     steps:
       - name: Checkout block-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -377,9 +380,9 @@ jobs:
       - name: Log in to the operator image's registry
         run: |
           set -euo pipefail
-          REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${{ inputs.aws-region }}.amazonaws.com"
+          REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${ECR_REGION}.amazonaws.com"
           echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
-          aws ecr get-login-password --region ${{ inputs.aws-region }} | docker login --username AWS --password-stdin "$REGISTRY"
+          aws ecr get-login-password --region "$ECR_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
       - name: Pull the images the block's Dockerfile names in that registry
         env:
@@ -773,6 +776,11 @@ jobs:
       contents: write
       id-token: write
       actions: write
+    # A caller's input reaches a run line only through the environment.
+    env:
+      ECR_REGION: ${{ inputs.aws-region }}
+      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+      BLOCK_ID: ${{ inputs.block-id }}
     steps:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -807,9 +815,9 @@ jobs:
       - name: Log in to ECR
         run: |
           set -euo pipefail
-          REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${{ inputs.aws-region }}.amazonaws.com"
+          REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${ECR_REGION}.amazonaws.com"
           echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
-          aws ecr get-login-password --region ${{ inputs.aws-region }} | docker login --username AWS --password-stdin "$REGISTRY"
+          aws ecr get-login-password --region "$ECR_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
       # Every step after this one treats these files as data: none runs an
       # action, builds, or runs a file from the working directory.
@@ -840,7 +848,7 @@ jobs:
           set -euo pipefail
           VERSION=$(awk '$1=="version:"{print $2; exit}' manifest.yaml)
           probe() {
-            aws ecr batch-get-image --repository-name "${{ inputs.ecr-repository }}" --image-ids "imageTag=$1" --query 'images[0].imageId.imageDigest' --output text
+            aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$1" --query 'images[0].imageId.imageDigest' --output text
           }
           DIGEST=$(probe "v${VERSION}") || {
             echo "probe for v${VERSION} failed; refusing to guess whether it is published" >&2
@@ -904,14 +912,14 @@ jobs:
           set -euo pipefail
           VERSION=$(awk '$1=="version:"{print $2; exit}' manifest.yaml)
           docker load --input image.tar
-          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${{ inputs.ecr-repository }}:v${VERSION}"
-          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${{ inputs.ecr-repository }}:${GITHUB_SHA}"
-          bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" "${REGISTRY}/${{ inputs.ecr-repository }}:${GITHUB_SHA}"
+          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
+          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+          bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
           # The sha tag goes first: a version tag in the registry then always
           # has the sha tag the probe checks before completing a record.
-          docker push "${REGISTRY}/${{ inputs.ecr-repository }}:${GITHUB_SHA}"
-          docker push "${REGISTRY}/${{ inputs.ecr-repository }}:v${VERSION}"
-          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${{ inputs.ecr-repository }}:${GITHUB_SHA}" | cut -d@ -f2)
+          docker push "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+          docker push "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
+          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}" | cut -d@ -f2)
           echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> "$GITHUB_ENV"
 
       # The record signs the verdict of the image this run was handed, so it
@@ -920,7 +928,7 @@ jobs:
         if: steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'
         run: |
           set -euo pipefail
-          published="${REGISTRY}/${{ inputs.ecr-repository }}@${IMAGE_DIGEST}"
+          published="${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
           docker load --input image.tar
           docker pull "$published"
           content='{{json .RootFS.Layers}} {{json .Config}}'
@@ -956,14 +964,14 @@ jobs:
         if: steps.existing.outputs.record == 'false' && inputs.opentofu-only
         run: |
           set -euo pipefail
-          container=$(docker create "${REGISTRY}/${{ inputs.ecr-repository }}@${IMAGE_DIGEST}")
+          container=$(docker create "${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}")
           docker cp "$container:/usr/local/bin/opentofu-operator" "$RUNNER_TEMP/opentofu-operator"
           docker rm "$container" > /dev/null
           # A go.mod among the files handed over could otherwise choose the Go
           # that runs here.
           KIT_VERSION=$(GOTOOLCHAIN=local go version -m "$RUNNER_TEMP/opentofu-operator" | awk '$1 == "dep" && $2 == "github.com/mitstack-eu/block-kit" {print $3}')
           if [ -z "$KIT_VERSION" ]; then
-            echo "the operator binary in ${REGISTRY}/${{ inputs.ecr-repository }}@${IMAGE_DIGEST} names no block-kit module" >&2
+            echo "the operator binary in ${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST} names no block-kit module" >&2
             exit 1
           fi
           echo "KIT_VERSION=$KIT_VERSION" >> "$GITHUB_ENV"
@@ -983,9 +991,9 @@ jobs:
           "$RUNNER_TEMP/blockprov" build \
             --manifest manifest.yaml \
             "${result[@]}" \
-            --block-id ${{ inputs.block-id }} \
+            --block-id "$BLOCK_ID" \
             --block-version "$(awk '$1=="version:"{print $2; exit}' manifest.yaml)" \
-            --image-ref "${REGISTRY}/${{ inputs.ecr-repository }}@${IMAGE_DIGEST}" \
+            --image-ref "${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}" \
             --image-digest "$IMAGE_DIGEST" \
             --kit-version "$KIT_VERSION" \
             --repository "${{ github.repository }}" \
@@ -1002,7 +1010,7 @@ jobs:
         if: steps.existing.outputs.record == 'false'
         run: |
           set -euo pipefail
-          PASSWORD=$(aws ecr get-login-password --region ${{ inputs.aws-region }})
+          PASSWORD=$(aws ecr get-login-password --region "$ECR_REGION")
           echo "::add-mask::$PASSWORD"
           echo "password=$PASSWORD" >> "$GITHUB_OUTPUT"
 
@@ -1016,7 +1024,7 @@ jobs:
           "$RUNNER_TEMP/blockprov" push \
             --record record.json \
             --registry "$REGISTRY" \
-            --repo "${{ inputs.ecr-repository }}" \
+            --repo "$ECR_REPOSITORY" \
             --image-digest "$IMAGE_DIGEST" \
             --username AWS \
             --password-env ECR_PASSWORD
@@ -1050,12 +1058,12 @@ jobs:
             echo "This commit did not build the published image, so this run posts no record." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          ECR_PASSWORD=$(aws ecr get-login-password --region ${{ inputs.aws-region }})
+          ECR_PASSWORD=$(aws ecr get-login-password --region "$ECR_REGION")
           echo "::add-mask::$ECR_PASSWORD"
           export ECR_PASSWORD
           "$RUNNER_TEMP/blockprov" pull \
             --registry "$REGISTRY" \
-            --repo "${{ inputs.ecr-repository }}" \
+            --repo "$ECR_REPOSITORY" \
             --image-digest "$IMAGE_DIGEST" \
             --username AWS \
             --password-env ECR_PASSWORD \

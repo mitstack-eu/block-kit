@@ -1,0 +1,6 @@
+# The gitleaks rules the Go CI template scans with: gitleaks' own default rules, with no allowlist, so
+# no path, commit or pattern of a scanned repository is skipped.
+title = "block-kit Go CI template"
+
+[extend]
+useDefault = true

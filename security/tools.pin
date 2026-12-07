@@ -1,0 +1,13 @@
+# The tools the Go CI template runs, each fixed by the sha256 of the file that runs.
+# A tar or bin pin hashes the binary itself, an image pin is the image index's digest,
+# and a gomod pin is the module's go.sum hash, hex-decoded from its h1: form.
+# name version kind url member sha256
+gitleaks 8.30.1 tar https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz gitleaks 88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509
+osv-scanner 2.7.1 bin https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 - fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+zizmor 1.33.1 tar https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz zizmor 14970ef52920b926a53cd858ca98dced1c85c5b06415cc8a9298a641a41cb772
+trivy 0.77.0 tar https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz trivy ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37
+semgrep 1.187.0 image docker.io/semgrep/semgrep:1.187.0 - 0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+golangci-lint 2.15.0 tar https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz golangci-lint-2.15.0-linux-amd64/golangci-lint d9af4564c05beb2f5e130119aec45e5e89d28e5017d558d3ca382659f2427894
+govulncheck 1.10.0 gomod golang.org/x/vuln - 5bf226df9006927ba70e2a81cac55ef55a0c7da793244ee5a6dac3fb5b3ffda1
+crane 0.22.1 tar https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz crane 8e75c326adb43b053cfd78b9b987663f8f4fe4557f4d3915905643f25c730992
+cosign 3.1.6 bin https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 - 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6

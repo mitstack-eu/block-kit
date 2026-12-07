@@ -59,7 +59,7 @@ func NewFakeSTS(t *testing.T) *FakeSTS {
 			`</Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`,
 			expiry.UTC().Format(time.RFC3339))
 	}))
-	t.Cleanup(f.Server.Close)
+	t.Cleanup(f.Close)
 	return f
 }
 
@@ -161,7 +161,7 @@ func NewFakeGitHub(t *testing.T) *FakeGitHub {
 				r.Method, r.URL.Path), http.StatusNotImplemented)
 		}
 	}))
-	t.Cleanup(f.Server.Close)
+	t.Cleanup(f.Close)
 	return f
 }
 

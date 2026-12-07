@@ -1,0 +1,12 @@
+rules:
+  - id: shell-eval-of-a-variable
+    languages: [bash]
+    severity: ERROR
+    message: >-
+      eval runs text built from a variable as shell code, so a value holding ; or $( ) runs commands of
+      its own. Run the command directly, or choose it from a case statement.
+    metadata:
+      cwe: "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+    patterns:
+      - pattern: eval ...
+      - pattern-not: eval '...'

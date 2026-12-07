@@ -499,6 +499,7 @@ work-tracker tooling, a Go module no block uses. `docs` holds these pages:
 | [Running the block checks](docs/block-checks.md) | What blockverify judges and where CI runs it |
 | [The optional helpers](docs/helpers.md) | `helpers` and the AWS and GitHub capability packages |
 | [Deploying through GitOps](docs/gitops.md) | The `gitops` package and Argo CD |
+| [The Go CI template](docs/ci-template.md) | The shared workflow that builds, tests, scans, pushes and signs a Go repository's images |
 | [Maintaining the kit](docs/maintainers.md) | Releases, delivery records and the kit's own checks |
 
 ## Licence

@@ -1,0 +1,80 @@
+name: scan-sbom
+
+# Rescans an image's stored CycloneDX SBOM against today's vulnerability database, with no pull and no
+# build, and judges it by the image gate's stop rule and the caller's security/exceptions.yaml. ci-go.yml
+# stores each image's SBOM in its run's security-report artifact for 90 days:
+#
+#   jobs:
+#     rescan:
+#       uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@v1.2.3
+#       permissions: {contents: read, actions: read}
+#       with:
+#         sbom: app.cdx.json
+#         run-id: '1234567890'
+on:
+  workflow_call:
+    inputs:
+      sbom:
+        description: The SBOM file inside the artifact, such as app.cdx.json
+        required: true
+        type: string
+      artifact:
+        description: The artifact holding the SBOM
+        type: string
+        default: security-report
+      run-id:
+        description: The run of the caller's repository that stored the artifact; empty means this run
+        type: string
+        default: ''
+      go-version:
+        type: string
+        default: '1.26.11'
+
+permissions: {}
+
+jobs:
+  scan:
+    name: scan the stored SBOM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # the artifact of an earlier run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # job.workflow_sha is the commit of this workflow, whichever tag or branch the caller named.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit-template
+          persist-credentials: false
+      - name: Move the kit out of the caller's tree
+        run: mv block-kit-template "$RUNNER_TEMP/block-kit"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.run-id || github.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/stored
+      - name: Name the day the scanner's database is cached for
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-sbom-db-${{ steps.day.outputs.day }}
+      - name: Scan the stored SBOM and judge its findings
+        env:
+          SBOM: ${{ inputs.sbom }}
+        run: |
+          set -euo pipefail
+          [[ $SBOM =~ ^[A-Za-z0-9._-]+$ ]] || { echo "FAIL: the sbom input $SBOM is no file name"; exit 1; }
+          path=$(find "$RUNNER_TEMP/stored" -type f -name "$SBOM" | head -n 1)
+          [ -n "$path" ] || { echo "FAIL: the artifact holds no $SBOM"; exit 1; }
+          bash "$RUNNER_TEMP/block-kit/scripts/scan-sbom.sh" "$path" "$RUNNER_TEMP/scan"

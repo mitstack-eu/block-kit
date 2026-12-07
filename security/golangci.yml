@@ -1,0 +1,9 @@
+# The golangci-lint config the Go CI template passes with --config, so a repository's own .golangci.yml
+# never applies: golangci-lint's standard linters, with only its preset for unchecked errors a program
+# rarely acts on, such as a failed Close.
+version: "2"
+linters:
+  default: standard
+  exclusions:
+    presets:
+      - std-error-handling

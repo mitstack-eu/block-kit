@@ -225,7 +225,7 @@ func restoreFrom(ctx context.Context, repo Repository, b BlockRevert, base basel
 	restore := map[string][]byte{}
 	for _, path := range base.changed {
 		_, done := restore[path]
-		if done || !(slices.Contains(ownedAtHead, path) || slices.Contains(ownedThen, path)) {
+		if done || !slices.Contains(ownedAtHead, path) && !slices.Contains(ownedThen, path) {
 			continue
 		}
 		content, ok, err := readAt(ctx, repo, base.revision, path)

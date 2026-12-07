@@ -122,7 +122,7 @@ func (e *Error) Error() string {
 }
 
 // ErrRateLimited matches Robot's 403 RATE_LIMIT_EXCEEDED, which passes once the hourly allowance refills, so wait it out.
-var ErrRateLimited = errors.New("Robot's request limit is reached")
+var ErrRateLimited = errors.New("the Robot API's request limit is reached")
 
 const codeRateLimited = "RATE_LIMIT_EXCEEDED"
 

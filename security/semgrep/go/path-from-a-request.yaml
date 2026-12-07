@@ -1,0 +1,27 @@
+rules:
+  - id: go-path-from-a-request
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    message: >-
+      A file path is built from a request value, so a request naming ../ reads or writes outside the
+      intended directory. Reduce the value with filepath.Base, or look it up in a fixed list.
+    metadata:
+      cwe: "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+    pattern-sources:
+      - pattern: $R.URL.Query().Get(...)
+      - pattern: $R.FormValue(...)
+      - pattern: $R.PostFormValue(...)
+      - pattern: $R.PathValue(...)
+      - pattern: $R.URL.Path
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+    pattern-sinks:
+      - pattern: os.Open(...)
+      - pattern: os.OpenFile(...)
+      - pattern: os.ReadFile(...)
+      - pattern: os.WriteFile(...)
+      - pattern: os.Create(...)
+      - pattern: os.Remove(...)
+      - pattern: os.RemoveAll(...)
+      - pattern: http.ServeFile($W, $REQ, ...)

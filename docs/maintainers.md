@@ -174,22 +174,22 @@ newest release.
 
 Each kit tag also publishes the tools image,
 `ghcr.io/mitstack-eu/block-kit-tools`, which `helpers/tools/Dockerfile` builds
-and blocks copy their tools from. The `release` job in
-`.github/workflows/ci.yml` takes these steps:
+and blocks copy their tools from. The `go` job in `.github/workflows/ci.yml`
+calls the kit's own [Go CI template](ci-template.md). On a push to `main` the
+template builds and scans the image, pushes it under its commit once every
+check passed, and signs its digest keyless. The `release` job then takes these
+steps:
 
 1. It runs the release script's dry run, which hands the job the planned tag.
-2. It copies cosign, the image signing tool, out of its publisher's image with
-   `scripts/copy-tool.sh`, a link to `helpers/tools/scripts/copy-tool.sh`,
-   which sits in the Go package because `go:embed` reads only files inside it.
-3. It pushes the tools image under the planned tag and signs its digest keyless
-   with the run's identity.
-4. It verifies the signature and pulls the image with no login, which fails
-   while the package is private. GitHub makes a new package private, so an
-   owner makes it public once in the package's settings, and the job then
-   reruns.
-5. It runs the toolsimage tests in `helpers/tools`, which copy every file out
+2. It runs `scripts/tag-image.sh`, which verifies that the pushed digest
+   carries the template's signature and only then tags it with the planned
+   version.
+3. It pulls the image with no login, which fails while the package is
+   private. GitHub makes a new package private, so an owner makes it public
+   once in the package's settings, and the job then reruns.
+4. It runs the toolsimage tests in `helpers/tools`, which copy every file out
    of the published image through Docker and over the registry's HTTP API.
-6. It runs the release script with `--tools-image`, which cuts the tag on a
+5. It runs the release script with `--tools-image`, which cuts the tag on a
    commit on top of head. That commit writes the image's reference into
    `tools.Image` in `helpers/tools/tools.go`, since a digest cannot sit in the
    commit its image is built from. `main` itself names no image, and its

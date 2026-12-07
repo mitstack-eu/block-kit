@@ -170,7 +170,7 @@ func withoutInternalRules(rules []Rule) []Rule {
 
 func (c *Client) settledFirewall(ctx context.Context, number int64) (Firewall, error) {
 	bound := c.firewallSettleTimeout
-	ctx, cancel := context.WithTimeoutCause(ctx, bound, fmt.Errorf("Robot read it %s after %s: %w", statusInProcess, bound, context.DeadlineExceeded))
+	ctx, cancel := context.WithTimeoutCause(ctx, bound, fmt.Errorf("the Robot API read it %s after %s: %w", statusInProcess, bound, context.DeadlineExceeded))
 	defer cancel()
 	var fw Firewall
 	err := c.wait(ctx, fmt.Sprintf("the firewall of server %d to settle", number), func() (bool, error) {

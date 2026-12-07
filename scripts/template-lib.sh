@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# template-lib.sh holds what every gate script of the Go CI template shares: the kit's own root, the pinned
+# tools it lists in security/tools.pin, and securitygate, which judges each report.
+#
+# Usage: source this file from a script in the kit's scripts/ directory, then
+#   bin=$(template_tool <name>)
+#   securitygate judge -tool <scanner> -report <file> -out <findings.json> ...
+#
+# Why this exists. Each gate reads its config and pins from the kit it runs from, never from the scanned
+# repository, and judges its report by the one stop rule securitygate holds.
+
+TEMPLATE_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly TEMPLATE_KIT
+
+# shellcheck source=scripts/pinned-tool.sh
+. "$TEMPLATE_KIT/scripts/pinned-tool.sh"
+
+template_tool() {
+  pinned_tool_from "$TEMPLATE_KIT/security/tools.pin" "$1"
+}
+
+# securitygate builds the judge once per script run, since its source is the kit's and no released binary exists.
+securitygate() {
+  if [ -z "${TEMPLATE_SECURITYGATE:-}" ]; then
+    TEMPLATE_SECURITYGATE="$(mktemp -d)/securitygate"
+    if ! go -C "$TEMPLATE_KIT" build -o "$TEMPLATE_SECURITYGATE" ./security/securitygate; then
+      echo "ERROR: securitygate could not be built from $TEMPLATE_KIT" >&2
+      return 2
+    fi
+  fi
+  "$TEMPLATE_SECURITYGATE" "$@"
+}
+
+# judge_scan judges one scanner's report into <out>/<tool>.findings.json, refusing a missing or empty report.
+judge_scan() {
+  local tool="$1" report="$2" out="$3" repo="$4" expect="${5:--1}" exit="${6:-0}"
+  if [ ! -s "$report" ]; then
+    echo "ERROR: $tool wrote no report (exit $exit), so it did not run to the end"
+    return 2
+  fi
+  securitygate judge -tool "$tool" -report "$report" -out "$out/$tool.findings.json" \
+    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" 2>&1
+}
+
+# known_login refuses a login method the template does not list, since each listed one uses a short-lived
+# credential and any other would mean a stored secret.
+known_login() {
+  case "$1" in
+    github-packages | ecr) return 0 ;;
+  esac
+  echo "ERROR: the login method $1 is not one the template lists: github-packages, ecr" >&2
+  return 2
+}
+
+# registry_login logs crane in to the registry's host, which cosign then reads too.
+#   github-packages  as GITHUB_ACTOR with REGISTRY_TOKEN, the run's own token
+#   ecr              with the password aws ecr get-login-password returns for AWS_REGION
+registry_login() {
+  local crane="$1" host="${2%%/*}" login="$3" status=0
+  known_login "$login" || return 2
+  case "$login" in
+    github-packages) printf '%s' "${REGISTRY_TOKEN:-}" | "$crane" auth login "$host" -u "${GITHUB_ACTOR:-}" --password-stdin || status=1 ;;
+    ecr) aws ecr get-login-password --region "${AWS_REGION:-}" | "$crane" auth login "$host" -u AWS --password-stdin || status=1 ;;
+  esac
+  [ "$status" -eq 0 ] || echo "FAIL: logging in to $host by $login failed"
+  return "$status"
+}
+
+# tracked_count counts the files the repository tracks whose path matches the extended regular expression.
+tracked_count() {
+  git -C "$1" ls-files | grep -Ec "$2" || true
+}

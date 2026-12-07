@@ -1,5 +1,5 @@
 # The kit's tools image holds each tool a block reads while it runs whose publisher ships no image of its own,
-# fetched here once and checked against tools.sha256, then copy-tool.sh, and three programs built from this repository's
+# fetched or built here once and checked against tools.sha256, then copy-tool.sh, and three programs built from this repository's
 # source: the sign-in companion a Docker host runs from it, and the probe and the certificate program a Docker host
 # copies out of it. Each tool sits in a layer of its own, so a reader over the registry's HTTP API reads only the layer
 # it needs.
@@ -10,10 +10,16 @@ RUN apk add --no-cache curl
 COPY helpers/tools/tools.sha256 /tools.sha256
 WORKDIR /out
 
-FROM fetch AS age
-RUN curl -fsSL --proto '=https' https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz \
-    | tar -xz age/age age/age-keygen \
- && grep '  age/' /tools.sha256 | sha256sum -c -
+# age's release binaries carry a Go and an x/crypto with fixed vulnerabilities, so age builds from its pinned source with
+# a patched x/crypto, to the same bytes each time, which tools.sha256 pins.
+FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS age
+WORKDIR /src
+COPY helpers/tools/tools.sha256 /tools.sha256
+RUN go mod init build-age \
+ && GOTOOLCHAIN=local go get filippo.io/age/cmd/age@v1.3.2 filippo.io/age/cmd/age-keygen@v1.3.2 golang.org/x/crypto@v0.60.0 \
+ && CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w -buildid=' \
+      -o /out/age/ filippo.io/age/cmd/age filippo.io/age/cmd/age-keygen \
+ && cd /out && grep '  age/' /tools.sha256 | sha256sum -c -
 
 FROM fetch AS kubescape
 RUN for file in nsa default_config_inputs; do \
