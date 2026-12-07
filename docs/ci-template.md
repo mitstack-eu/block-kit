@@ -109,8 +109,8 @@ it cannot be fixed yet, links the proof over https, and expires on a date.
 
 Every scanner names a finding in its job log the same way, as
 `FAIL: <scanner> <rule> on <object> (<severity>)`. Copy the rule and the
-object from that line. The rule starts with the scanner's own prefix, such as
-`gitleaks:`, `osv:`, `trivy:`, `semgrep:` or `zizmor:`. The object is a file
+object from that line. The rule starts with the scanner's own prefix:
+`gitleaks:`, `osv:`, `govulncheck:`, `trivy:`, `semgrep:` or `zizmor:`. The object is a file
 path for a secret, a setting, a code pattern or a workflow, and a package at
 its version for a vulnerability.
 

@@ -58,8 +58,6 @@ known_login() {
 }
 
 # registry_login logs crane in to the registry's host, which cosign then reads too.
-#   github-packages  as GITHUB_ACTOR with REGISTRY_TOKEN, the run's own token
-#   ecr              with the password aws ecr get-login-password returns for AWS_REGION
 registry_login() {
   local crane="$1" host="${2%%/*}" login="$3" status=0
   known_login "$login" || return 2
@@ -74,7 +72,6 @@ registry_login() {
 # A keyless signature from a GitHub Actions run carries a certificate this issuer granted.
 readonly SIGNER_ISSUER=https://token.actions.githubusercontent.com
 
-# signed_as succeeds when the signature on ref verifies as the certificate identity.
 signed_as() {
   local cosign="$1" identity="$2" ref="$3"
   "$cosign" verify --certificate-identity "$identity" --certificate-oidc-issuer "$SIGNER_ISSUER" "$ref" >/dev/null

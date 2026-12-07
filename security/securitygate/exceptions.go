@@ -22,7 +22,6 @@ type Exception struct {
 
 var exceptionFields = []string{"rule", "object", "reason", "proof", "expires"}
 
-// silenceable lists the rule prefixes of the scanners an exception may name.
 var silenceable = []string{"gitleaks:", "osv:", "govulncheck:", "trivy:", "semgrep:", "zizmor:"}
 
 // parseExceptions reads the one shape security/exceptions.yaml may take, refusing anything else so no entry is read differently from how it was written.
@@ -112,7 +111,6 @@ func unquote(v string) string {
 	return v
 }
 
-// validateExceptions returns one error per invalid entry.
 func validateExceptions(entries []Exception, today time.Time) []error {
 	var errs []error
 	for _, e := range entries {

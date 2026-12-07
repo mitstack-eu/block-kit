@@ -31,9 +31,7 @@ has_commit() {
   [ -n "$2" ] && git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null
 }
 
-# gitleaks_range names the commits gitleaks scans. A force-push names an old head the clone no longer
-# holds, and a new branch or a manual run names none, so those scan from where the head left the default
-# branch; a tree scan would report every test fixture the history already carried.
+# A force-push, new branch or manual run names no usable range, so those scan from where the head left the default branch, since a tree scan would report every fixture the history already carried.
 gitleaks_range() {
   local repo="$1" given="${SCAN_RANGE:-}" head base parent
   local start="${given%%..*}" end="${given##*..}"
