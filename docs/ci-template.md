@@ -60,7 +60,7 @@ jobs:
 | `aws-role`, `aws-region` | The role and region of an `ecr` login | Empty, `eu-central-1` |
 | `push` | Push the images once every check passed, on a push or a manual run only | `false` |
 | `sign` | Sign each pushed digest | `true` |
-| `extra-check` | A script in your repository run with each local image reference; a non-zero exit fails the image | Empty |
+| `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `go-version` | The Go release every job installs | `1.26.11` |
 
@@ -81,10 +81,10 @@ in the kit, against one stop rule per scanner.
 | gitleaks | Any secret in the commits the run brings |
 | osv-scanner | Any known vulnerability in a locked dependency |
 | govulncheck | A vulnerable function your code calls; an imported package alone is reported |
-| Trivy, image | A vulnerability with a fix, a licence in the forbidden category, and any secret |
+| Trivy, image | A vulnerability with a fix, a licence Trivy puts in its forbidden category such as AGPL-3.0, and any secret |
 | Trivy, settings | A high or critical misconfiguration, such as a privileged Kubernetes container |
 | Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep`, in code outside test files |
-| zizmor | A medium or higher finding in a workflow, an ignored one included, and one of a severity the kit does not know |
+| zizmor | A medium or higher finding in a workflow, even one a `zizmor: ignore` comment in the workflow silences, and a finding whose severity is none of zizmor's known levels |
 
 A scanner that writes no report fails its job too, and so does one that exits
 with an error. So does one that reads no file while your repository holds files
