@@ -1,6 +1,6 @@
 package main
 
-// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection, a timeout or a certificate its authority did not sign, and 2 for anything but one URL, or for -ca with an http URL.
+// mitstack-probe exits 0 for an answer below 400, a redirect never followed, 1 for 400 or above, a refused connection, a timeout, a certificate its authority did not sign or one with fewer days left than -min-days, and 2 for anything but one URL, or for -ca or -min-days with an http URL.
 
 import (
 	"bytes"
@@ -45,7 +45,7 @@ func TestProbe_PassesBelow400NeverFollowingARedirectAndFailsOtherwise(t *testing
 		{app.URL + "/200 " + app.URL + "/200", "usage: mitstack-probe <url>", 2},
 	} {
 		out := &bytes.Buffer{}
-		if got := run(strings.Fields(tc.args), out, time.Second); got != tc.want || !strings.Contains(out.String(), tc.says) {
+		if got := run(strings.Fields(tc.args), out, time.Second, time.Now()); got != tc.want || !strings.Contains(out.String(), tc.says) {
 			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
 		}
 	}
@@ -66,8 +66,55 @@ func TestProbe_GivenAnAuthorityPassesOnlyAnAppItsAuthoritySigned(t *testing.T) {
 		{"-ca " + ca + " http://127.0.0.1:9/", "usage: mitstack-probe", 2},
 	} {
 		out := &bytes.Buffer{}
-		if got := run(strings.Fields(tc.args), out, time.Second); got != tc.want || !strings.Contains(out.String(), tc.says) {
+		if got := run(strings.Fields(tc.args), out, time.Second, time.Now()); got != tc.want || !strings.Contains(out.String(), tc.says) {
 			t.Errorf("run(%q) = %d, printing %q; want %d and a line saying %q", tc.args, got, out, tc.want, tc.says)
+		}
+	}
+}
+
+func TestProbe_GivenMinDaysReadsACertificateWithFewerDaysLeftUnhealthyAndNamesItsDaysLeft(t *testing.T) {
+	own := t.TempDir()
+	app := hostcatest.TLSServer(t, own, "app-web", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ca := filepath.Join(own, hostca.AuthorityCertFile)
+	ends := app.Certificate().NotAfter
+
+	for _, tc := range []struct {
+		name     string
+		daysLeft int
+		want     int
+		says     string
+	}{
+		{"a certificate with 20 days left reads unhealthy", 20, 1, "its certificate has 20 days left, fewer than 21"},
+		{"a certificate with 21 days left reads healthy", 21, 0, "its certificate has 21 days left"},
+		{"a certificate with 22 days left reads healthy", 22, 0, "its certificate has 22 days left"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := ends.Add(-time.Duration(tc.daysLeft)*24*time.Hour - time.Hour)
+			args := []string{"-ca", ca, "-min-days", "21", app.URL + "/"}
+			out := &bytes.Buffer{}
+
+			got := run(args, out, time.Second, at)
+
+			if got != tc.want || !strings.Contains(out.String(), tc.says) || strings.Count(out.String(), "\n") != 1 {
+				t.Errorf("run(%q) at %s = %d, printing %q; want %d and one line saying %q", args, at, got, out, tc.want, tc.says)
+			}
+		})
+	}
+}
+
+func TestProbe_GivenMinDaysWithAPlainHTTPAddressOrNoWholeDaysExitsTwoPrintingItsUsage(t *testing.T) {
+	for _, args := range []string{
+		"-min-days 21 http://127.0.0.1:9/",
+		"-min-days 0 https://127.0.0.1:9/",
+		"-min-days -3 https://127.0.0.1:9/",
+		"-min-days soon https://127.0.0.1:9/",
+	} {
+		out := &bytes.Buffer{}
+
+		got := run(strings.Fields(args), out, time.Second, time.Now())
+
+		if got != 2 || !strings.Contains(out.String(), "-min-days <days>") {
+			t.Errorf("run(%q) = %d, printing %q; want 2 and the usage naming -min-days", args, got, out)
 		}
 	}
 }
