@@ -1,0 +1,14 @@
+rules:
+  - id: go-weak-hash
+    languages: [go]
+    severity: ERROR
+    message: >-
+      MD5 and SHA-1 have known collisions, so two different inputs can share a digest. Use SHA-256 from
+      crypto/sha256.
+    metadata:
+      cwe: "CWE-328: Use of Weak Hash"
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)

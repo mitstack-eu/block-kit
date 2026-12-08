@@ -1,0 +1,18 @@
+rules:
+  - id: go-sql-built-from-a-string
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An SQL statement is built by joining or formatting strings, so a value holding a quote changes the
+      statement. Pass each value as a parameter such as $1 instead.
+    metadata:
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$M(fmt.Sprintf(...), ...)
+          - pattern: $DB.$M($A + $B, ...)
+          - pattern: $DB.$M($CTX, fmt.Sprintf(...), ...)
+          - pattern: $DB.$M($CTX, $A + $B, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(Query|QueryRow|QueryContext|QueryRowContext|Exec|ExecContext|Prepare|PrepareContext)$

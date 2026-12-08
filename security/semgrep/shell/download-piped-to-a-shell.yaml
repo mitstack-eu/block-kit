@@ -1,0 +1,14 @@
+rules:
+  - id: shell-download-piped-to-a-shell
+    languages: [bash]
+    severity: ERROR
+    message: >-
+      A downloaded script runs as it arrives, with nothing checking its bytes, so whoever controls the
+      server or the connection runs code here. Download the file, check its sha256 against a pin, then run it.
+    metadata:
+      cwe: "CWE-494: Download of Code Without Integrity Check"
+    pattern-either:
+      - pattern: curl ... | sh
+      - pattern: curl ... | bash
+      - pattern: wget ... | sh
+      - pattern: wget ... | bash

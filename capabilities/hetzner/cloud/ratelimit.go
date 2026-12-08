@@ -12,7 +12,7 @@ import (
 )
 
 // ErrRateLimited matches the error of a call Hetzner refused for its rate limit, and of every call held unsent on that token after it.
-var ErrRateLimited = errors.New("Hetzner Cloud's rate limit is reached")
+var ErrRateLimited = errors.New("the Hetzner Cloud API's rate limit is reached")
 
 // A refusal holds its token for firstHold, doubled by each refusal in a row up to longestHold, since Hetzner refills its budget one call a second while its reset names when the whole budget is back.
 const (

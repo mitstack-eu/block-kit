@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -412,7 +412,7 @@ func TestAssertNoSecretLeak_FailsTBForALeakAndNotForACleanFixture(t *testing.T) 
 }
 
 func TestSecretLeakSample_ModulePassesItsOwnLeakTest(t *testing.T) {
-	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	gobin := filepath.Join(build.Default.GOROOT, "bin", "go")
 	if _, err := os.Stat(gobin); err != nil {
 		found, lookErr := exec.LookPath("go")
 		if lookErr != nil {

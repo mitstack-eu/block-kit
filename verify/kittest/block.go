@@ -1162,7 +1162,7 @@ func (c *blockCheck) requiredOutputs(resp contract.Response, operation string) {
 			}
 			_, plain := o.Outputs[out.Name]
 			_, secret := secrets[out.Name]
-			if !plain && !(out.Secret && secret) {
+			if !plain && (!out.Secret || !secret) {
 				c.resourceProblem(name, "observed present after %s without output %q, which its type %s marks required", operation, out.Name, o.Type)
 			}
 		}

@@ -5,11 +5,14 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +53,21 @@ type manifestReadGuard struct {
 	record     bool
 	sources    map[token.Pos]string
 	violations map[token.Pos]string
+	info       *types.Info
+}
+
+// local is the variable a name declared inside a function refers to, or nil, since only those values are followed.
+func (g *manifestReadGuard) local(id *ast.Ident) types.Object {
+	if v, ok := g.info.ObjectOf(id).(*types.Var); ok && v.Parent() != nil && v.Parent() != v.Pkg().Scope() {
+		return v
+	}
+	return nil
+}
+
+// universal reports a name that is unresolved or means the language's own predeclared object.
+func (g *manifestReadGuard) universal(id *ast.Ident) bool {
+	obj := g.info.ObjectOf(id)
+	return obj == nil || obj.Parent() == types.Universe
 }
 
 func guardManifestReads(fset *token.FileSet, pkgs []*guardPackage) (map[string]int, []string) {
@@ -61,9 +79,13 @@ func guardManifestReads(fset *token.FileSet, pkgs []*guardPackage) (map[string]i
 		consts:     map[string]map[string]ast.Expr{},
 		sources:    map[token.Pos]string{},
 		violations: map[token.Pos]string{},
+		info:       &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}},
 	}
 	for _, p := range pkgs {
+		// With no importer every import is unresolved, so the check always errs; the names it resolved are recorded regardless.
+		_, _ = (&types.Config{Error: func(error) {}}).Check(p.path, fset, p.files, g.info)
 		g.pkgs[p.path] = p
+		g.consts[p.path] = map[string]ast.Expr{}
 		for _, f := range p.files {
 			names := map[string]string{}
 			for _, imp := range f.Imports {
@@ -139,9 +161,6 @@ func (g *manifestReadGuard) addFunc(p *guardPackage, f *ast.File, decl *ast.Func
 }
 
 func (g *manifestReadGuard) collectConsts(pkgPath string, f *ast.File) {
-	if g.consts[pkgPath] == nil {
-		g.consts[pkgPath] = map[string]ast.Expr{}
-	}
 	for _, d := range f.Decls {
 		gen, ok := d.(*ast.GenDecl)
 		if !ok || gen.Tok != token.CONST {
@@ -179,17 +198,11 @@ func (st *funcState) constString(e ast.Expr, depth int) (string, bool) {
 		y, okY := st.constString(e.Y, depth+1)
 		return x + y, okX && okY
 	case *ast.Ident:
-		if e.Obj != nil {
-			if e.Obj.Kind != ast.Con {
-				return "", false
-			}
-			if vs, ok := e.Obj.Decl.(*ast.ValueSpec); ok {
-				for i, name := range vs.Names {
-					if name.Name == e.Name && i < len(vs.Values) {
-						return st.constString(vs.Values[i], depth+1)
-					}
-				}
-			}
+		if c, ok := st.g.info.ObjectOf(e).(*types.Const); ok && c.Val().Kind() == constant.String {
+			return constant.StringVal(c.Val()), true
+		}
+		if st.g.local(e) != nil {
+			return "", false
 		}
 		if v, ok := st.g.consts[st.fn.pkg.path][e.Name]; ok {
 			return st.constString(v, depth+1)
@@ -218,21 +231,22 @@ func isByteSlice(e ast.Expr) bool {
 type funcState struct {
 	g       *manifestReadGuard
 	fn      *guardFunc
-	content map[*ast.Object]bool
-	path    map[*ast.Object]bool
+	content map[types.Object]bool
+	path    map[types.Object]bool
 }
 
 func (g *manifestReadGuard) analyse(fn *guardFunc) {
-	st := &funcState{g: g, fn: fn, content: map[*ast.Object]bool{}, path: map[*ast.Object]bool{}}
+	st := &funcState{g: g, fn: fn, content: map[types.Object]bool{}, path: map[types.Object]bool{}}
 	for i, p := range fn.params {
-		if p == nil || p.Obj == nil {
+		obj := g.local(p)
+		if obj == nil {
 			continue
 		}
 		if fn.contentParam[i] {
-			st.content[p.Obj] = true
+			st.content[obj] = true
 		}
 		if fn.pathParam[i] {
-			st.path[p.Obj] = true
+			st.path[obj] = true
 		}
 	}
 	for {
@@ -304,32 +318,30 @@ func (st *funcState) propagatePath(lhs, rhs []ast.Expr) {
 		if !st.isPath(r) {
 			continue
 		}
-		var targets []ast.Expr
+		targets := lhs
 		if len(lhs) == len(rhs) {
 			targets = lhs[i : i+1]
-		} else {
-			targets = lhs
 		}
 		for _, t := range targets {
-			if id, ok := t.(*ast.Ident); ok && id.Obj != nil {
-				st.path[id.Obj] = true
+			if id, ok := t.(*ast.Ident); ok {
+				if obj := st.g.local(id); obj != nil {
+					st.path[obj] = true
+				}
 			}
 		}
 	}
 }
 
 func (st *funcState) inFuncLit(stack []ast.Node) bool {
-	for i := len(stack) - 1; i >= 0; i-- {
-		if _, ok := stack[i].(*ast.FuncLit); ok {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(stack, func(n ast.Node) bool { _, ok := n.(*ast.FuncLit); return ok })
 }
 
 func (st *funcState) pkgOf(x ast.Expr) (string, bool) {
 	id, ok := x.(*ast.Ident)
-	if !ok || id.Obj != nil {
+	if !ok {
+		return "", false
+	}
+	if _, isPkg := st.g.info.ObjectOf(id).(*types.PkgName); !isPkg && st.g.info.ObjectOf(id) != nil {
 		return "", false
 	}
 	path, ok := st.g.imports[st.fn.file][id.Name]
@@ -348,7 +360,7 @@ func (st *funcState) isPkgFunc(fun ast.Expr, pkgPath, name string) bool {
 func (st *funcState) resolve(call *ast.CallExpr) []*guardFunc {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		if fun.Obj != nil && fun.Obj.Kind != ast.Fun {
+		if _, isFunc := st.g.info.ObjectOf(fun).(*types.Func); !isFunc && st.g.info.ObjectOf(fun) != nil {
 			return nil
 		}
 		return st.g.byKey[st.fn.pkg.path+"."+fun.Name]
@@ -367,7 +379,8 @@ func (st *funcState) isPath(e ast.Expr) bool {
 	}
 	switch e := e.(type) {
 	case *ast.Ident:
-		return saysManifest(e.Name) || e.Obj != nil && st.path[e.Obj]
+		obj := st.g.local(e)
+		return saysManifest(e.Name) || obj != nil && st.path[obj]
 	case *ast.BasicLit:
 		v, err := strconv.Unquote(e.Value)
 		return e.Kind == token.STRING && err == nil && saysManifest(v)
@@ -378,16 +391,7 @@ func (st *funcState) isPath(e ast.Expr) bool {
 	case *ast.BinaryExpr:
 		return st.isPath(e.X) || st.isPath(e.Y)
 	case *ast.CallExpr:
-		for _, target := range st.resolve(e) {
-			if target.returnsPath {
-				return true
-			}
-		}
-		for _, arg := range e.Args {
-			if st.isPath(arg) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(st.resolve(e), func(f *guardFunc) bool { return f.returnsPath }) || slices.ContainsFunc(e.Args, st.isPath)
 	}
 	return false
 }
@@ -400,7 +404,8 @@ var fileReads = map[string]int{
 func (st *funcState) isContent(e ast.Expr) bool {
 	switch e := e.(type) {
 	case *ast.Ident:
-		return e.Obj != nil && st.content[e.Obj]
+		obj := st.g.local(e)
+		return obj != nil && st.content[obj]
 	case *ast.ParenExpr:
 		return st.isContent(e.X)
 	case *ast.SelectorExpr:
@@ -423,11 +428,7 @@ func (st *funcState) isContent(e ast.Expr) bool {
 		if st.isConversion(e) {
 			return st.isContent(e.Args[0])
 		}
-		for _, target := range st.resolve(e) {
-			if target.returnsContent {
-				return true
-			}
-		}
+		return slices.ContainsFunc(st.resolve(e), func(f *guardFunc) bool { return f.returnsContent })
 	}
 	return false
 }
@@ -444,7 +445,7 @@ func (st *funcState) isConversion(call *ast.CallExpr) bool {
 	}
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		return fun.Name == "string" && fun.Obj == nil
+		return fun.Name == "string" && st.g.universal(fun)
 	case *ast.ArrayType:
 		return fun.Len == nil
 	}
@@ -469,12 +470,7 @@ func (st *funcState) checkUse(stack []ast.Node) {
 		if p.Fun == child {
 			break
 		}
-		arg := -1
-		for j, a := range p.Args {
-			if a == child {
-				arg = j
-			}
-		}
+		arg := slices.IndexFunc(p.Args, func(a ast.Expr) bool { return a == child })
 		switch {
 		case st.isConversion(p),
 			st.isPkgFunc(p.Fun, kitContractPath, "ParseManifest"),
@@ -482,7 +478,7 @@ func (st *funcState) checkUse(stack []ast.Node) {
 			st.isPkgFunc(p.Fun, "io", "ReadAll"):
 			return
 		}
-		if id, ok := p.Fun.(*ast.Ident); ok && id.Name == "len" && id.Obj == nil {
+		if id, ok := p.Fun.(*ast.Ident); ok && id.Name == "len" && st.g.universal(id) {
 			return
 		}
 		if targets := st.resolve(p); len(targets) > 0 && arg >= 0 {
@@ -506,10 +502,8 @@ func (st *funcState) checkUse(stack []ast.Node) {
 			return
 		}
 	case *ast.AssignStmt:
-		for _, l := range p.Lhs {
-			if l == child {
-				return
-			}
+		if slices.ContainsFunc(p.Lhs, func(l ast.Expr) bool { return l == child }) {
+			return
 		}
 		for j, r := range p.Rhs {
 			if r != child {
@@ -519,17 +513,17 @@ func (st *funcState) checkUse(stack []ast.Node) {
 			if len(p.Lhs) == len(p.Rhs) {
 				lhs = p.Lhs[j]
 			}
-			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "_" || id.Obj != nil) {
-				if id.Obj != nil {
-					st.content[id.Obj] = true
+			if id, ok := lhs.(*ast.Ident); ok && (id.Name == "_" || st.g.local(id) != nil) {
+				if obj := st.g.local(id); obj != nil {
+					st.content[obj] = true
 				}
 				return
 			}
 		}
 	case *ast.ValueSpec:
 		for j, v := range p.Values {
-			if v == child && j < len(p.Names) && p.Names[j].Obj != nil {
-				st.content[p.Names[j].Obj] = true
+			if v == child && j < len(p.Names) && st.g.local(p.Names[j]) != nil {
+				st.content[st.g.local(p.Names[j])] = true
 				return
 			}
 		}
@@ -579,7 +573,7 @@ func loadGuardPackage(t *testing.T, fset *token.FileSet, dir, importPath string)
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parsing %s: %v", filepath.Join(dir, name), err)
 		}
@@ -663,7 +657,7 @@ func TestManifestReadGuard_CatchesEveryHandReaderAndPassesAParserRead(t *testing
 			fset := token.NewFileSet()
 			parse := func(pkg, file string) *ast.File {
 				src := "package " + pkg + "\n\n" + snippets[file+"-preamble.go"] + "\n" + snippets[tc.slug+"/"+file+".go"]
-				f, err := parser.ParseFile(fset, file+".go", src, 0)
+				f, err := parser.ParseFile(fset, file+".go", src, parser.SkipObjectResolution)
 				if err != nil {
 					t.Fatalf("parsing the %s case: %v", file, err)
 				}

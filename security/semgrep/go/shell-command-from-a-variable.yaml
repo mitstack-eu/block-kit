@@ -1,0 +1,18 @@
+rules:
+  - id: go-shell-command-from-a-variable
+    languages: [go]
+    severity: ERROR
+    message: >-
+      A shell runs a command line built from a variable, so a value holding ; or $( ) runs commands of
+      its own. Run the program directly with each value as its own argument.
+    metadata:
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command($SH, "-c", $CMD, ...)
+          - pattern: exec.CommandContext($CTX, $SH, "-c", $CMD, ...)
+      - metavariable-regex:
+          metavariable: $SH
+          regex: ^"(/bin/|/usr/bin/)?(sh|bash|dash|zsh|ksh)"$
+      - pattern-not: exec.Command($SH, "-c", "...", ...)
+      - pattern-not: exec.CommandContext($CTX, $SH, "-c", "...", ...)

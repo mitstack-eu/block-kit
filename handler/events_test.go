@@ -39,7 +39,7 @@ func newFakeEventsServer(t *testing.T) *fakeEventsServer {
 		f.events = append(f.events, ev)
 		f.mu.Unlock()
 	}))
-	t.Cleanup(f.Server.Close)
+	t.Cleanup(f.Close)
 	return f
 }
 

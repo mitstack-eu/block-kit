@@ -115,12 +115,11 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 	const s3storeDryRun = "bash scripts/release-block-kit.sh --module " + s3store + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
 	const s3storeScan = "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C " + s3store + " -scan package ./..."
 	const planned = "steps.plan.outputs.planned != ''"
-	const copyCosign = `bash scripts/copy-tool.sh ghcr.io/sigstore/cosign/cosign:v2.5.3@sha256:f1946d0f30fc8e3777b02f2201e02efdba9fe38f4918162f937052fac98e083f /ko-app/cosign 056df4b41218fff47e879470554e01b0ba8e7608c1bec1e704c9dcded965f00f "$RUNNER_TEMP/bin/cosign"` +
-		"\n" + `echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"`
+	const tagImage = `bash scripts/tag-image.sh "$DIGESTS" block-kit-tools "$TAG" "$IDENTITY" github-packages`
+	const templateIdentity = "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"
 	const toolsImageTest = "go test -tags toolsimage -count=1 -run '^TestToolsImage_' ./helpers/tools"
 	const cutPinned = `bash scripts/release-block-kit.sh --tools-image "$TOOLS_IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"`
-	const buildToolsImage = "docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools:ci .\n" +
-		"TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools"
+	const toolsImages = `[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}]`
 	raw, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
 		t.Fatalf("reading ci.yml: %v", err)
@@ -130,13 +129,22 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"it runs on a pull request", fieldOf(all, "on.pull_request"), ""},
 		{"it runs on a push to main", fieldOf(all, "on.push.branches"), "[main]"},
 		{"it runs on a dispatch", fieldOf(all, "on.workflow_dispatch"), ""},
-		{"every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository", fieldOf(all, "jobs.test.runs-on") + " " + fieldOf(all, "jobs.delivery.runs-on") + " " + fieldOf(all, "jobs.comment-check.runs-on") + " " + fieldOf(all, "jobs.release.runs-on") + " " + fieldOf(all, "jobs.record-delivery.runs-on"), "ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest"},
+		{"every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository", fieldOf(all, "jobs.test.runs-on") + " " + fieldOf(all, "jobs.delivery.runs-on") + " " + fieldOf(all, "jobs.comment-check.runs-on") + " " + fieldOf(all, "jobs.release.runs-on") + " " + fieldOf(all, "jobs.record-delivery.runs-on") + " " + fieldOf(all, "jobs.security.runs-on"), "ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest ubuntu-latest"},
+		{"the go job runs the kit's own Go template from this commit", fieldOf(all, "jobs.go.uses"), "$/.github/workflows/ci-go.yml"},
+		{"the go job hands the template the tools image to build, scan and push", fieldOf(all, "jobs.go.with.images"), "'" + toolsImages + "'"},
+		{"the go job pushes to the organisation's packages with the run's own token", fieldOf(all, "jobs.go.with.registry") + " " + fieldOf(all, "jobs.go.with.login"), "ghcr.io/mitstack-eu github-packages"},
+		{"the go job pushes only from main, by a push or a dispatch", fieldOf(all, "jobs.go.with.push"), "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}"},
+		{"the go job checks every file the tools image holds as its one extra check", fieldOf(all, "jobs.go.with.extra-check"), "scripts/check-tools-image.sh"},
+		{"the go job grants packages: write and id-token: write for the push and the keyless signature", fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "write write"},
+		{"the security check reports as security, the context main requires", fieldOf(all, "jobs.security.name"), "security"},
+		{"the security check needs the go job and runs whatever it ended with", fieldOf(all, "jobs.security.needs") + " " + fieldOf(all, "jobs.security.if"), "[go] always()"},
+		{"the security check fails unless the go job succeeded", strconv.FormatBool(stepWith(all, "security", "run", `test "$RESULT" = success`)) + " " + fieldOf(all, stepOf(all, "security", "run", `test "$RESULT" = success`)+"env.RESULT"), "true ${{ needs.go.result }}"},
 		{"the test job pins checkout to the platform's sha", strconv.FormatBool(stepWith(all, "test", "uses", checkout)), "true"},
 		{"the test job pins setup-go to the platform's sha", strconv.FormatBool(stepWith(all, "test", "uses", setupGo)), "true"},
 		{"the test job pins go-version to 1.26.11, whose standard library the rescuessh scan finds clean", strconv.FormatBool(stepWith(all, "test", "with.go-version", "'1.26.11'")), "true"},
 		{"the test job runs go vet ./...", strconv.FormatBool(stepWith(all, "test", "run", "go vet ./...")), "true"},
 		{"the test job runs go test ./..., and checkpolls against a pull request's base", strconv.FormatBool(stepWith(all, "test", "run", "go test ./...")) + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"if") + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
-		{"the release job needs the test job", fieldOf(all, "jobs.release.needs"), "test"},
+		{"the release job needs the test job and the template's gates", fieldOf(all, "jobs.release.needs"), "[test, go]"},
 		{"the release job runs only on main, by a push or a dispatch, so no unmerged commit is tagged", fieldOf(all, "jobs.release.if"),
 			"(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'"},
 		{"the release job grants contents: write", fieldOf(all, "jobs.release.permissions.contents"), "write"},
@@ -148,17 +156,22 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"the release job plans its tag with the release script's dry run into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --dry-run | tee -a "$GITHUB_STEP_SUMMARY"`)+"id"), "plan"},
 		{"the release job pushes the tools image only when a tag is planned", fieldOf(all, stepOf(all, "release", "id", "image")+"if"), planned},
 		{"the release job grants packages: write to push the tools image", fieldOf(all, "jobs.release.permissions.packages"), "write"},
-		{"the release job grants id-token: write to sign the tools image keyless", fieldOf(all, "jobs.release.permissions.id-token"), "write"},
+		{"the release job signs nothing, since the template signed the digest it tags", fieldOf(all, "jobs.release.permissions.id-token"), "<absent>"},
 		{"the release job names the tools image's package", fieldOf(all, "jobs.release.env.TOOLS_PACKAGE"), "ghcr.io/mitstack-eu/block-kit-tools"},
-		{"the release job copies cosign out of its publisher's image by digest", strconv.FormatBool(stepWith(all, "release", "run", copyCosign)), "true"},
+		{"the release job tags the digest the template pushed with the planned version, once its signature verifies as the template's",
+			fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.DIGESTS") + " " + fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.TAG") + " " + fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.IDENTITY"),
+			"${{ needs.go.outputs.digests }} ${{ steps.plan.outputs.planned }} " + templateIdentity},
+		{"the tag step is the image step", fieldOf(all, stepOf(all, "release", "run", tagImage)+"id"), "image"},
 		{"the release job copies every tool out of the image it pushed, through Docker and over the registry's HTTP API",
 			fieldOf(all, stepOf(all, "release", "run", toolsImageTest)+"env.TOOLS_IMAGE"), "${{ steps.image.outputs.ref }}"},
 		{"the release job cuts the tag on a commit that pins the image it pushed", fieldOf(all, stepOf(all, "release", "run", cutPinned)+"env.TOOLS_IMAGE"), "${{ steps.image.outputs.ref }}"},
 		{"the pinned cut runs under bash, so pipefail fails a red release", fieldOf(all, stepOf(all, "release", "run", cutPinned)+"shell"), "bash"},
-		{"the release job pulls the image with no login, then copies its tools, then cuts the tag", strconv.FormatBool(
-			stepAt(all, "release", "name", "Verify the signature and pull the image with no login") < stepAt(all, "release", "run", toolsImageTest) &&
+		{"the release job tags and verifies the image, pulls it with no login, then copies its tools, then cuts the tag", strconv.FormatBool(
+			stepAt(all, "release", "run", tagImage) >= 0 &&
+				stepAt(all, "release", "run", tagImage) < stepAt(all, "release", "name", "Pull the image with no login") &&
+				stepAt(all, "release", "name", "Pull the image with no login") < stepAt(all, "release", "run", toolsImageTest) &&
 				stepAt(all, "release", "run", toolsImageTest) < stepAt(all, "release", "run", cutPinned)), "true"},
-		{"the test job builds the tools image, checks every file it holds against its pin, and runs the sign-in route in caddy:2", strconv.FormatBool(stepWith(all, "test", "run", buildToolsImage) && stepWith(all, "test", "run", "CADDY_IMAGE=caddy:2 go test -tags edgecaddy -count=1 -run '^TestEdge_' ./helpers/dockerhost")), "true"},
+		{"the test job runs the sign-in route in caddy:2", strconv.FormatBool(stepWith(all, "test", "run", "CADDY_IMAGE=caddy:2 go test -tags edgecaddy -count=1 -run '^TestEdge_' ./helpers/dockerhost")), "true"},
 		{"the test job vets and tests the example block, then runs blockverify on it", strconv.FormatBool(stepWith(all, "test", "run", "go -C examples/hetzner-firewall vet ./...\ngo -C examples/hetzner-firewall test ./...\ngo run ./verify/blockverify --standalone examples/hetzner-firewall")), "true"},
 		{"the test job refuses an import of the core module or of a block's module from the kit and from every module nested in it, the example block's included", strconv.FormatBool(stepWith(all, "test", "run", importCheck)), "true"},
 		{"the import check carries no if, so a push to main runs it too", fieldOf(all, stepOf(all, "test", "run", importCheck)+"if"), "<absent>"},
@@ -217,6 +230,8 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"record delivery never continues on error, so a failed board write is a red run", "jobs.record-delivery.", "continue-on-error"},
 		{"record delivery never reads release's outputs.released, so a push that cut no tag still delivers its keys", "jobs.record-delivery.", "outputs.released"},
 		{"no workflow value derives keys itself instead of calling plain-delivery", "", "MIT-[0-9]"},
+		{"no job but the template's builds or pushes the tools image", "jobs.", "docker build"},
+		{"no job verifies against ci.yml's own identity, which no longer signs", "jobs.", "workflows/ci.yml@"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for path, v := range all {

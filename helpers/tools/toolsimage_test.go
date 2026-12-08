@@ -2,9 +2,11 @@
 
 package tools_test
 
-// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, its probe and its certificate program.
+// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, which keeps its key on a fresh volume, its probe and its certificate program.
 
 import (
+	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/tools"
 	"github.com/mitstack-eu/block-kit/helpers/tools/toolstest"
@@ -99,6 +102,46 @@ func TestToolsImage_RunsTheSignInCompanion(t *testing.T) {
 
 	if !strings.HasPrefix(out, "mitstack-signin ") {
 		t.Errorf("%s -version in %s printed %q; want it to name itself", tools.SignInPath, image, out)
+	}
+}
+
+func TestToolsImage_SignInCompanionKeepsItsKeyOnAFreshVolumeWithEveryCapabilityDropped(t *testing.T) {
+	image := os.Getenv("TOOLS_IMAGE")
+	volume := docker(t, "volume", "create")
+	t.Cleanup(func() { docker(t, "volume", "rm", volume) })
+	id := docker(t, "run", "-d", "--cap-drop", "ALL", "--network", "none", "-v", volume+":/data", "--entrypoint", tools.SignInPath, image)
+	t.Cleanup(func() { docker(t, "rm", "-f", id) })
+
+	// The companion logs that it serves only after it has written its key, and exits when it cannot, which ends its log.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	logs, out, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow := exec.CommandContext(ctx, "docker", "logs", "-f", id)
+	follow.Stdout, follow.Stderr = out, out
+	if err := follow.Start(); err != nil {
+		t.Fatalf("docker logs -f %s: %v", id, err)
+	}
+	out.Close()
+	var seen []string
+	serving := false
+	for lines := bufio.NewScanner(logs); !serving && lines.Scan(); {
+		seen = append(seen, lines.Text())
+		serving = strings.Contains(lines.Text(), "mitstack-signin serves ")
+	}
+	cancel()
+	logs.Close()
+	_ = follow.Wait()
+
+	if !serving {
+		t.Fatalf("the companion in %s never served on a fresh volume with every capability dropped; its log:\n%s", image, strings.Join(seen, "\n"))
+	}
+	docker(t, "cp", id+":/data/key", filepath.Join(t.TempDir(), "key"))
+	if state := docker(t, "inspect", "-f", "{{.State.Running}}", id); state != "true" {
+		logs, _ := exec.Command("docker", "logs", id).CombinedOutput()
+		t.Errorf("the companion in %s stopped after writing its key; running = %s\nits log:\n%s", image, state, logs)
 	}
 }
 

@@ -365,7 +365,7 @@ func TestRevisionCalls_RefuseAnUnsafeRepositoryOrRevisionBeforeAnyRequest(t *tes
 			}
 		}
 		for label, rev := range invalidRevisions {
-			if name != "HeadCommit" && !((name == "CommitChanges" || name == "BuildCommit") && rev == "") {
+			if name != "HeadCommit" && (name != "CommitChanges" && name != "BuildCommit" || rev != "") {
 				probes = append(probes, probe{name + "/" + label, revRepo, rev, true})
 			}
 		}

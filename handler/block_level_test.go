@@ -350,7 +350,7 @@ func TestBlockLevel_EachObserveIsHandedTheIdentityAndTypeOfItsResource(t *testin
 			if len(refs) == 0 {
 				t.Fatal("b was never observed")
 			}
-			if r := refs[0]; r.Type != "aws.iam-role" || !(reflect.DeepEqual(r.Identity, tc.wantB) || len(r.Identity)+len(tc.wantB) == 0) {
+			if r := refs[0]; r.Type != "aws.iam-role" || !reflect.DeepEqual(r.Identity, tc.wantB) && len(r.Identity)+len(tc.wantB) != 0 {
 				t.Errorf("b observer handed type %q, identity %v; want aws.iam-role, %v", r.Type, r.Identity, tc.wantB)
 			}
 			if o := resp.Resources["b"].Observe; tc.wantEntry && (o == nil || !reflect.DeepEqual(o.Identity, tc.wantB)) {

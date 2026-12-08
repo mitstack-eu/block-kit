@@ -114,12 +114,6 @@ func (f *fakeGitHub) head() string {
 	return f.tip
 }
 
-func (f *fakeGitHub) commitCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.commits)
-}
-
 func (f *fakeGitHub) refusals() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

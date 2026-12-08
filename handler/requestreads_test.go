@@ -120,11 +120,11 @@ func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlo
 			status, resp := validateWith(t, func(ctx context.Context) error {
 				for range 5 {
 					for i := range files {
-						repo.ReadFile(ctx, revision, fmt.Sprintf("held-%d.json", i))
-						repo.ReadFile(ctx, revision, fmt.Sprintf("missing-%d.json", i))
-						cluster.observe(ctx, contract.Desired{})
+						_, _, _ = repo.ReadFile(ctx, revision, fmt.Sprintf("held-%d.json", i))
+						_, _, _ = repo.ReadFile(ctx, revision, fmt.Sprintf("missing-%d.json", i))
+						_, _ = cluster.observe(ctx, contract.Desired{})
 					}
-					repo.Changed(ctx, revision)
+					_, _, _ = repo.Changed(ctx, revision)
 				}
 				return nil
 			})
@@ -212,8 +212,8 @@ func TestValidate_ServesNoSubscriptionFromAnotherWhenTwoValidateAtOnce(t *testin
 	cluster := &reports{}
 	x := newHarness(t, &kittest.FakeResource{}, func(cfg *handler.Config) {
 		cfg.Observers = map[string]handler.Observer{"r": probe(func(ctx context.Context) error {
-			repo.ReadFile(ctx, revision, "held-0.json")
-			repo.ReadFile(ctx, revision, "held-1.json")
+			_, _, _ = repo.ReadFile(ctx, revision, "held-0.json")
+			_, _, _ = repo.ReadFile(ctx, revision, "held-1.json")
 			_, err := cluster.observe(ctx, contract.Desired{})
 			return err
 		})}

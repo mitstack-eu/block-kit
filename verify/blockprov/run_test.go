@@ -288,7 +288,7 @@ func newOCIServer(t *testing.T) *ociServer {
 		}
 	})
 	s.Server = httptest.NewServer(mux)
-	t.Cleanup(s.Server.Close)
+	t.Cleanup(s.Close)
 	return s
 }
 

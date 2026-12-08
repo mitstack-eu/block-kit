@@ -1,0 +1,12 @@
+rules:
+  - id: go-html-from-a-variable
+    languages: [go]
+    severity: ERROR
+    message: >-
+      template.HTML marks this value as safe HTML, but it is built from a variable, so a value the user
+      controls is written to the page unescaped. Pass the value to the template as a string instead.
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+    patterns:
+      - pattern: template.HTML($X)
+      - pattern-not: template.HTML("...")

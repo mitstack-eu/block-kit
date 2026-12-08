@@ -9,15 +9,21 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Each job grants itself only what it needs.
+permissions: {}
+
 # Every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository.
 jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the release dry run reads the tags and the pull request's history
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.11'
@@ -35,13 +41,6 @@ jobs:
       # rule publish-block.yml holds every block to.
       - name: Refuse an import of the core module or of a block's module
         run: go run ./cmd/checkimports .
-      # Every event builds the tools image and checks each file it holds
-      # against its pin, so a change that breaks it fails here, before a
-      # release would publish it.
-      - name: Build the tools image and check every file it holds
-        run: |
-          docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools:ci .
-          TOOLS_IMAGE=block-kit-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools
       # A Docker host's edge runs caddy:2, so the sign-in route is proven
       # against the image hosts pull rather than a pinned one.
       - name: Run the sign-in route in a real caddy
@@ -117,6 +116,8 @@ jobs:
     name: block / delivery
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,10 +142,13 @@ jobs:
     name: comment check
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the base commit has to be in the clone
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.11'
@@ -153,19 +157,46 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: go run ./cmd/commentcheck -base "$BASE_SHA" .
 
+  # The kit runs its own Go template from this commit, as any Go repository
+  # runs it from a release. Every event builds the tools image, scans it and
+  # checks each file it holds against its pin, so a change that breaks it
+  # fails here, before a release would publish it. Only main pushes it.
+  go:
+    uses: $/.github/workflows/ci-go.yml
+    permissions:
+      contents: read
+      packages: write # the tools image
+      id-token: write # the template's keyless signature
+    with:
+      images: '[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}]'
+      registry: ghcr.io/mitstack-eu
+      login: github-packages
+      push: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+      extra-check: scripts/check-tools-image.sh
+
+  # One context for every job the template runs, which main requires.
+  security:
+    name: security
+    needs: [go]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail unless every job of the Go template succeeded
+        env:
+          RESULT: ${{ needs.go.result }}
+        run: test "$RESULT" = success
+
   # This repository IS the kit, so a change reaching main without a tag is
   # unreachable to every block importing it. A thin caller by design: the
   # script owns the decision and the version arithmetic, and no copy of
   # either lives here.
-  # A release also pushes the tools image to the public package
-  # ghcr.io/mitstack-eu/block-kit-tools under the planned tag, signs its digest
-  # keyless, pulls it with no login, and copies every tool out of it. A digest
-  # cannot sit in the commit its image is built from, so the script tags a
+  # A digest cannot sit in the commit its image is built from, so the script tags a
   # commit on top of main's that writes the reference into tools.Image, and
   # main's tools.Image names no image.
   release:
     name: kit release
-    needs: test
+    needs: [test, go]
     # The ref check keeps a dispatch on another branch from tagging an unmerged commit.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -174,8 +205,7 @@ jobs:
     # cannot push the tag it computed.
     permissions:
       contents: write
-      packages: write # the tools image
-      id-token: write # cosign's keyless signature
+      packages: write # the tools image's version tag
     concurrency:
       group: kit-release
       cancel-in-progress: false
@@ -185,6 +215,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the version scan reads tags, and a shallow checkout has none
+          persist-credentials: false
+      # git asks gh for a credential at each push, and gh answers with the
+      # GH_TOKEN of that step alone, so no token sits in the checkout.
+      - name: Let a tag push read its credential from its own step
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git --hostname github.com
       # The shell is named because the default run shell leaves pipefail
       # off, and a pipeline's status is its last command's. The tee would
       # then return 0 over every failing exit the script has.
@@ -201,33 +238,22 @@ jobs:
         with:
           go-version: '1.26.11'
 
-      - name: Copy cosign v2.5.3 out of its publisher's image
-        if: steps.plan.outputs.planned != ''
-        run: |
-          bash scripts/copy-tool.sh ghcr.io/sigstore/cosign/cosign:v2.5.3@sha256:f1946d0f30fc8e3777b02f2201e02efdba9fe38f4918162f937052fac98e083f /ko-app/cosign 056df4b41218fff47e879470554e01b0ba8e7608c1bec1e704c9dcded965f00f "$RUNNER_TEMP/bin/cosign"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      - name: Push the tools image and sign its digest
+      # The tag lands only once the digest's signature verifies as the
+      # template's, so no image the gates never passed is released.
+      - name: Tag the digest the template pushed with the planned version
         id: image
         if: steps.plan.outputs.planned != ''
         env:
-          REGISTRY_TOKEN: ${{ github.token }}
+          DIGESTS: ${{ needs.go.outputs.digests }}
           TAG: ${{ steps.plan.outputs.planned }}
-        run: |
-          set -euo pipefail
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --push --platform linux/amd64 --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            -f helpers/tools/Dockerfile -t "$TOOLS_PACKAGE:$TAG" --metadata-file "$RUNNER_TEMP/build.json" .
-          ref="$TOOLS_PACKAGE:$TAG@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")"
-          cosign sign --yes "$ref"
-          docker logout ghcr.io
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "pushed and signed $ref"
+          IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: bash scripts/tag-image.sh "$DIGESTS" block-kit-tools "$TAG" "$IDENTITY" github-packages
 
       # A k3s node and a Docker host copy their tools with no credential, so
       # a release needs a public package. GitHub makes a new package private,
       # so the first release fails here until an owner makes it public.
-      - name: Verify the signature and pull the image with no login
+      - name: Pull the image with no login
         if: steps.plan.outputs.planned != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -235,10 +261,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "orgs/mitstack-eu/packages/container/${TOOLS_PACKAGE##*/}" --jq '{name, visibility, created_at}'
-          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity https://github.com/mitstack-eu/block-kit/.github/workflows/ci.yml@refs/heads/main \
-            "$REF" > /dev/null
-          docker image rm "${REF%@*}" || true # a copy the push left behind must not answer the pull
+          docker logout ghcr.io || true # the pull must succeed with no credential
           docker pull "$REF"
 
       - name: Copy every tool out of the published image, through Docker and over the registry's HTTP API
@@ -252,6 +275,7 @@ jobs:
         shell: bash
         env:
           TOOLS_IMAGE: ${{ steps.image.outputs.ref }}
+          GH_TOKEN: ${{ github.token }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
           GIT_COMMITTER_NAME: github-actions[bot]
@@ -259,12 +283,18 @@ jobs:
         run: bash scripts/release-block-kit.sh --tools-image "$TOOLS_IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Cut the rescuessh tag when the module changed
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-block-kit.sh --module capabilities/hetzner/robot/rescuessh | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Cut the healthz tag when the module changed
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-block-kit.sh --module helpers/healthz | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Cut the s3store tag when the module changed
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-block-kit.sh --module capabilities/s3store | tee -a "$GITHUB_STEP_SUMMARY"
 
   # This repository has no other mechanism that reaches the board, so a
@@ -295,6 +325,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # range resolution reads the board-synced tag and history a shallow checkout has neither
+          persist-credentials: false
+      # git asks gh for a credential at the anchor tag's push, and gh answers
+      # with the GH_TOKEN of that step alone, so no token sits in the checkout.
+      - name: Let the anchor tag's push read its credential from its own step
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git --hostname github.com
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.11'
@@ -306,6 +343,7 @@ jobs:
         env:
           TRACKER_BASE_URL: ${{ vars.TRACKER_BASE_URL }}
           TRACKER_API_TOKEN: ${{ secrets.TRACKER_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           go run github.com/mitstack-eu/plain-delivery/cmd/board-delivery@v0.1.0 \
             --repo . \

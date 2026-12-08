@@ -4,6 +4,7 @@ package landingtest
 import (
 	"cmp"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -822,16 +823,16 @@ func (f *Fake) storeTree(tree map[string]string) string {
 }
 
 func (f *Fake) treeID(tree map[string]string) string {
-	h := sha1.New()
+	h := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(tree)) {
 		fmt.Fprintf(h, "%s\x00%s\x00", path, blob(tree[path]))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return objectID(h.Sum(nil))
 }
 
 func (f *Fake) commit(treeID, parent string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s %s %d", treeID, parent, len(f.commits))))
-	sha := hex.EncodeToString(sum[:])
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s %s %d", treeID, parent, len(f.commits))))
+	sha := objectID(sum[:])
 	f.commits[sha] = commit{tree: maps.Clone(f.trees[treeID]), parent: parent, at: time.Now().UTC().Truncate(time.Second)}
 	return sha
 }
@@ -842,6 +843,11 @@ func refBody(ref, sha string) map[string]any {
 
 func passing(conclusion string) bool {
 	return conclusion == "success" || conclusion == "neutral" || conclusion == "skipped"
+}
+
+// objectID cuts a digest to the 40 hex characters of a git object id, which is all a tree or commit id needs.
+func objectID(sum []byte) string {
+	return hex.EncodeToString(sum[:20])
 }
 
 func blob(content string) string {

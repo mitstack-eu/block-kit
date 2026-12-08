@@ -146,7 +146,7 @@ func (r *yamlReader) skipDeeper(owner int) {
 // nested reads the node after a key or item at indent parent; compact admits a sequence at the parent's own indent, which YAML allows under a mapping key.
 func (r *yamlReader) nested(parent int, compact bool) *yamlNode {
 	indent, text, ok := r.peek()
-	if !ok || indent < parent || indent == parent && !(compact && isSeqItem(text)) {
+	if !ok || indent < parent || indent == parent && (!compact || !isSeqItem(text)) {
 		return &yamlNode{kind: yamlNull}
 	}
 	if isSeqItem(text) {

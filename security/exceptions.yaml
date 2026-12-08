@@ -1,0 +1,31 @@
+exceptions:
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: capabilities/github/landing/record.go
+    reason: Git names a blob by the SHA-1 of its content, and GitHub's contents API reports that hash as a file's sha, so BlobHash must compute SHA-1 to match it.
+    proof: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
+    expires: 2027-06-01
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: observe/tagged.go
+    reason: A landing record keeps git's blob hash of each file, which is the SHA-1 of the content, so gitBlobHash must compute SHA-1 to compare with it.
+    proof: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
+    expires: 2027-06-01
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: capabilities/github/landing/landingtest/fake.go
+    reason: The fake GitHub reports each file's sha as git's blob hash, the SHA-1 of the content, so blob must compute SHA-1 for the landing code's BlobHash to match it as it matches GitHub's.
+    proof: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
+    expires: 2027-06-01
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: capabilities/hetzner/robot/robottest/fake.go
+    reason: The Robot API names an SSH key by the colon-separated MD5 fingerprint of its blob, so the fake Robot must compute MD5 to answer as the real one does.
+    proof: https://robot.hetzner.com/doc/webservice/en.html#ssh-keys
+    expires: 2027-06-01
+  - rule: semgrep:kit.security.semgrep.go.go-shell-command-from-a-variable
+    object: capabilities/hetzner/robot/rescuessh/rescuesshtest/host.go
+    reason: The test SSH host serves an exec request, whose payload is a command string the server runs, so it hands that string to a shell as a real SSH server does.
+    proof: https://www.rfc-editor.org/rfc/rfc4254#section-6.5
+    expires: 2027-06-01
+  - rule: osv:GO-2026-5932
+    object: golang.org/x/crypto@0.58.0
+    reason: scripts/testdata/fixture-provider pins this x/crypto on purpose, as the fixture the reachability script's tests run against, and the fixture is never built into anything shipped.
+    proof: https://github.com/mitstack-eu/block-kit/blob/main/scripts/go-2026-5932-exception.sh
+    expires: 2027-06-01

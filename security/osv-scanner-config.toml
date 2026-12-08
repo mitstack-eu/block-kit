@@ -1,0 +1,3 @@
+# The osv-scanner config the Go CI template passes with --config, so no osv-scanner.toml in a scanned
+# repository applies. It ignores no vulnerability and no package; security/exceptions.yaml is the only
+# way to accept a finding.
