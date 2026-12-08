@@ -48,7 +48,8 @@ type baoRecord struct {
 
 type fakeOpenBao struct {
 	url, caFile string
-	fail        string // the call OpenBao refuses, "login", "read", "revoke" or "revoke-error", or "hang" for an OpenBao that never answers
+	fail        string // the call OpenBao refuses, "login", "read", "revoke", "revoke-error" or "revoke-error-once", or "hang" for an OpenBao that never answers
+	errored     bool
 	release     chan struct{}
 	mu          sync.Mutex
 	rec         baoRecord
@@ -109,10 +110,11 @@ func (f *fakeOpenBao) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "harbor/creds/" + loginRole + "/lease", "lease_duration": 600,
 			"data": map[string]string{"name": robotName, "secret": robotSecret}})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/revoke-self":
-		switch f.fail {
-		case "revoke":
+		switch {
+		case f.fail == "revoke":
 			answer(http.StatusForbidden, deniedBody)
-		case "revoke-error":
+		case f.fail == "revoke-error" || f.fail == "revoke-error-once" && !f.errored:
+			f.errored = true
 			answer(http.StatusInternalServerError, `{"errors":["internal error"]}`)
 		default:
 			f.rec.revoked = append(f.rec.revoked, r.Header.Get("X-Vault-Token"))
@@ -255,6 +257,20 @@ func TestRegistryLogin_ALoginThatFailsAfterOpenBaoIssuedItsTokenRevokesThatToken
 			logoutOut, logoutExit := run.run("logout")
 			wantOutput(t, logoutOut, logoutExit, 0, []string{"no OpenBao token"}, "")
 		})
+	}
+}
+
+func TestRegistryLogin_AFailedLoginWhoseRevokeFailsLeavesItsTokenForLogoutToRevoke(t *testing.T) {
+	bao := newFakeOpenBao(t, "revoke-error-once")
+	run := newLoginRun(t, bao)
+
+	out, exit := run.run("login", "STUB_DOCKER_LOGIN_EXIT=1")
+
+	wantOutput(t, out, exit, 1, []string{"Docker refused", "500", "logout"}, "")
+	logoutOut, logoutExit := run.run("logout")
+	wantOutput(t, logoutOut, logoutExit, 0, []string{"revoked"}, openbaoToken)
+	if got := bao.seen().revoked; !reflect.DeepEqual(got, []string{openbaoToken}) {
+		t.Errorf("revoked tokens = %q; want the failed login's token, revoked by the logout", got)
 	}
 }
 
