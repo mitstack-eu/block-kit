@@ -1,6 +1,6 @@
 package scripts_test
 
-// registry-login.sh logs a run in to a registry through OpenBao with the run's GitHub identity, hands Docker the robot's secret on stdin alone, and revokes the run's OpenBao token at logout.
+// registry-login.sh logs a run in to a registry through OpenBao with the run's GitHub identity, hands Docker the robot's secret on stdin alone, and revokes the run's OpenBao token at logout or when the login fails.
 
 import (
 	"encoding/json"
@@ -37,20 +37,18 @@ const (
 const stubLoginDocker = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/docker-calls"
 [ "$1" != push ] || exit 1
-[ "$1" != login ] || cat > "$STUB_LOG/docker-login-stdin"
+[ "$1" != login ] || { cat > "$STUB_LOG/docker-login-stdin"; exit "${STUB_DOCKER_LOGIN_EXIT:-0}"; }
 `
 
-// baoRecord is what the fake saw: the identity token audiences, the login bodies, the credential paths read and the tokens revoked.
 type baoRecord struct {
 	audiences, reads, revoked []string
 	logins                    []map[string]string
 	requests                  int
 }
 
-// fakeOpenBao answers GitHub's identity token request and OpenBao's login, credential read and revoke over TLS.
 type fakeOpenBao struct {
 	url, caFile string
-	fail        string // the call OpenBao refuses, "login", "read" or "revoke", or "hang" for an OpenBao that never answers
+	fail        string // the call OpenBao refuses, "login", "read", "revoke" or "revoke-error", or "hang" for an OpenBao that never answers
 	release     chan struct{}
 	mu          sync.Mutex
 	rec         baoRecord
@@ -111,18 +109,20 @@ func (f *fakeOpenBao) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "harbor/creds/" + loginRole + "/lease", "lease_duration": 600,
 			"data": map[string]string{"name": robotName, "secret": robotSecret}})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/revoke-self":
-		if f.fail == "revoke" {
+		switch f.fail {
+		case "revoke":
 			answer(http.StatusForbidden, deniedBody)
-			return
+		case "revoke-error":
+			answer(http.StatusInternalServerError, `{"errors":["internal error"]}`)
+		default:
+			f.rec.revoked = append(f.rec.revoked, r.Header.Get("X-Vault-Token"))
+			w.WriteHeader(http.StatusNoContent)
 		}
-		f.rec.revoked = append(f.rec.revoked, r.Header.Get("X-Vault-Token"))
-		w.WriteHeader(http.StatusNoContent)
 	default:
 		answer(http.StatusNotFound, `{"errors":["unsupported path"]}`)
 	}
 }
 
-// loginRun is one job's runner: its temporary directory, its Docker stub's log, and the environment the action hands the script.
 type loginRun struct {
 	t   *testing.T
 	log string
@@ -154,11 +154,17 @@ func (r *loginRun) dockerCalls() []string {
 	return nil
 }
 
-// wantNoDockerCall fails when the run called docker at all.
 func (r *loginRun) wantNoDockerCall(why string) {
 	r.t.Helper()
 	if calls := r.dockerCalls(); len(calls) != 0 {
 		r.t.Errorf("docker calls = %q; want none %s", calls, why)
+	}
+}
+
+func (r *loginRun) wantLastDockerCall(want string) {
+	r.t.Helper()
+	if calls := r.dockerCalls(); len(calls) == 0 || calls[len(calls)-1] != want {
+		r.t.Errorf("docker calls = %q; want the last to be %q", calls, want)
 	}
 }
 
@@ -209,9 +215,7 @@ func TestRegistryLogin_LogoutAfterAFailedPushRevokesTheTokenAndLogsDockerOut(t *
 	if got := bao.seen().revoked; len(got) != 1 || got[0] != openbaoToken {
 		t.Errorf("revoked tokens = %q; want one, the run's token", got)
 	}
-	if calls := run.dockerCalls(); calls[len(calls)-1] != "logout "+loginRegistry {
-		t.Errorf("last docker call = %q; want %q", calls[len(calls)-1], "logout "+loginRegistry)
-	}
+	run.wantLastDockerCall("logout " + loginRegistry)
 	if again, againExit := run.run("logout"); againExit != 0 || len(bao.seen().revoked) != 1 {
 		t.Errorf("a second logout exit = %d with %d revokes; want 0 and the one revoke already made\n%s", againExit, len(bao.seen().revoked), again)
 	}
@@ -226,31 +230,56 @@ func TestRegistryLogin_ARefusedLoginFailsNamingTheRoleAndRunsNoDockerLogin(t *te
 	wantOutput(t, out, exit, 1, []string{loginRole, bao.url, "400", `claim \"repository_id\" does not match`}, "")
 	wantOnlyMasked(t, out, idToken)
 	run.wantNoDockerCall("after a refused login")
-	if reads := bao.seen().reads; len(reads) != 0 {
-		t.Errorf("credential reads = %q; want none after a refused login", reads)
+	if got := bao.seen(); len(got.reads) != 0 || len(got.revoked) != 0 {
+		t.Errorf("credential reads = %q and revokes = %q; want none after a refused login, which issues no token", got.reads, got.revoked)
 	}
 }
 
-func TestRegistryLogin_ARefusedCredentialReadLeavesTheTokenForLogoutToRevoke(t *testing.T) {
-	bao := newFakeOpenBao(t, "read")
+func TestRegistryLogin_ALoginThatFailsAfterOpenBaoIssuedItsTokenRevokesThatToken(t *testing.T) {
+	cases := []struct{ name, fail, dockerLoginExit, want string }{
+		{"a refused credential read", "read", "0", "403"},
+		{"a login Docker refuses", "", "1", "Docker refused"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bao := newFakeOpenBao(t, tc.fail)
+			run := newLoginRun(t, bao)
+
+			out, exit := run.run("login", "STUB_DOCKER_LOGIN_EXIT="+tc.dockerLoginExit)
+
+			wantOutput(t, out, exit, 1, []string{tc.want, "revoked"}, "")
+			wantOnlyMasked(t, out, openbaoToken)
+			if got := bao.seen().revoked; len(got) != 1 || got[0] != openbaoToken {
+				t.Errorf("revoked tokens = %q; want the token the failed login was issued", got)
+			}
+			logoutOut, logoutExit := run.run("logout")
+			wantOutput(t, logoutOut, logoutExit, 0, []string{"no OpenBao token"}, "")
+		})
+	}
+}
+
+func TestRegistryLogin_ASecondLoginWhileTheRunHoldsATokenIsRefusedNamingLogout(t *testing.T) {
+	bao := newFakeOpenBao(t, "")
 	run := newLoginRun(t, bao)
+	if out, exit := run.run("login"); exit != 0 {
+		t.Fatalf("login exit = %d; want 0\n%s", exit, out)
+	}
 
 	out, exit := run.run("login")
-	run.wantNoDockerCall("after a refused credential read")
-	logoutOut, logoutExit := run.run("logout")
 
-	wantOutput(t, out, exit, 1, []string{loginRole, "403"}, "")
-	wantOnlyMasked(t, out, openbaoToken)
-	wantOutput(t, logoutOut, logoutExit, 0, []string{"revoked"}, openbaoToken)
-	if got := bao.seen().revoked; len(got) != 1 || got[0] != openbaoToken {
-		t.Errorf("revoked tokens = %q; want the token the refused read was made with", got)
+	wantOutput(t, out, exit, 1, []string{"logout"}, "")
+	if got := bao.seen(); got.requests != 3 || len(got.revoked) != 0 {
+		t.Errorf("requests = %d and revokes = %q after the second login; want the first login's 3 and none", got.requests, got.revoked)
+	}
+	if logoutOut, logoutExit := run.run("logout"); logoutExit != 0 || !reflect.DeepEqual(bao.seen().revoked, []string{openbaoToken}) {
+		t.Errorf("logout exit = %d with revokes %q; want 0 and the first login's token\n%s", logoutExit, bao.seen().revoked, logoutOut)
 	}
 }
 
 func TestRegistryLogin_AnUnreachableOpenBaoFailsWithinItsTimeBoundNamingTheLoginAddress(t *testing.T) {
 	for name, address := range map[string]string{
 		"an OpenBao that accepts the connection and never answers fails at the bound": "",
-		"an address where nothing listens fails at once":                              "https://127.0.0.1:1",
+		"an address where nothing listens fails within the bound":                     "https://127.0.0.1:1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			bao := newFakeOpenBao(t, "hang")
@@ -261,28 +290,29 @@ func TestRegistryLogin_AnUnreachableOpenBaoFailsWithinItsTimeBoundNamingTheLogin
 
 			start := time.Now()
 			out, exit := run.run("login", "REGISTRY_LOGIN_ADDRESS="+address)
-			elapsed := time.Since(start)
 
-			wantOutput(t, out, exit, 1, []string{address}, "")
-			if elapsed > timeoutCeiling {
+			if elapsed := time.Since(start); elapsed > timeoutCeiling {
 				t.Errorf("login took %s with a %ss bound; want under %s", elapsed, loginTimeout, timeoutCeiling)
 			}
+			wantOutput(t, out, exit, 1, []string{address}, "")
 			run.wantNoDockerCall("when OpenBao does not answer")
 		})
 	}
 }
 
-func TestRegistryLogin_RefusesAMissingOrMalformedInputNamingIt(t *testing.T) {
+func TestRegistryLogin_RefusesAMissingOrMalformedInputOrAnUntrustedCertificate(t *testing.T) {
 	cases := []struct{ name, mode, input, value, want string }{
 		{"a caller that passes no login address is refused naming the input", "login", "REGISTRY_LOGIN_ADDRESS", "", "login-address"},
 		{"a login address over plain http is refused", "login", "REGISTRY_LOGIN_ADDRESS", "http://openbao.example.test", "login-address"},
 		{"a login address carrying a path is refused", "login", "REGISTRY_LOGIN_ADDRESS", "https://openbao.example.test/v1?x=1", "login-address"},
 		{"a caller that passes no registry is refused naming the input", "login", "REGISTRY_LOGIN_REGISTRY", "", "registry"},
 		{"a registry carrying a scheme is refused", "login", "REGISTRY_LOGIN_REGISTRY", "https://registry.example.test", "registry"},
+		{"a registry Docker would read as a flag is refused", "login", "REGISTRY_LOGIN_REGISTRY", "--help", "registry"},
 		{"a method the action does not run is refused naming it", "login", "REGISTRY_LOGIN_METHOD", "aws-ecr", "aws-ecr"},
 		{"a time bound that is no whole number of seconds is refused", "login", "REGISTRY_LOGIN_TIMEOUT", "2s", "timeout-seconds"},
 		{"a job without an identity token is told to grant id-token write", "login", "ACTIONS_ID_TOKEN_REQUEST_URL", "", "id-token: write"},
 		{"a run with no numeric repository id is refused", "login", "GITHUB_REPOSITORY_ID", "acme/app", "GITHUB_REPOSITORY_ID"},
+		{"a certificate no trusted authority signed is refused", "login", "CURL_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt", "certificate"},
 		{"a logout with no login address is refused naming the input", "logout", "REGISTRY_LOGIN_ADDRESS", "", "login-address"},
 		{"a mode other than login or logout is refused", "status", "REGISTRY_LOGIN_METHOD", "openbao-jwt", "login or logout"},
 	}
@@ -317,17 +347,27 @@ func TestRegistryLogin_LogoutWithNoLoginLogsDockerOutAndRevokesNothing(t *testin
 	}
 }
 
-func TestRegistryLogin_LogoutFailsNamingTheAnswerWhenOpenBaoRefusesTheRevoke(t *testing.T) {
-	bao := newFakeOpenBao(t, "revoke")
-	run := newLoginRun(t, bao)
-	if out, exit := run.run("login"); exit != 0 {
-		t.Fatalf("login exit = %d; want 0\n%s", exit, out)
+func TestRegistryLogin_LogoutReadsAnUnknownTokenAsEndedAndFailsOnAnyOtherRefusal(t *testing.T) {
+	cases := []struct {
+		name, fail string
+		exit       int
+		want       []string
+	}{
+		{"a token OpenBao no longer knows, such as one past its lease, has already ended", "revoke", 0, []string{"already ended"}},
+		{"any other refusal fails naming the answer", "revoke-error", 1, []string{"500", "internal error"}},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bao := newFakeOpenBao(t, tc.fail)
+			run := newLoginRun(t, bao)
+			if out, exit := run.run("login"); exit != 0 {
+				t.Fatalf("login exit = %d; want 0\n%s", exit, out)
+			}
 
-	out, exit := run.run("logout")
+			out, exit := run.run("logout")
 
-	wantOutput(t, out, exit, 1, []string{"403", bao.url}, openbaoToken)
-	if calls := run.dockerCalls(); calls[len(calls)-1] != "logout "+loginRegistry {
-		t.Errorf("last docker call = %q; want the logout to run before the refused revoke is reported", calls[len(calls)-1])
+			wantOutput(t, out, exit, tc.exit, append(tc.want, bao.url), openbaoToken)
+			run.wantLastDockerCall("logout " + loginRegistry)
+		})
 	}
 }
