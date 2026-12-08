@@ -1,9 +1,11 @@
 # The Go CI template
 
 This page is for a maintainer who wires the continuous integration of a Go
-repository, a block, an app or the kit itself, to block-kit's shared
-workflows. It says what one run checks, how to call it, what stops it, and how
-a finding you cannot fix yet is accepted.
+repository to the shared workflows of block-kit, called the kit below. That
+repository may be a block, which is one of mitstack's installable building
+blocks, an app, or the kit itself, the shared Go library and workflows every
+block builds on. The page says what one run checks, how to call it, what stops
+it, and how a finding you cannot fix yet is accepted.
 
 ## How a run works
 
@@ -21,18 +23,21 @@ same verdict the merged commit gets.
 4. The image job builds each image on the runner, scans it once with Trivy for
    vulnerabilities, licences and secrets, and writes its CycloneDX SBOM, the
    list of every package inside the image.
-5. Only when all four jobs pass, and the run is no pull request or merge queue
-   run, the push job pushes each image under its commit.
-6. The sign job signs each pushed digest keyless with cosign, which ties the
-   signature to the run's identity instead of a stored key, then verifies it.
+5. Only when all four jobs pass, the push job pushes each image, tagged with
+   the commit id it was built from. It never pushes on a pull request, or on
+   the run GitHub's merge queue makes to test a pull request before merging it.
+6. The sign job signs each pushed digest, the sha256 that names exactly one
+   image, keyless with cosign, which ties the signature to the run's identity
+   instead of a stored key, then verifies it.
    It runs only the kit's own scripts, so nothing from your repository runs
    beside the signing token.
 7. The report job writes `security-report.json` with every finding and every
    job's result, and shows it as the run's summary.
 
-Each tool the template runs is fixed by version and sha256 in
-`security/tools.pin`. A tool that cannot be downloaded, or whose file does not
-match its pin, fails its job.
+Each tool the template runs is fixed by version and sha256 in block-kit's
+`security/tools.pin`, and every other file under `security/` named on this
+page is the kit's too, except your own `security/exceptions.yaml`. A tool that
+cannot be downloaded, or whose file does not match its pin, fails its job.
 
 ## How to call it
 
@@ -69,7 +74,8 @@ can tag or deploy exactly what was checked. The kit's own `ci.yml` calls the
 template this way and tags the pushed digest with the release version.
 
 No input loosens a scan. A run that should report a finding always fails until
-the code is fixed or the finding is accepted as the next section shows.
+the code is fixed or the finding is accepted as "Accepting a finding you cannot
+fix yet" below shows.
 
 ## What stops a run
 
@@ -80,7 +86,7 @@ in the kit, against one stop rule per scanner.
 |---|---|
 | gitleaks | Any secret in the commits the run brings |
 | osv-scanner | Any known vulnerability in a locked dependency |
-| govulncheck | A vulnerable function your code calls; an imported package alone is reported |
+| govulncheck | A vulnerable function your code calls; a vulnerable package your code only imports is listed in the report and does not stop the run |
 | Trivy, image | A vulnerability with a fix, a licence Trivy puts in its forbidden category such as AGPL-3.0, and any secret |
 | Trivy, settings | A high or critical misconfiguration, such as a privileged Kubernetes container |
 | Semgrep | Any finding of the kit's Go and shell rules in `security/semgrep`, in code outside test files |
@@ -141,8 +147,9 @@ jobs:
 
 ## Rescanning a stored SBOM
 
-The image job stores each image's SBOM in the run's `security-report`
-artifact for 90 days. The `scan-sbom.yml` workflow rescans one of them against
+The image job stores each image's SBOM for 90 days in the run's
+`security-report` artifact, the same download that holds
+`security-report.json`. The `scan-sbom.yml` workflow rescans one of them against
 today's vulnerability database, with no pull and no build, and judges it by the
 image's stop rule and your exceptions.
 
