@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,7 @@ const (
 	robotName        = "robot$proof+vault-" + loginRole + "-1"
 	robotSecret      = "robot-secret-91fa3c"
 	refusedLoginBody = `{"errors":["claim \"repository_id\" does not match any associated bound claim values"]}`
+	deniedBody       = `{"errors":["permission denied"]}`
 	loginTimeout     = "2"
 	// timeoutCeiling leaves room for bash and curl to start, well under a hang that ignores the bound.
 	timeoutCeiling = 10 * time.Second
@@ -34,73 +36,47 @@ const (
 
 const stubLoginDocker = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/docker-calls"
-case "$1" in
-  login) cat > "$STUB_LOG/docker-login-stdin"; exit "${STUB_DOCKER_LOGIN_EXIT:-0}" ;;
-  push) exit "${STUB_DOCKER_PUSH_EXIT:-0}" ;;
-esac
+[ "$1" != push ] || exit 1
+[ "$1" != login ] || cat > "$STUB_LOG/docker-login-stdin"
 `
 
 // baoRecord is what the fake saw: the identity token audiences, the login bodies, the credential paths read and the tokens revoked.
 type baoRecord struct {
-	audiences []string
-	logins    []map[string]string
-	reads     []string
-	revoked   []string
-	requests  int
+	audiences, reads, revoked []string
+	logins                    []map[string]string
+	requests                  int
 }
 
 // fakeOpenBao answers GitHub's identity token request and OpenBao's login, credential read and revoke over TLS.
 type fakeOpenBao struct {
-	url        string
-	caFile     string
-	refuse     bool // the login role is not bound to the caller's repository
-	refuseRead bool // the token's policy does not reach the role's credentials
-	refuseEnd  bool // the revoke answers 403
-	hang       bool // OpenBao accepts the connection and never answers
-	release    chan struct{}
-
-	mu  sync.Mutex
-	rec baoRecord
+	url, caFile string
+	fail        string // the call OpenBao refuses, "login", "read" or "revoke", or "hang" for an OpenBao that never answers
+	release     chan struct{}
+	mu          sync.Mutex
+	rec         baoRecord
 }
 
-func newFakeOpenBao(t *testing.T, configure func(*fakeOpenBao)) *fakeOpenBao {
+func newFakeOpenBao(t *testing.T, fail string) *fakeOpenBao {
 	t.Helper()
-	f := &fakeOpenBao{release: make(chan struct{})}
-	if configure != nil {
-		configure(f)
-	}
+	f := &fakeOpenBao{fail: fail, release: make(chan struct{})}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(f.release) })
-	f.url = srv.URL
-	f.caFile = filepath.Join(t.TempDir(), "ca.pem")
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	if err := os.WriteFile(f.caFile, ca, 0o600); err != nil {
+	f.url, f.caFile = srv.URL, filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(f.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return f
 }
 
-func (f *fakeOpenBao) record(change func(*baoRecord)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	change(&f.rec)
-}
-
 func (f *fakeOpenBao) seen() baoRecord {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return baoRecord{audiences: append([]string(nil), f.rec.audiences...), logins: append([]map[string]string(nil), f.rec.logins...),
-		reads: append([]string(nil), f.rec.reads...), revoked: append([]string(nil), f.rec.revoked...), requests: f.rec.requests}
+	return f.rec
 }
 
 func (f *fakeOpenBao) serve(w http.ResponseWriter, r *http.Request) {
-	f.record(func(rec *baoRecord) { rec.requests++ })
-	if r.URL.Path == "/idtoken" {
-		f.serveIDToken(w, r)
-		return
-	}
-	if f.hang {
+	if f.fail == "hang" && r.URL.Path != "/idtoken" {
 		// The body is drained first, since the server notices a closed connection only once it reads past the request.
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
@@ -109,155 +85,107 @@ func (f *fakeOpenBao) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec.requests++
+	answer := func(code int, body string) { w.WriteHeader(code); _, _ = io.WriteString(w, body) }
 	switch {
+	case r.URL.Path == "/idtoken" && strings.EqualFold(r.Header.Get("Authorization"), "bearer "+idRequestToken):
+		f.rec.audiences = append(f.rec.audiences, r.URL.Query().Get("audience"))
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": idToken})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/jwt/login":
-		f.serveLogin(w, r)
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.rec.logins = append(f.rec.logins, body)
+		if f.fail == "login" || body["jwt"] != idToken || body["role"] != loginRole {
+			answer(http.StatusBadRequest, refusedLoginBody)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": openbaoToken, "lease_duration": 900}})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/harbor/creds/"):
-		f.serveCreds(w, r)
+		f.rec.reads = append(f.rec.reads, r.URL.Path)
+		if f.fail == "read" || r.Header.Get("X-Vault-Token") != openbaoToken {
+			answer(http.StatusForbidden, deniedBody)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "harbor/creds/" + loginRole + "/lease", "lease_duration": 600,
+			"data": map[string]string{"name": robotName, "secret": robotSecret}})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/revoke-self":
-		f.serveRevoke(w, r)
+		if f.fail == "revoke" {
+			answer(http.StatusForbidden, deniedBody)
+			return
+		}
+		f.rec.revoked = append(f.rec.revoked, r.Header.Get("X-Vault-Token"))
+		w.WriteHeader(http.StatusNoContent)
 	default:
-		http.Error(w, `{"errors":["unsupported path"]}`, http.StatusNotFound)
+		answer(http.StatusNotFound, `{"errors":["unsupported path"]}`)
 	}
-}
-
-func (f *fakeOpenBao) serveIDToken(w http.ResponseWriter, r *http.Request) {
-	if !strings.EqualFold(r.Header.Get("Authorization"), "bearer "+idRequestToken) {
-		http.Error(w, "bad request token", http.StatusUnauthorized)
-		return
-	}
-	f.record(func(rec *baoRecord) { rec.audiences = append(rec.audiences, r.URL.Query().Get("audience")) })
-	_ = json.NewEncoder(w).Encode(map[string]string{"value": idToken})
-}
-
-func (f *fakeOpenBao) serveLogin(w http.ResponseWriter, r *http.Request) {
-	var body map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, `{"errors":["malformed body"]}`, http.StatusBadRequest)
-		return
-	}
-	f.record(func(rec *baoRecord) { rec.logins = append(rec.logins, body) })
-	if f.refuse || body["jwt"] != idToken || body["role"] != loginRole {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(refusedLoginBody))
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": openbaoToken, "lease_duration": 900}})
-}
-
-func (f *fakeOpenBao) serveCreds(w http.ResponseWriter, r *http.Request) {
-	f.record(func(rec *baoRecord) { rec.reads = append(rec.reads, r.URL.Path) })
-	if f.refuseRead || r.Header.Get("X-Vault-Token") != openbaoToken {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "harbor/creds/" + loginRole + "/lease", "lease_duration": 600,
-		"data": map[string]string{"name": robotName, "secret": robotSecret}})
-}
-
-func (f *fakeOpenBao) serveRevoke(w http.ResponseWriter, r *http.Request) {
-	if f.refuseEnd {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
-		return
-	}
-	f.record(func(rec *baoRecord) { rec.revoked = append(rec.revoked, r.Header.Get("X-Vault-Token")) })
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // loginRun is one job's runner: its temporary directory, its Docker stub's log, and the environment the action hands the script.
 type loginRun struct {
-	t      *testing.T
-	log    string
-	env    []string
-	inputs map[string]string
+	t   *testing.T
+	log string
+	env []string
 }
 
 func newLoginRun(t *testing.T, bao *fakeOpenBao) *loginRun {
 	t.Helper()
 	bin, log := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(bin, "docker"), stubLoginDocker)
-	return &loginRun{t: t, log: log,
-		env: []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "STUB_LOG=" + log, "RUNNER_TEMP=" + t.TempDir(),
-			"GITHUB_REPOSITORY_ID=" + loginRepoID, "CURL_CA_BUNDLE=" + bao.caFile, "SSL_CERT_FILE=" + bao.caFile,
-			"ACTIONS_ID_TOKEN_REQUEST_URL=" + bao.url + "/idtoken?api-version=2.0", "ACTIONS_ID_TOKEN_REQUEST_TOKEN=" + idRequestToken},
-		inputs: map[string]string{"REGISTRY_LOGIN_METHOD": "openbao-jwt", "REGISTRY_LOGIN_ADDRESS": bao.url,
-			"REGISTRY_LOGIN_REGISTRY": loginRegistry, "REGISTRY_LOGIN_TIMEOUT": loginTimeout}}
+	return &loginRun{t: t, log: log, env: []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "STUB_LOG=" + log,
+		"RUNNER_TEMP=" + t.TempDir(), "GITHUB_REPOSITORY_ID=" + loginRepoID, "CURL_CA_BUNDLE=" + bao.caFile, "SSL_CERT_FILE=" + bao.caFile,
+		"ACTIONS_ID_TOKEN_REQUEST_URL=" + bao.url + "/idtoken?api-version=2.0", "ACTIONS_ID_TOKEN_REQUEST_TOKEN=" + idRequestToken,
+		"REGISTRY_LOGIN_METHOD=openbao-jwt", "REGISTRY_LOGIN_ADDRESS=" + bao.url, "REGISTRY_LOGIN_REGISTRY=" + loginRegistry,
+		"REGISTRY_LOGIN_TIMEOUT=" + loginTimeout}}
 }
 
+// run runs one mode, with each of extra's NAME=value pairs replacing the variable it names.
 func (r *loginRun) run(mode string, extra ...string) (string, int) {
 	r.t.Helper()
-	env := append([]string(nil), r.env...)
-	for k, v := range r.inputs {
-		env = append(env, k+"="+v)
-	}
-	return runBash(r.t, append(env, extra...), loginScript, mode)
+	return runBash(r.t, append(append([]string(nil), r.env...), extra...), loginScript, mode)
 }
 
 func (r *loginRun) dockerCalls() []string {
 	r.t.Helper()
-	raw := strings.TrimSpace(readLog(r.t, filepath.Join(r.log, "docker-calls")))
-	if raw == "" {
-		return nil
+	if raw := strings.TrimSpace(readLog(r.t, filepath.Join(r.log, "docker-calls"))); raw != "" {
+		return strings.Split(raw, "\n")
 	}
-	return strings.Split(raw, "\n")
+	return nil
 }
 
-func (r *loginRun) dockerLogins() []string {
-	var logins []string
-	for _, call := range r.dockerCalls() {
-		if strings.HasPrefix(call, "login") {
-			logins = append(logins, call)
-		}
+// wantNoDockerCall fails when the run called docker at all.
+func (r *loginRun) wantNoDockerCall(why string) {
+	r.t.Helper()
+	if calls := r.dockerCalls(); len(calls) != 0 {
+		r.t.Errorf("docker calls = %q; want none %s", calls, why)
 	}
-	return logins
 }
 
-// wantOnlyMasked fails when a secret reaches the output on any line other than the runner's mask command, which the runner consumes.
+// wantOnlyMasked fails unless each secret reaches the output once, on the runner's mask command, which the runner consumes.
 func wantOnlyMasked(t *testing.T, out string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, secret) && line != "::add-mask::"+secret {
-				t.Errorf("output line %q carries the secret %q outside its mask command", line, secret)
-			}
-		}
-		if !strings.Contains(out, "::add-mask::"+secret+"\n") {
-			t.Errorf("output never masks %q:\n%s", secret, out)
+		if strings.Count(out, secret) != 1 || !strings.Contains("\n"+out, "\n::add-mask::"+secret+"\n") {
+			t.Errorf("output carries %q other than once on its mask command:\n%s", secret, out)
 		}
 	}
 }
 
-func TestRegistryLogin_AnAdmittedCallerLogsInWithTheRoleNamedAfterItsRepository(t *testing.T) {
-	bao := newFakeOpenBao(t, nil)
+func TestRegistryLogin_AnAdmittedCallerHandsDockerTheRobotsSecretOnStdinAndNeverPrintsASecret(t *testing.T) {
+	bao := newFakeOpenBao(t, "")
 	run := newLoginRun(t, bao)
 
 	out, exit := run.run("login")
 
-	got := bao.seen()
 	wantOutput(t, out, exit, 0, []string{"logged in to " + loginRegistry}, "")
-	if len(got.audiences) != 1 || got.audiences[0] != bao.url {
-		t.Errorf("identity token audiences = %q; want one, the login address %q", got.audiences, bao.url)
+	want := baoRecord{audiences: []string{bao.url}, logins: []map[string]string{{"jwt": idToken, "role": loginRole}},
+		reads: []string{"/v1/harbor/creds/" + loginRole}, requests: 3}
+	if got := bao.seen(); !reflect.DeepEqual(got, want) {
+		t.Errorf("GitHub and OpenBao saw %+v; want one token for the login address, one login of role %s and one read, %+v", got, loginRole, want)
 	}
-	if len(got.logins) != 1 || got.logins[0]["role"] != loginRole || got.logins[0]["jwt"] != idToken {
-		t.Errorf("OpenBao logins = %v; want one with role %q and the run's identity token", got.logins, loginRole)
-	}
-	if want := "/v1/harbor/creds/" + loginRole; len(got.reads) != 1 || got.reads[0] != want {
-		t.Errorf("credential reads = %q; want one, %q", got.reads, want)
-	}
-}
-
-func TestRegistryLogin_HandsDockerTheRobotsSecretOnStdinAndNeverPrintsASecret(t *testing.T) {
-	bao := newFakeOpenBao(t, nil)
-	run := newLoginRun(t, bao)
-
-	out, exit := run.run("login")
-
-	wantOutput(t, out, exit, 0, nil, "")
-	wantLogin := "login " + loginRegistry + " --username " + robotName + " --password-stdin"
-	if logins := run.dockerLogins(); len(logins) != 1 || logins[0] != wantLogin {
-		t.Errorf("docker logins = %q; want one, %q", logins, wantLogin)
+	if calls, want := strings.Join(run.dockerCalls(), "\n"), "login "+loginRegistry+" --username "+robotName+" --password-stdin"; calls != want {
+		t.Errorf("docker calls = %q; want one, %q", calls, want)
 	}
 	if stdin := readLog(t, filepath.Join(run.log, "docker-login-stdin")); strings.TrimSuffix(stdin, "\n") != robotSecret {
 		t.Errorf("docker login stdin = %q; want the robot's secret %q", stdin, robotSecret)
@@ -266,12 +194,12 @@ func TestRegistryLogin_HandsDockerTheRobotsSecretOnStdinAndNeverPrintsASecret(t 
 }
 
 func TestRegistryLogin_LogoutAfterAFailedPushRevokesTheTokenAndLogsDockerOut(t *testing.T) {
-	bao := newFakeOpenBao(t, nil)
+	bao := newFakeOpenBao(t, "")
 	run := newLoginRun(t, bao)
 	if out, exit := run.run("login"); exit != 0 {
 		t.Fatalf("login exit = %d; want 0\n%s", exit, out)
 	}
-	if out, exit := runBash(t, append(run.env, "STUB_DOCKER_PUSH_EXIT=1"), "-c", "docker push "+loginRegistry+"/proof/hello:run"); exit != 1 {
+	if out, exit := runBash(t, run.env, "-c", "docker push "+loginRegistry+"/proof/hello:run"); exit != 1 {
 		t.Fatalf("the stubbed push exit = %d; want 1\n%s", exit, out)
 	}
 
@@ -281,9 +209,8 @@ func TestRegistryLogin_LogoutAfterAFailedPushRevokesTheTokenAndLogsDockerOut(t *
 	if got := bao.seen().revoked; len(got) != 1 || got[0] != openbaoToken {
 		t.Errorf("revoked tokens = %q; want one, the run's token", got)
 	}
-	calls := run.dockerCalls()
-	if last := calls[len(calls)-1]; last != "logout "+loginRegistry {
-		t.Errorf("last docker call = %q; want %q", last, "logout "+loginRegistry)
+	if calls := run.dockerCalls(); calls[len(calls)-1] != "logout "+loginRegistry {
+		t.Errorf("last docker call = %q; want %q", calls[len(calls)-1], "logout "+loginRegistry)
 	}
 	if again, againExit := run.run("logout"); againExit != 0 || len(bao.seen().revoked) != 1 {
 		t.Errorf("a second logout exit = %d with %d revokes; want 0 and the one revoke already made\n%s", againExit, len(bao.seen().revoked), again)
@@ -291,33 +218,29 @@ func TestRegistryLogin_LogoutAfterAFailedPushRevokesTheTokenAndLogsDockerOut(t *
 }
 
 func TestRegistryLogin_ARefusedLoginFailsNamingTheRoleAndRunsNoDockerLogin(t *testing.T) {
-	bao := newFakeOpenBao(t, func(f *fakeOpenBao) { f.refuse = true })
+	bao := newFakeOpenBao(t, "login")
 	run := newLoginRun(t, bao)
 
 	out, exit := run.run("login")
 
 	wantOutput(t, out, exit, 1, []string{loginRole, bao.url, "400", `claim \"repository_id\" does not match`}, "")
 	wantOnlyMasked(t, out, idToken)
-	if logins := run.dockerLogins(); len(logins) != 0 {
-		t.Errorf("docker logins = %q; want none after a refused login", logins)
-	}
+	run.wantNoDockerCall("after a refused login")
 	if reads := bao.seen().reads; len(reads) != 0 {
 		t.Errorf("credential reads = %q; want none after a refused login", reads)
 	}
 }
 
 func TestRegistryLogin_ARefusedCredentialReadLeavesTheTokenForLogoutToRevoke(t *testing.T) {
-	bao := newFakeOpenBao(t, func(f *fakeOpenBao) { f.refuseRead = true })
+	bao := newFakeOpenBao(t, "read")
 	run := newLoginRun(t, bao)
 
 	out, exit := run.run("login")
+	run.wantNoDockerCall("after a refused credential read")
 	logoutOut, logoutExit := run.run("logout")
 
 	wantOutput(t, out, exit, 1, []string{loginRole, "403"}, "")
 	wantOnlyMasked(t, out, openbaoToken)
-	if logins := run.dockerLogins(); len(logins) != 0 {
-		t.Errorf("docker logins = %q; want none after a refused credential read", logins)
-	}
 	wantOutput(t, logoutOut, logoutExit, 0, []string{"revoked"}, openbaoToken)
 	if got := bao.seen().revoked; len(got) != 1 || got[0] != openbaoToken {
 		t.Errorf("revoked tokens = %q; want the token the refused read was made with", got)
@@ -325,43 +248,32 @@ func TestRegistryLogin_ARefusedCredentialReadLeavesTheTokenForLogoutToRevoke(t *
 }
 
 func TestRegistryLogin_AnUnreachableOpenBaoFailsWithinItsTimeBoundNamingTheLoginAddress(t *testing.T) {
-	cases := []struct {
-		name    string
-		address func(bao *fakeOpenBao) string
-	}{
-		{"an OpenBao that accepts the connection and never answers fails at the bound", func(bao *fakeOpenBao) string { return bao.url }},
-		{"an address where nothing listens fails at once", func(*fakeOpenBao) string { return "https://127.0.0.1:1" }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			bao := newFakeOpenBao(t, func(f *fakeOpenBao) { f.hang = true })
+	for name, address := range map[string]string{
+		"an OpenBao that accepts the connection and never answers fails at the bound": "",
+		"an address where nothing listens fails at once":                              "https://127.0.0.1:1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bao := newFakeOpenBao(t, "hang")
 			run := newLoginRun(t, bao)
-			address := tc.address(bao)
-			run.inputs["REGISTRY_LOGIN_ADDRESS"] = address
+			if address == "" {
+				address = bao.url
+			}
 
 			start := time.Now()
-			out, exit := run.run("login")
+			out, exit := run.run("login", "REGISTRY_LOGIN_ADDRESS="+address)
 			elapsed := time.Since(start)
 
 			wantOutput(t, out, exit, 1, []string{address}, "")
 			if elapsed > timeoutCeiling {
 				t.Errorf("login took %s with a %ss bound; want under %s", elapsed, loginTimeout, timeoutCeiling)
 			}
-			if logins := run.dockerLogins(); len(logins) != 0 {
-				t.Errorf("docker logins = %q; want none when OpenBao does not answer", logins)
-			}
+			run.wantNoDockerCall("when OpenBao does not answer")
 		})
 	}
 }
 
 func TestRegistryLogin_RefusesAMissingOrMalformedInputNamingIt(t *testing.T) {
-	cases := []struct {
-		name  string
-		mode  string
-		input string
-		value string
-		want  string
-	}{
+	cases := []struct{ name, mode, input, value, want string }{
 		{"a caller that passes no login address is refused naming the input", "login", "REGISTRY_LOGIN_ADDRESS", "", "login-address"},
 		{"a login address over plain http is refused", "login", "REGISTRY_LOGIN_ADDRESS", "http://openbao.example.test", "login-address"},
 		{"a login address carrying a path is refused", "login", "REGISTRY_LOGIN_ADDRESS", "https://openbao.example.test/v1?x=1", "login-address"},
@@ -372,25 +284,17 @@ func TestRegistryLogin_RefusesAMissingOrMalformedInputNamingIt(t *testing.T) {
 		{"a job without an identity token is told to grant id-token write", "login", "ACTIONS_ID_TOKEN_REQUEST_URL", "", "id-token: write"},
 		{"a run with no numeric repository id is refused", "login", "GITHUB_REPOSITORY_ID", "acme/app", "GITHUB_REPOSITORY_ID"},
 		{"a logout with no login address is refused naming the input", "logout", "REGISTRY_LOGIN_ADDRESS", "", "login-address"},
-		{"a mode other than login or logout is refused", "status", "", "", "login or logout"},
+		{"a mode other than login or logout is refused", "status", "REGISTRY_LOGIN_METHOD", "openbao-jwt", "login or logout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bao := newFakeOpenBao(t, nil)
+			bao := newFakeOpenBao(t, "")
 			run := newLoginRun(t, bao)
-			var extra []string
-			if _, isInput := run.inputs[tc.input]; isInput {
-				run.inputs[tc.input] = tc.value
-			} else if tc.input != "" {
-				extra = append(extra, tc.input+"="+tc.value)
-			}
 
-			out, exit := run.run(tc.mode, extra...)
+			out, exit := run.run(tc.mode, tc.input+"="+tc.value)
 
 			wantOutput(t, out, exit, 1, []string{tc.want}, "")
-			if calls := run.dockerCalls(); len(calls) != 0 {
-				t.Errorf("docker calls = %q; want none for a refused input", calls)
-			}
+			run.wantNoDockerCall("for a refused input")
 			if n := bao.seen().requests; n != 0 {
 				t.Errorf("requests to GitHub or OpenBao = %d; want none for a refused input", n)
 			}
@@ -399,7 +303,7 @@ func TestRegistryLogin_RefusesAMissingOrMalformedInputNamingIt(t *testing.T) {
 }
 
 func TestRegistryLogin_LogoutWithNoLoginLogsDockerOutAndRevokesNothing(t *testing.T) {
-	bao := newFakeOpenBao(t, nil)
+	bao := newFakeOpenBao(t, "")
 	run := newLoginRun(t, bao)
 
 	out, exit := run.run("logout")
@@ -414,7 +318,7 @@ func TestRegistryLogin_LogoutWithNoLoginLogsDockerOutAndRevokesNothing(t *testin
 }
 
 func TestRegistryLogin_LogoutFailsNamingTheAnswerWhenOpenBaoRefusesTheRevoke(t *testing.T) {
-	bao := newFakeOpenBao(t, func(f *fakeOpenBao) { f.refuseEnd = true })
+	bao := newFakeOpenBao(t, "revoke")
 	run := newLoginRun(t, bao)
 	if out, exit := run.run("login"); exit != 0 {
 		t.Fatalf("login exit = %d; want 0\n%s", exit, out)
