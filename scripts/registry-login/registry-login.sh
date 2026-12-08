@@ -160,11 +160,14 @@ logout() {
   return "$docker_status"
 }
 
-# finish revokes the token of a login that failed after OpenBao issued it, so no later step has to.
+# finish revokes the token of a login that failed after OpenBao issued it, and keeps it recorded for logout when that revoke fails.
 finish() {
   if [ -s "$work/token.header" ]; then
-    rm -f "$state"
-    revoke "$work/token.header" || true
+    if revoke "$work/token.header"; then
+      rm -f "$state"
+    else
+      echo "registry-login: the token stays recorded, so the logout step revokes it" >&2
+    fi
   fi
   rm -rf "$work"
 }

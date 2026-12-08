@@ -28,7 +28,9 @@ login or a credential live before it ends it.
    service the token is meant for, is OpenBao's address.
 2. It logs in at OpenBao's `auth/jwt/login` with that token and the role
    `github-<repository id>`, where the number is your repository's numeric id.
-   OpenBao answers a token of its own.
+   The runner sets it as `GITHUB_REPOSITORY_ID`, and
+   `gh api repos/<owner>/<repository> --jq .id` prints it. OpenBao answers a
+   token of its own.
 3. With that token it reads `harbor/creds/github-<repository id>`, the Harbor
    credentials of the same role. OpenBao creates a robot account in the
    registry, a login that belongs to no person, and leases it to the token.
@@ -40,8 +42,9 @@ login or a credential live before it ends it.
    OpenBao then deletes the robot from the registry.
 
 When `login` fails after OpenBao has issued its token, at the read or at
-Docker's login, it revokes that token itself before the step fails. A failed
-login therefore leaves nothing for a later step to end.
+Docker's login, it revokes that token itself before the step fails. If OpenBao
+refuses that revoke too, the token stays recorded, and the `logout` step
+revokes it.
 
 The action masks GitHub's identity token, OpenBao's token and the robot's
 secret before it uses any of them, so the runner replaces each with `***` in
@@ -70,9 +73,20 @@ does not answer fails the step at the bound and names the login address.
 Your job needs `id-token: write`, since without it GitHub offers the job no
 identity token. Pin the action by the full commit SHA of a block-kit release.
 
-The three registry outputs belong to the registry resource your stack provides.
-Your workflow reads them before this step, and the example assumes an earlier
-step with the id `registry` that sets them as its outputs.
+The three registry values come from whoever runs the registry, which publishes
+them for the workflows that push to it. The example reads them from an earlier
+step with the id `registry`, which can be as plain as one that writes them to
+its outputs:
+
+```yaml
+      - id: registry
+        run: |
+          echo "loginMethod=openbao-jwt" >> "$GITHUB_OUTPUT"
+          echo "loginAddress=https://openbao.example.com" >> "$GITHUB_OUTPUT"
+          echo "registryHost=registry.example.com" >> "$GITHUB_OUTPUT"
+```
+
+The job that pushes then runs these steps.
 
 ```yaml
 jobs:
@@ -125,10 +139,12 @@ step fails naming the role and OpenBao's answer, with no Docker login made.
 | The step says | What happened |
 |---|---|
 | `the input login-address is empty` | The workflow passed no `loginAddress`. The same holds for `registry` |
+| `the method '<method>' is not one this action runs` | The registry logs runs in by another method, which this action does not run |
 | `GitHub offers this job no identity token` | The job lacks `permissions: id-token: write` |
 | `OpenBao at <address> refused the login of role github-<id>` | The role binds no claim this run carries: another repository, another branch, or another event than the role names |
 | `OpenBao at <address> did not answer` | OpenBao was unreachable within `timeout-seconds` |
 | `OpenBao at <address> refused the read of harbor/creds/github-<id>` | The role's policy does not reach its credentials. The step revokes the token it was issued before it fails |
+| `the token stays recorded, so the logout step revokes it` | A failed login could not revoke its own token, so the `logout` step revokes it |
 | `this run already holds an OpenBao token` | The job ran `login` twice for one registry. Run `logout` between them |
 | `OpenBao at <address> refused the revoke` | The revoke failed, so the login lasts until its lease ends, and the step fails to show it |
 
