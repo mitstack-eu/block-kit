@@ -1,0 +1,32 @@
+name: Registry login
+description: Logs a run in to a registry by the openbao-jwt method with the run's GitHub identity, and ends that login with the run.
+inputs:
+  mode:
+    description: login before the push, or logout in a step that runs with if always()
+    required: true
+  method:
+    description: The registry's loginMethod output, which must be openbao-jwt
+    required: true
+  login-address:
+    description: The registry's loginAddress output, OpenBao's https address
+    required: true
+  registry:
+    description: The registry's registryHost output, the host Docker pushes to
+    required: true
+  timeout-seconds:
+    description: Seconds each call to GitHub or OpenBao may take
+    required: false
+    default: "30"
+runs:
+  using: composite
+  steps:
+    # Every input reaches the script through the environment, and the script
+    # checks each against a fixed shape before it uses it.
+    - shell: bash
+      env:
+        REGISTRY_LOGIN_MODE: ${{ inputs.mode }}
+        REGISTRY_LOGIN_METHOD: ${{ inputs.method }}
+        REGISTRY_LOGIN_ADDRESS: ${{ inputs.login-address }}
+        REGISTRY_LOGIN_REGISTRY: ${{ inputs.registry }}
+        REGISTRY_LOGIN_TIMEOUT: ${{ inputs.timeout-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/registry-login.sh" "$REGISTRY_LOGIN_MODE"

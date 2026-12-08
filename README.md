@@ -500,6 +500,7 @@ work-tracker tooling, a Go module no block uses. `docs` holds these pages:
 | [The optional helpers](docs/helpers.md) | `helpers` and the AWS and GitHub capability packages |
 | [Deploying through GitOps](docs/gitops.md) | The `gitops` package and Argo CD |
 | [The Go CI template](docs/ci-template.md) | The shared workflow that builds, tests, scans, pushes and signs a Go repository's images |
+| [Logging a run in to a registry](docs/registry-login.md) | The `registry-login` action, which logs a workflow in by the `openbao-jwt` method and ends the login with the run |
 | [Maintaining the kit](docs/maintainers.md) | Releases, delivery records and the kit's own checks |
 
 ## Licence
