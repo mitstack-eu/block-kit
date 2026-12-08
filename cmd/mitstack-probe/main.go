@@ -25,7 +25,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, answerTimeout, time.Now()))
 }
 
-// run probes the one URL args name at now, which judges the certificate it is served, and prints one line saying why.
+// run probes the one URL args name, judging the certificate it is served at now, and prints one line saying how it answered.
 func run(args []string, out io.Writer, timeout time.Duration, now time.Time) int {
 	flags := flag.NewFlagSet("mitstack-probe", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -36,22 +36,10 @@ func run(args []string, out io.Writer, timeout time.Duration, now time.Time) int
 		return 2
 	}
 	url := flags.Arg(0)
-	transport := &http.Transport{DisableKeepAlives: true}
-	if strings.HasPrefix(url, "https://") {
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, Time: func() time.Time { return now }}
-	}
-	if *authority != "" {
-		roots, err := trusting(*authority)
-		if err != nil {
-			fmt.Fprintf(out, "GET %s: %v\n", url, err)
-			return 1
-		}
-		transport.TLSClientConfig.RootCAs = roots
-	}
-	client := &http.Client{
-		Timeout:       timeout,
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	client, err := newClient(url, *authority, timeout, now)
+	if err != nil {
+		fmt.Fprintf(out, "GET %s: %v\n", url, err)
+		return 1
 	}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -61,7 +49,7 @@ func run(args []string, out io.Writer, timeout time.Duration, now time.Time) int
 	resp.Body.Close()
 	if *minDays == 0 {
 		fmt.Fprintf(out, "GET %s answered %s\n", url, resp.Status)
-		return exitCode(resp.StatusCode >= http.StatusBadRequest)
+		return statusExit(resp.StatusCode)
 	}
 	left := daysLeft(resp.TLS.PeerCertificates[0], now)
 	if left < *minDays {
@@ -69,7 +57,27 @@ func run(args []string, out io.Writer, timeout time.Duration, now time.Time) int
 		return 1
 	}
 	fmt.Fprintf(out, "GET %s answered %s, and its certificate has %d days left\n", url, resp.Status, left)
-	return exitCode(resp.StatusCode >= http.StatusBadRequest)
+	return statusExit(resp.StatusCode)
+}
+
+// newClient follows no redirect and, for an https URL, judges the certificate at now, trusting only authority when it is named.
+func newClient(url, authority string, timeout time.Duration, now time.Time) (*http.Client, error) {
+	transport := &http.Transport{DisableKeepAlives: true}
+	if strings.HasPrefix(url, "https://") {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, Time: func() time.Time { return now }}
+	}
+	if authority != "" {
+		roots, err := trusting(authority)
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig.RootCAs = roots
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }
 
 // knownUsage holds for one URL, which is https when an authority or a smallest number of days is named, and -min-days
@@ -93,8 +101,8 @@ func daysLeft(cert *x509.Certificate, now time.Time) int {
 	return int(cert.NotAfter.Sub(now) / day)
 }
 
-func exitCode(failed bool) int {
-	if failed {
+func statusExit(status int) int {
+	if status >= http.StatusBadRequest {
 		return 1
 	}
 	return 0
