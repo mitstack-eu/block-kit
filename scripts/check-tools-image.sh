@@ -12,4 +12,4 @@ set -euo pipefail
 
 TOOLS_IMAGE="${1:?usage: check-tools-image.sh <local image reference>}" \
   go test -tags toolsimage -count=1 \
-  -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|RunsTheSignInCompanion|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools
+  -run '^TestToolsImage_(HoldsEveryFileAtItsPinInALayerOfItsOwn|CopiesEveryLayerIntoADirectoryItNames|RunsTheSignInCompanion|SignInCompanionKeepsItsKeyOnAFreshVolumeWithEveryCapabilityDropped|RunsTheProbe|RunsTheCertProgram)$' ./helpers/tools

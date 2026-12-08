@@ -2,7 +2,7 @@
 
 package tools_test
 
-// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, which keeps its key on a fresh volume, its probe and its certificate program.
+// The tools image TOOLS_IMAGE names holds every file at its pin with each tool in a layer of its own that it copies into a directory it names, and copy-tool.sh copies each out of a published one through Docker and over the registry's HTTP API, where it reads that one layer, and the image runs its sign-in companion, which keeps its key on a fresh volume, its probe and its certificate program.
 
 import (
 	"bufio"
@@ -58,9 +58,23 @@ func TestToolsImage_HoldsEveryFileAtItsPinInALayerOfItsOwn(t *testing.T) {
 		held[toolOf(f)] = true
 	}
 	held[toolOf(tools.File{Path: tools.SignInPath})] = true
+	held["data"] = true
 
 	if layers := docker(t, "image", "inspect", "-f", "{{len .RootFS.Layers}}", image); layers != strconv.Itoa(len(held)) {
-		t.Errorf("%s has %s layers; want %d, one for each tool", image, layers, len(held))
+		t.Errorf("%s has %s layers; want %d, one for each tool and one for the companion's data folder", image, layers, len(held))
+	}
+}
+
+func TestToolsImage_CopiesEveryLayerIntoADirectoryItNames(t *testing.T) {
+	image := os.Getenv("TOOLS_IMAGE")
+	// docker image history reads only a local image, and docker create pulls a published one.
+	id := docker(t, "create", image, "/none")
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", id).Run() })
+	for _, step := range strings.Split(docker(t, "image", "history", "--no-trunc", "--format", "{{.CreatedBy}}", image), "\n") {
+		words := strings.Fields(strings.ReplaceAll(step, "# buildkit", ""))
+		if len(words) > 1 && (words[0] == "COPY" || words[0] == "ADD") && strings.Trim(words[len(words)-1], "./") == "" {
+			t.Errorf("%s has the layer %q copied into the root; copy-tool.sh reads first the layer whose instruction names a file's directory, and the root names every one", image, step)
+		}
 	}
 }
 

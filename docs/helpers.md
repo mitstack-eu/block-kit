@@ -1945,8 +1945,18 @@ fails a block that still names a release download.
 The tools image holds each tool a block reads while it runs whose publisher
 ships no image of its own. `helpers/tools/Dockerfile` fetches each one once,
 when the image is built, and checks it against `helpers/tools/tools.sha256`.
-Each tool sits in a layer of its own, so a machine reading the image over the
-registry's HTTP API downloads only the layer it needs.
+An image is a stack of layers, one archive for each Dockerfile line that adds
+files. Each tool sits in a layer of its own, so a machine reading the image
+over the registry's HTTP API downloads only the layer it needs.
+
+`copy-tool.sh` picks that layer by matching the path it copies against the
+folder each Dockerfile `COPY` line names as its destination. So every layer is
+copied into a folder of its own and none into the root folder `/`, which
+matches every path and would be read before the right layer. The sign-in
+companion, the program a Docker host runs from this image as its non-root user
+65532, keeps its key in an empty `/data` folder. That folder has a layer of its
+own, which makes user 65532 its owner, rather than a copy into `/` beside the
+companion.
 
 | Go name | Path in the image | What it is |
 |---|---|---|
