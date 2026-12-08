@@ -1,4 +1,4 @@
-// Command mitstack-probe is the health check an app's container runs from a copy its host bind-mounts, so it needs no tool of the app's image: it exits 0 when its URL answers below 400, a redirect never followed, 2 on a usage it does not know, and 1 otherwise, and with -ca it trusts only the authority file named.
+// Command mitstack-probe is the health check an app's container runs from a copy its host bind-mounts, so it needs no tool of the app's image: it exits 0 when its URL answers below 400, a redirect never followed, 2 on a usage it does not know, and 1 otherwise, with -ca it trusts only the authority file named, and with -min-days it also fails a certificate with fewer whole days left.
 package main
 
 import (
@@ -17,29 +17,36 @@ import (
 const answerTimeout = 4 * time.Second
 
 const usage = `usage: mitstack-probe <url>
-       mitstack-probe -ca <authority file> https://<address>/`
+       mitstack-probe [-ca <authority file>] [-min-days <days>] https://<address>/`
+
+const day = 24 * time.Hour
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, answerTimeout))
+	os.Exit(run(os.Args[1:], os.Stdout, answerTimeout, time.Now()))
 }
 
-func run(args []string, out io.Writer, timeout time.Duration) int {
+// run probes the one URL args name at now, which judges the certificate it is served, and prints one line saying why.
+func run(args []string, out io.Writer, timeout time.Duration, now time.Time) int {
 	flags := flag.NewFlagSet("mitstack-probe", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	authority := flags.String("ca", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 1 || (*authority != "" && !strings.HasPrefix(flags.Arg(0), "https://")) {
+	minDays := flags.Int("min-days", 0, "")
+	if flags.Parse(args) != nil || !knownUsage(flags, *authority, *minDays) {
 		fmt.Fprintln(out, usage)
 		return 2
 	}
 	url := flags.Arg(0)
 	transport := &http.Transport{DisableKeepAlives: true}
+	if strings.HasPrefix(url, "https://") {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, Time: func() time.Time { return now }}
+	}
 	if *authority != "" {
 		roots, err := trusting(*authority)
 		if err != nil {
 			fmt.Fprintf(out, "GET %s: %v\n", url, err)
 			return 1
 		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		transport.TLSClientConfig.RootCAs = roots
 	}
 	client := &http.Client{
 		Timeout:       timeout,
@@ -52,8 +59,42 @@ func run(args []string, out io.Writer, timeout time.Duration) int {
 		return 1
 	}
 	resp.Body.Close()
-	fmt.Fprintf(out, "GET %s answered %s\n", url, resp.Status)
-	if resp.StatusCode >= http.StatusBadRequest {
+	if *minDays == 0 {
+		fmt.Fprintf(out, "GET %s answered %s\n", url, resp.Status)
+		return exitCode(resp.StatusCode >= http.StatusBadRequest)
+	}
+	left := daysLeft(resp.TLS.PeerCertificates[0], now)
+	if left < *minDays {
+		fmt.Fprintf(out, "GET %s answered %s, and its certificate has %d days left, fewer than %d\n", url, resp.Status, left, *minDays)
+		return 1
+	}
+	fmt.Fprintf(out, "GET %s answered %s, and its certificate has %d days left\n", url, resp.Status, left)
+	return exitCode(resp.StatusCode >= http.StatusBadRequest)
+}
+
+// knownUsage holds for one URL, which is https when an authority or a smallest number of days is named, and -min-days
+// unset or a whole number of days above zero.
+func knownUsage(flags *flag.FlagSet, authority string, minDays int) bool {
+	minDaysSet := false
+	flags.Visit(func(f *flag.Flag) { minDaysSet = minDaysSet || f.Name == "min-days" })
+	switch {
+	case flags.NArg() != 1:
+		return false
+	case minDaysSet && minDays < 1:
+		return false
+	case (authority != "" || minDaysSet) && !strings.HasPrefix(flags.Arg(0), "https://"):
+		return false
+	}
+	return true
+}
+
+// daysLeft is the whole days before cert ends; the handshake judged cert at now, so it has not ended.
+func daysLeft(cert *x509.Certificate, now time.Time) int {
+	return int(cert.NotAfter.Sub(now) / day)
+}
+
+func exitCode(failed bool) int {
+	if failed {
 		return 1
 	}
 	return 0

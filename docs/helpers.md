@@ -1118,6 +1118,15 @@ authority certificates in that file. An app whose certificate they did not
 sign fails it with exit 1, as does a file it cannot read. Given `-ca` with an
 `http://` URL, it prints its usage and exits 2.
 
+Given `-min-days <days>` before an `https://` URL, the probe also counts the
+whole days left on the certificate the app serves. It exits 1 once fewer days
+are left than the number given, so a certificate whose renewal keeps failing
+reads unhealthy before it ends. Its one line names the days left, as
+`GET https://127.0.0.1:8080/ answered 200 OK, and its certificate has 20 days left, fewer than 21`.
+Given `-min-days` with an `http://` URL, or with no whole number above zero,
+it prints its usage and exits 2. A probe older than the flag also exits 2 on
+it, so a block passes `-min-days` only to a host whose probe knows it.
+
 A block copies the probe out of the tools image into a directory of its own on
 the host, with the image named by digest as
 [Copying a tool out of an image by digest](#copying-a-tool-out-of-an-image-by-digest)
@@ -1139,10 +1148,11 @@ An app reached over TLS, as
 describes, also gets a copy of the authority's `ca.crt` in a read-only mount,
 here at `/mitstack-tls/ca.crt`. Mount a directory that holds that copy alone,
 never the authority directory, which holds the authority's key. Its health
-check reads:
+check also names the fewest days its certificate may have left. With 21 days,
+it reads:
 
 ```json
-"healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "-ca", "/mitstack-tls/ca.crt", "https://127.0.0.1:8080/"]}
+"healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "-ca", "/mitstack-tls/ca.crt", "-min-days", "21", "https://127.0.0.1:8080/"]}
 ```
 
 Mount the probe's directory, not the probe's copy itself. A bind mount of a
