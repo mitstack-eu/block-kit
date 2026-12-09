@@ -119,8 +119,6 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 	const templateIdentity = "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"
 	const toolsImageTest = "go test -tags toolsimage -count=1 -run '^TestToolsImage_' ./helpers/tools"
 	const cutPinned = `bash scripts/release-block-kit.sh --tools-image "$TOOLS_IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"`
-	const semgrepRuleTests = "'^TestSemgrepRules_'"
-	const semgrepRuleTestsVerbose = "go test -v -count=1 -run " + semgrepRuleTests + " ./scripts"
 	const toolsImages = `[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}]`
 	raw, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -145,9 +143,8 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"the test job pins setup-go to the platform's sha", strconv.FormatBool(stepWith(all, "test", "uses", setupGo)), "true"},
 		{"the test job pins go-version to the Go publish-block.yml installs by default", strconv.FormatBool(stepWith(all, "test", "with.go-version", "'"+strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)+"'")), "true"},
 		{"the test job runs go vet ./...", strconv.FormatBool(stepWith(all, "test", "run", "go vet ./...")), "true"},
-		{"the test job runs go test ./... but for the Semgrep rule tests, and checkpolls against a pull request's base", strconv.FormatBool(stepWith(all, "test", "run", "go test -skip "+semgrepRuleTests+" ./...")) + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"if") + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
-		{"the test job runs the Semgrep rule tests verbosely in a step of their own on every event, so its log names each rule as passing",
-			strconv.FormatBool(stepWith(all, "test", "run", semgrepRuleTestsVerbose)) + " " + fieldOf(all, stepOf(all, "test", "run", semgrepRuleTestsVerbose)+"if"), "true <absent>"},
+		{"the test job runs go test ./... but for the Semgrep rule tests, and checkpolls against a pull request's base", strconv.FormatBool(stepWith(all, "test", "run", "go test -skip '^TestSemgrepRules_' ./...")) + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"if") + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
+		{"the test job runs the Semgrep rule tests verbosely in a step of their own on every event, so its log names each rule as passing", strconv.FormatBool(stepWith(all, "test", "run", "go test -v -count=1 -run '^TestSemgrepRules_' ./scripts")) + " " + fieldOf(all, stepOf(all, "test", "run", "go test -v -count=1 -run '^TestSemgrepRules_' ./scripts")+"if"), "true <absent>"},
 		{"the release job needs the test job and the template's gates", fieldOf(all, "jobs.release.needs"), "[test, go]"},
 		{"the release job runs only on main, by a push or a dispatch, so no unmerged commit is tagged", fieldOf(all, "jobs.release.if"),
 			"(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'"},
