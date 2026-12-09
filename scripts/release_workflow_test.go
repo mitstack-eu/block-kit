@@ -141,7 +141,7 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"the security check fails unless the go job succeeded", strconv.FormatBool(stepWith(all, "security", "run", `test "$RESULT" = success`)) + " " + fieldOf(all, stepOf(all, "security", "run", `test "$RESULT" = success`)+"env.RESULT"), "true ${{ needs.go.result }}"},
 		{"the test job pins checkout to the platform's sha", strconv.FormatBool(stepWith(all, "test", "uses", checkout)), "true"},
 		{"the test job pins setup-go to the platform's sha", strconv.FormatBool(stepWith(all, "test", "uses", setupGo)), "true"},
-		{"the test job pins go-version to 1.26.11, whose standard library the rescuessh scan finds clean", strconv.FormatBool(stepWith(all, "test", "with.go-version", "'1.26.11'")), "true"},
+		{"the test job pins go-version to the Go publish-block.yml installs by default", strconv.FormatBool(stepWith(all, "test", "with.go-version", "'"+strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)+"'")), "true"},
 		{"the test job runs go vet ./...", strconv.FormatBool(stepWith(all, "test", "run", "go vet ./...")), "true"},
 		{"the test job runs go test ./..., and checkpolls against a pull request's base", strconv.FormatBool(stepWith(all, "test", "run", "go test ./...")) + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"if") + " " + fieldOf(all, stepOf(all, "test", "run", `go run ./cmd/checkpolls -base "$BASE_SHA"`)+"env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
 		{"the release job needs the test job and the template's gates", fieldOf(all, "jobs.release.needs"), "[test, go]"},

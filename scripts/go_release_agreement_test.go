@@ -1,8 +1,9 @@
 package scripts_test
 
-// After a Go move that edits one place only, the suite names each kit workflow and Dockerfile left on another release than publish-block.yml installs by default.
+// The suite holds publish-block.yml's default Go at or above the oldest release the image scan finds clean, and names each kit workflow and Dockerfile left on another release.
 
 import (
+	"go/version"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,10 +12,20 @@ import (
 	"testing"
 )
 
+const oldestCleanGo = "1.27.5"
+
 var (
 	goReleaseFile = regexp.MustCompile(`(^|/)(\.github/workflows/[^/]+\.ya?ml|Dockerfile)$`)
 	goReleaseLine = regexp.MustCompile(`^\s*(?:go-version:\s*['"]?|FROM\s+(?:--\S+\s+)*(?:\S+/)?golang:)(\d+(?:\.\d+)*)`)
 )
+
+func TestGoRelease_PublishDefaultIsNoOlderThanTheOldestGoTheScanFindsClean(t *testing.T) {
+	got := strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)
+
+	if version.Compare("go"+got, "go"+oldestCleanGo) < 0 {
+		t.Errorf("publish-block.yml installs Go %q by default; want %s or newer, the oldest release whose standard library the image scan finds clean", got, oldestCleanGo)
+	}
+}
 
 func TestGoRelease_EveryWorkflowAndDockerfileNamesThePublishDefault(t *testing.T) {
 	want := strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)
