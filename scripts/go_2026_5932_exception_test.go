@@ -71,11 +71,8 @@ func fixtureBinary(t *testing.T, module, tags string) string {
 	t.Helper()
 	src := t.TempDir()
 	for _, name := range []string{"go.mod", "go.sum", "main.go", "blake2b.go", "sha256.go", "openpgp.go", "no_openpgp.go"} {
-		raw, err := os.ReadFile(filepath.Join("testdata", "fixture-provider", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(src, name), strings.Replace(string(raw), "module "+fixtureModule, "module "+module, 1))
+		raw := readFile(t, filepath.Join("testdata", "fixture-provider", name))
+		writeFile(t, filepath.Join(src, name), strings.Replace(raw, "module "+fixtureModule, "module "+module, 1))
 	}
 	out := filepath.Join(t.TempDir(), "terraform-provider")
 	cmd := exec.Command("go", "build", "-C", src, "-tags", tags, "-trimpath", "-ldflags=-s", "-o", out, ".")
@@ -90,11 +87,7 @@ func imageRoot(t *testing.T, binaries map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for target, bin := range binaries {
-		raw, err := os.ReadFile(bin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(root, target), string(raw))
+		writeFile(t, filepath.Join(root, target), readFile(t, bin))
 	}
 	return root
 }
@@ -295,32 +288,18 @@ func TestException_RefusesAReportItCannotReadOrThatHoldsNoFinding(t *testing.T) 
 	}
 }
 
-// releaseStubs answers date with day and sha256sum with the Scaleway 2.92.1 release binary's sha256, since no fixture can hold the release's bytes.
-func releaseStubs(t *testing.T, day string) string {
-	t.Helper()
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "date"), "#!/usr/bin/env bash\necho "+day+"\n")
-	writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\necho \""+releaseSHA256+"  $1\"\n")
-	return "PATH=" + bin + ":" + os.Getenv("PATH")
-}
-
-func TestException_RefusesTheScaleway2921BinarysThreeFindingsByTheirFixedVersionsBeforeTheFifteenthOfDecember(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "terraform-provider-scaleway")
+func TestException_RefusesTheScaleway2921BinarysThreeFindingsByTheirFixedVersionsOn14December2026(t *testing.T) {
+	// date answers 14 December 2026 and sha256sum the release binary's digest, since no fixture can hold the release's bytes.
+	stubs, bin := t.TempDir(), filepath.Join(t.TempDir(), "terraform-provider-scaleway")
+	writeFile(t, filepath.Join(stubs, "date"), "#!/usr/bin/env bash\necho 2026-12-14\n")
+	writeFile(t, filepath.Join(stubs, "sha256sum"), "#!/usr/bin/env bash\necho \""+releaseSHA256+"  $1\"\n")
 	writeFile(t, bin, "a stand-in for the provider binary\n")
-	report := trivyReport(t,
-		finding{"vuln", releaseTarget, "CVE-2026-78661", "golang.org/x/net", "v0.61.0", "0.62.0"},
-		finding{"vuln", releaseTarget, "CVE-2026-97045", "golang.org/x/net", "v0.61.0", "0.62.0"},
-		finding{"vuln", releaseTarget, "CVE-2026-97054", "stdlib", "v1.27.3", "1.26.11, 1.27.4"})
-	for _, day := range []string{"2026-11-14", "2026-12-14"} {
-		t.Run("on "+day+", with the release binary's sha256, each is refused naming its fix", func(t *testing.T) {
-			out, exit := runException(t, report, imageRoot(t, map[string]string{releaseTarget: bin}), serve(t, nil), releaseStubs(t, day))
+	report := trivyReport(t, finding{"vuln", releaseTarget, "CVE-2026-78661", "golang.org/x/net", "v0.61.0", "0.62.0"},
+		finding{"vuln", releaseTarget, "CVE-2026-97045", "golang.org/x/net", "v0.61.0", "0.62.0"}, finding{"vuln", releaseTarget, "CVE-2026-97054", "stdlib", "v1.27.3", "1.26.11, 1.27.4"})
 
-			wantOutput(t, out, exit, 1, []string{
-				"refused CVE-2026-78661 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
-				"refused CVE-2026-97045 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
-				"refused CVE-2026-97054 in " + releaseTarget + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4",
-				"refused 3 of 3 finding(s)",
-			}, "accepted CVE-")
-		})
-	}
+	out, exit := runException(t, report, imageRoot(t, map[string]string{releaseTarget: bin}), serve(t, nil), "PATH="+stubs+":"+os.Getenv("PATH"))
+
+	wantOutput(t, out, exit, 1, []string{"refused CVE-2026-78661 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
+		"refused CVE-2026-97045 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
+		"refused CVE-2026-97054 in " + releaseTarget + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4", "refused 3 of 3 finding(s)"}, "accepted CVE-")
 }

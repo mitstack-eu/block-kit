@@ -46,14 +46,11 @@ func TestSemgrepRules_EachRuleNamesItsCWEStopsTheRunAndHasATestFile(t *testing.T
 			t.Fatalf("security/semgrep/%s holds no rule (err %v)", lang, err)
 		}
 		for _, rule := range rules {
-			raw, err := os.ReadFile(rule)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !cwe.Match(raw) {
+			raw := readFile(t, rule)
+			if !cwe.MatchString(raw) {
 				t.Errorf("%s names no CWE in its metadata", rule)
 			}
-			if !strings.Contains(string(raw), "severity: ERROR") {
+			if !strings.Contains(raw, "severity: ERROR") {
 				t.Errorf("%s is not severity ERROR, so its finding would not stop the run", rule)
 			}
 			base := strings.TrimSuffix(filepath.Base(rule), ".yaml")

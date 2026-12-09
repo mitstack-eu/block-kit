@@ -21,22 +21,17 @@ const (
 )
 
 func TestScanImageProof_PassesOnlyWhenTheScanAcceptsAndRefusesAsTheRowListsWhateverElseItFinds(t *testing.T) {
-	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "scan-image-proof.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	step, err := kittest.ReadWorkflowScript(workflow, "real-provider", "Scan the image, expecting each listed finding accepted or refused")
+	step, err := kittest.ReadWorkflowScript([]byte(readFile(t, "../.github/workflows/scan-image-proof.yml")), "real-provider", "Scan the image, expecting each listed finding accepted or refused")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const listAccepted, listRefused = "GO-2026-5932", "CVE-2026-78661 CVE-2026-97054"
 	all := strings.Join([]string{accepted, refusedXNet, refusedStdlib}, "\n")
 	cases := []struct {
-		name                      string
-		scanExit                  int
-		listAccepted, listRefused string
-		scanOut                   string
-		pass                      bool
+		name                               string
+		scanExit                           int
+		listAccepted, listRefused, scanOut string
+		pass                               bool
 	}{
 		{"a scan exiting 1 that accepts and refuses as the row lists passes", 1, listAccepted, listRefused, all, true},
 		{"a scan that also refuses a newly published advisory the row does not list passes", 1, listAccepted, listRefused, all + "\n" + refusedUnknown, true},
@@ -73,29 +68,19 @@ func TestScanImageProof_PassesOnlyWhenTheScanAcceptsAndRefusesAsTheRowListsWhate
 }
 
 func TestScanImageProof_EachRowExpectsOnlyTheFindingsInItsAcceptedAndRefusedLists(t *testing.T) {
-	all := templateFields(t, "scan-image-proof.yml")
-	const rows = "jobs.real-provider.strategy.matrix.include."
-
-	var seen int
-	for i := 0; ; i++ {
-		row := rows + strconv.Itoa(i)
-		if _, ok := all[row]; !ok {
-			break
-		}
-		seen++
-		name := fieldOf(all, row+".provider") + " " + fieldOf(all, row+".version")
-
-		if exit, ok := all[row+".exit"]; ok {
-			t.Errorf("row %s expects exit %q; want no exit expectation, so an advisory the row does not list cannot fail it", name, exit)
-		}
-		for _, list := range []string{"accepted", "refused"} {
-			if _, ok := all[row+"."+list]; !ok {
-				t.Errorf("row %s has no %s list; want both lists, each naming the findings the row proves", name, list)
-			}
-		}
+	rows := listItems(templateFields(t, "scan-image-proof.yml"), "jobs.real-provider.strategy.matrix.include")
+	if len(rows) == 0 {
+		t.Fatal("scan-image-proof.yml lists no matrix row; want one per provider release the scan is proven on")
 	}
 
-	if seen == 0 {
-		t.Fatalf("scan-image-proof.yml lists no row under %s; want one per provider release the scan is proven on", rows)
+	for _, row := range rows {
+		if exit, ok := row["exit"]; ok {
+			t.Errorf("row %s %s expects exit %q; want no exit expectation, so an advisory the row does not list cannot fail it", row["provider"], row["version"], exit)
+		}
+		for _, list := range []string{"accepted", "refused"} {
+			if _, ok := row[list]; !ok {
+				t.Errorf("row %s %s has no %s list; want both lists, each naming the findings the row proves", row["provider"], row["version"], list)
+			}
+		}
 	}
 }
