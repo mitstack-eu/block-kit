@@ -284,7 +284,7 @@ func TestException_RefusesAReportItCannotReadOrThatHoldsNoFinding(t *testing.T) 
 }
 
 func TestException_RefusesTheScaleway2921BinarysThreeFindingsByTheirFixedVersionsOn14December2026(t *testing.T) {
-	// date answers 14 December 2026 and sha256sum the release binary's digest, since no fixture can hold the release's bytes.
+	// date and sha256sum answer the day and release digest a dated exception for this binary would match, so adding one fails this test.
 	stubs, bin := t.TempDir(), filepath.Join(t.TempDir(), "terraform-provider-scaleway")
 	writeFile(t, filepath.Join(stubs, "date"), "#!/usr/bin/env bash\necho 2026-12-14\n")
 	writeFile(t, filepath.Join(stubs, "sha256sum"), "#!/usr/bin/env bash\necho \""+releaseSHA256+"  $1\"\n")
