@@ -1,12 +1,12 @@
 name: scan-image-proof
 
 # The image scan's GO-2026-5932 exception exists for the AWS and Scaleway
-# provider releases OpenTofu blocks install, and its dated exception for the
-# Scaleway 2.92.1 binary alone. So a pull request that changes the scan runs it
-# on an image holding each release where the operator image keeps its
-# providers, fetched by the checksum the registry publishes. Each row lists the
-# findings the scan must accept in that binary and those it must refuse there,
-# and its exit.
+# provider releases OpenTofu blocks install. So a pull request that changes the
+# scan runs it on an image holding each release where the operator image keeps
+# its providers, fetched by the checksum the registry publishes. Each row lists
+# the findings the scan must accept in that binary and those it must refuse
+# there, and checks only those, so an advisory published later for the same
+# binary cannot fail it.
 on:
   pull_request:
     paths:
@@ -32,21 +32,18 @@ jobs:
           - provider: hashicorp/aws
             version: 6.73.0
             zip-sha256: a61f8e114e5233e63b8d2b034b1ad59a220e532fa34aaaa63eec6bad73a0ca21
-            exit: 0
-            accepted: GO-2026-5932
-            refused: ''
+            accepted: ''
+            refused: GO-2026-5932
           - provider: scaleway/scaleway
             version: 2.89.0
             zip-sha256: c60b9bbd7c5875bf705f8ffc966574266f7293daf1dc632b1f4443aea23c2fe2
-            exit: 1
-            accepted: GO-2026-5932
-            refused: CVE-2026-78661 CVE-2026-97045 CVE-2026-97054
+            accepted: ''
+            refused: GO-2026-5932 CVE-2026-78661 CVE-2026-97045 CVE-2026-97054
           - provider: scaleway/scaleway
             version: 2.92.1
             zip-sha256: 2604434bb120cf28ce401c233dded7ef775c536a5b560d76c1a2cb615b5df844
-            exit: 0
-            accepted: GO-2026-5932 CVE-2026-78661 CVE-2026-97045 CVE-2026-97054
-            refused: ''
+            accepted: ''
+            refused: GO-2026-5932 CVE-2026-78661 CVE-2026-97045 CVE-2026-97054
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,31 +71,34 @@ jobs:
           unzip -q "$RUNNER_TEMP/provider.zip" -d "$dir"
           printf 'FROM scratch\nCOPY var /var\n' > "$RUNNER_TEMP/image/Dockerfile"
           docker build -q -t scan-image-proof "$RUNNER_TEMP/image"
-      - name: Scan the image, expecting exit ${{ matrix.exit }} and each listed finding accepted or refused
+      - name: Scan the image, expecting each listed finding accepted or refused
         shell: bash
         env:
           PROVIDER: ${{ matrix.provider }}
           VERSION: ${{ matrix.version }}
-          WANT_EXIT: ${{ matrix.exit }}
           ACCEPTED: ${{ matrix.accepted }}
           REFUSED: ${{ matrix.refused }}
         run: |
-          # The runner's bash -e would end the step at the scan's expected exit 1.
+          # The runner's bash -e would end the step when the scan refuses a finding, which a row may expect.
           set +e
           bash scripts/scan-image.sh scan-image-proof 2>&1 | tee "$RUNNER_TEMP/scan.txt"
-          status=${PIPESTATUS[0]}
           set -e
           { echo '```'; cat "$RUNNER_TEMP/scan.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           scan="$RUNNER_TEMP/scan.txt"
           binary="var/cache/tofu-plugins/registry.opentofu.org/$PROVIDER/$VERSION/"
-          wrong=""
-          if [ "$status" != "$WANT_EXIT" ]; then wrong="$wrong exited $status, want $WANT_EXIT;"; fi
+          listed="$ACCEPTED $REFUSED"
+          if [ -z "${listed// /}" ]; then
+            echo "scan-image.sh on $PROVIDER $VERSION: the row lists no finding to accept or refuse, so it proves nothing" >&2
+            exit 1
+          fi
+          # A refusal counts only when it gives a verdict, a fixed version or a newest release the exception no longer covers, since a failed read gives neither.
+          wrong="" at="${binary//./\\.}"
           for id in $ACCEPTED; do
-            if ! grep -qF "accepted $id in $binary" "$scan"; then wrong="$wrong no line starting 'accepted $id in $binary';"; fi
+            if ! grep -qE "^accepted $id in $at" "$scan"; then wrong="$wrong no line starting 'accepted $id in $binary';"; fi
             if grep -q "^refused $id in " "$scan"; then wrong="$wrong $id refused;"; fi
           done
           for id in $REFUSED; do
-            if ! grep -qF "refused $id in $binary" "$scan"; then wrong="$wrong no line starting 'refused $id in $binary';"; fi
+            if ! grep -qE "^refused $id in $at.*(has a fix in|the exception no longer covers)" "$scan"; then wrong="$wrong no line starting 'refused $id in $binary' that gives a verdict;"; fi
             if grep -q "^accepted $id in " "$scan"; then wrong="$wrong $id accepted;"; fi
           done
           if [ -n "$wrong" ]; then

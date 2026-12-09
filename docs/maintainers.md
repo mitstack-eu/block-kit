@@ -81,11 +81,14 @@ requiring golang.org/x/crypto v0.58.0, a release the advisory covers, so the
 kit's own `go.mod` never carries that release. The `openpgp` build tag adds an openpgp call, and the `nocrypto` tag
 drops x/crypto altogether.
 
-The tests of the dated exception, in the same file, put a stand-in file at the
-release binary's path. A stand-in `date` command on `PATH` sets the day the
-script reads as today. A stand-in `sha256sum` answers with the release's
-digest where a case needs it, since no fixture can hold the release's bytes.
-The proof workflow below scans the real binary.
+One test in the same file puts a stand-in file at the path of the Scaleway
+provider 2.92.1 binary. A stand-in `date` on `PATH` answers a day before 15
+December 2026, and a stand-in `sha256sum` answers with that release binary's
+digest, since no fixture can hold its bytes. Those are the day and
+digest the removed dated exception matched, so the test proves the script
+refuses that binary's x/net and standard-library findings even then, and fails
+should such an exception come back. The proof workflow below scans the real
+binary.
 
 `scripts/testdata/vulndb` stands in for the Go vulnerability database at
 vuln.go.dev and holds GO-2026-5932 alone, so the tests never read vuln.go.dev.
@@ -98,24 +101,30 @@ A pull request that changes the scan also runs
 `.github/workflows/scan-image-proof.yml`. It builds one image for each row of
 its `matrix`: the AWS provider 6.73.0 and the Scaleway providers 2.89.0 and
 2.92.1, each fetched by the checksum the registry publishes. It runs
-`scripts/scan-image.sh` on each image. A row lists the scan's exit, the
-findings the scan must accept in that binary and refuse nowhere, and the
-findings it must refuse there and accept nowhere. GO-2026-5932 is listed as
-accepted in each row.
+`scripts/scan-image.sh` on each image. A row lists the findings the scan must
+accept in that binary and refuse nowhere, and the findings it must refuse
+there and accept nowhere. The row checks only the findings it lists and never
+the scan's exit, so an advisory published later for the same binary cannot
+fail it. A row that lists no finding fails, since it would prove nothing. A
+listed refusal counts only when its line starts with `refused` and gives a
+verdict, as `has a fix in` or `the exception no longer covers`, so a refusal
+from a read that failed cannot pass the row.
 
-The AWS scan is expected to pass. When a new advisory that has a fix covers
-that AWS release, its job fails and prints a `refused` line naming the
-advisory and the versions that fix it. The repair is to move the AWS row of
-the `matrix` in `scan-image-proof.yml` to a provider release built on a fixed
-version, with the `shasum` the registry publishes for it, and to leave the scan
-as it is. The Scaleway 2.89.0 release
-also carries x/net and
-standard-library findings that have fixes, which the scan refuses as it should,
-so its scan is expected to exit 1. Its row lists the dated exception's three
-findings as refused, which proves the exception covers no other binary. The
-2.92.1 row lists them as accepted, so its scan exits 0. Once the dated
-exception's last day passes, the 2.92.1 job
-fails until its row changes. To repeat the proof
+Every row lists GO-2026-5932 as refused. The exception covers an older binary
+only while its provider's newest release still requires a vulnerable x/crypto,
+and neither provider's newest release does. Both Scaleway rows list
+CVE-2026-78661, CVE-2026-97045 and CVE-2026-97054 as refused. That proves the
+scan refuses those x/net and standard-library findings in both Scaleway
+binaries the rows scan, 2.92.1 included. No row lists a finding as accepted today, so the
+tests in `scripts/go_2026_5932_exception_test.go` alone prove when the
+exception accepts GO-2026-5932.
+
+When a row fails, its job names each listed finding the scan decided
+otherwise, and the scan's own `accepted` or `refused` line for it gives the
+reason. The repair is to make the row's lists say
+what the scan should decide for that binary, or to move the row to another
+provider release with the `shasum` the registry publishes for it, and to leave
+the scan as it is. To repeat the proof
 on `main` with no change, start the workflow by hand from the repository's
 Actions tab, which its `workflow_dispatch` trigger allows.
 

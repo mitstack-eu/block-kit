@@ -1,10 +1,8 @@
 package scripts_test
 
-// go-2026-5932-exception.sh accepts GO-2026-5932 only in a provider binary whose Go function table names x/crypto code and no openpgp code, from a provider whose newest release is not on a fixed x/crypto, accepts the dated exception's findings only in the one binary its sha256 names through its last day, and refuses every other finding.
+// go-2026-5932-exception.sh accepts GO-2026-5932 only in a provider binary whose Go function table names x/crypto code and no openpgp code, from a provider whose newest release is not on a fixed x/crypto, and refuses every other finding.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,10 +26,6 @@ const (
 	moveFixture    = "move the block to registry.opentofu.org/acme/fixture 1.1.0"
 	releaseTarget  = plugins + "scaleway/scaleway/2.92.1/linux_amd64/terraform-provider-scaleway_v2.92.1"
 	releaseSHA256  = "d5868a2c11a9241b8c55c44ffd8b20c60b44ec6398f224e3f4d14c2bf41614b7"
-	scalewayModule = "github.com/scaleway/terraform-provider-scaleway/v2"
-	acceptedDated  = ": the binary's sha256 is the release's " + releaseSHA256 + ", and this dated exception lasts through 2026-12-14 UTC"
-	endedDated     = ": its dated exception lasted through 2026-12-14 UTC and today is 2026-12-15, so move the block to a provider release that fixes "
-	coversOnly     = ": its dated exception covers only " + releaseTarget
 )
 
 type finding struct{ kind, target, id, pkg, installed, fixed string }
@@ -51,12 +45,12 @@ func trivyReport(t *testing.T, findings ...finding) string {
 			byTarget[f.target] = r
 			results = append(results, r)
 		}
+		key, entry := "Vulnerabilities", map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed}
 		if f.kind == "secret" {
-			r["Secrets"] = append(asList(r["Secrets"]), map[string]string{"RuleID": f.id})
-			continue
+			key, entry = "Secrets", map[string]string{"RuleID": f.id}
 		}
-		r["Vulnerabilities"] = append(asList(r["Vulnerabilities"]),
-			map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed})
+		list, _ := r[key].([]any)
+		r[key] = append(list, entry)
 	}
 	raw, err := json.Marshal(map[string]any{"SchemaVersion": 2, "ArtifactName": "block:test", "Results": results})
 	if err != nil {
@@ -67,21 +61,13 @@ func trivyReport(t *testing.T, findings ...finding) string {
 	return path
 }
 
-func asList(v any) []any {
-	l, _ := v.([]any)
-	return l
-}
-
 // fixtureBinary builds the fixture provider as module, stripped as provider releases are, at golang.org/x/crypto v0.58.0.
 func fixtureBinary(t *testing.T, module, tags string) string {
 	t.Helper()
 	src := t.TempDir()
 	for _, name := range []string{"go.mod", "go.sum", "main.go", "blake2b.go", "sha256.go", "openpgp.go", "no_openpgp.go"} {
-		raw, err := os.ReadFile(filepath.Join("testdata", "fixture-provider", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(src, name), strings.Replace(string(raw), "module "+fixtureModule, "module "+module, 1))
+		raw := readFile(t, filepath.Join("testdata", "fixture-provider", name))
+		writeFile(t, filepath.Join(src, name), strings.Replace(raw, "module "+fixtureModule, "module "+module, 1))
 	}
 	out := filepath.Join(t.TempDir(), "terraform-provider")
 	cmd := exec.Command("go", "build", "-C", src, "-tags", tags, "-trimpath", "-ldflags=-s", "-o", out, ".")
@@ -96,11 +82,7 @@ func imageRoot(t *testing.T, binaries map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for target, bin := range binaries {
-		raw, err := os.ReadFile(bin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(root, target), string(raw))
+		writeFile(t, filepath.Join(root, target), readFile(t, bin))
 	}
 	return root
 }
@@ -301,99 +283,18 @@ func TestException_RefusesAReportItCannotReadOrThatHoldsNoFinding(t *testing.T) 
 	}
 }
 
-func xnetIn(target string) []finding {
-	return []finding{{"vuln", target, "CVE-2026-78661", "golang.org/x/net", "v0.61.0", "0.62.0"}, {"vuln", target, "CVE-2026-97045", "golang.org/x/net", "v0.61.0", "0.62.0"}}
-}
+func TestException_RefusesTheScaleway2921BinarysThreeFindingsByTheirFixedVersionsOn14December2026(t *testing.T) {
+	// date and sha256sum answer the day and release digest a dated exception for this binary would match, so adding one fails this test.
+	stubs, bin := t.TempDir(), filepath.Join(t.TempDir(), "terraform-provider-scaleway")
+	writeFile(t, filepath.Join(stubs, "date"), "#!/usr/bin/env bash\necho 2026-12-14\n")
+	writeFile(t, filepath.Join(stubs, "sha256sum"), "#!/usr/bin/env bash\necho \""+releaseSHA256+"  $1\"\n")
+	writeFile(t, bin, "a stand-in for the provider binary\n")
+	report := trivyReport(t, finding{"vuln", releaseTarget, "CVE-2026-78661", "golang.org/x/net", "v0.61.0", "0.62.0"},
+		finding{"vuln", releaseTarget, "CVE-2026-97045", "golang.org/x/net", "v0.61.0", "0.62.0"}, finding{"vuln", releaseTarget, "CVE-2026-97054", "stdlib", "v1.27.3", "1.26.11, 1.27.4"})
 
-// eachXNet is line once for each dated x/net finding, its id in place of %s, then more.
-func eachXNet(line string, more ...string) []string {
-	return append([]string{fmt.Sprintf(line, "CVE-2026-78661"), fmt.Sprintf(line, "CVE-2026-97045")}, more...)
-}
+	out, exit := runException(t, report, imageRoot(t, map[string]string{releaseTarget: bin}), serve(t, nil), "PATH="+stubs+":"+os.Getenv("PATH"))
 
-// datedStubs answers date with day and, with releaseDigest, sha256sum with the release binary's sha256, since no fixture can hold the release's bytes.
-func datedStubs(t *testing.T, day string, releaseDigest bool) string {
-	t.Helper()
-	bin := t.TempDir()
-	writeFile(t, filepath.Join(bin, "date"), "#!/usr/bin/env bash\necho "+day+"\n")
-	if releaseDigest {
-		writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\necho \""+releaseSHA256+"  $1\"\n")
-	}
-	return "PATH=" + bin + ":" + os.Getenv("PATH")
-}
-
-func TestException_AcceptsTheDatedFindingsOnlyInTheReleaseBinaryBySha256ThroughTheLastDay(t *testing.T) {
-	const standIn = "a stand-in for the provider binary\n"
-	bin, sum := filepath.Join(t.TempDir(), "terraform-provider-scaleway"), sha256.Sum256([]byte(standIn))
-	writeFile(t, bin, standIn)
-	cases := []struct {
-		name, target, day      string
-		missing, releaseDigest bool
-		extra                  []finding
-		exit                   int
-		want                   []string
-		notWant                string
-	}{
-		{name: "a month before the last day both are accepted, naming the binary, its sha256 and the last day", target: releaseTarget, day: "2026-11-14", releaseDigest: true,
-			want: eachXNet("accepted %s in " + releaseTarget + acceptedDated), notWant: "refused"},
-		{name: "on the last day both are still accepted", target: releaseTarget, day: "2026-12-14", releaseDigest: true,
-			want: eachXNet("accepted %s in " + releaseTarget + acceptedDated), notWant: "refused"},
-		{name: "the day after the last day both are refused, naming the last day and today", target: releaseTarget, day: "2026-12-15", releaseDigest: true, exit: 1,
-			want: eachXNet("refused %s in " + releaseTarget + endedDated + "golang.org/x/net"), notWant: "accepted CVE-"},
-		{name: "a date command that prints nothing leaves both refused", target: releaseTarget, day: "", releaseDigest: true, exit: 1,
-			want: eachXNet("refused %s in " + releaseTarget + ": date printed '', not today's date, so its dated exception cannot be judged"), notWant: "accepted CVE-"},
-		{name: "a binary at the release's path with another sha256 is refused, naming both", target: releaseTarget, day: "2026-11-14", exit: 1,
-			want:    eachXNet("refused %s in " + releaseTarget + ": the binary's sha256 is " + hex.EncodeToString(sum[:]) + ", not the release's " + releaseSHA256 + ", so its dated exception does not cover it"),
-			notWant: "accepted CVE-"},
-		{name: "the Scaleway provider 2.89.0 binary is refused, even with the release's sha256", target: scalewayTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			want: eachXNet("refused %s in " + scalewayTarget + coversOnly), notWant: "accepted CVE-"},
-		{name: "the operator's own binary is refused, even with the release's sha256", target: operatorTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			want: eachXNet("refused %s in " + operatorTarget + coversOnly), notWant: "accepted CVE-"},
-		{name: "the release's path missing from the image root is refused", target: releaseTarget, missing: true, day: "2026-11-14", releaseDigest: true, exit: 1,
-			want: eachXNet("refused %s in " + releaseTarget + ": the image holds no such file"), notWant: "accepted CVE-"},
-		{name: "another golang.org/x/net finding in the release binary is refused", target: releaseTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			extra: []finding{{"vuln", releaseTarget, "CVE-2026-78669", "golang.org/x/net", "v0.61.0", "0.62.0"}},
-			want:  eachXNet("accepted %s in "+releaseTarget+acceptedDated, "refused CVE-2026-78669 in "+releaseTarget+": golang.org/x/net v0.61.0 has a fix in 0.62.0")},
-		{name: "one of the two ids in another module of the release binary is refused", target: releaseTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			extra: []finding{{"vuln", releaseTarget, "CVE-2026-78661", "golang.org/x/text", "v0.31.0", "0.32.0"}},
-			want:  eachXNet("accepted %s in "+releaseTarget+acceptedDated, "refused CVE-2026-78661 in "+releaseTarget+": golang.org/x/text v0.31.0 has a fix in 0.32.0")},
-		{name: "a secret Trivy found in the release binary is refused", target: releaseTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			extra: []finding{{kind: "secret", target: releaseTarget, id: "aws-access-key-id"}},
-			want:  eachXNet("accepted %s in "+releaseTarget+acceptedDated, "refused secret aws-access-key-id in "+releaseTarget)},
-		{name: "the standard-library finding CVE-2026-97054 in the release binary is accepted on the last day", target: releaseTarget, day: "2026-12-14", releaseDigest: true,
-			extra: []finding{{"vuln", releaseTarget, "CVE-2026-97054", "stdlib", "v1.27.3", "1.26.11, 1.27.4"}},
-			want:  eachXNet("accepted %s in "+releaseTarget+acceptedDated, "accepted CVE-2026-97054 in "+releaseTarget+acceptedDated), notWant: "refused"},
-		{name: "the standard-library finding is refused the day after the last day", target: releaseTarget, day: "2026-12-15", releaseDigest: true, exit: 1,
-			extra: []finding{{"vuln", releaseTarget, "CVE-2026-97054", "stdlib", "v1.27.3", "1.26.11, 1.27.4"}},
-			want:  []string{"refused CVE-2026-97054 in " + releaseTarget + endedDated + "stdlib"}, notWant: "accepted CVE-"},
-		{name: "the standard-library finding in the Scaleway provider 2.89.0 binary is refused, even with the release's sha256", target: scalewayTarget, day: "2026-11-14", releaseDigest: true, exit: 1,
-			extra: []finding{{"vuln", scalewayTarget, "CVE-2026-97054", "stdlib", "v1.27.1", "1.26.11, 1.27.4"}},
-			want:  []string{"refused CVE-2026-97054 in " + scalewayTarget + coversOnly}, notWant: "accepted CVE-"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			binaries := map[string]string{c.target: bin}
-			if c.missing {
-				binaries = nil
-			}
-			report := trivyReport(t, append(xnetIn(c.target), c.extra...)...)
-
-			out, exit := runException(t, report, imageRoot(t, binaries), serve(t, nil), datedStubs(t, c.day, c.releaseDigest))
-
-			wantOutput(t, out, exit, c.exit, c.want, c.notWant)
-		})
-	}
-}
-
-func TestException_AcceptsGO20265932AndTheDatedFindingsTogetherInTheReleaseBinary(t *testing.T) {
-	bin := fixtureBinary(t, scalewayModule, "")
-	url := serve(t, map[string]string{
-		"/v1/providers/scaleway/scaleway/versions":             registryVersions("2.92.0", "2.92.1"),
-		"/scaleway/terraform-provider-scaleway/v2.92.1/go.mod": goModRequiring(scalewayModule, "v0.58.0"),
-	})
-	report := trivyReport(t, append(xnetIn(releaseTarget), advisoryIn(releaseTarget))...)
-
-	out, exit := runException(t, report, imageRoot(t, map[string]string{releaseTarget: bin}), url, datedStubs(t, "2026-11-14", true))
-
-	wantOutput(t, out, exit, 0, eachXNet("accepted %s in "+releaseTarget+acceptedDated,
-		"accepted GO-2026-5932 in "+releaseTarget+": its Go function table names ", "accepted all 3 finding(s)"), "refused")
+	wantOutput(t, out, exit, 1, []string{"refused CVE-2026-78661 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
+		"refused CVE-2026-97045 in " + releaseTarget + ": golang.org/x/net v0.61.0 has a fix in 0.62.0",
+		"refused CVE-2026-97054 in " + releaseTarget + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4", "refused 3 of 3 finding(s)"}, "accepted CVE-")
 }

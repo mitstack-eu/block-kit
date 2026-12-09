@@ -16,22 +16,8 @@ import (
 	"testing"
 )
 
-func publishWorkflowText(t *testing.T) string {
-	t.Helper()
-	raw, err := os.ReadFile("../.github/workflows/publish-block.yml")
-	if err != nil {
-		t.Fatalf("reading publish-block.yml: %v", err)
-	}
-	return string(raw)
-}
-
-func publishWorkflow(t *testing.T) map[string]string {
-	t.Helper()
-	return workflowFields(publishWorkflowText(t))
-}
-
 func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	step := func(job, key, value string) string { return strconv.FormatBool(stepWith(all, job, key, value)) }
 	cases := []struct{ name, got, want string }{
 		{"the secrets job carries no if, so every event scans", fieldOf(all, "jobs.secrets.if"), "<absent>"},
@@ -52,7 +38,7 @@ func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 
 func TestPublishBlockWorkflow_APullRequestRunsThePublishScan(t *testing.T) {
 	const scan, image = `bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" `, `"block:${GITHUB_SHA}"`
-	raw := publishWorkflowText(t)
+	raw := readFile(t, "../.github/workflows/publish-block.yml")
 	all := workflowFields(raw)
 	if run := all[stepOf(all, "publish", "name", "Scan and push the image")+"run"]; !strings.Contains(run, scan) {
 		t.Fatalf("the publish job's push runs\n%s\nwant it to run %s", run, scan)
@@ -102,7 +88,7 @@ const (
 )
 
 func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	credentials := stepOf(all, "publish", "with.role-to-assume", "${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}")
 	if credentials == "" {
 		t.Fatal("publish has no step assuming the role vars.AWS_BLOCK_PUBLISH_ROLE_ARN names")
@@ -123,7 +109,7 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 
 // A block repository naming no registry still gets its checks, its platform verdict and its attestation, since none of those jobs reads the registry.
 func TestPublishBlockWorkflow_ACallerNamingNoRegistryGetsItsChecksAndAttestation(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	for _, job := range []string{"conformance", "opentofu-conformance", "secrets", "scripts", "platform-verdict", "attest"} {
 		t.Run(job, func(t *testing.T) {
 			if _, ok := all["jobs."+job]; !ok {
@@ -169,7 +155,7 @@ func stepAt(all map[string]string, job, key, value string) int {
 
 // Both conformance jobs hand blockverify a pull request's base manifest and changed files through the kit's two scripts, so the version rule reads one implementation, and the platform's address, so the type snapshot is compared on every event.
 func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddress(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	jobs := []struct{ job, judge string }{
 		{"conformance", kitScript + `run-blockverify.sh" ./blockverify blockverify-report.json "$EVENT_NAME" "$RUNNER_TEMP" --api-url "$API_URL"`},
 		{"opentofu-conformance", kitScript + `run-blockverify.sh" "$RUNNER_TEMP/blockverify" "$RUNNER_TEMP/blockverify-report.json" "$EVENT_NAME" "$RUNNER_TEMP" --opentofu-only --api-url "$API_URL"`},
@@ -189,7 +175,7 @@ func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddr
 
 // Both conformance jobs run a block's alert rule tests with the kit's own script on every event, since either one is the block's required conformance check.
 func TestPublishBlockWorkflow_BothConformanceJobsRunTheBlocksRuleTestsWithTheKitsScript(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	for _, job := range []string{"conformance", "opentofu-conformance"} {
 		moved, tested := stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, job, "run", kitScript+`run-rule-tests.sh" .`)
 		_, gated := all["jobs."+job+".steps."+strconv.Itoa(tested)+".if"]
@@ -203,7 +189,7 @@ func TestPublishBlockWorkflow_BothConformanceJobsRunTheBlocksRuleTestsWithTheKit
 
 // The Go conformance job refuses a block's import of the core module or of another block's module on every event, with the check built from kit-ref and run once the kit checkout has left the block's tree.
 func TestPublishBlockWorkflow_TheGoConformanceJobRunsTheImportCheckOnEveryEvent(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	const job = "conformance"
 	built := stepAt(all, job, "run", `go build -o "$RUNNER_TEMP/checkimports" ./cmd/checkimports`)
 	moved := stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`)
@@ -219,7 +205,7 @@ func TestPublishBlockWorkflow_TheGoConformanceJobRunsTheImportCheckOnEveryEvent(
 
 // No job pushes to git, so no checkout writes the job's token into the tree where the block's own code and tests run.
 func TestPublishBlockWorkflow_EveryCheckoutKeepsNoToken(t *testing.T) {
-	raw := publishWorkflowText(t)
+	raw := readFile(t, "../.github/workflows/publish-block.yml")
 	all := workflowFields(raw)
 	checkouts := 0
 	for _, key := range slices.Sorted(maps.Keys(all)) {
@@ -239,7 +225,7 @@ func TestPublishBlockWorkflow_EveryCheckoutKeepsNoToken(t *testing.T) {
 
 // The image copies the block's whole tree, so the OpenTofu job keeps blockverify and its report in RUNNER_TEMP, and it assumes no role, since the base image job pulls the operator image for it.
 func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	const job = "opentofu-conformance"
 	kit, moved := stepAt(all, job, "with.ref", "${{ inputs.kit-ref }}"), stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`)
 	built := stepAt(all, job, "run", `go build -o "$RUNNER_TEMP/blockverify" ./verify/blockverify`)
@@ -260,7 +246,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(
 }
 
 func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	cases := []struct{ name, path, want string }{
 		{"platform-verdict is off unless a starter sets it", "on.workflow_call.inputs.platform-verdict.default", "false"},
 		{"post-attestation is off unless a starter sets it", "on.workflow_call.inputs.post-attestation.default", "false"},
@@ -283,7 +269,7 @@ func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testi
 
 // A caller whose organisation defines no board address runs the three checks it ran before, and the delivery job reports as skipped.
 func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	run := all[stepOf(all, "delivery", "name", "Judge the commit order and the board keys")+"run"]
 	env := func(name string) string {
 		return all[stepOf(all, "delivery", "name", "Judge the commit order and the board keys")+"env."+name]
@@ -324,7 +310,7 @@ func fakePlatform(t *testing.T, status int, answer string) (string, *[]platformC
 // runNamed runs the run script job names name, in dir, against the platform at apiURL, with override added last to its environment.
 func runNamed(t *testing.T, job, name, dir, apiURL string, override ...string) (string, int) {
 	t.Helper()
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	prefix := stepOf(all, job, "name", name)
 	if prefix == "" {
 		t.Fatalf("%s runs nothing named %q", job, name)
@@ -450,7 +436,7 @@ var releaseSteps = []string{"Refuse a version tagged at another commit", "Tag th
 
 // A release tag is cut only by a run that built its image or completes its record from this commit, after both are pushed, so a tag never names a commit that built nothing.
 func TestPublishBlockWorkflow_TagsAReleaseOnlyFromTheCommitThatBuiltItsImage(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	at := func(name string) int { return stepAt(all, "publish", "name", name) }
 	step := func(name, key string) string { return all[stepOf(all, "publish", "name", name)+key] }
 	probe, built, recorded := at("Probe the version tag and its provenance record"), at("Scan and push the image"), at("blockprov push")
@@ -613,11 +599,7 @@ func TestPublishBlockWorkflow_TheRefusalReadsTheCommitAnAnnotatedTagNames(t *tes
 func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publisher bool, refuse int) (string, int, *githubAPI) {
 	t.Helper()
 	dir, temp := t.TempDir(), t.TempDir()
-	script, err := os.ReadFile("release-tag.sh")
-	if err != nil {
-		t.Fatalf("reading the kit's release-tag.sh: %v", err)
-	}
-	writeFile(t, filepath.Join(temp, "block-kit", "scripts", "release-tag.sh"), string(script))
+	writeFile(t, filepath.Join(temp, "block-kit", "scripts", "release-tag.sh"), readFile(t, "release-tag.sh"))
 	if publisher {
 		writeFile(t, filepath.Join(dir, ".github", "workflows", "release-publisher.yml"), "name: release-publisher\n")
 	}
@@ -629,7 +611,7 @@ func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publ
 
 // Each job that builds the block's image reads packages and logs in to ghcr.io with its own token before its first build, the conformance job before the block's tests, and no other job reads packages, publish included, since it pushes the image a conformance job built.
 func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackages(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	builders := map[string]string{"conformance": "go test", "opentofu-conformance": "Build the block image"}
 
 	for _, job := range slices.Sorted(maps.Keys(all)) {
@@ -656,7 +638,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 
 // A caller passing runs-on alone, as every released block's call does, runs every job there, since an omitted credential-runs-on is empty and the || falls through to runs-on. A caller passing both runs the five jobs that read a secret or are granted a write on credential-runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, and attest and publish on a merge. conformance, opentofu-conformance, secrets, scripts and no-registry stay on runs-on.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerACallerPasses(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	holders := []string{"attest", "base-image", "delivery", "platform-verdict", "publish"}
 	says := map[bool]string{false: "reads no secret and is granted no write, so it runs on runs-on for every caller", true: "reads a secret or is granted a write, so it runs on credential-runs-on where a caller passes it and on runs-on where a caller passes runs-on alone"}
 	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}"}
@@ -678,13 +660,9 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 
 // GitHub refuses to start a called job that asks for more than its caller grants, so every caller the docs show grants packages: read.
 func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesRead(t *testing.T) {
-	raw, err := os.ReadFile("../docs/block-checks.md")
-	if err != nil {
-		t.Fatalf("reading docs/block-checks.md: %v", err)
-	}
 	callers := 0
 
-	for _, fence := range strings.Split(string(raw), "```yaml")[1:] {
+	for _, fence := range strings.Split(readFile(t, "../docs/block-checks.md"), "```yaml")[1:] {
 		example, _, _ := strings.Cut(fence, "```")
 		all := workflowFields(example)
 		if strings.HasPrefix(all["jobs.block.uses"], "mitstack-eu/block-kit/.github/workflows/publish-block.yml@") {
@@ -702,7 +680,7 @@ func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesRead(t *testing.T) {
 
 // A rerun whose base image job fails could otherwise build on the images an earlier attempt handed over.
 func TestPublishBlockWorkflow_TheOpenTofuJobStopsWhereTheBaseImageJobDidNotSucceed(t *testing.T) {
-	all := publishWorkflow(t)
+	all := templateFields(t, "publish-block.yml")
 	const job, name = "opentofu-conformance", "Stop where the base image job did not succeed"
 	stop := stepOf(all, job, "name", name)
 	cases := []struct{ name, got, want string }{
@@ -739,11 +717,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobBuildsOnTheBaseImagesItWasHanded(t *
 		t.Run(tc.name, func(t *testing.T) {
 			env, log := stubbedDocker(t)
 			temp, output := t.TempDir(), filepath.Join(t.TempDir(), "github-output")
-			script, err := os.ReadFile("base-images.sh")
-			if err != nil {
-				t.Fatalf("reading the kit's base-images.sh: %v", err)
-			}
-			writeFile(t, filepath.Join(temp, "block-kit", "scripts", "base-images.sh"), string(script))
+			writeFile(t, filepath.Join(temp, "block-kit", "scripts", "base-images.sh"), readFile(t, "base-images.sh"))
 			if tc.references != nil {
 				writeFile(t, filepath.Join(temp, "base-images", "references"), strings.Join(tc.references, ""))
 			}

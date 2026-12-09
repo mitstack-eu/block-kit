@@ -3,7 +3,6 @@ package scripts_test
 // The Go CI template and its security workflows push only what every gate passed, sign in a job that runs no caller code, and give a caller no input or file that loosens a scan.
 
 import (
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,28 +12,28 @@ import (
 
 func templateFields(t *testing.T, name string) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile("../.github/workflows/" + name)
-	if err != nil {
-		t.Fatalf("reading %s: %v", name, err)
-	}
-	return workflowFields(string(raw))
+	return workflowFields(readFile(t, "../.github/workflows/"+name))
 }
 
-// jobSteps returns the fields of every step of job, one map per step, keyed below the step.
 func jobSteps(all map[string]string, job string) []map[string]string {
-	var steps []map[string]string
+	return listItems(all, "jobs."+job+".steps")
+}
+
+// listItems returns the fields of every item in the list at path, one map per item, keyed below the item.
+func listItems(all map[string]string, path string) []map[string]string {
+	var items []map[string]string
 	for i := 0; ; i++ {
-		prefix := "jobs." + job + ".steps." + strconv.Itoa(i)
+		prefix := path + "." + strconv.Itoa(i)
 		if _, ok := all[prefix]; !ok {
-			return steps
+			return items
 		}
-		step := map[string]string{}
-		for path, v := range all {
-			if rest, ok := strings.CutPrefix(path, prefix+"."); ok {
-				step[rest] = v
+		item := map[string]string{}
+		for p, v := range all {
+			if rest, ok := strings.CutPrefix(p, prefix+"."); ok {
+				item[rest] = v
 			}
 		}
-		steps = append(steps, step)
+		items = append(items, item)
 	}
 }
 

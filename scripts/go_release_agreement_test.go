@@ -20,7 +20,7 @@ var (
 )
 
 func TestGoRelease_PublishDefaultIsNoOlderThanTheOldestGoTheScanFindsClean(t *testing.T) {
-	got := strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)
+	got := strings.Trim(templateFields(t, "publish-block.yml")["on.workflow_call.inputs.go-version.default"], `"`)
 
 	if version.Compare("go"+got, "go"+oldestCleanGo) < 0 {
 		t.Errorf("publish-block.yml installs Go %q by default; want %s or newer, the oldest release whose standard library the image scan finds clean", got, oldestCleanGo)
@@ -28,7 +28,7 @@ func TestGoRelease_PublishDefaultIsNoOlderThanTheOldestGoTheScanFindsClean(t *te
 }
 
 func TestGoRelease_EveryWorkflowAndDockerfileNamesThePublishDefault(t *testing.T) {
-	want := strings.Trim(publishWorkflow(t)["on.workflow_call.inputs.go-version.default"], `"`)
+	want := strings.Trim(templateFields(t, "publish-block.yml")["on.workflow_call.inputs.go-version.default"], `"`)
 	workflows, images := 0, 0
 
 	// A fixture block under testdata stands for a builder's repository, which names its own Go.
