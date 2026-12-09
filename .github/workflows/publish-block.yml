@@ -904,7 +904,7 @@ jobs:
 
       # The image is the one the conformance job built and judged. Any finding
       # with a fixed version, at any severity, stops the job before the first
-      # push, but those scan-image.sh's exceptions accept.
+      # push, except the GO-2026-5932 findings scan-image.sh accepts.
       - name: Scan and push the image
         if: steps.existing.outputs.published == 'false'
         run: |
