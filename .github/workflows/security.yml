@@ -21,7 +21,7 @@ on:
         default: true
       go-version:
         type: string
-        default: '1.26.11'
+        default: '1.27.5'
 
 permissions: {}
 

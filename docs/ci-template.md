@@ -67,7 +67,7 @@ jobs:
 | `sign` | Sign each pushed digest | `true` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
-| `go-version` | The Go release every job installs | `1.26.11` |
+| `go-version` | The Go release every job installs | `1.27.5` |
 
 The `digests` output lists each pushed image with its digest, so a later job
 can tag or deploy exactly what was checked. The kit's own `ci.yml` calls the

@@ -121,15 +121,22 @@ Actions tab, which its `workflow_dispatch` trigger allows.
 
 ## The Go release the kit builds on
 
-`.github/workflows/publish-block.yml` names the Go release once, as the default
-of its `go-version` input. A block's CI installs that release when its `ci.yml`
-passes no `go-version` of its own. The kit's other workflows name the same
-release in each step that installs Go with the `actions/setup-go` action. So
-do the two Dockerfiles that compile a Go program on a `golang` image,
-`helpers/tools/Dockerfile` and `examples/hetzner-firewall/Dockerfile`.
+The default of the `go-version` input in `.github/workflows/publish-block.yml`
+is the release the kit builds on. A block's CI installs that release when its
+`ci.yml` passes no `go-version` of its own. Every other kit workflow names the
+same release. That covers each `go-version` an `actions/setup-go` step passes
+and the `go-version` input defaults of `ci-go.yml`, `security.yml` and
+`scan-sbom.yml`. So do the `FROM docker.io/library/golang:` lines of the two
+Dockerfiles that compile Go, `helpers/tools/Dockerfile` and
+`examples/hetzner-firewall/Dockerfile`.
 
 `scripts/go_release_agreement_test.go` reads the default and fails each place
-that names another release:
+that names another release, the `test` job in `ci.yml` among them. It also
+fails while the default is older than `oldestCleanGo`, a constant in the same
+file. That constant names the oldest Go release whose standard library passes
+the image scan. The image scan is the Trivy scan that `scripts/image-gates.sh`
+runs in the `go / image gates` job, which `docs/ci-template.md` calls the
+image job. Run the suite with this command:
 
 ```sh
 go test ./scripts/ -run TestGoRelease_
@@ -138,18 +145,92 @@ go test ./scripts/ -run TestGoRelease_
 Each failure names one place by file and line, as in this one:
 
 ```text
-.github/workflows/ci.yml:22 names Go 1.26.10; publish-block.yml installs Go "1.26.11" by default
+.github/workflows/ci.yml:29 names Go 1.26.11; publish-block.yml installs Go "1.27.5" by default
 ```
 
-To move the kit to a new release, such as 1.26.12, change the default, run the
+To move the kit to a new release, such as 1.27.6, change the default, run the
 suite, and change each line it prints. For both Dockerfiles, run
-`docker buildx imagetools inspect golang:1.26.12-alpine` and copy the value of
-its `Digest:` line after the tag, as `golang:1.26.12-alpine@sha256:...`. Docker
+`docker buildx imagetools inspect golang:1.27.6-alpine` and copy the value of
+its `Digest:` line after the tag, as `golang:1.27.6-alpine@sha256:...`. Docker
 builds from the digest and ignores a tag that disagrees with it, so a stale
 digest keeps the old Go under a new tag. The suite reads the tag alone and
 cannot see a stale digest. The `go` line of the kit's `go.mod`
 stays where it is, since it is the oldest Go a block importing the kit may
 build on.
+
+When the image scan refuses a standard-library flaw, the job prints a line
+such as this one for each Go program in the image:
+
+```text
+FAIL: trivy-image trivy:CVE-2026-97050 on stdlib@v1.26.11 (unknown)
+```
+
+To learn which Go release fixes it, run the same gate on your machine from the
+repository root. Then read the `FixedVersion` of each standard-library finding
+in the Trivy report it writes:
+
+```sh
+EXTRA_CHECK=scripts/check-tools-image.sh bash scripts/image-gates.sh . \
+  '{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}' out
+jq -r '.Results[]?.Vulnerabilities[]? | select(.PkgName == "stdlib") | "\(.VulnerabilityID) \(.FixedVersion)"' \
+  out/block-kit-tools.trivy.json | sort -u
+```
+
+Each line names a flaw and the releases that fix it, one for each Go line that
+got a fix, as in this output for Go 1.26.11:
+
+```text
+CVE-2026-97048 1.26.12, 1.27.5
+CVE-2026-97050 1.27.5
+```
+
+Pick the oldest Go line that every flaw lists, here 1.27, since 97050 lists no
+1.26 release. Then take the highest release on that line among the flaws, here
+1.27.5. Raise `oldestCleanGo` to it and move the kit as above.
+
+A new Go compiles the tools image's own programs to new bytes.
+`helpers/tools/Dockerfile` has four stages on a `golang` image: `age`,
+`signin`, `probe` and `cert`. The `age`, `probe` and `cert` stages each check
+their programs against their lines in `helpers/tools/tools.sha256`, so the
+image build stops at the first one whose program changed. These commands run
+those three stages' build commands in one container and print the four new
+lines. They read the image from the `age` stage's `FROM` line and the module
+versions from its `go get` line. Run them from the repository root after the
+move:
+
+```sh
+image=$(awk '/^FROM .*golang:.* AS age$/ {print $2}' helpers/tools/Dockerfile)
+mods=$(awk '/go get/ {for (i = 1; i <= NF; i++) if ($i ~ /@/) printf "%s ", $i}' helpers/tools/Dockerfile)
+docker run --rm --platform linux/amd64 -v "$PWD":/repo:ro -e MODS="$mods" "$image" sh -euc '
+    export CGO_ENABLED=0 GOTOOLCHAIN=local
+    flags="-s -w -buildid="
+    mkdir /age && cd /age && go mod init build-age
+    go get $MODS
+    go build -trimpath -ldflags="$flags" -o /out/age/ filippo.io/age/cmd/age filippo.io/age/cmd/age-keygen
+    mkdir /src && cd /repo && tar -cf - go.mod helpers/hostca cmd/mitstack-probe cmd/mitstack-cert | tar -xf - -C /src
+    cd /src
+    go build -trimpath -ldflags="$flags" -o /out/mitstack-probe/ ./cmd/mitstack-probe
+    go build -trimpath -ldflags="$flags" -o /out/mitstack-cert/ ./cmd/mitstack-cert
+    cd /out && sha256sum age/age age/age-keygen mitstack-probe/mitstack-probe mitstack-cert/mitstack-cert'
+```
+
+On the Go 1.27.5 image, the output is these four lines:
+
+```text
+51c435adf871fb6ae03fb182b24093a96246725d6db2ed0f85ace658c01c331a  age/age
+ce55371ab4f8ef847d2f23200049884e557c8f8d636ba4e397457fdde56915d4  age/age-keygen
+ab91720fc66e7b4ee87aab2a8932c7218d9cb6123d4df1472a8956e593c87a1a  mitstack-probe/mitstack-probe
+f8602501350b835bc785a3e3056531efb9fd82b33939c7df5e754823db1da086  mitstack-cert/mitstack-cert
+```
+
+Replace the `age/age`, `age/age-keygen`, `mitstack-probe/mitstack-probe` and
+`mitstack-cert/mitstack-cert` lines in `helpers/tools/tools.sha256` with the
+lines your run prints. Then build the image again with the command in the
+Dockerfile's header:
+
+```sh
+docker build --platform linux/amd64 -f helpers/tools/Dockerfile -t block-kit-tools .
+```
 
 ## Release
 

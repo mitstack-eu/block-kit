@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.5'
       - run: go vet ./...
       - run: go test ./...
       # The job main requires runs it, so the kit's own pull requests meet
@@ -125,7 +125,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.5'
       - name: Judge the commit order and the board keys
         # The title reaches the shell through the environment, since a pull
         # request's title is text its author controls.
@@ -151,7 +151,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.5'
       - name: Judge the comments this pull request adds
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -236,7 +236,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.plan.outputs.planned != ''
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.5'
 
       # The tag lands only once the digest's signature verifies as the
       # template's, so no image the gates never passed is released.
@@ -334,7 +334,7 @@ jobs:
         run: gh auth setup-git --hostname github.com
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.5'
       - name: Record this push's delivered board keys
         # No shell override: this runs a single go run with no pipe, so
         # naming bash would only add pipefail, which has nothing to act on
