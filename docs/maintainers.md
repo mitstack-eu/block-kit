@@ -84,9 +84,11 @@ drops x/crypto altogether.
 One test in the same file puts a stand-in file at the path of the Scaleway
 provider 2.92.1 binary. A stand-in `date` on `PATH` answers a day before 15
 December 2026, and a stand-in `sha256sum` answers with that release binary's
-digest, since no fixture can hold its bytes. The test proves the script
-refuses that binary's x/net and standard-library findings, whatever the day
-or the digest. The proof workflow below scans the real binary.
+digest, since no fixture can hold its bytes. Those are the day and
+digest the removed dated exception matched, so the test proves the script
+refuses that binary's x/net and standard-library findings even then, and fails
+should such an exception come back. The proof workflow below scans the real
+binary.
 
 `scripts/testdata/vulndb` stands in for the Go vulnerability database at
 vuln.go.dev and holds GO-2026-5932 alone, so the tests never read vuln.go.dev.
@@ -112,8 +114,8 @@ Every row lists GO-2026-5932 as refused. The exception covers an older binary
 only while its provider's newest release still requires a vulnerable x/crypto,
 and neither provider's newest release does. Both Scaleway rows list
 CVE-2026-78661, CVE-2026-97045 and CVE-2026-97054 as refused. That proves the
-scan refuses those x/net and standard-library findings in every Scaleway
-binary, 2.92.1 included. No row lists a finding as accepted today, so the
+scan refuses those x/net and standard-library findings in both Scaleway
+binaries the rows scan, 2.92.1 included. No row lists a finding as accepted today, so the
 tests in `scripts/go_2026_5932_exception_test.go` alone prove when the
 exception accepts GO-2026-5932.
 
