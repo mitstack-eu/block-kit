@@ -103,8 +103,7 @@
 # branch, the publish job scans the image it was handed before any push. No
 # other event scans the image. The script accepts GO-2026-5932 in an OpenTofu
 # provider binary that scripts/go-2026-5932-exception.sh proves free of openpgp
-# code, and the findings that script's dated exception lists in one provider
-# binary, named by its sha256, through the exception's last day.
+# code.
 name: publish-block
 
 on:
