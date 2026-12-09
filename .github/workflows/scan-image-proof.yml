@@ -91,14 +91,14 @@ jobs:
             echo "scan-image.sh on $PROVIDER $VERSION: the row lists no finding to accept or refuse, so it proves nothing" >&2
             exit 1
           fi
-          # A refusal counts only when it names the fix behind it, since one from a read that failed names none.
+          # A refusal counts only when it gives a verdict, a fixed version or a newest release the exception no longer covers, since a failed read gives neither.
           wrong="" at="${binary//./\\.}"
           for id in $ACCEPTED; do
             if ! grep -qE "^accepted $id in $at" "$scan"; then wrong="$wrong no line starting 'accepted $id in $binary';"; fi
             if grep -q "^refused $id in " "$scan"; then wrong="$wrong $id refused;"; fi
           done
           for id in $REFUSED; do
-            if ! grep -qE "^refused $id in $at.*(has a fix in|at or above the fix)" "$scan"; then wrong="$wrong no line starting 'refused $id in $binary' that names the fix;"; fi
+            if ! grep -qE "^refused $id in $at.*(has a fix in|the exception no longer covers)" "$scan"; then wrong="$wrong no line starting 'refused $id in $binary' that gives a verdict;"; fi
             if grep -q "^accepted $id in " "$scan"; then wrong="$wrong $id accepted;"; fi
           done
           if [ -n "$wrong" ]; then

@@ -104,13 +104,13 @@ accept in that binary and refuse nowhere, and the findings it must refuse
 there and accept nowhere. The row checks only the findings it lists and never
 the scan's exit, so an advisory published later for the same binary cannot
 fail it. A row that lists no finding fails, since it would prove nothing. A
-listed refusal counts only when its line starts with `refused` and names the
-fix behind it, as `has a fix in` or `at or above the fix`, so a refusal from a
-read that failed cannot pass the row.
+listed refusal counts only when its line starts with `refused` and gives a
+verdict, as `has a fix in` or `the exception no longer covers`, so a refusal
+from a read that failed cannot pass the row.
 
-Every row lists GO-2026-5932 as refused. Each provider's newest release now
-requires a fixed x/crypto, so the exception no longer covers an older binary
-of either. Both Scaleway rows list
+Every row lists GO-2026-5932 as refused. The exception covers an older binary
+only while its provider's newest release still requires a vulnerable x/crypto,
+and neither provider's newest release does. Both Scaleway rows list
 CVE-2026-78661, CVE-2026-97045 and CVE-2026-97054 as refused. That proves the
 scan refuses those x/net and standard-library findings in every Scaleway
 binary, 2.92.1 included. No row lists a finding as accepted today, so the
