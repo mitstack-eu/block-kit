@@ -1,6 +1,6 @@
 package scripts_test
 
-// scan-image-proof.yml's scan step passes only when scan-image.sh exits as the matrix expects, accepts each finding the row lists as accepted in the provider and refuses it nowhere, refuses each one it lists as refused there and accepts it nowhere, and records the scan in the step summary.
+// scan-image-proof.yml's scan step passes only when scan-image.sh accepts each finding the row lists as accepted in the provider and refuses it nowhere, refuses each one it lists as refused there and accepts it nowhere, whatever else the scan finds, and records the scan in the step summary.
 
 import (
 	"os"
@@ -13,37 +13,40 @@ import (
 )
 
 const (
-	proofBinary   = "var/cache/tofu-plugins/registry.opentofu.org/scaleway/scaleway/2.92.1/linux_amd64/terraform-provider-scaleway_v2.92.1"
-	accepted      = "accepted GO-2026-5932 in " + proofBinary + ": its Go function table names 324"
-	acceptedXNet  = "accepted CVE-2026-78661 in " + proofBinary + ": the binary's sha256 is the release's"
-	refusedStdlib = "refused CVE-2026-97054 in " + proofBinary + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4"
+	proofBinary    = "var/cache/tofu-plugins/registry.opentofu.org/scaleway/scaleway/2.92.1/linux_amd64/terraform-provider-scaleway_v2.92.1"
+	accepted       = "accepted GO-2026-5932 in " + proofBinary + ": its Go function table names 324"
+	refusedXNet    = "refused CVE-2026-78661 in " + proofBinary + ": golang.org/x/net v0.61.0 has a fix in 0.62.0"
+	refusedStdlib  = "refused CVE-2026-97054 in " + proofBinary + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4"
+	refusedUnknown = "refused CVE-2026-97048 in " + proofBinary + ": stdlib v1.27.3 has a fix in 1.26.12, 1.27.5"
 )
 
-func TestScanImageProof_PassesOnlyWhenTheScanExitsAcceptsAndRefusesAsTheRowLists(t *testing.T) {
+func TestScanImageProof_PassesOnlyWhenTheScanAcceptsAndRefusesAsTheRowListsWhateverElseItFinds(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "scan-image-proof.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	step, err := kittest.ReadWorkflowScript(workflow, "real-provider", "Scan the image, expecting exit ${{ matrix.exit }} and each listed finding accepted or refused")
+	step, err := kittest.ReadWorkflowScript(workflow, "real-provider", "Scan the image, expecting each listed finding accepted or refused")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const listAccepted, listRefused = "GO-2026-5932 CVE-2026-78661", "CVE-2026-97054"
-	all := strings.Join([]string{accepted, acceptedXNet, refusedStdlib}, "\n")
+	const listAccepted, listRefused = "GO-2026-5932", "CVE-2026-78661 CVE-2026-97054"
+	all := strings.Join([]string{accepted, refusedXNet, refusedStdlib}, "\n")
 	cases := []struct {
-		name             string
-		scanExit, want   int
-		refused, scanOut string
-		pass             bool
+		name                      string
+		scanExit                  int
+		listAccepted, listRefused string
+		scanOut                   string
+		pass                      bool
 	}{
-		{"a scan exiting 1 as expected, accepting and refusing as the row lists, passes", 1, 1, listRefused, all, true},
-		{"a scan exiting 0 as expected, with nothing listed as refused, passes", 0, 0, "", accepted + "\n" + acceptedXNet, true},
-		{"a scan exiting 1 where 0 is expected fails", 1, 0, listRefused, all, false},
-		{"a scan exiting 0 where 1 is expected fails", 0, 1, listRefused, all, false},
-		{"a scan that never accepts a finding listed as accepted fails", 1, 1, listRefused, accepted + "\n" + refusedStdlib, false},
-		{"a scan that refuses a finding listed as accepted anywhere fails", 1, 1, listRefused, all + "\nrefused GO-2026-5932 in usr/local/bin/operator: the exception covers only", false},
-		{"a scan that never refuses a finding listed as refused fails", 1, 1, listRefused, accepted + "\n" + acceptedXNet, false},
-		{"a scan that accepts a finding listed as refused fails", 1, 1, listRefused, all + "\naccepted CVE-2026-97054 in " + proofBinary + ": the binary's sha256", false},
+		{"a scan exiting 1 that accepts and refuses as the row lists passes", 1, listAccepted, listRefused, all, true},
+		{"a scan that also refuses a newly published advisory the row does not list passes", 1, listAccepted, listRefused, all + "\n" + refusedUnknown, true},
+		{"a scan exiting 0 that accepts each finding listed as accepted, with nothing listed as refused, passes", 0, listAccepted, "", accepted, true},
+		{"a scan that never accepts a finding listed as accepted fails", 1, listAccepted, listRefused, refusedXNet + "\n" + refusedStdlib, false},
+		{"a scan that refuses a finding listed as accepted anywhere fails", 1, listAccepted, listRefused, all + "\nrefused GO-2026-5932 in usr/local/bin/operator: the exception covers only", false},
+		{"a scan that never refuses a finding listed as refused fails", 1, listAccepted, listRefused, accepted + "\n" + refusedStdlib, false},
+		{"a scan that accepts a finding listed as refused fails", 1, listAccepted, listRefused, all + "\naccepted CVE-2026-97054 in " + proofBinary + ": a stand-in reason", false},
+		{"a scan that ends before judging any finding fails", 2, listAccepted, listRefused, "trivy: image not found", false},
+		{"a row listing no finding fails, since it would prove nothing", 1, "", "", all, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,8 +57,8 @@ func TestScanImageProof_PassesOnlyWhenTheScanExitsAcceptsAndRefusesAsTheRowLists
 			got := kittest.RunWorkflowScript(t, step, kittest.ScriptRun{
 				Tools: []string{"bash", "tee", "cat", "grep"},
 				Dir:   dir,
-				Env: map[string]string{"PROVIDER": "scaleway/scaleway", "VERSION": "2.92.1", "WANT_EXIT": strconv.Itoa(c.want),
-					"ACCEPTED": listAccepted, "REFUSED": c.refused,
+				Env: map[string]string{"PROVIDER": "scaleway/scaleway", "VERSION": "2.92.1",
+					"ACCEPTED": c.listAccepted, "REFUSED": c.listRefused,
 					"RUNNER_TEMP": temp, "GITHUB_STEP_SUMMARY": summary, "STUB_OUT": c.scanOut, "STUB_EXIT": strconv.Itoa(c.scanExit)},
 			})
 
@@ -66,5 +69,33 @@ func TestScanImageProof_PassesOnlyWhenTheScanExitsAcceptsAndRefusesAsTheRowLists
 				t.Errorf("step summary = %q (err %v); want it to hold the scan's output", raw, err)
 			}
 		})
+	}
+}
+
+func TestScanImageProof_EachRowExpectsOnlyTheFindingsInItsAcceptedAndRefusedLists(t *testing.T) {
+	all := templateFields(t, "scan-image-proof.yml")
+	const rows = "jobs.real-provider.strategy.matrix.include."
+
+	var seen int
+	for i := 0; ; i++ {
+		row := rows + strconv.Itoa(i)
+		if _, ok := all[row]; !ok {
+			break
+		}
+		seen++
+		name := fieldOf(all, row+".provider") + " " + fieldOf(all, row+".version")
+
+		if exit, ok := all[row+".exit"]; ok {
+			t.Errorf("row %s expects exit %q; want no exit expectation, so an advisory the row does not list cannot fail it", name, exit)
+		}
+		for _, list := range []string{"accepted", "refused"} {
+			if _, ok := all[row+"."+list]; !ok {
+				t.Errorf("row %s has no %s list; want both lists, each naming the findings the row proves", name, list)
+			}
+		}
+	}
+
+	if seen == 0 {
+		t.Fatalf("scan-image-proof.yml lists no row under %s; want one per provider release the scan is proven on", rows)
 	}
 }
