@@ -12,7 +12,7 @@ WORKDIR /out
 
 # age's release binaries carry a Go and an x/crypto with fixed vulnerabilities, so age builds from its pinned source with
 # a patched x/crypto, to the same bytes each time, which tools.sha256 pins.
-FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS age
+FROM docker.io/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS age
 WORKDIR /src
 COPY helpers/tools/tools.sha256 /tools.sha256
 RUN go mod init build-age \
@@ -49,7 +49,7 @@ RUN mkdir -p /out/mitstack-signin \
  && cp /etc/ssl/certs/ca-certificates.crt /out/mitstack-signin/ \
  && cd /out && grep '  mitstack-signin/' /tools.sha256 | sha256sum -c -
 
-FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS signin
+FROM docker.io/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS signin
 WORKDIR /src
 COPY go.mod ./
 COPY helpers/signin helpers/signin
@@ -61,7 +61,7 @@ RUN mkdir /out/data
 
 # The probe builds to the same bytes from the same source and Go image, so tools.sha256 pins it for a host's copy, and
 # a change to either changes the pin.
-FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS probe
+FROM docker.io/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS probe
 WORKDIR /src
 COPY go.mod ./
 COPY helpers/tools/tools.sha256 /tools.sha256
@@ -71,7 +71,7 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w -buildid=
  && cd /out && grep '  mitstack-probe/' /tools.sha256 | sha256sum -c -
 
 # The certificate program a Docker host copies out to keep its own authority builds to pinned bytes as the probe does.
-FROM docker.io/library/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS cert
+FROM docker.io/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS cert
 WORKDIR /src
 COPY go.mod ./
 COPY helpers/tools/tools.sha256 /tools.sha256

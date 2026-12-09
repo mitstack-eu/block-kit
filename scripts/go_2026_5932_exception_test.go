@@ -157,14 +157,7 @@ func runException(t *testing.T, report, root, url string, env ...string) (string
 
 func wantOutput(t *testing.T, out string, exit, wantExit int, want []string, notWant string) {
 	t.Helper()
-	if exit != wantExit {
-		t.Errorf("exit = %d; want %d\n%s", exit, wantExit, out)
-	}
-	for _, w := range want {
-		if !strings.Contains(out, w) {
-			t.Errorf("output does not name %q:\n%s", w, out)
-		}
-	}
+	wantNaming(t, "the script", out, exit, wantExit, want...)
 	if notWant != "" && strings.Contains(out, notWant) {
 		t.Errorf("output carries %q:\n%s", notWant, out)
 	}

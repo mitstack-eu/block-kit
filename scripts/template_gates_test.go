@@ -87,6 +87,11 @@ func (g *gateRun) answer(name, report string, exit string) {
 	writeFile(g.t, filepath.Join(g.log, name+".exit"), exit)
 }
 
+func (g *gateRun) stub(name, script string) {
+	g.t.Helper()
+	writeFile(g.t, filepath.Join(g.cache, "block-kit", name+"-"+mustVersion(g.t, name), name), script)
+}
+
 func (g *gateRun) args(name string) []string {
 	return strings.Split(strings.TrimSpace(readLog(g.t, filepath.Join(g.log, name+".args"))), "\n")
 }
@@ -528,8 +533,7 @@ func TestImageGates_FailsAnImageWhoseScanExitedWithAnErrorAndReadsNoTrivyFileWhe
 func TestSignImages_FailsADigestListHoldingAnImageNotNamedByDigest(t *testing.T) {
 	digests, _ := json.Marshal(map[string]string{"app": "ghcr.io/example/app@sha256:aaaa", "worker": "ghcr.io/example/worker:latest"})
 	g := newGateRun(t, "", []string{"cosign"})
-	writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
-		"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n")
+	g.stub("cosign", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n")
 
 	text, exit := g.run(nil, "sign-images.sh", string(digests), "https://github.com/example/app/.github/workflows/ci.yml@refs/heads/main")
 
@@ -611,9 +615,8 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 			images := t.TempDir()
 			writeFile(t, filepath.Join(images, "app.tar"), "image")
 			g := newGateRun(t, "", []string{"crane", "cosign"})
-			writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
-				"#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
-			writeFile(t, filepath.Join(g.cache, "block-kit", "crane-"+mustVersion(t, "crane"), "crane"), `#!/usr/bin/env bash
+			g.stub("cosign", "#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
+			g.stub("crane", `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 case "$1" in
   auth) cat >/dev/null ;;
@@ -655,8 +658,7 @@ func TestSignImages_SignsEachDigestAndFailsOnASignatureThatDoesNotVerify(t *test
 	}{{"a signature that verifies passes", "0", 0}, {"a signature that does not verify fails", "1", 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGateRun(t, "", []string{"cosign"})
-			writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
-				"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
+			g.stub("cosign", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
 
 			text, exit := g.run(nil, "sign-images.sh", string(digests), identity)
 
@@ -691,10 +693,8 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGateRun(t, "", []string{"cosign", "crane"})
-			writeFile(t, filepath.Join(g.cache, "block-kit", "cosign-"+mustVersion(t, "cosign"), "cosign"),
-				"#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
-			writeFile(t, filepath.Join(g.cache, "block-kit", "crane-"+mustVersion(t, "crane"), "crane"),
-				"#!/usr/bin/env bash\nprintf 'crane %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != auth ] || cat >/dev/null\n")
+			g.stub("cosign", "#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
+			g.stub("crane", "#!/usr/bin/env bash\nprintf 'crane %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != auth ] || cat >/dev/null\n")
 			output := filepath.Join(t.TempDir(), "output")
 			writeFile(t, output, "")
 
