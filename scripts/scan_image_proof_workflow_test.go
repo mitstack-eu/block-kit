@@ -1,6 +1,6 @@
 package scripts_test
 
-// scan-image-proof.yml's scan step passes only when scan-image.sh accepts each finding the row lists as accepted in the provider and refuses it nowhere, refuses each one it lists as refused there naming the fix that explains it and accepts it nowhere, whatever else the scan finds, and records the scan in the step summary.
+// scan-image-proof.yml's scan step passes only when scan-image.sh accepts each finding the row lists as accepted in the provider and refuses it nowhere, refuses each one it lists as refused there for a fixed version or a newest release the exception no longer covers and accepts it nowhere, whatever else the scan finds, and records the scan in the step summary.
 
 import (
 	"os"
@@ -18,7 +18,8 @@ const (
 	refusedXNet    = "refused CVE-2026-78661 in " + proofBinary + ": golang.org/x/net v0.61.0 has a fix in 0.62.0"
 	refusedStdlib  = "refused CVE-2026-97054 in " + proofBinary + ": stdlib v1.27.3 has a fix in 1.26.11, 1.27.4"
 	refusedUnknown = "refused CVE-2026-97048 in " + proofBinary + ": stdlib v1.27.3 has a fix in 1.26.12, 1.27.5"
-	refusedGO      = "refused GO-2026-5932 in " + proofBinary + ": registry.opentofu.org/scaleway/scaleway 2.94.1 requires golang.org/x/crypto v0.59.0, at or above the fix v0.58.1"
+	refusedGO      = "refused GO-2026-5932 in " + proofBinary + ": registry.opentofu.org/scaleway/scaleway 2.94.1 requires golang.org/x/crypto v0.59.0, at or above the fix v0.58.1, so the exception no longer covers v0.58.0; move the block to registry.opentofu.org/scaleway/scaleway 2.94.1"
+	noCrypto       = "refused GO-2026-5932 in " + proofBinary + ": registry.opentofu.org/scaleway/scaleway 2.95.0 requires no golang.org/x/crypto, so the exception no longer covers v0.58.0; move the block to registry.opentofu.org/scaleway/scaleway 2.95.0"
 )
 
 func TestScanImageProof_PassesOnlyWhenTheScanAcceptsAndRefusesAsTheRowListsWhateverElseItFinds(t *testing.T) {
@@ -41,7 +42,8 @@ func TestScanImageProof_PassesOnlyWhenTheScanAcceptsAndRefusesAsTheRowListsWhate
 		{"a scan that refuses a finding listed as accepted anywhere fails", 1, listAccepted, listRefused, all + "\nrefused GO-2026-5932 in usr/local/bin/operator: the exception covers only", false},
 		{"a scan that never refuses a finding listed as refused, only quoting that line inside another, fails", 1, listAccepted, listRefused, accepted + "\n" + refusedStdlib + "\nnote: " + refusedXNet, false},
 		{"a scan that refuses a finding listed as refused because the provider's newest release is on the fix passes", 1, "", "GO-2026-5932", refusedGO, true},
-		{"a scan that refuses a finding listed as refused for a reason naming no fix, as a failed read gives, fails", 1, "", "GO-2026-5932", "refused GO-2026-5932 in " + proofBinary + ": its Go function table could not be read", false},
+		{"a scan that refuses a finding listed as refused because the provider's newest release needs no x/crypto passes", 1, "", "GO-2026-5932", noCrypto, true},
+		{"a scan that refuses a finding listed as refused for a reason that is no verdict, as a failed read gives, fails", 1, "", "GO-2026-5932", "refused GO-2026-5932 in " + proofBinary + ": its Go function table could not be read", false},
 		{"a scan that accepts a finding listed as refused fails", 1, listAccepted, listRefused, all + "\naccepted CVE-2026-97054 in " + proofBinary + ": a stand-in reason", false},
 		{"a scan that ends before judging any finding fails", 2, listAccepted, listRefused, "trivy: image not found", false},
 		{"a row listing no finding fails, since it would prove nothing", 1, "", "", all, false},
