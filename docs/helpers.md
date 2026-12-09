@@ -2738,6 +2738,66 @@ waits for its first push. A repository gone or hidden from the token returns
 an error wrapping `ghapi.ErrRepoNotFound` instead, since no later call brings
 it back.
 
+`ReadProposal` tells a block's `validate` what `Propose` would do with the
+same proposal, and it writes nothing. Main here is the repository's main
+branch.
+
+```go
+func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalState, error)
+```
+
+The validate sets `Redrive` on its `contract.Observation` only when the
+answer is a change. `Redrive` asks the engine to send the `subscribe` again,
+as [Work that outlasts one call](handler.md#work-that-outlasts-one-call)
+explains.
+
+| `ProposalState` member | What it means |
+|---|---|
+| `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, so `Propose` writes nothing |
+| `WaitsOn string` | The text of the wait `Propose` would return, and empty when it would not wait |
+| `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild or merge the pull request |
+
+`WaitsOn` is set in two cases only. In the first, the proposal's pull request
+is open on main's head and waits on a required check that is queued,
+running, failed or not yet reported. On main's head means the pull request's
+commit has main's newest commit as its parent. In the second, the repository
+has no main branch yet.
+
+A read that fails returns an error with `WaitsOn` empty. Where `Propose`
+would wait on that same failure, such as a rate limit, the error is a
+`handler.Waiting`.
+
+This observer runs once a block has found a newer commit of the project it
+follows, such as the commit `upstream.NewestPassing` returns:
+
+```go
+func observeMove(ctx context.Context, client *ghapi.Client, subscription, repo, commit string) (contract.Observation, error) {
+	proposal := landing.Proposal{
+		Subscription: subscription,
+		Repository:   repo,
+		Name:         "upstream",
+		Title:        "Build commit " + commit,
+		Files:        map[string]string{"upstream.env": "UPSTREAM_COMMIT=" + commit + "\n"},
+	}
+	state, err := landing.ReadProposal(ctx, client, proposal)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	return contract.Observation{State: contract.Unknown, Redrive: state.Changes(), StatusDetail: state.WaitsOn}, nil
+}
+```
+
+Without this read, a validate that sees a newer commit sets `Redrive` on
+every check while its pull request waits. The engine then sends `subscribe`
+again every few seconds, and each `subscribe` only finds the same pull request
+still waiting.
+
+On a repository that requires an approving review, `ReadProposal` does not
+read the review. Once the checks pass, it reports a change while `Propose`
+waits on GitHub's refusal to merge. The validate then sets `Redrive`, so the
+engine sends `subscribe` again every few seconds until a person approves the
+pull request. This is a known limit, and the kit has no fix for it yet.
+
 ## Removing the files a block landed
 
 `capabilities/github/landing` serves a block that writes files into an app's
