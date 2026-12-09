@@ -45,12 +45,12 @@ func trivyReport(t *testing.T, findings ...finding) string {
 			byTarget[f.target] = r
 			results = append(results, r)
 		}
+		key, entry := "Vulnerabilities", map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed}
 		if f.kind == "secret" {
-			r["Secrets"] = append(asList(r["Secrets"]), map[string]string{"RuleID": f.id})
-			continue
+			key, entry = "Secrets", map[string]string{"RuleID": f.id}
 		}
-		r["Vulnerabilities"] = append(asList(r["Vulnerabilities"]),
-			map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed})
+		list, _ := r[key].([]any)
+		r[key] = append(list, entry)
 	}
 	raw, err := json.Marshal(map[string]any{"SchemaVersion": 2, "ArtifactName": "block:test", "Results": results})
 	if err != nil {
@@ -59,11 +59,6 @@ func trivyReport(t *testing.T, findings ...finding) string {
 	path := filepath.Join(t.TempDir(), "report.json")
 	writeFile(t, path, string(raw))
 	return path
-}
-
-func asList(v any) []any {
-	l, _ := v.([]any)
-	return l
 }
 
 // fixtureBinary builds the fixture provider as module, stripped as provider releases are, at golang.org/x/crypto v0.58.0.
