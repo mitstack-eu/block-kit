@@ -355,7 +355,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"build grants setup no more than contents read", fieldOf(ci, "jobs.build.permissions.id-token") + " " + fieldOf(ci, "jobs.build.permissions.contents"), "<absent> read"},
 		{"push assumes an AWS role only when one is named", stepWhere(ci, "push", uses("aws-actions/configure-aws-credentials"))["if"], "inputs.login == 'ecr' && inputs.aws-role != ''"},
 		{"sign assumes an AWS role only when one is named", stepWhere(ci, "sign", uses("aws-actions/configure-aws-credentials"))["if"], "inputs.login == 'ecr' && inputs.aws-role != ''"},
-		{"govulncheck is handed the strict exception setting", stepWhere(ci, "govulncheck", runs("scripts/scan-govulncheck.sh"))["env.REFUSE_FIXABLE_EXCEPTIONS"], strict},
+		{"govulncheck is handed the strict exception setting and only a vulnerability database cached or fetched in the job's temp folder, which the runner empties per job", fmt.Sprint(stepWhere(ci, "govulncheck", runs("scripts/scan-govulncheck.sh"))["env.REFUSE_FIXABLE_EXCEPTIONS"], " ", stepWhere(ci, "govulncheck", uses("actions/cache"))["with.path"], " ", strings.Count(stepWhere(ci, "govulncheck", runs("vulndb.zip"))["run"], "govulndb"), strings.Count(stepWhere(ci, "govulncheck", runs("vulndb.zip"))["run"], "$RUNNER_TEMP/govulndb")), strict + " ${{ runner.temp }}/govulndb 4 4"},
 		{"image is handed the strict exception setting", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["env.REFUSE_FIXABLE_EXCEPTIONS"], strict},
 		{"image names its step for its base-images output", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["id"], "images"},
 		{"image outputs the base images", fieldOf(ci, "jobs.image.outputs.base-images"), "${{ steps.images.outputs.base-images }}"},
@@ -397,7 +397,7 @@ func wantSourceSteps(t *testing.T, file string, all map[string]string, job, inpu
 	case download < 0 || steps[download]["if"] != input+" != ''":
 		t.Errorf("%s %s never downloads %s when %s is set", file, job, artifact, input)
 	case unpack < download || steps[unpack]["if"] != input+" != ''" || !strings.HasPrefix(steps[unpack]["run"], `find "$GITHUB_WORKSPACE" -mindepth 1 -delete && `):
-		t.Errorf("%s %s never unpacks source.tar into a workspace emptied of an earlier run's files after downloading it: %q", file, job, steps[unpack]["run"])
+		t.Errorf("%s %s never unpacks source.tar into a workspace emptied of an earlier run's files after downloading it", file, job)
 	}
 }
 
