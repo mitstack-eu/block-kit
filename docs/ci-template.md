@@ -73,7 +73,7 @@ jobs:
 | `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
 | `login` | How the push logs in: `github-packages` with the run's token, or `ecr`; any other value is refused | Empty |
 | `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
-| `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only | `false` |
+| `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only, the last being a run another system starts through GitHub's API | `false` |
 | `sign` | Sign each pushed digest | `true` |
 | `private-images` | Fail the push when an anonymous reader can read a pushed image, or when whether one can cannot be told | `false` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
@@ -139,7 +139,7 @@ jobs:
       images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
 ```
 
-The source job asks GitHub for the run's OIDC token for that audience, posts
+The source job asks GitHub for the run's identity token for that audience, posts
 it to the route with `{"repo": "<owner>/<name>", "purpose": "checkout"}`, and
 reads `token` from the answer. It clones the commit with that token, which
 reaches git only through its environment, so neither the checkout nor the
@@ -224,8 +224,15 @@ the log names that version. A fix that exists only as a commit does not count.
 
 A repository with no Go code calls the security workflow alone. It runs the
 same source scanners and silencer check, and writes its own
-`security-report.json`. A `ref` input scans that commit in place of the run's
-own, and the report names the commit and repository the scans read.
+`security-report.json`, which names the commit and repository the scans read.
+It takes these inputs beside `report` and `go-version`.
+
+| Input | What it sets | Default |
+|---|---|---|
+| `ref` | The commit, branch or tag to scan in place of the run's own | Empty |
+| `source-artifact` | An artifact of the same run holding `source.tar`, scanned in place of your repository | Empty |
+| `runs-on` | The runner labels of every job, as a JSON list | `["ubuntu-latest"]` |
+| `refuse-fixable-exceptions` | Refuse an exception for a vulnerability that would stop the run once a released version fixes it | `false` |
 
 ```yaml
 jobs:
