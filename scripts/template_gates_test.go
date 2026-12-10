@@ -1025,7 +1025,7 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 	}{
 		{name: "an image whose user can write every path passes and is saved", spec: spec, runExit: "0", exit: 0, saved: true},
 		{name: "a path the image's user cannot write fails the gate, naming the path", spec: spec, runExit: "1", exit: 1, naming: []string{"/data", "cannot write"}},
-		{name: "a writable path that climbs out through .. is refused", spec:`{"name":"app","dockerfile":"Dockerfile","context":".","writable-paths":["data/../etc"]}`,
+		{name: "a writable path that climbs out through .. is refused", spec: `{"name":"app","dockerfile":"Dockerfile","context":".","writable-paths":["data/../etc"]}`,
 			runExit: "0", exit: 2, naming: []string{"data/../etc"}},
 		{name: "a build argument whose name is no variable name is refused", spec: `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"BAD KEY":"x"}}`,
 			runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
