@@ -171,6 +171,19 @@ func TestServeLogs_AnswersWhatTheLogsFunctionReturnsWithTheRequestsSecretsScrubb
 	}
 }
 
+func TestServeLogs_APanicInTheLogsFunctionLogsItsValueScrubbedAsAVerbsPanicDoes(t *testing.T) {
+	const secret = "hcloud-token-s3cret"
+	logged := captureLog(t)
+	panicking := func(context.Context, contract.Desired) ([]string, error) { panic("store client nil, token " + secret) }
+	x := newHarness(t, &kittest.FakeResource{}, then(servesBlock(listsLogs(t)), func(c *handler.Config) { c.SubscriptionLogs = panicking }))
+
+	status, _ := x.postLogs(map[string]any{"secrets": map[string]any{"hetzner": map[string]string{"token": secret}}})
+
+	if status != http.StatusInternalServerError || !strings.Contains(logged.String(), "store client nil, token") || strings.Contains(logged.String(), secret) {
+		t.Errorf("answered %d and logged %q, want a 500 and the panic's value in the log with the secret scrubbed", status, logged.String())
+	}
+}
+
 func TestNew_RefusesALogsDeclarationWithoutItsFunction(t *testing.T) {
 	naming := map[string]func(*handler.Config){
 		"Config.SubscriptionLogs": servesBlock(listsLogs(t)),
