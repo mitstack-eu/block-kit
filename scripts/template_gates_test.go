@@ -782,6 +782,7 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 		{"no checkout-token-url fails, naming the missing input", shas[0], "", `{"token":"ghs-read-one"}`, "0", 2, []string{"checkout-token-url"}},
 		{"an exchange answering no token fails, naming the route", shas[0], route, `{"error":"denied"}`, "0", 1, []string{route}},
 		{"an exchange the route refuses fails, naming the route and its reason", shas[0], route, `{"message":"repository not allowed"}`, "22", 1, []string{route, "repository not allowed"}},
+		{"a checkout-token-url that is not https is refused before any identity is minted", shas[0], "http://platform.invalid/checkout-token", `{"token":"ghs-read-one"}`, "0", 2, []string{"http://platform.invalid/checkout-token", "https"}},
 		{"a ref git would read as an option is refused before any token is asked for", "--upload-pack=touch owned", route, `{"token":"ghs-read-one"}`, "0", 2, []string{"--upload-pack=touch owned"}},
 	}
 	for _, c := range cases {
