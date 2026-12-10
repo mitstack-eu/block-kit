@@ -111,6 +111,34 @@ func TestManifestSchema_RequirementAndResourceCarryExactlyTheirKeys(t *testing.T
 	}
 }
 
+// A resource's when lists values or is set, and a requirement's when lists values alone, as ParseManifest reads them.
+func TestManifestSchema_LetsOnlyAResourcesWhenBeSet(t *testing.T) {
+	doc := jsonObject(t, contract.ManifestSchema)
+	when := func(list string) map[string]any {
+		entry, ok := alternativeOfType(t, doc, schemaAt(t, doc, doc, "properties", "spec", "properties", list, "items"), "object")
+		if !ok {
+			t.Fatalf("spec.%s items take no mapping form", list)
+		}
+		return schemaAt(t, doc, entry, "properties", "when")
+	}
+	resource, requirement := when("resources"), when("requires")
+
+	props, _ := resource["properties"].(map[string]any)
+	wantField(t, "a resource's when properties", sortedKeys(props), []string{"input", "set", "values"})
+	wantField(t, "a resource's when set", props["set"], map[string]any{"const": true})
+	wantField(t, "a resource's when required", sortedStrings(resource["required"]), []string{"input"})
+	var alternatives [][]string
+	list, _ := resource["oneOf"].([]any)
+	for _, alt := range list {
+		m, _ := alt.(map[string]any)
+		alternatives = append(alternatives, sortedStrings(m["required"]))
+	}
+	wantField(t, "a resource's when alternatives", alternatives, [][]string{{"values"}, {"set"}})
+	props, _ = requirement["properties"].(map[string]any)
+	wantField(t, "a requirement's when properties", sortedKeys(props), []string{"input", "values"})
+	wantField(t, "a requirement's when required", sortedStrings(requirement["required"]), []string{"input", "values"})
+}
+
 func TestManifestSchema_ListsEachOptionalFieldWithItsType(t *testing.T) {
 	generated, err := contract.GenerateManifestSchema()
 	if err != nil {
