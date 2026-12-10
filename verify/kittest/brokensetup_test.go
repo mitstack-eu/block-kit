@@ -158,18 +158,13 @@ func TestTeardownAfterBrokenSetup_PassesATeardownThatFindsEverything(t *testing.
 	kittest.AssertTeardownAfterBrokenSetup(t, brokenSetup(t, func(p *heldProvider) { p.findsOnTeardown = true }))
 }
 
-func TestTeardownAfterBrokenSetup_ServesABlockWhoseManifestListsLogs(t *testing.T) {
-	listsLogs := brokenSetup(t, func(p *heldProvider) { p.findsOnTeardown = true })
-	listsLogs.Manifest = []byte(strings.Replace(containerOnlyManifest, "validate]", "validate, logs]", 1))
+func TestTeardownAfterBrokenSetup_ServesABlockWhoseManifestListsLogsOrLogValues(t *testing.T) {
+	for _, operations := range []string{"logs", "logs, log-values"} {
+		listsLogs := brokenSetup(t, func(p *heldProvider) { p.findsOnTeardown = true })
+		listsLogs.Manifest = []byte(strings.Replace(containerOnlyManifest, "validate]", "validate, "+operations+"]", 1))
 
-	kittest.AssertTeardownAfterBrokenSetup(t, listsLogs)
-}
-
-func TestTeardownAfterBrokenSetup_ServesABlockWhoseManifestListsLogValues(t *testing.T) {
-	listsLogValues := brokenSetup(t, func(p *heldProvider) { p.findsOnTeardown = true })
-	listsLogValues.Manifest = []byte(strings.Replace(containerOnlyManifest, "validate]", "validate, logs, log-values]", 1))
-
-	kittest.AssertTeardownAfterBrokenSetup(t, listsLogValues)
+		kittest.AssertTeardownAfterBrokenSetup(t, listsLogs)
+	}
 }
 
 func TestTeardownAfterBrokenSetup_RefusesASetupThatCannotBreakAnything(t *testing.T) {
