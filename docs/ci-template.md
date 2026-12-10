@@ -30,15 +30,15 @@ same verdict the merged commit gets.
 5. The image job builds each image on the runner, scans it once with Trivy for
    vulnerabilities, licences and secrets, and writes its CycloneDX SBOM, the
    list of every package inside the image. It then checks that the image's user
-   can write each folder its `writable-paths` key names, and records the base
-   images the build pulled.
+   can write each folder listed under the image's `writable-paths` key, which
+   the second table below describes, and records the base images the build
+   pulled.
 6. Only when the build, govulncheck, security and image jobs all pass, the
-   push job pushes each image, tagged with
-   the commit id it was built from. It never pushes on a pull request, or on
+   push job pushes each image, tagged with the commit id it was built from. It never pushes on a pull request, or on
    the run GitHub's merge queue makes to test a pull request before merging it.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
-   image, keyless with cosign, which ties the signature to the run's identity
-   instead of a stored key, then verifies it.
+   image, with the signing tool cosign in its keyless mode, which ties the
+   signature to the run's identity instead of a stored key, then verifies it.
    It runs only the kit's own scripts, so nothing from your repository runs
    beside the signing token.
 8. The report job writes `security-report.json` with every finding and every
