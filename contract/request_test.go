@@ -135,7 +135,7 @@ func TestDecodeRequest_CarriesEveryGoldenFieldOntoTheRequest(t *testing.T) {
 func TestDecodeRequest_EveryRequestGoldenDecodesOrIsRefusedExactlyAsPinned(t *testing.T) {
 	refusals := map[string]string{
 		"invalid-missing-nonce": `contract: envelope field "nonce" is required`,
-		"invalid-unknown-verb":  `contract: envelope field "operation" must be one of subscribe, unsubscribe, upgrade, validate, issue, logs, verify-connection, lease, snapshot, restore, got "reticulate"`,
+		"invalid-unknown-verb":  `contract: envelope field "operation" must be one of subscribe, unsubscribe, upgrade, validate, issue, logs, log-values, verify-connection, lease, snapshot, restore, got "reticulate"`,
 	}
 	pinned, err := os.ReadFile("testdata/request-golden-encodings.json")
 	if err != nil {
@@ -758,6 +758,22 @@ func TestEnvelopeSchema_ListsTheLeaseOperation(t *testing.T) {
 	if enum, _ := operation["enum"].([]any); !slices.Contains(enum, any("lease")) {
 		t.Errorf("envelope.schema.json operation enum = %v, want it to list \"lease\"", operation["enum"])
 	}
+}
+
+func TestEnvelopeSchema_RequiresLogValuesOnALogValuesRequest(t *testing.T) {
+	doc := jsonObject(t, contract.EnvelopeSchema)
+	rules, _ := doc["allOf"].([]any)
+
+	for _, rule := range rules {
+		rule, _ := rule.(map[string]any)
+		condition, _ := json.Marshal(rule["if"])
+		then, _ := rule["then"].(map[string]any)
+		required, _ := then["required"].([]any)
+		if strings.Contains(string(condition), `"const":"log-values"`) && slices.Contains(required, any("logValues")) {
+			return
+		}
+	}
+	t.Errorf("envelope.schema.json allOf = %v, want a rule requiring logValues when the operation is log-values, as DecodeRequest does", rules)
 }
 
 func TestEnvelopeSchema_ListsTheLogsOperation(t *testing.T) {

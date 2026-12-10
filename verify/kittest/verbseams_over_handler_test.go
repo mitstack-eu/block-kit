@@ -46,12 +46,14 @@ func TestVerbSeamsOverHandler(t *testing.T) {
 	}
 }
 
-func TestVerbSeamsOverHandler_ServesABlockWhoseManifestListsLogs(t *testing.T) {
-	listsLogs := strings.Replace(verbSeamManifest, "validate]", "validate, logs]", 1)
+func TestVerbSeamsOverHandler_ServesABlockWhoseManifestListsLogsOrLogValues(t *testing.T) {
+	for _, operations := range []string{"logs", "logs, log-values"} {
+		listsLogs := strings.Replace(verbSeamManifest, "validate]", "validate, "+operations+"]", 1)
 
-	problems := kittest.CheckVerbSemantics(kittest.VerbSeamsOverHandler(t, []byte(listsLogs), &kittest.FakeResource{}))
+		problems := kittest.CheckVerbSemantics(kittest.VerbSeamsOverHandler(t, []byte(listsLogs), &kittest.FakeResource{}))
 
-	wantProblem(t, problems, "")
+		wantProblem(t, problems, "")
+	}
 }
 
 func wantProblem(t *testing.T, problems []string, wantNamed string) {

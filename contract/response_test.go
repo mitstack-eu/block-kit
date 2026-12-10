@@ -486,6 +486,18 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 				t.Errorf("response.schema.json version = %q, want at least 1.18.0, the version that adds replacesUnknown", version)
 			}
 		}},
+		{"failedAt is an optional name of where a logs read failed, store alone, from version 1.19.0", func(t *testing.T) {
+			if slices.Contains(sortedStrings(doc["required"]), "failedAt") {
+				t.Error(`response.schema.json requires "failedAt", but a verb's answer, or one from a block on an older kit, must stay valid`)
+			}
+			f := schemaAt(t, doc, props, "failedAt")
+			if !hasType(f, "string") || !slices.Equal(sortedStrings(f["enum"]), []string{contract.LogsFailedAtStore}) {
+				t.Errorf("properties.failedAt = %v, want a string whose one value is %q", f, contract.LogsFailedAtStore)
+			}
+			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 19, 0) {
+				t.Errorf("response.schema.json version = %q, want at least 1.19.0, the version that adds failedAt", version)
+			}
+		}},
 		{"lookAgainAt is an optional date-time from version 1.17.0", func(t *testing.T) {
 			if slices.Contains(sortedStrings(doc["required"]), "lookAgainAt") {
 				t.Error(`response.schema.json requires "lookAgainAt", but an answer naming no time, or from a block on an older kit, must stay valid`)

@@ -18,7 +18,7 @@ type CheckOptions struct {
 }
 
 // LifecycleOperations are the verbs a manifest's lifecycle may declare.
-var LifecycleOperations = []string{"subscribe", "unsubscribe", "upgrade", "validate", "rotate", OperationLogs, OperationVerifyConnection, OperationLease, OperationSnapshot, OperationRestore}
+var LifecycleOperations = []string{"subscribe", "unsubscribe", "upgrade", "validate", "rotate", OperationLogs, OperationLogValues, OperationVerifyConnection, OperationLease, OperationSnapshot, OperationRestore}
 
 // ReleaseClasses are the kinds of change a release may declare.
 var ReleaseClasses = []string{"breaking", "correctness-fix", "feature"}
@@ -120,6 +120,9 @@ func checkLifecycle(l ManifestLifecycle, opts CheckOptions) error {
 	// Dispatch refuses an undeclared verb, so a block that can subscribe but not unsubscribe could never be torn down.
 	if slices.Contains(l.Operations, "subscribe") && !slices.Contains(l.Operations, "unsubscribe") {
 		return errors.New(`spec.lifecycle.operations: declaring "subscribe" requires declaring "unsubscribe", so that what the block provisions can be torn down`)
+	}
+	if slices.Contains(l.Operations, OperationLogValues) && !slices.Contains(l.Operations, OperationLogs) {
+		return fmt.Errorf("spec.lifecycle.operations: declaring %q requires declaring %q, since the values it lists are those of the lines a logs request reads", OperationLogValues, OperationLogs)
 	}
 	return nil
 }

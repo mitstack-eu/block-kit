@@ -76,7 +76,7 @@ type Snapshotter interface {
 	Restore(ctx context.Context, d contract.Desired, unit, handover string) error
 }
 
-// Config wires a Handler; Resource, Manifest and JWKSURL are required, a nil Logs answers GET /logs with 404, and SubscriptionLogs, required exactly when the manifest lists the operation logs, answers a signed POST /logs with the lines of the subscription its request names.
+// Config wires a Handler; Resource, Manifest and JWKSURL are required, a nil Logs answers GET /logs with 404, SubscriptionLogs, required exactly when the manifest lists the operation logs, answers a signed POST /logs with the lines of the subscription its request names, and SubscriptionLogValues, required exactly when it lists log-values, answers a log-values request on that route with the values a filter takes.
 type Config struct {
 	Resource Resource
 
@@ -103,6 +103,9 @@ type Config struct {
 	Logs *webhook.LogBuffer
 
 	SubscriptionLogs func(ctx context.Context, d contract.Desired) ([]string, error)
+
+	// SubscriptionLogValues, required exactly when the manifest lists log-values, lists the values d.LogValues names in the lines of d's subscription within its filters' window.
+	SubscriptionLogValues func(ctx context.Context, d contract.Desired) ([]string, error)
 
 	// Verifier answers a verify-connection, and is required exactly when the manifest lists that operation, which a capability whose only operation it is serves with no Resource.
 	Verifier ConnectionVerifier
@@ -137,6 +140,7 @@ type Handler struct {
 	logs      *webhook.LogBuffer
 
 	subscriptionLogs func(ctx context.Context, d contract.Desired) ([]string, error)
+	logValues        func(ctx context.Context, d contract.Desired) ([]string, error)
 
 	verifier ConnectionVerifier
 
@@ -201,6 +205,7 @@ func New(cfg Config) (*Handler, error) {
 		replay:           cfg.Replay,
 		logs:             cfg.Logs,
 		subscriptionLogs: cfg.SubscriptionLogs,
+		logValues:        cfg.SubscriptionLogValues,
 		verifier:         cfg.Verifier,
 		now:              cfg.Now,
 		idempotency:      newIdempotencyCache(),
@@ -273,8 +278,8 @@ func (h *Handler) serveHook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Operation == contract.OperationLogs {
-		h.writeError(w, http.StatusBadRequest, "a logs request is served on /logs, not /hook")
+	if req.Operation == contract.OperationLogs || req.Operation == contract.OperationLogValues {
+		h.writeError(w, http.StatusBadRequest, "a "+req.Operation+" request is served on /logs, not /hook")
 		return
 	}
 	h.dispatchRequest(w, r, req)

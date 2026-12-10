@@ -1,9 +1,11 @@
-// A block whose manifest lists logs answers a signed POST /logs with the lines its logs function reads for that subscription's request.
+// A block whose manifest lists logs or log-values answers a signed POST /logs with the lines or filter values its function reads for that subscription's request.
 package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -104,6 +106,12 @@ func TestServeLogs_RefusesARequestItMustNotServeBeforeTheLogsFunction(t *testing
 		{"a logs request sent to /hook is a 400", func(x *harness) *http.Request {
 			return x.s.HookRequest(t, "/hook", x.logsBody(nil))
 		}, http.StatusBadRequest},
+		{"a log-values request sent to /hook is a 400", func(x *harness) *http.Request {
+			return x.s.HookRequest(t, "/hook", x.logsBody(map[string]any{"operation": "log-values", "logValues": "node"}))
+		}, http.StatusBadRequest},
+		{"a log-values request to a block listing no log-values is a 400", func(x *harness) *http.Request {
+			return x.s.HookRequest(t, "/logs", x.logsBody(map[string]any{"operation": "log-values", "logValues": "node"}))
+		}, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,6 +171,31 @@ func TestServeLogs_AnswersWhatTheLogsFunctionReturnsWithTheRequestsSecretsScrubb
 	}
 }
 
+func TestServeLogs_APanicInTheLogsFunctionLogsItsValueScrubbedAsAVerbsPanicDoes(t *testing.T) {
+	const secret = "hcloud-token-s3cret"
+	logged := captureLog(t)
+	panicking := func(context.Context, contract.Desired) ([]string, error) { panic("store client nil, token " + secret) }
+	x := newHarness(t, &kittest.FakeResource{}, then(servesBlock(listsLogs(t)), func(c *handler.Config) { c.SubscriptionLogs = panicking }))
+
+	status, _ := x.postLogs(map[string]any{"secrets": map[string]any{"hetzner": map[string]string{"token": secret}}})
+
+	if status != http.StatusInternalServerError || !strings.Contains(logged.String(), "store client nil, token") || strings.Contains(logged.String(), secret) {
+		t.Errorf("answered %d and logged %q, want a 500 and the panic's value in the log with the secret scrubbed", status, logged.String())
+	}
+}
+
+func TestServeLogValues_APanicInTheValuesFunctionAnswersAnErrorNamingTheOperation(t *testing.T) {
+	_ = captureLog(t)
+	panicking := func(context.Context, contract.Desired) ([]string, error) { panic("store client nil") }
+	x := newHarness(t, &kittest.FakeResource{}, then(servesLogValues(t, &logsReader{}, &logsReader{}), func(c *handler.Config) { c.SubscriptionLogValues = panicking }))
+
+	status, body := x.postLogValues("node", nil)
+
+	if got := decodeResponse(t, body); status != http.StatusInternalServerError || !strings.Contains(got.Error, "log-values") {
+		t.Errorf("answered %d with %s, want a 500 whose error names the log-values request the block panicked on", status, body)
+	}
+}
+
 func TestNew_RefusesALogsDeclarationWithoutItsFunction(t *testing.T) {
 	naming := map[string]func(*handler.Config){
 		"Config.SubscriptionLogs": servesBlock(listsLogs(t)),
@@ -186,5 +219,150 @@ func TestServeLogs_AnswersAsBeforeHandingOnEachFilterOfOnePodsLastFiveMinutesAnd
 	tooMany, refusal := x.postLogs(map[string]any{"filters": map[string]any{"limit": 1001}})
 	if string(answer) != `{"lines":["app: ready"]}`+"\n" || len(l.calls) != 1 || l.calls[0].LogsFilters != sent || tooMany != http.StatusBadRequest || !strings.Contains(string(refusal), "1000") {
 		t.Errorf("answered %s, then %d with %s, and the function got %+v; want the block's lines read for %+v, then a 400 naming the bound 1000 with no second read", answer, tooMany, refusal, l.calls, sent)
+	}
+}
+
+func listsLogValues(t *testing.T) []byte {
+	return withManifestEdit(t, plainV1Beta(t), "validate]", "validate, logs, log-values]")
+}
+
+func servesLogValues(t *testing.T, l, v *logsReader) func(*handler.Config) {
+	return then(servesBlock(listsLogValues(t)), func(c *handler.Config) {
+		c.SubscriptionLogs = l.read
+		c.SubscriptionLogValues = v.read
+	})
+}
+
+func (x *harness) postLogValues(of string, extra map[string]any) (int, []byte) {
+	x.t.Helper()
+	fields := map[string]any{"operation": "log-values", "logValues": of}
+	for k, v := range extra {
+		fields[k] = v
+	}
+	return x.postLogs(fields)
+}
+
+func TestServeLogs_RefusesANodeOrServiceFilterBeforeTheFunctionOfABlockListingNoLogValues(t *testing.T) {
+	cases := map[string]map[string]any{
+		"filters.node":    {"node": "cp-1"},
+		"filters.service": {"service": "etcd"},
+	}
+	for naming, filters := range cases {
+		l := &logsReader{lines: []string{"must not leave the block"}}
+		x := newHarness(t, &kittest.FakeResource{}, servesLogs(t, l))
+
+		status, body := x.postLogs(map[string]any{"filters": filters})
+
+		if status != http.StatusBadRequest || !strings.Contains(string(body), naming) || len(l.calls) != 0 {
+			t.Errorf("a logs request with %v answered %d with %s after %d reads, want a 400 naming %s and no read", filters, status, body, len(l.calls), naming)
+		}
+	}
+}
+
+func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogValues(t *testing.T) {
+	l := &logsReader{lines: []string{"etcd: ready"}}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, &logsReader{}))
+
+	status, body := x.postLogs(map[string]any{"filters": map[string]any{"node": "cp-1", "service": "etcd"}})
+
+	if status != http.StatusOK || len(l.calls) != 1 || l.calls[0].LogsFilters.Node != "cp-1" || l.calls[0].LogsFilters.Service != "etcd" {
+		t.Errorf("answered %d with %s, and the function got %+v; want 200 and one read of node cp-1's etcd lines", status, body, l.calls)
+	}
+}
+
+func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheRequestsSecretsScrubbed(t *testing.T) {
+	const secret = "cockpit-token-s3cret"
+	until := time.Now().UTC().Truncate(time.Second)
+	v := &logsReader{lines: []string{"cp-2", "", "cp-1", "cp-2", "echoes " + secret}}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
+
+	status, body := x.postLogValues("node", map[string]any{
+		"filters": map[string]any{"since": until.Add(-time.Hour), "until": until},
+		"secrets": map[string]any{"lease:scaleway.cockpit": map[string]string{"token": secret}},
+	})
+
+	var answer struct {
+		Values []string `json:"values"`
+	}
+	if err := json.Unmarshal(body, &answer); status != http.StatusOK || err != nil {
+		t.Fatalf("answered %d with %s, want 200 and a values answer", status, body)
+	}
+	if len(answer.Values) != 3 || answer.Values[0] != "cp-1" || answer.Values[1] != "cp-2" || strings.Contains(string(body), secret) {
+		t.Errorf("answered values %q, want cp-1, cp-2 and the third with its secret scrubbed, and no empty value, which as a filter would widen the read", answer.Values)
+	}
+	if len(v.calls) != 1 || v.calls[0].LogValues != "node" || !v.calls[0].LogsFilters.Until.Equal(until) {
+		t.Errorf("the values function got %+v, want one call listing node values up to %v", v.calls, until)
+	}
+}
+
+func TestServeLogValues_AnswersAtMostAThousandValues(t *testing.T) {
+	v := &logsReader{}
+	for i := range 1500 {
+		v.lines = append(v.lines, fmt.Sprintf("node-%04d", i))
+	}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
+
+	_, body := x.postLogValues("node", nil)
+
+	var answer struct {
+		Values []string `json:"values"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || len(answer.Values) != contract.MaxLogValues || answer.Values[0] != "node-0000" {
+		t.Errorf("answered %d values starting %v (%v), want the first %d in order", len(answer.Values), answer.Values[:min(1, len(answer.Values))], err, contract.MaxLogValues)
+	}
+}
+
+func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNoPlace(t *testing.T) {
+	const secret = "cockpit-token-s3cret"
+	storeDown := handler.StoreFailed(errors.New("the store did not answer within 8s with " + secret))
+	storeRefused := handler.StoreFailed(handler.Refuse("logs-read-refused", "the store refused %s", secret))
+	cases := []struct {
+		name         string
+		values       bool
+		err          error
+		wantStatus   int
+		wantFailedAt string
+	}{
+		{"a lines read whose store failed", false, storeDown, http.StatusInternalServerError, contract.LogsFailedAtStore},
+		{"a lines read whose store refused the token", false, storeRefused, http.StatusBadRequest, contract.LogsFailedAtStore},
+		{"a lines read failing before the store", false, errors.New("reading the hosted apps"), http.StatusInternalServerError, ""},
+		{"a values read whose store failed", true, storeDown, http.StatusInternalServerError, contract.LogsFailedAtStore},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l, v := &logsReader{err: tc.err}, &logsReader{err: tc.err}
+			x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, v))
+			secrets := map[string]any{"secrets": map[string]any{"lease:scaleway.cockpit": map[string]string{"token": secret}}}
+
+			status, body := x.postLogs(secrets)
+			if tc.values {
+				status, body = x.postLogValues("service", secrets)
+			}
+
+			got := decodeResponse(t, body)
+			if status != tc.wantStatus || got.FailedAt != tc.wantFailedAt || got.Error == "" || strings.Contains(string(body), secret) {
+				t.Errorf("answered %d with %s, want %d failing at %q, its cause and the secret scrubbed", status, body, tc.wantStatus, tc.wantFailedAt)
+			}
+		})
+	}
+}
+
+func TestNew_RefusesALogValuesDeclarationWithoutItsFunction(t *testing.T) {
+	naming := map[string]func(*handler.Config){
+		"Config.SubscriptionLogValues": then(servesBlock(listsLogValues(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
+		"does not list log-values": then(servesLogs(t, &logsReader{}), func(c *handler.Config) {
+			c.SubscriptionLogValues = (&logsReader{}).read
+		}),
+		"lists log-values without logs": then(servesBlock(withManifestEdit(t, plainV1Beta(t), "validate]", "validate, log-values]")), func(c *handler.Config) {
+			c.SubscriptionLogValues = (&logsReader{}).read
+		}),
+	}
+	for want, config := range naming {
+		cfg := baseConfig(t, &kittest.FakeResource{}, kittest.NewSigner(t, "kid-1", 7))
+		config(&cfg)
+
+		if _, err := handler.New(cfg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("handler.New error = %v, want a refusal naming %q", err, want)
+		}
 	}
 }

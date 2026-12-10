@@ -206,17 +206,21 @@ type blockServer struct {
 	audience string
 }
 
-// sendsNoLogs gives a check built from the manifest alone, which never sends a logs request, the function handler.New requires of a manifest listing logs.
+// sendsNoLogs gives a check built from the manifest alone, which never sends a logs or log-values request, the functions handler.New requires of a manifest listing them.
 func sendsNoLogs(cfg handler.Config) handler.Config {
 	m, err := contract.ParseManifest(cfg.Manifest)
 	if err != nil {
 		return cfg
 	}
 	operations := m.Block.Spec.Lifecycle.Operations
+	unsent := func(context.Context, contract.Desired) ([]string, error) {
+		return nil, errors.New("kittest: this check sends no logs or log-values request")
+	}
 	if cfg.SubscriptionLogs == nil && slices.Contains(operations, contract.OperationLogs) {
-		cfg.SubscriptionLogs = func(context.Context, contract.Desired) ([]string, error) {
-			return nil, errors.New("kittest: this check sends no logs request")
-		}
+		cfg.SubscriptionLogs = unsent
+	}
+	if cfg.SubscriptionLogValues == nil && slices.Contains(operations, contract.OperationLogValues) {
+		cfg.SubscriptionLogValues = unsent
 	}
 	return cfg
 }

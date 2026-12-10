@@ -92,17 +92,19 @@ type Request struct {
 	CapabilitySlug    string            `json:"capabilitySlug,omitempty"`
 	EnteredCredential map[string]string `json:"enteredCredential,omitempty"`
 
-	// LogsFilters is read on a logs request alone, and Desired carries it on no other operation.
+	// LogsFilters is read on a logs or log-values request alone, and Desired carries it on no other operation.
 	LogsFilters LogsFilters `json:"filters,omitzero"`
+	LogValues   string      `json:"logValues,omitempty"`
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
 func HandoverOutputKey(unit string) string { return "handover." + unit }
 
-// OperationIssue asks a capability for one app's credential, OperationLogs asks a block for one subscription's recent lines on /logs, never on /hook, OperationVerifyConnection asks a capability's operator whether the credential an org entered works, before any subscription exists, OperationLease asks a block for a short-lived credential of a resource it provides, or to retire the ones it minted, OperationSnapshot asks a block to snapshot one declared state and publish its handover only once a scratch restore of the snapshot passes, and OperationRestore asks it to put that state back from the handover.
+// OperationIssue asks a capability for one app's credential, OperationLogs asks a block for one subscription's recent lines on /logs, never on /hook, OperationLogValues asks it there for the values the node or service filter takes in those lines, OperationVerifyConnection asks a capability's operator whether the credential an org entered works, before any subscription exists, OperationLease asks a block for a short-lived credential of a resource it provides, or to retire the ones it minted, OperationSnapshot asks a block to snapshot one declared state and publish its handover only once a scratch restore of the snapshot passes, and OperationRestore asks it to put that state back from the handover.
 const (
 	OperationIssue            = "issue"
 	OperationLogs             = "logs"
+	OperationLogValues        = "log-values"
 	OperationVerifyConnection = "verify-connection"
 	OperationLease            = "lease"
 	OperationSnapshot         = "snapshot"
@@ -226,6 +228,8 @@ type Response struct {
 	OwnSecrets map[string]string `json:"ownSecrets,omitempty"`
 	Lease      *Lease            `json:"lease,omitempty"`
 	Verdict    string            `json:"verdict,omitempty"`
+	// FailedAt is LogsFailedAtStore on a failed logs or log-values answer whose log store failed it, and empty on any other answer.
+	FailedAt string `json:"failedAt,omitempty"`
 }
 
 // ResourceOutcome is what a verb's calls did to one declared resource; a nil call did not run.
@@ -342,6 +346,8 @@ type Desired struct {
 	OwnSecrets map[string]string
 
 	LogsFilters LogsFilters
+	// LogValues is the filter a log-values request lists the values of, and empty on any other operation.
+	LogValues string
 }
 
 type Observation struct {
@@ -439,12 +445,12 @@ func checkFilterShape(raw json.RawMessage) error {
 	}
 	// A struct, not a map, so a key matches its filter in any letter case, as it does when the request itself is decoded.
 	var fields struct {
-		Namespace, Pod, Contains, Since, Until, Limit json.RawMessage
+		Namespace, Pod, Node, Service, Contains, Since, Until, Limit json.RawMessage
 	}
 	if raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
 		return fmt.Errorf("contract: envelope field %q must be a JSON object", "filters")
 	}
-	for _, f := range []namedFilter{{"namespace", fields.Namespace}, {"pod", fields.Pod}, {"contains", fields.Contains}} {
+	for _, f := range []namedFilter{{"namespace", fields.Namespace}, {"pod", fields.Pod}, {"node", fields.Node}, {"service", fields.Service}, {"contains", fields.Contains}} {
 		var text string
 		if sent(f.value) && json.Unmarshal(f.value, &text) != nil {
 			return fmt.Errorf("contract: envelope field %q must be a string", "filters."+f.name)
@@ -480,6 +486,7 @@ var validOperations = map[string]bool{
 	OperationIssue: true,
 	OperationLogs:  true,
 
+	OperationLogValues:        true,
 	OperationVerifyConnection: true,
 	OperationLease:            true,
 	OperationSnapshot:         true,
@@ -518,7 +525,7 @@ func DecodeRequest(raw []byte) (Request, error) {
 
 	if !validOperations[req.Operation] {
 		return Request{}, fmt.Errorf(
-			"contract: envelope field %q must be one of subscribe, unsubscribe, upgrade, validate, issue, logs, verify-connection, lease, snapshot, restore, got %q",
+			"contract: envelope field %q must be one of subscribe, unsubscribe, upgrade, validate, issue, logs, log-values, verify-connection, lease, snapshot, restore, got %q",
 			"operation", req.Operation)
 	}
 
@@ -526,6 +533,9 @@ func DecodeRequest(raw []byte) (Request, error) {
 		if err := checkLease(req); err != nil {
 			return Request{}, err
 		}
+	}
+	if req.Operation == OperationLogValues && req.LogValues != LogValuesNode && req.LogValues != LogValuesService {
+		return Request{}, fmt.Errorf("contract: envelope field %q must be %s or %s on a %s", "logValues", LogValuesNode, LogValuesService, OperationLogValues)
 	}
 	if (req.Operation == OperationSnapshot || req.Operation == OperationRestore) && req.Unit == "" {
 		return Request{}, fmt.Errorf("contract: envelope field %q is required on a %s", "unit", req.Operation)
@@ -638,14 +648,22 @@ func (r Request) Desired() Desired {
 		Replace:               r.Replace,
 		OwnSecrets:            r.OwnSecrets,
 		LogsFilters:           r.logsFilters(),
+		LogValues:             r.logValues(),
 	}
 }
 
 func (r Request) logsFilters() LogsFilters {
-	if r.Operation != OperationLogs {
+	if r.Operation != OperationLogs && r.Operation != OperationLogValues {
 		return LogsFilters{}
 	}
 	return r.LogsFilters
+}
+
+func (r Request) logValues() string {
+	if r.Operation != OperationLogValues {
+		return ""
+	}
+	return r.LogValues
 }
 
 func (r Request) verbAt() time.Time {
