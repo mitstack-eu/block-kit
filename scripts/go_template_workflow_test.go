@@ -285,6 +285,9 @@ func withID(id string) func(map[string]string) bool {
 	return func(step map[string]string) bool { return step["id"] == id }
 }
 
+// pinnedRef is the commit the source job resolved a named ref to, so a branch moving mid-run changes no job's checkout.
+const pinnedRef = "${{ inputs.ref && needs.source.outputs.commit || '' }}"
+
 // stepWhere returns the fields of job's first step for which match holds, or no field when none does.
 func stepWhere(all map[string]string, job string, match func(map[string]string) bool) map[string]string {
 	steps := jobSteps(all, job)
@@ -310,7 +313,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	variables := len(slices.DeleteFunc(slices.Collect(maps.Keys(setup)), func(k string) bool { return !strings.HasPrefix(k, "env.") }))
 	push := stepWhere(ci, "push", runs("scripts/push-images.sh"))
 	report, gates := stepWhere(ci, "report", runs("securitygate report")), stepWhere(ci, "report", withID("gates"))
-	scan := stepWhere(sec, "scan", runs("scripts/scan-source.sh"))
+	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
 		{"repository names the code to build, by default the caller's own", inputOf(ci, "repository"), "string ''"},
 		{"ref names the commit to build, by default the caller's own", inputOf(ci, "ref"), "string ''"},
@@ -334,7 +337,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"source fetches the named ref", fetch["env.REF"], "${{ inputs.ref }}"},
 		{"source exchanges through the named route", fetch["env.CHECKOUT_TOKEN_URL"], "${{ inputs.checkout-token-url }}"},
 		{"source mints the identity for the named audience", fetch["env.CHECKOUT_TOKEN_AUDIENCE"], "${{ inputs.checkout-token-audience }}"},
-		{"security scans the commit the ref input names", fieldOf(ci, "jobs.security.with.ref"), "${{ inputs.ref }}"},
+		{"security scans the commit the source job resolved the ref input to", fieldOf(ci, "jobs.security.with.ref"), pinnedRef},
 		{"security scans the source job's artifact when a repository is named", fieldOf(ci, "jobs.security.with.source-artifact"), "${{ inputs.repository != '' && 'ci-go-source' || '' }}"},
 		{"security runs on the runs-on input", fieldOf(ci, "jobs.security.with.runs-on"), "${{ inputs.runs-on }}"},
 		{"security is handed the strict exception setting", fieldOf(ci, "jobs.security.with.refuse-fixable-exceptions"), strict},
@@ -361,8 +364,14 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"report names the built repository", report["env.REPOSITORY"], "${{ needs.source.outputs.repository || github.repository }}"},
 		{"report names the built commit, and never the caller's for a named repository", report["env.COMMIT"],
 			"${{ needs.source.outputs.commit || (inputs.repository == '' && github.sha || '') }}"},
-		{"security.yml names no commit range of the caller's event for a fetched repository",
-			stepWhere(sec, "scan", runs(`echo "SCAN_RANGE=$base..$head"`))["if"], "inputs.source-artifact == ''"},
+		{"security.yml names no commit range of the caller's event for a fetched repository or a named ref",
+			stepWhere(sec, "scan", runs(`echo "SCAN_RANGE=$base..$head"`))["if"], "inputs.source-artifact == '' && inputs.ref == ''"},
+		{"security.yml's policy job names the commit and repository its scans read", fmt.Sprint(strings.Contains(scanned["run"], "git rev-parse HEAD"),
+			strings.Contains(scanned["run"], "git remote get-url origin")), "true true"},
+		{"security.yml outputs the scanned commit and repository", fieldOf(sec, "jobs.policy.outputs.commit") + " " + fieldOf(sec, "jobs.policy.outputs.repository"),
+			"${{ steps.scanned.outputs.commit }} ${{ steps.scanned.outputs.repository }}"},
+		{"security.yml's report names the commit and repository it scanned", secReport["env.COMMIT"] + " " + secReport["env.REPOSITORY"] + " " +
+			fmt.Sprint(strings.Contains(secReport["run"], `-repository "$REPOSITORY" -commit "$COMMIT"`)), "${{ needs.policy.outputs.commit }} ${{ needs.policy.outputs.repository }} true"},
 		{"report hands securitygate the built repository and commit", fmt.Sprint(strings.Contains(report["run"], `-repository "$REPOSITORY" -commit "$COMMIT"`)), "true"},
 		{"report reads the gates whatever failed", gates["if"], "always()"},
 		{"report writes the gates and the verdict as its output", fmt.Sprint(strings.Contains(gates["run"], "{gates, verdict}"), strings.Contains(gates["run"], "GITHUB_OUTPUT")), "true true"},
@@ -377,15 +386,15 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 }
 
 // wantSourceSteps fails unless job checks out the caller's tree at the ref input while input is empty, and otherwise downloads artifact and unpacks its source.tar.
-func wantSourceSteps(t *testing.T, file string, all map[string]string, job, input, artifact string) {
+func wantSourceSteps(t *testing.T, file string, all map[string]string, job, input, artifact, ref string) {
 	t.Helper()
 	steps := jobSteps(all, job)
 	own := slices.IndexFunc(steps, func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" })
 	download := slices.IndexFunc(steps, moves("actions/download-artifact", artifact))
 	unpack := slices.IndexFunc(steps, runs("source.tar"))
 	switch {
-	case own < 0 || steps[own]["if"] != input+" == ''" || steps[own]["with.ref"] != "${{ inputs.ref }}":
-		t.Errorf("%s %s checks out the caller's tree with no ref input, or even when %s is set: %v", file, job, input, steps)
+	case own < 0 || steps[own]["if"] != input+" == ''" || steps[own]["with.ref"] != ref:
+		t.Errorf("%s %s checks out the caller's tree at a ref other than %s, or even when %s is set: %v", file, job, ref, input, steps)
 	case download < 0 || steps[download]["if"] != input+" != ''":
 		t.Errorf("%s %s never downloads %s when %s is set", file, job, artifact, input)
 	case unpack < download || steps[unpack]["if"] != input+" != ''":
@@ -417,10 +426,10 @@ func TestGoTemplate_OneSourceJobExchangesTheIdentityAndHandsTheCodeOnSoNoJobRunn
 		}
 	}
 	for _, job := range []string{"build", "govulncheck", "image"} {
-		wantSourceSteps(t, "ci-go.yml", all, job, "inputs.repository", "ci-go-source")
+		wantSourceSteps(t, "ci-go.yml", all, job, "inputs.repository", "ci-go-source", pinnedRef)
 	}
 	for _, job := range []string{"policy", "scan"} {
-		wantSourceSteps(t, "security.yml", sec, job, "inputs.source-artifact", "${{ inputs.source-artifact }}")
+		wantSourceSteps(t, "security.yml", sec, job, "inputs.source-artifact", "${{ inputs.source-artifact }}", "${{ inputs.ref }}")
 	}
 }
 

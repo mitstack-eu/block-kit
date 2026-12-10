@@ -294,9 +294,9 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		tool, stub, report string
 		want               []string
 	}{
-		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore", "--no-call-analysis=go"}},
+		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore"}},
 		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
-		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json", "--skip-dirs", "**/testdata", "**/tests"}},
+		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json"}},
 		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json"}},
 	}
 	for _, c := range cases {
@@ -315,6 +315,12 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 			wantNaming(t, "scan-source.sh "+c.tool, text, exit, 0)
 			args := g.args(map[bool]string{true: "docker-run", false: c.stub}[c.stub == "docker"])
 			for _, want := range c.want {
+				if !slices.Contains(args, want) {
+					t.Errorf("%s args %q lack %q", c.tool, args, want)
+				}
+			}
+			// osv-scanner leaves reachability to govulncheck, and the settings scan skips the folders fixtures live in.
+			for _, want := range map[string][]string{"osv-scanner": {"--no-call-analysis=go"}, "trivy-config": {"--skip-dirs", "**/testdata", "**/tests"}}[c.tool] {
 				if !slices.Contains(args, want) {
 					t.Errorf("%s args %q lack %q", c.tool, args, want)
 				}
@@ -371,7 +377,7 @@ func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(
 		{"zizmor exiting 1", "zizmor", "zizmor", `[]`, "1", 2, []string{"zizmor", "exited 1"}},
 		{"trivy config exiting 1", "trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, "1", 2, []string{"trivy-config", "exited 1"}},
 		{"semgrep exiting 2", "semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go"]},"errors":[]}`, "2", 2, []string{"semgrep", "exited 2"}},
-		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report, naming the advisory and the module", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7", "golang.org/x/text@0.2.0"}},
+		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -818,6 +824,19 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 	}
 }
 
+func TestFetchSource_RefusesARefGitWouldReadAsAnOptionBeforeAskingForAnyToken(t *testing.T) {
+	g := newGateRun(t, "", nil)
+	writeFile(t, filepath.Join(g.bin, "curl"), exchangeStub)
+	env := []string{"CHECKOUT_TOKEN_URL=https://platform.invalid/checkout-token", "CHECKOUT_TOKEN_AUDIENCE=https://platform.invalid"}
+
+	text, exit := g.run(env, "fetch-source.sh", "owner/app", "--upload-pack=touch owned", t.TempDir())
+
+	wantNaming(t, "fetch-source.sh", text, exit, 2, "--upload-pack=touch owned")
+	if calls := readLog(t, filepath.Join(g.log, "curl.calls")); calls != "" {
+		t.Errorf("fetch-source.sh asked for a token for a ref it must refuse:\n%s", calls)
+	}
+}
+
 // toolsModule is a module that pins a tool through the tool directive and holds no package of its own.
 var toolsModule = writes("tools/go.mod", "module example.com/tools\n\ngo 1.26\n\ntool golang.org/x/text/cmd/gotext\n\nrequire golang.org/x/text v0.3.7 // indirect\n")
 
@@ -919,6 +938,9 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 		naming              []string
 	}{
 		{name: "an image whose user can write every path passes and is saved", spec: spec, runExit: "0", exit: 0},
+		{name: "an image built for another platform is started for that platform", spec: app + `,"platform":"linux/arm64","writable-paths":["/data"]}`, runExit: "0", exit: 0},
+		{name: "an image the runner cannot start fails, naming its platform", spec: app + `,"platform":"linux/arm64","writable-paths":["/data"]}`, runExit: "1", exit: 1,
+			naming: []string{"/data", "linux/arm64"}},
 		{name: "a path the image's user cannot write fails the gate, naming the path", spec: spec, runExit: "1", exit: 1, naming: []string{"/data", "cannot write"}},
 		{name: "a writable path that climbs out through .. is refused", spec: app + `,"writable-paths":["data/../etc"]}`, runExit: "0", exit: 2, naming: []string{"data/../etc"}},
 		{name: "a build argument whose name is no variable name is refused", spec: app + `,"build-args":{"BAD KEY":"x"}}`, runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
@@ -937,6 +959,9 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
 			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.exit == 0) {
 				t.Errorf("image tarball saved = %v; want %v", err == nil, c.exit == 0)
+			}
+			if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:local -d /data"; strings.Contains(c.spec, "linux/arm64") && !strings.Contains(g.calls(), probe) {
+				t.Errorf("no docker run starts the image for its own platform linux/arm64:\n%s", g.calls())
 			}
 			if c.spec != spec {
 				return

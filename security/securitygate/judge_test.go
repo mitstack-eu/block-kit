@@ -276,6 +276,10 @@ func TestRun_JudgeRefusesAnExceptionForAVulnerabilityWithAFixedVersionWhenTheStr
 			exceptions: exception("trivy:CVE-2026-1", "stdlib@v1.26.0"), code: 0},
 		{name: "an exception for a vulnerability with no fixed version still passes when strict", tool: "osv-scanner", report: osvUnfixed,
 			exceptions: exception("osv:GO-2022-1059", "golang.org/x/text@0.3.7"), strict: true, code: 0},
+		{name: "a fix named only by a git commit is no released version, so the exception still passes when strict", tool: "osv-scanner",
+			report: strings.Replace(osvFixable, `"type":"SEMVER"`, `"type":"GIT"`, 1), exceptions: exception("osv:GO-2022-1059", "golang.org/x/text@0.3.7"), strict: true, code: 0},
+		{name: "a finding that would not stop the run keeps its exception when strict", tool: "govulncheck", report: strings.Replace(govulnFixable, `,"function":"Parse"`, "", 1),
+			exceptions: exception("govulncheck:GO-2026-7", "golang.org/x/text@v0.2.0"), strict: true, code: 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -288,8 +292,8 @@ func TestRun_JudgeRefusesAnExceptionForAVulnerabilityWithAFixedVersionWhenTheStr
 
 			code, out := run(t, args...)
 
-			if code != c.code {
-				t.Errorf("judge %s strict=%v = %d, %q; want %d", c.tool, c.strict, code, out, c.code)
+			if code != c.code || strings.Count(out, "FAIL:") != c.code {
+				t.Errorf("judge %s strict=%v = %d, %q; want %d, with one FAIL line for a refused exception", c.tool, c.strict, code, out, c.code)
 			}
 			for _, want := range c.naming {
 				if !strings.Contains(out, want) {
