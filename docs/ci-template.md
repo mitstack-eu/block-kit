@@ -52,9 +52,9 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 ## How to call it
 
 Call the template from a job of your own workflow, at a release tag of the
-kit. Every job then runs the scripts and pins of that one commit. The
-releases page of `mitstack-eu/block-kit` on GitHub lists the tags, and
-`v1.2.3` below stands for one.
+kit. Every job then runs the scripts and pins of that one commit. The tags
+page, https://github.com/mitstack-eu/block-kit/tags, lists every release
+tag, and `v1.2.3` below stands for one.
 
 ```yaml
 jobs:
