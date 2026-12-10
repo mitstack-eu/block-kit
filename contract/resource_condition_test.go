@@ -174,6 +174,20 @@ func TestSetCondition_RefusesAValueTheInputDoesNotAllow(t *testing.T) {
 	}
 }
 
+func TestSetCondition_BesideValuesIsRefusedOnAResourceThatSkippedTheParser(t *testing.T) {
+	var when contract.ResourceCondition
+	if err := json.Unmarshal([]byte(`{"input": "serverNumber", "set": true, "values": ["1"]}`), &when); err != nil {
+		t.Fatalf("decoding the condition: %v", err)
+	}
+	resources := []contract.ManifestResource{{Name: "vpc", Type: "aws.vpc", Types: []string{"aws.vpc"}, When: &when}}
+
+	got := errText(contract.CheckResourceConditions(resources, setSnapshot()))
+
+	if want := `spec.resources[0].when: resource "vpc" carries both set and values on input "serverNumber"; set creates the entry for any value of the input, so give it set or values alone`; got != want {
+		t.Errorf("CheckResourceConditions refused %q, want %q", got, want)
+	}
+}
+
 func TestSetCondition_RefusesAnInputNoResourceTypeDeclares(t *testing.T) {
 	m, err := contract.ParseManifest(whenSet(t, "{ input: noSuchInput, set: true }"))
 	if err != nil {
