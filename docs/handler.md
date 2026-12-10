@@ -1356,47 +1356,68 @@ may set both fields, and the `GET /logs` keeps answering from the buffer.
 ### Reading a node's own lines and the values a filter takes
 
 A cluster's nodes write lines outside any pod, such as etcd's or the kernel's.
-A block whose store keeps those lines lists `log-values` beside `logs`, which
-tells the platform the block reads the `node` and `service` filters. It names
-two functions of its own, here `readLines` and `listValues`:
+A block whose log store keeps those lines lists `log-values` beside `logs`,
+which tells the platform the block reads the `node` and `service` filters. The
+log store is wherever the block keeps its lines, such as a Loki or Cockpit
+instance.
 
-```go
-cfg.SubscriptionLogs = readLines
-cfg.SubscriptionLogValues = func(ctx context.Context, d contract.Desired) ([]string, error) {
-	return listValues(ctx, d.LogValues, d.LogsFilters)
-}
-```
+Such a block sets two functions, each of the type
+`func(ctx context.Context, d contract.Desired) ([]string, error)`.
+`Config.SubscriptionLogs` answers a `logs` request with lines, as in the
+section above, and now also applies `node` and `service`.
+`Config.SubscriptionLogValues` answers a `log-values` request with the values
+one filter takes.
 
-`d.LogValues` is a string, `contract.LogValuesNode` or
-`contract.LogValuesService`, naming the filter whose values to list.
+The two filters narrow a read as follows.
 
-`d.LogsFilters.Node` keeps one node's lines, its pods' lines included. When
-`d.LogsFilters.Service` is set, the block answers that service's lines from
-the nodes and no pod's line, since a node runs its services outside any pod;
-a request naming a service beside a namespace or pod therefore has no line to
-answer. The handler refuses either filter with a
-400 naming it when the manifest does not list `log-values`, because such a
-block would answer every node's lines as if no filter were set.
+| Filters set | Lines the block answers |
+|---|---|
+| `node` alone | The lines that node wrote, its pods' lines and its services' lines |
+| `node` with `namespace` or `pod` | That node's lines of that namespace or pod |
+| `service` alone | That service's lines from every node, and no pod's line |
+| `node` and `service` | That service's lines from that one node |
+| `service` with `namespace` or `pod` | None, so the function returns no line and no error, since a node runs its services outside any pod |
+
+The handler refuses either filter with a 400 naming it when the manifest does
+not list `log-values`, because such a block would answer every node's lines as
+if no filter were set.
 
 A block that lists `log-values` applies `node` and `service` or returns a
 `handler.Refuse` error naming the one it cannot apply. Unlike the filters
-above, it never ignores them, since the platform tells the person their read
-was narrowed to that node or service.
+above, it never ignores them, since a wider answer would show other nodes'
+lines to a person who asked for one node's.
 
 A `log-values` request is a signed `POST /logs` with the operation
-`log-values` and a `logValues` field, `node` or `service`. Your function
-returns the values that filter takes in the subscription's lines within the
-request's window. The handler sorts them, drops repeats, keeps the first
-1,000 and answers `{"values": ["cp-1", "cp-2"]}`, each request secret scrubbed.
-
-Wrap an error your log store caused in `handler.StoreFailed`, as below. The
-answer then carries `"failedAt": "store"` beside the cause, so the platform
-tells the person the store failed the read rather than the block:
+`log-values` and a `logValues` field. The function reads that field as
+`d.LogValues`, the string `contract.LogValuesNode` or
+`contract.LogValuesService`, and the window as `d.LogsFilters.Window(now)`.
+It returns the node names, or the service names, that the subscription's lines
+within the window hold. The handler sorts them, drops repeats, keeps the first
+1,000 and answers `{"values": ["cp-1", "cp-2"]}`, each request secret
+scrubbed. In this example, `nodesIn` and `servicesIn` stand for your block's
+own reads of its log store:
 
 ```go
-lines, err := readStore(ctx, query, since, until, limit)
+cfg.SubscriptionLogValues = func(ctx context.Context, d contract.Desired) ([]string, error) {
+	since, until := d.LogsFilters.Window(time.Now())
+	if d.LogValues == contract.LogValuesNode {
+		return nodesIn(ctx, d.SubscriptionID, since, until)
+	}
+	return servicesIn(ctx, d.SubscriptionID, since, until)
+}
+```
+
+Either function wraps an error its log store caused in `handler.StoreFailed`.
+The JSON answer then holds `"failedAt": "store"` beside its `error` field,
+which carries the cause, so the platform tells the person the store failed
+the read rather than the block. The status stays what the wrapped error gives:
+400 for a `handler.Refuse` error, such as a store refusing the read's token,
+and 500 for any other. Here the store read is `nodesIn` from the example above:
+
+```go
+nodes, err := nodesIn(ctx, d.SubscriptionID, since, until)
 if err != nil {
-	return nil, handler.StoreFailed(fmt.Errorf("reading the log store: %w", err))
+	return nil, handler.StoreFailed(fmt.Errorf("listing the nodes in the log store: %w", err))
 }
 ```
 

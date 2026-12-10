@@ -69,7 +69,7 @@ without it, naming the key's path.
 | `spec.continuity` | No | The state the block keeps, each entry with a `name`, a `kind`, a `stateful` flag and a `handover`, as [The state a block keeps](#the-state-a-block-keeps) explains |
 | `spec.observability` | No | Refused by the platform, which takes the metric series of each resource from its type |
 | `spec.lifecycle.endpoint` | Yes | The HTTPS address of the operator's `/hook` route |
-| `spec.lifecycle.operations` | Yes | The lifecycle calls the operator answers, usually all four, plus `logs` for a block that serves each subscription's own lines, as [Serving a subscription's logs](handler.md#serving-a-subscriptions-logs) explains, and `lease`, an operation the platform sends only to a block that lists it, for a block that mints a short-lived credential of a resource it provides, as [Leasing a short-lived credential](handler.md#leasing-a-short-lived-credential) explains, and `snapshot` with `restore`, the two operations of a block that keeps state it hands over by snapshot, as [Snapshotting and restoring state](handler.md#snapshotting-and-restoring-state) explains |
+| `spec.lifecycle.operations` | Yes | The lifecycle calls the operator answers, usually all four, plus `logs` for a block that serves each subscription's own lines, as [Serving a subscription's logs](handler.md#serving-a-subscriptions-logs) explains, `log-values` beside `logs` for a block whose logs read takes the node and service filters, as [the handler guide](handler.md#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains, and `lease`, an operation the platform sends only to a block that lists it, for a block that mints a short-lived credential of a resource it provides, as [Leasing a short-lived credential](handler.md#leasing-a-short-lived-credential) explains, and `snapshot` with `restore`, the two operations of a block that keeps state it hands over by snapshot, as [Snapshotting and restoring state](handler.md#snapshotting-and-restoring-state) explains |
 | `spec.lifecycle.contract` | Yes | `kit/v1`, the lifecycle contract this kit serves and blockverify judges |
 | `spec.lifecycle.needsCredentialRefresh` | No | `true` asks the platform for a periodic `validate`, as [The lifecycle keys](#the-lifecycle-keys) explains |
 | `spec.lifecycle.settleBudget` | No | How long the platform waits for the block's resources to settle (reach the state a call asked for) |
@@ -87,10 +87,7 @@ not HTTPS, an operation outside `subscribe`, `unsubscribe`, `upgrade`,
 `validate`, `rotate`, `logs`, `log-values`, `verify-connection`, `lease`,
 `snapshot` and `restore`, an operation listed twice, `subscribe` without
 `unsubscribe`, `log-values` without `logs`, any `spec.observability`, and a
-type the platform does not serve. A block lists `log-values` when its logs
-read takes the node and service filters, as
-[the handler guide](handler.md#reading-a-nodes-own-lines-and-the-values-a-filter-takes)
-explains. blockverify judges the types against the block's `type-snapshot.json`,
+type the platform does not serve. blockverify judges the types against the block's `type-snapshot.json`,
 and compares that copy with the snapshot the platform serves, as
 [the type snapshot](#the-type-snapshot) explains. The platform alone runs the
 checks that need its records, such as whether the version is already
