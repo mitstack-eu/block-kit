@@ -24,17 +24,23 @@ usage() {
   exit 2
 }
 
-# header_file writes one HTTP header to a private file, so curl reads it without the value in its arguments.
+# header_file writes one HTTP header to a private file in the work folder, so curl reads it without the value
+# in its arguments and the folder's removal takes it.
 header_file() {
   local file
-  file=$(mktemp) || return 1
-  printf '%s\n' "$1" > "$file"
+  file=$(mktemp -p "$1") || return 1
+  printf '%s\n' "$2" > "$file"
   echo "$file"
+}
+
+# ask reads one bounded HTTP answer, keeping the body of a refusal so the failure can say why.
+ask() {
+  curl -sS --fail-with-body --connect-timeout 10 --max-time 60 "$@"
 }
 
 main() {
   [ "$#" -eq 3 ] || usage
-  local repo="$1" ref="$2" out="$3" work audience header oidc token basic commit
+  local repo="$1" ref="$2" out="$3" work audience reply oidc token basic commit
   [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "ERROR: $repo is no <owner>/<name>" >&2; exit 2; }
   if [ -z "${CHECKOUT_TOKEN_URL:-}" ]; then
     echo "ERROR: $repo is named but the checkout-token-url input is empty, so no token can read it" >&2
@@ -50,23 +56,23 @@ main() {
   trap "rm -rf '$work'" EXIT
 
   audience=$(jq -rn --arg a "$CHECKOUT_TOKEN_AUDIENCE" '$a | @uri')
-  header=$(header_file "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}") || exit 1
-  if ! oidc=$(curl -fsS -H "@$header" "${ACTIONS_ID_TOKEN_REQUEST_URL:-}&audience=$audience" | jq -er '.value // empty'); then
-    rm -f "$header"
-    echo "FAIL: the run's OIDC token could not be read; the job must grant id-token: write"
+  if ! reply=$(ask -H "@$(header_file "$work" "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}")" \
+      "${ACTIONS_ID_TOKEN_REQUEST_URL:-}&audience=$audience") || ! oidc=$(jq -er '.value // empty' <<<"$reply" 2>/dev/null); then
+    echo "FAIL: the run's OIDC token could not be read; the job must grant id-token: write" >&2
     exit 1
   fi
-  rm -f "$header"
   echo "::add-mask::$oidc"
 
-  header=$(header_file "Authorization: Bearer $oidc") || exit 1
-  if ! token=$(curl -fsS -X POST -H "@$header" -H "Content-Type: application/json" \
-      --data "$(jq -cn --arg r "$repo" '{repo: $r, purpose: "checkout"}')" "$CHECKOUT_TOKEN_URL" | jq -er '.token // empty'); then
-    rm -f "$header"
-    echo "FAIL: the checkout-token route $CHECKOUT_TOKEN_URL gave no token reading $repo"
+  if ! reply=$(ask -X POST -H "@$(header_file "$work" "Authorization: Bearer $oidc")" -H "Content-Type: application/json" \
+      --data "$(jq -cn --arg r "$repo" '{repo: $r, purpose: "checkout"}')" "$CHECKOUT_TOKEN_URL"); then
+    echo "FAIL: the checkout-token route $CHECKOUT_TOKEN_URL refused a token reading $repo: $reply" >&2
     exit 1
   fi
-  rm -f "$header"
+  # The answer is never printed, since a token under another key would reach the log unmasked.
+  if ! token=$(jq -er '.token // empty' <<<"$reply" 2>/dev/null); then
+    echo "FAIL: the checkout-token route $CHECKOUT_TOKEN_URL answered with no token reading $repo" >&2
+    exit 1
+  fi
   echo "::add-mask::$token"
   basic=$(printf 'x-access-token:%s' "$token" | base64 -w0)
   echo "::add-mask::$basic"

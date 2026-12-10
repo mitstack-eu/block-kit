@@ -19,8 +19,9 @@ name: ci-go
 #         coverage-floor: 60
 #
 # A caller that builds another repository names it with repository and ref, and the route that exchanges
-# the run's identity for a token reading it. Only the source job holds that identity, and it runs none of
-# the code; every job that does reads the commit from the artifact it uploads.
+# the run's identity for a token reading it. Only the source job holds the run's identity while it reads
+# that repository, and it runs none of the code; every job that does reads the commit from the artifact it
+# uploads.
 #
 # No input loosens a scan: a finding is accepted only by an entry of the built repository's
 # security/exceptions.yaml with a rule, an object, a reason, a proof link and an expiry, and security.yml
@@ -143,7 +144,9 @@ jobs:
       - name: Name the commit the run builds
         id: commit
         if: inputs.repository == ''
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository != ''
         with:
@@ -207,7 +210,7 @@ jobs:
         if: inputs.setup != ''
         env:
           SETUP: ${{ inputs.setup }}
-        run: bash -c "$SETUP"
+        run: bash -eo pipefail -c "$SETUP"
       - name: Build, vet, lint and test every module against the coverage floor
         id: build
         env:
@@ -331,7 +334,9 @@ jobs:
           done <<<"$specs"
           base='{}'
           for file in "$RUNNER_TEMP"/images/*.base-images.json; do
-            [ ! -f "$file" ] || base=$(jq -c --slurpfile b "$file" '. + $b[0]' <<<"$base") || base='{}'
+            [ -f "$file" ] || continue
+            merged=$(jq -c --slurpfile b "$file" '. + $b[0]' <<<"$base") && base=$merged \
+              || echo "WARNING: the base-image record $file could not be read, so the output leaves it out" >&2
           done
           echo "base-images=$base" >> "$GITHUB_OUTPUT"
           exit "$status"
@@ -468,7 +473,7 @@ jobs:
           IMAGES: ${{ inputs.images }}
           DIGESTS: ${{ needs.push.outputs.digests }}
           REPOSITORY: ${{ needs.source.outputs.repository || github.repository }}
-          COMMIT: ${{ needs.source.outputs.commit || github.sha }}
+          COMMIT: ${{ needs.source.outputs.commit || (inputs.repository == '' && github.sha || '') }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/findings"

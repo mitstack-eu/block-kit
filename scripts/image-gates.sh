@@ -132,7 +132,7 @@ main() {
     exit 1
   fi
   jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
-    || echo "{\"$name\":[]}" > "$out/$name.base-images.json"
+    || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
   trivy=$(template_tool trivy) || exit 1
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
   rm -f "$report" "$sbom"

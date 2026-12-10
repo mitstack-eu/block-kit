@@ -126,7 +126,9 @@ jobs:
         with:
           path: ~/.cache/trivy
           key: ${{ matrix.tool }}-db-${{ steps.day.outputs.day }}
+      # A fetched repository holds none of the commits the caller's event names.
       - name: Name the commits this run brings
+        if: inputs.source-artifact == ''
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}

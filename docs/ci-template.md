@@ -76,7 +76,7 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
-| `setup` | A shell command the build job runs from your repository's root after Go is installed and before the build, such as one that builds files your Go code embeds | Empty |
+| `setup` | A shell command the build job runs from your repository's root after Go is installed and before the build, such as one that builds files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `go-version` | The Go release every job installs | `1.27.5` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
