@@ -3478,6 +3478,19 @@ supplies, creates it on the vSwitch. Whether the hand-off succeeds or fails,
 the install deletes the short-lived server and the rescue key, restores the
 firewall and resets the server into its disk.
 
+A block whose secret must not pass through it has the short-lived server made
+elsewhere, such as by a Job inside the cluster that holds the secret. The
+install then takes two rescue boots:
+
+1. `Installer.Read(ctx, target)` runs the install's steps up to the hardware
+   `read`, then resets the server into its disk without writing to it. It
+   returns a `robot.Reading`: the hardware, the vSwitch VLAN and the location,
+   none of them secret, from which the block has the server made.
+2. Once that server stands, `Install` runs again, and `handOff` returns a
+   `robot.HandOff` whose `Standing` names the server's Cloud ID, with its port
+   and pin. The install creates no server then, writes the disk from the
+   standing one and deletes it after use, as it does one it created.
+
 The kit's module holds no SSH client. `Installer.Dial` opens the session, and the module
 `github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/rescuessh`
 provides one: `rescuessh.Config{Script: script}.Dial` accepts only a host key
