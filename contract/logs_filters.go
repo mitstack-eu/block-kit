@@ -38,7 +38,7 @@ var (
 	podName       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 )
 
-// LogsFilters narrows a logs request to the lines a person asked for, and a zero field is a filter left out; Check holds each to its bound, and Window and Lines fill what was left out. Node keeps one node's lines, its pods' included, and Service the lines of one service a node runs outside any pod.
+// LogsFilters narrows a logs or log-values request, a zero field being a filter left out; Node keeps one node's lines, its pods' included, and Service those of one service a node runs outside any pod.
 type LogsFilters struct {
 	Namespace string    `json:"namespace,omitempty"`
 	Pod       string    `json:"pod,omitempty"`

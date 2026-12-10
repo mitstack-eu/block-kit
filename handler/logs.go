@@ -14,10 +14,9 @@ import (
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
-// readLogs is a block's function answering one logs or log-values request.
 type readLogs func(ctx context.Context, d contract.Desired) ([]string, error)
 
-// StoreFailure is a logs or log-values error the block's log store caused, which the answer names as the step store.
+// StoreFailure is a logs or log-values error the block's log store caused, whose answer sets failedAt to store.
 type StoreFailure struct {
 	Err error
 }
@@ -30,7 +29,7 @@ func (e *StoreFailure) Error() string {
 }
 func (e *StoreFailure) Unwrap() error { return e.Err }
 
-// StoreFailed marks err as the log store's failure, so a logs or log-values answer names the step store, and leaves nil as nil.
+// StoreFailed marks err as the log store's failure, so a logs or log-values answer sets failedAt to store, and leaves nil as nil.
 func StoreFailed(err error) error {
 	if err == nil {
 		return nil
@@ -84,7 +83,6 @@ func (h *Handler) serveSubscriptionLogs(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(map[string][]string{answerKey: scrubbed})
 }
 
-// logsFunctionFor picks the function serving operation and the key its answer is written under, refusing an operation /logs does not serve for this block.
 func (h *Handler) logsFunctionFor(w http.ResponseWriter, operation string) (readLogs, string, bool) {
 	switch {
 	case operation == contract.OperationLogs:
@@ -118,7 +116,7 @@ func unreadFilter(field string) string {
 	return fmt.Sprintf("contract: envelope field %q is read only by a block whose manifest lists %s", field, contract.OperationLogValues)
 }
 
-// writeLogsFailure answers a failed read as a verb's failure is answered, naming the step store when the block's log store failed it.
+// writeLogsFailure answers a failed read as a verb's failure is answered, setting failedAt to store when the block's log store failed it.
 func (h *Handler) writeLogsFailure(w http.ResponseWriter, err error, secrets []string) {
 	status, resp := h.errorResponse(err, secrets)
 	var store *StoreFailure
@@ -145,7 +143,6 @@ func callLogsFunction(ctx context.Context, read readLogs, req contract.Request, 
 	return read(ctx, req.Desired())
 }
 
-// distinctValues sorts values, drops repeats and keeps the first contract.MaxLogValues.
 func distinctValues(values []string) []string {
 	slices.Sort(values)
 	values = slices.Compact(values)
