@@ -243,3 +243,95 @@ func TestRun_JudgeFailsOnAStoppingFindingAndOnAScanThatReadNothing(t *testing.T)
 		})
 	}
 }
+
+func TestRun_JudgeRefusesAnExceptionForAVulnerabilityWithAFixedVersionWhenTheStrictSettingIsOn(t *testing.T) {
+	const osvFixable = `{"results":[{"source":{"path":"/src/go.mod","type":"lockfile"},"packages":[
+	  {"package":{"name":"golang.org/x/text","version":"0.3.7","ecosystem":"Go"},
+	   "vulnerabilities":[{"id":"GO-2022-1059","affected":[{"package":{"name":"golang.org/x/text","ecosystem":"Go"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"0.3.8"}]}]}]}],
+	   "groups":[{"ids":["GO-2022-1059"],"max_severity":"7.5"}]}]}]}`
+	const osvUnfixed = `{"results":[{"source":{"path":"/src/go.mod","type":"lockfile"},"packages":[
+	  {"package":{"name":"golang.org/x/text","version":"0.3.7","ecosystem":"Go"},
+	   "vulnerabilities":[{"id":"GO-2022-1059","affected":[{"package":{"name":"golang.org/x/text","ecosystem":"Go"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}],
+	   "groups":[{"ids":["GO-2022-1059"],"max_severity":"7.5"}]}]}]}`
+	const govulnFixable = `{"config":{"scanner_name":"govulncheck"}}
+{"finding":{"osv":"GO-2026-7","fixed_version":"v0.3.0","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}
+`
+	const trivyFixable = `{"Results":[{"Target":"app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}]}]}`
+	exception := func(rule, object string) string {
+		return "exceptions:\n  - rule: " + rule + "\n    object: " + object + "\n    reason: r\n    proof: https://example.com/issue\n    expires: 2026-12-31\n"
+	}
+	cases := []struct {
+		name, tool, report, exceptions string
+		strict                         bool
+		code                           int
+		naming                         []string
+	}{
+		{name: "an osv-scanner finding with a fixed version under an exception is refused when strict", tool: "osv-scanner", report: osvFixable,
+			exceptions: exception("osv:GO-2022-1059", "golang.org/x/text@0.3.7"), strict: true, code: 1, naming: []string{"osv:GO-2022-1059", "0.3.8"}},
+		{name: "a govulncheck finding with a fixed version under an exception is refused when strict", tool: "govulncheck", report: govulnFixable,
+			exceptions: exception("govulncheck:GO-2026-7", "golang.org/x/text@v0.2.0"), strict: true, code: 1, naming: []string{"govulncheck:GO-2026-7", "v0.3.0"}},
+		{name: "a trivy image finding with a fixed version under an exception is refused when strict", tool: "trivy-image", report: trivyFixable,
+			exceptions: exception("trivy:CVE-2026-1", "stdlib@v1.26.0"), strict: true, code: 1, naming: []string{"trivy:CVE-2026-1", "1.26.1"}},
+		{name: "the same trivy exception passes when the strict setting is off", tool: "trivy-image", report: trivyFixable,
+			exceptions: exception("trivy:CVE-2026-1", "stdlib@v1.26.0"), code: 0},
+		{name: "an exception for a vulnerability with no fixed version still passes when strict", tool: "osv-scanner", report: osvUnfixed,
+			exceptions: exception("osv:GO-2022-1059", "golang.org/x/text@0.3.7"), strict: true, code: 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sub := t.TempDir()
+			args := []string{"judge", "-tool", c.tool, "-today", "2026-12-07", "-out", filepath.Join(sub, "findings.json"),
+				"-report", writeTemp(t, sub, "report.json", c.report), "-exceptions", writeTemp(t, sub, "exceptions.yaml", c.exceptions)}
+			if c.strict {
+				args = append(args, "-refuse-fixable-exceptions")
+			}
+
+			code, out := run(t, args...)
+
+			if code != c.code {
+				t.Errorf("judge %s strict=%v = %d, %q; want %d", c.tool, c.strict, code, out, c.code)
+			}
+			for _, want := range c.naming {
+				if !strings.Contains(out, want) {
+					t.Errorf("judge %s strict=%v output %q does not name %q", c.tool, c.strict, out, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRun_JudgeRefusesASettingsExceptionExpiringMoreThanOneYearAhead(t *testing.T) {
+	const report = `{"Results":[{"Target":"deploy/pod.yaml","Class":"config","Misconfigurations":[{"ID":"KSV-0017","Status":"FAIL","Severity":"HIGH"}]}]}`
+	cases := []struct {
+		name, expires string
+		code          int
+		naming        string
+	}{
+		{"an exception expiring exactly one year ahead passes", "2027-12-07", 0, "ok"},
+		{"an exception expiring a day past one year ahead is refused", "2027-12-08", 1, "one year"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sub := t.TempDir()
+			exceptions := "exceptions:\n  - rule: trivy:KSV-0017\n    object: deploy/pod.yaml\n    reason: r\n    proof: https://example.com/docs\n    expires: " + c.expires + "\n"
+
+			code, out := run(t, "judge", "-tool", "trivy-config", "-today", "2026-12-07", "-out", filepath.Join(sub, "findings.json"),
+				"-report", writeTemp(t, sub, "report.json", report), "-exceptions", writeTemp(t, sub, "exceptions.yaml", exceptions))
+
+			if code != c.code || !strings.Contains(out, c.naming) {
+				t.Errorf("judge trivy-config with an exception expiring %s = %d, %q; want %d naming %q", c.expires, code, out, c.code, c.naming)
+			}
+		})
+	}
+}
+
+func TestJudge_SemgrepStopsOnAWarnLevelPartialParseLikeAnyOtherError(t *testing.T) {
+	const report = `{"results":[],"paths":{"scanned":["run.sh"]},
+	 "errors":[{"code":3,"level":"warn","type":["PartialParsing",[{"path":"run.sh","start":{"line":76,"col":1},"end":{"line":76,"col":30}}]],"message":"Syntax error at line run.sh:76","path":"run.sh"}]}`
+
+	_, err := judge("semgrep", []byte(report))
+
+	if err == nil || !strings.Contains(err.Error(), "PartialParsing") {
+		t.Errorf("judge(semgrep) of a partial parse = %v; want the gate stopped, naming the partial parse", err)
+	}
+}

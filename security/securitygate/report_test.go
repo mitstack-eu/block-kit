@@ -173,3 +173,24 @@ func TestRun_CoverageComparesTheMergedProfilesWithTheFloor(t *testing.T) {
 		t.Errorf("coverage of a missing profile = %d, %q; want 2", code, out)
 	}
 }
+
+func TestRun_CoverageWritesTheMeasuredFigureAsAnOutputWhetherOrNotItMeetsTheFloor(t *testing.T) {
+	dir := t.TempDir()
+	profile := writeTemp(t, dir, "a.out", "mode: set\nexample.com/a/a.go:3.10,5.2 3 1\nexample.com/a/a.go:7.10,9.2 5 0\n")
+	for _, c := range []struct {
+		floor string
+		code  int
+	}{{"37.5", 0}, {"37.6", 1}} {
+		output := writeTemp(t, t.TempDir(), "github-output", "earlier=kept\n")
+
+		code, out := run(t, "coverage", "-floor", c.floor, "-output", output, profile)
+
+		got, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code != c.code || string(got) != "earlier=kept\ncoverage=37.5\n" {
+			t.Errorf("coverage -floor %s -output = %d, %q, file %q; want %d and coverage=37.5 appended", c.floor, code, out, got, c.code)
+		}
+	}
+}

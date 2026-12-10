@@ -137,8 +137,8 @@ func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
 		t.Errorf("ci-go.yml sign permissions.id-token = %q; want write, for the keyless signature", v)
 	}
 	for _, job := range jobsOf(all) {
-		if job != "sign" && fieldOf(all, "jobs."+job+".permissions.id-token") == "write" && job != "push" {
-			t.Errorf("ci-go.yml %s grants id-token: write; want it on sign and push alone", job)
+		if !slices.Contains([]string{"source", "push", "sign"}, job) && fieldOf(all, "jobs."+job+".permissions.id-token") == "write" {
+			t.Errorf("ci-go.yml %s grants id-token: write; want it on source, push and sign alone, none of which runs the caller's code", job)
 		}
 	}
 	steps := jobSteps(all, "sign")
@@ -264,5 +264,281 @@ func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// stepIndex returns the index of the first step for which match holds, or -1.
+func stepIndex(steps []map[string]string, match func(map[string]string) bool) int {
+	return slices.IndexFunc(steps, match)
+}
+
+func runs(script string) func(map[string]string) bool {
+	return func(step map[string]string) bool { return strings.Contains(step["run"], script) }
+}
+
+func uses(action string) func(map[string]string) bool {
+	return func(step map[string]string) bool { return strings.HasPrefix(step["uses"], action+"@") }
+}
+
+func TestGoTemplate_TakesTheGenericInputsEveryCallerMayUseWithDefaultsThatChangeNothing(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	input := func(name string) string {
+		return fieldOf(all, "on.workflow_call.inputs."+name+".type") + " " + fieldOf(all, "on.workflow_call.inputs."+name+".default")
+	}
+	checkFields(t, "ci-go.yml", "", []struct{ name, got, want string }{
+		{"repository names the code to build, by default the caller's own", input("repository"), "string ''"},
+		{"ref names the commit to build, by default the caller's own", input("ref"), "string ''"},
+		{"checkout-token-url names the route that exchanges the run's identity", input("checkout-token-url"), "string ''"},
+		{"checkout-token-audience names the audience of that identity", input("checkout-token-audience"), "string ''"},
+		{"runs-on lists the runner labels of every job holding no OIDC grant", input("runs-on"), `string '["ubuntu-latest"]'`},
+		{"credential-runs-on lists the runner labels of every job holding one", input("credential-runs-on"), `string '["ubuntu-latest"]'`},
+		{"setup is a command run before the build and tests", input("setup"), "string ''"},
+		{"race runs the tests with the race detector", input("race"), "boolean false"},
+		{"private-images fails a push whose image reads as public", input("private-images"), "boolean false"},
+		{"refuse-fixable-exceptions refuses an exception for a fixable vulnerability", input("refuse-fixable-exceptions"), "boolean false"},
+		{"the template outputs the joined coverage", fieldOf(all, "on.workflow_call.outputs.coverage.value"), "${{ jobs.build.outputs.coverage }}"},
+		{"the template outputs each image's base images", fieldOf(all, "on.workflow_call.outputs.base-images.value"), "${{ jobs.image.outputs.base-images }}"},
+		{"the template outputs each gate's result and the verdict", fieldOf(all, "on.workflow_call.outputs.gates.value"), "${{ jobs.report.outputs.gates }}"},
+	})
+}
+
+func TestGoTemplate_OneSourceJobExchangesTheIdentityAndHandsTheCodeOnSoNoJobRunningItCanMintOne(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	checkFields(t, "ci-go.yml", "source ", []struct{ name, got, want string }{
+		{"holds the OIDC grant", fieldOf(all, "jobs.source.permissions.id-token"), "write"},
+		{"reads contents", fieldOf(all, "jobs.source.permissions.contents"), "read"},
+		{"runs on the credential runners", fieldOf(all, "jobs.source.runs-on"), "${{ fromJSON(inputs.credential-runs-on) }}"},
+		{"outputs the commit it checked out", fieldOf(all, "jobs.source.outputs.commit"), "${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}"},
+	})
+	steps := jobSteps(all, "source")
+	fetch := stepIndex(steps, runs("scripts/fetch-source.sh"))
+	if fetch < 0 {
+		t.Fatal("ci-go.yml source job never runs scripts/fetch-source.sh")
+	}
+	for key, want := range map[string]string{
+		"id": "fetch", "if": "inputs.repository != ''", "env.REPOSITORY": "${{ inputs.repository }}", "env.REF": "${{ inputs.ref }}",
+		"env.CHECKOUT_TOKEN_URL": "${{ inputs.checkout-token-url }}", "env.CHECKOUT_TOKEN_AUDIENCE": "${{ inputs.checkout-token-audience }}",
+	} {
+		if got := steps[fetch][key]; got != want {
+			t.Errorf("ci-go.yml source fetch-source step %s = %q; want %q", key, got, want)
+		}
+	}
+	upload := stepIndex(steps, func(s map[string]string) bool {
+		return uses("actions/upload-artifact")(s) && s["with.name"] == "ci-go-source"
+	})
+	if upload < fetch || steps[upload]["if"] != "inputs.repository != ''" {
+		t.Errorf("ci-go.yml source job uploads no ci-go-source artifact after the fetch, only when a repository is named: %v", steps)
+	}
+	for i, step := range steps {
+		for _, caller := range []string{"build-go.sh", "image-gates.sh", "scan-govulncheck.sh", "SETUP", "EXTRA_CHECK", "setup-go"} {
+			if strings.Contains(step["run"], caller) || strings.Contains(step["uses"], caller) || step["env."+caller] != "" {
+				t.Errorf("ci-go.yml source step %d runs %s beside the OIDC grant", i, caller)
+			}
+		}
+	}
+	for _, job := range jobsOf(all) {
+		if job == "source" {
+			continue
+		}
+		for i, step := range jobSteps(all, job) {
+			if step["env.CHECKOUT_TOKEN_URL"] != "" || strings.Contains(step["run"], "fetch-source.sh") {
+				t.Errorf("ci-go.yml %s step %d exchanges a checkout token; want the source job alone to", job, i)
+			}
+		}
+	}
+	for _, job := range []string{"build", "govulncheck", "image", "security"} {
+		if !slices.Contains(needsOf(all, job), "source") {
+			t.Errorf("ci-go.yml %s needs %q; want source, whose artifact holds the named code", job, needsOf(all, job))
+		}
+	}
+	for _, job := range []string{"build", "govulncheck", "image"} {
+		steps := jobSteps(all, job)
+		own := stepIndex(steps, func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" })
+		download := stepIndex(steps, func(s map[string]string) bool {
+			return uses("actions/download-artifact")(s) && s["with.name"] == "ci-go-source"
+		})
+		unpack := stepIndex(steps, runs("source.tar"))
+		switch {
+		case own < 0 || steps[own]["if"] != "inputs.repository == ''" || steps[own]["with.ref"] != "${{ inputs.ref }}":
+			t.Errorf("ci-go.yml %s checks out the caller's tree with no ref input, or when a repository is named: %v", job, steps)
+		case download < 0 || steps[download]["if"] != "inputs.repository != ''":
+			t.Errorf("ci-go.yml %s never downloads ci-go-source when a repository is named", job)
+		case unpack < download || steps[unpack]["if"] != "inputs.repository != ''":
+			t.Errorf("ci-go.yml %s never unpacks source.tar after downloading it", job)
+		}
+	}
+	checkFields(t, "ci-go.yml", "security ", []struct{ name, got, want string }{
+		{"scans the commit the ref input names", fieldOf(all, "jobs.security.with.ref"), "${{ inputs.ref }}"},
+		{"scans the source job's artifact when a repository is named", fieldOf(all, "jobs.security.with.source-artifact"), "${{ inputs.repository != '' && 'ci-go-source' || '' }}"},
+	})
+}
+
+func TestGoTemplate_PushesOnARepositoryDispatchAndTagsTheCommitTheSourceJobCheckedOut(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	if cond := fieldOf(all, "jobs.push.if"); !strings.Contains(cond, "github.event_name == 'repository_dispatch'") {
+		t.Errorf("ci-go.yml push if = %q; want repository_dispatch among the events that push", cond)
+	}
+	if !slices.Contains(needsOf(all, "push"), "source") {
+		t.Errorf("ci-go.yml push needs %q; want source, whose commit names the tag", needsOf(all, "push"))
+	}
+	steps := jobSteps(all, "push")
+	push := stepIndex(steps, runs("scripts/push-images.sh"))
+	if push < 0 {
+		t.Fatal("ci-go.yml push job never runs scripts/push-images.sh")
+	}
+	if steps[push]["env.COMMIT"] != "${{ needs.source.outputs.commit }}" || !strings.Contains(steps[push]["run"], `"$COMMIT"`) || strings.Contains(steps[push]["run"], "GITHUB_SHA") {
+		t.Errorf("ci-go.yml push tags with %q, env COMMIT %q; want the source job's commit, not the run's own", steps[push]["run"], steps[push]["env.COMMIT"])
+	}
+	if got := steps[push]["env.PRIVATE_IMAGES"]; got != "${{ inputs.private-images }}" {
+		t.Errorf("ci-go.yml push env PRIVATE_IMAGES = %q; want the private-images input", got)
+	}
+}
+
+func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	for job, want := range map[string]string{
+		"build": "${{ fromJSON(inputs.runs-on) }}", "govulncheck": "${{ fromJSON(inputs.runs-on) }}", "image": "${{ fromJSON(inputs.runs-on) }}",
+		"report": "${{ fromJSON(inputs.runs-on) }}", "source": "${{ fromJSON(inputs.credential-runs-on) }}",
+		"push": "${{ fromJSON(inputs.credential-runs-on) }}", "sign": "${{ fromJSON(inputs.credential-runs-on) }}",
+	} {
+		if got := fieldOf(all, "jobs."+job+".runs-on"); got != want {
+			t.Errorf("ci-go.yml %s runs-on = %q; want %q", job, got, want)
+		}
+	}
+	if got := fieldOf(all, "jobs.security.with.runs-on"); got != "${{ inputs.runs-on }}" {
+		t.Errorf("ci-go.yml security with.runs-on = %q; want the runs-on input", got)
+	}
+	sec := templateFields(t, "security.yml")
+	if got := fieldOf(sec, "on.workflow_call.inputs.runs-on.default"); got != `'["ubuntu-latest"]'` {
+		t.Errorf("security.yml runs-on default = %q; want '[\"ubuntu-latest\"]'", got)
+	}
+	for _, job := range jobsOf(sec) {
+		if got := fieldOf(sec, "jobs."+job+".runs-on"); got != "${{ fromJSON(inputs.runs-on) }}" {
+			t.Errorf("security.yml %s runs-on = %q; want the runs-on input", job, got)
+		}
+		if got := fieldOf(sec, "jobs."+job+".permissions.id-token"); got != "<absent>" {
+			t.Errorf("security.yml %s grants id-token %q; want no scan job able to mint an identity", job, got)
+		}
+	}
+}
+
+func TestGoTemplate_RunsTheSetupCommandAfterTheToolchainAndBeforeTheBuildAndPassesRaceAndCoverage(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	steps := jobSteps(all, "build")
+	setupGo := stepIndex(steps, uses("actions/setup-go"))
+	setup := stepIndex(steps, func(s map[string]string) bool { return s["env.SETUP"] != "" })
+	build := stepIndex(steps, runs("scripts/build-go.sh"))
+	if setup < 0 || build < 0 {
+		t.Fatalf("ci-go.yml build job has no setup step (%d) or build step (%d)", setup, build)
+	}
+	if setup < setupGo || setup > build {
+		t.Errorf("ci-go.yml build runs setup at step %d; want it after setup-go (%d) and before the build (%d)", setup, setupGo, build)
+	}
+	checkFields(t, "ci-go.yml", "build ", []struct{ name, got, want string }{
+		{"runs setup only when given", steps[setup]["if"], "inputs.setup != ''"},
+		{"hands setup the command through env", steps[setup]["env.SETUP"], "${{ inputs.setup }}"},
+		{"runs the command as written", steps[setup]["run"], `bash -c "$SETUP"`},
+		{"hands the build the race input", steps[build]["env.RACE"], "${{ inputs.race }}"},
+		{"names the build step for its output", steps[build]["id"], "build"},
+		{"outputs the joined coverage", fieldOf(all, "jobs.build.outputs.coverage"), "${{ steps.build.outputs.coverage }}"},
+		{"grants setup no more than contents read", fieldOf(all, "jobs.build.permissions.id-token") + " " + fieldOf(all, "jobs.build.permissions.contents"), "<absent> read"},
+	})
+	for key := range steps[setup] {
+		if strings.HasPrefix(key, "env.") && key != "env.SETUP" {
+			t.Errorf("ci-go.yml setup step carries %s; want the command alone", key)
+		}
+	}
+}
+
+func TestGoTemplate_SignsInToECRWithTheRunnersOwnCredentialsWhenNoRoleIsNamed(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	for _, job := range []string{"push", "sign"} {
+		steps := jobSteps(all, job)
+		aws := stepIndex(steps, uses("aws-actions/configure-aws-credentials"))
+		if aws < 0 {
+			t.Errorf("ci-go.yml %s has no AWS credentials step", job)
+			continue
+		}
+		if got := steps[aws]["if"]; got != "inputs.login == 'ecr' && inputs.aws-role != ''" {
+			t.Errorf("ci-go.yml %s AWS credentials if = %q; want it skipped when no role is named, so the runner's own credentials log in", job, got)
+		}
+	}
+}
+
+func TestGoTemplate_HandsTheStrictExceptionSettingToEveryJudgingStep(t *testing.T) {
+	const strict = "${{ inputs.refuse-fixable-exceptions }}"
+	all := templateFields(t, "ci-go.yml")
+	for job, script := range map[string]string{"govulncheck": "scripts/scan-govulncheck.sh", "image": "scripts/image-gates.sh"} {
+		steps := jobSteps(all, job)
+		if i := stepIndex(steps, runs(script)); i < 0 || steps[i]["env.REFUSE_FIXABLE_EXCEPTIONS"] != strict {
+			t.Errorf("ci-go.yml %s never hands %s the refuse-fixable-exceptions input", job, script)
+		}
+	}
+	if got := fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"); got != strict {
+		t.Errorf("ci-go.yml security with.refuse-fixable-exceptions = %q; want %q", got, strict)
+	}
+	sec := templateFields(t, "security.yml")
+	if got := fieldOf(sec, "on.workflow_call.inputs.refuse-fixable-exceptions.type") + " " + fieldOf(sec, "on.workflow_call.inputs.refuse-fixable-exceptions.default"); got != "boolean false" {
+		t.Errorf("security.yml refuse-fixable-exceptions = %q; want boolean false", got)
+	}
+	steps := jobSteps(sec, "scan")
+	if i := stepIndex(steps, runs("scripts/scan-source.sh")); i < 0 || steps[i]["env.REFUSE_FIXABLE_EXCEPTIONS"] != strict {
+		t.Error("security.yml scan never hands scan-source.sh the refuse-fixable-exceptions input")
+	}
+}
+
+func TestSecurityWorkflow_ScansTheNamedRefOrTheSourceArtifactWithItsOwnHistory(t *testing.T) {
+	all := templateFields(t, "security.yml")
+	checkFields(t, "security.yml", "", []struct{ name, got, want string }{
+		{"takes the ref to scan", fieldOf(all, "on.workflow_call.inputs.ref.type") + " " + fieldOf(all, "on.workflow_call.inputs.ref.default"), "string ''"},
+		{"takes the artifact holding the code", fieldOf(all, "on.workflow_call.inputs.source-artifact.type") + " " + fieldOf(all, "on.workflow_call.inputs.source-artifact.default"), "string ''"},
+	})
+	for _, job := range []string{"policy", "scan"} {
+		steps := jobSteps(all, job)
+		own := stepIndex(steps, func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" })
+		download := stepIndex(steps, uses("actions/download-artifact"))
+		unpack := stepIndex(steps, runs("source.tar"))
+		switch {
+		case own < 0 || steps[own]["if"] != "inputs.source-artifact == ''" || steps[own]["with.ref"] != "${{ inputs.ref }}":
+			t.Errorf("security.yml %s checks out the caller's tree with no ref, or even when an artifact is named: %v", job, steps)
+		case download < 0 || steps[download]["if"] != "inputs.source-artifact != ''" || steps[download]["with.name"] != "${{ inputs.source-artifact }}":
+			t.Errorf("security.yml %s never downloads the named source artifact", job)
+		case unpack < download || steps[unpack]["if"] != "inputs.source-artifact != ''":
+			t.Errorf("security.yml %s never unpacks source.tar after downloading it", job)
+		}
+	}
+	steps := jobSteps(all, "scan")
+	if i := stepIndex(steps, runs("scripts/scan-source.sh")); i < 0 || steps[i]["env.SCAN_DEFAULT_REF"] != "origin/${{ inputs.source-artifact != '' && 'HEAD' || github.event.repository.default_branch }}" {
+		t.Error("security.yml scan names no default branch the fetched history holds, so gitleaks on a named repository cannot find where its branch began")
+	}
+}
+
+func TestGoTemplate_ReportsTheNamedRepositoryAndCommitAndOutputsTheGatesAndBaseImages(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	if !slices.Contains(needsOf(all, "report"), "source") {
+		t.Errorf("ci-go.yml report needs %q; want source", needsOf(all, "report"))
+	}
+	steps := jobSteps(all, "report")
+	write := stepIndex(steps, runs("securitygate report"))
+	gates := stepIndex(steps, func(s map[string]string) bool { return s["id"] == "gates" })
+	if write < 0 || gates < write {
+		t.Fatalf("ci-go.yml report writes no report (%d) or reads no gates after it (%d)", write, gates)
+	}
+	checkFields(t, "ci-go.yml", "report ", []struct{ name, got, want string }{
+		{"names the built repository", steps[write]["env.REPOSITORY"], "${{ needs.source.outputs.repository || github.repository }}"},
+		{"names the built commit", steps[write]["env.COMMIT"], "${{ needs.source.outputs.commit || github.sha }}"},
+		{"reads the gates whatever failed", steps[gates]["if"], "always()"},
+		{"outputs the gates", fieldOf(all, "jobs.report.outputs.gates"), "${{ steps.gates.outputs.gates }}"},
+		{"outputs the base images", fieldOf(all, "jobs.image.outputs.base-images"), "${{ steps.images.outputs.base-images }}"},
+	})
+	if run := steps[write]["run"]; !strings.Contains(run, `-repository "$REPOSITORY" -commit "$COMMIT"`) {
+		t.Errorf("ci-go.yml report run = %q; want -repository \"$REPOSITORY\" -commit \"$COMMIT\"", run)
+	}
+	if run := steps[gates]["run"]; !strings.Contains(run, "{gates, verdict}") || !strings.Contains(run, "GITHUB_OUTPUT") {
+		t.Errorf("ci-go.yml report gates step = %q; want {gates, verdict} of the report written to GITHUB_OUTPUT", run)
+	}
+	images := jobSteps(all, "image")
+	if i := stepIndex(images, runs("scripts/image-gates.sh")); i < 0 || images[i]["id"] != "images" || !strings.Contains(images[i]["run"], "base-images.json") {
+		t.Error("ci-go.yml image step does not join each image's base-images.json into its output")
 	}
 }
