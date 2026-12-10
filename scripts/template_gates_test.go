@@ -1016,7 +1016,7 @@ func TestScanSource_TrivyConfigSkipsEveryTestdataAndTestsFolderAtAnyDepth(t *tes
 }
 
 func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
-	const spec = `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"WRITABLE_PATHS":"/data /var/cache"},"writable-paths":["/data","/var/cache"]}`
+	const spec = `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"WRITABLE_PATHS":"/data var/cache"},"writable-paths":["/data","var/cache"]}`
 	cases := []struct {
 		name, spec, runExit string
 		exit                int
@@ -1025,7 +1025,7 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 	}{
 		{name: "an image whose user can write every path passes and is saved", spec: spec, runExit: "0", exit: 0, saved: true},
 		{name: "a path the image's user cannot write fails the gate, naming the path", spec: spec, runExit: "1", exit: 1, naming: []string{"/data", "cannot write"}},
-		{name: "a writable path that is not absolute is refused", spec: `{"name":"app","dockerfile":"Dockerfile","context":".","writable-paths":["data/../etc"]}`,
+		{name: "a writable path that climbs out through .. is refused", spec:`{"name":"app","dockerfile":"Dockerfile","context":".","writable-paths":["data/../etc"]}`,
 			runExit: "0", exit: 2, naming: []string{"data/../etc"}},
 		{name: "a build argument whose name is no variable name is refused", spec: `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"BAD KEY":"x"}}`,
 			runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
@@ -1048,13 +1048,13 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			if c.spec != spec {
 				return
 			}
-			if args := flagValues(g.args("docker-build"), "--build-arg"); !slices.Contains(args, "WRITABLE_PATHS=/data /var/cache") {
-				t.Errorf("docker build --build-arg = %q; want WRITABLE_PATHS=/data /var/cache", args)
+			if args := flagValues(g.args("docker-build"), "--build-arg"); !slices.Contains(args, "WRITABLE_PATHS=/data var/cache") {
+				t.Errorf("docker build --build-arg = %q; want WRITABLE_PATHS=/data var/cache", args)
 			}
 			if c.runExit != "0" {
 				return
 			}
-			for _, path := range []string{"/data", "/var/cache"} {
+			for _, path := range []string{"/data", "var/cache"} {
 				probed := slices.ContainsFunc(strings.Split(g.calls(), "\n"), func(call string) bool {
 					return strings.HasPrefix(call, "run ") && strings.Contains(call, "--network none --entrypoint test block-kit-ci/app:") &&
 						strings.HasSuffix(call, " -d "+path+" -a -w "+path)
