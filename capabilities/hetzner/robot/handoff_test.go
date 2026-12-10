@@ -441,3 +441,45 @@ func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *tes
 		})
 	}
 }
+
+func TestInstall_DeletesTheStandingServerAHandOffNamesBesideItsError(t *testing.T) {
+	h := newHandOff(t, "FSN1-DC14")
+	refused := errors.New("the card the server read is not the one the image was rendered for")
+
+	err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) {
+		return robot.HandOff{Standing: 42}, refused
+	})
+
+	if !errors.Is(err, refused) {
+		t.Fatalf("Install = %v, want the hand-off's error", err)
+	}
+	if !slices.Equal(h.cloud.deleted, []int64{42}) || len(h.rescue.runs) != 1 {
+		t.Errorf("the Cloud deleted %v and the session ran %q, want the standing server 42 deleted and only the read run", h.cloud.deleted, h.rescue.runs)
+	}
+	assertCleanedUp(t, h)
+}
+
+func TestInstall_RefusesANilHandOffBeforeAnyRobotCall(t *testing.T) {
+	h := newHandOff(t, "FSN1-DC14")
+
+	err := h.installer.Install(context.Background(), h.target, nil)
+
+	if err == nil {
+		t.Fatal("Install with no hand-off succeeded, want an error, since nothing would be written")
+	}
+	if requests := h.robot.Requests(); len(requests) != 0 || len(h.dialed) != 0 {
+		t.Errorf("Install sent Robot %v and dialled %v, want nothing", requests, h.dialed)
+	}
+}
+
+func TestRead_WhoseRescueReadFailsStillBootsTheServerBackIntoItsDisk(t *testing.T) {
+	h := newHandOff(t, "HEL1-DC1")
+	h.rescue.hardware = "efi yes\ndisk sda S1 1\n"
+
+	_, err := h.installer.Read(context.Background(), h.target)
+
+	if err == nil || !strings.Contains(err.Error(), "named no MAC") {
+		t.Fatalf("Read = %v, want the read's error naming the missing MAC", err)
+	}
+	assertCleanedUp(t, h)
+}
