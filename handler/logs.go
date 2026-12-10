@@ -16,7 +16,7 @@ import (
 
 type readLogs func(ctx context.Context, d contract.Desired) ([]string, error)
 
-// StoreFailure is a logs or log-values error the block's log store caused, whose answer sets failedAt to store.
+// StoreFailure is a logs or log-values error the block's log store caused, whose answer sets failedAt to store; it is exported so a block's tests can find the mark with errors.As.
 type StoreFailure struct {
 	Err error
 }

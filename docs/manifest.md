@@ -86,8 +86,11 @@ to 240. It refuses a `spec.version` that is not strict semver, such as
 not HTTPS, an operation outside `subscribe`, `unsubscribe`, `upgrade`,
 `validate`, `rotate`, `logs`, `log-values`, `verify-connection`, `lease`,
 `snapshot` and `restore`, an operation listed twice, `subscribe` without
-`unsubscribe`, `log-values` without `logs`, any `spec.observability`, and a type the platform does not
-serve. blockverify judges the types against the block's `type-snapshot.json`,
+`unsubscribe`, `log-values` without `logs`, any `spec.observability`, and a
+type the platform does not serve. A block lists `log-values` when its logs
+read takes the node and service filters, as
+[the handler guide](handler.md#reading-a-nodes-own-lines-and-the-values-a-filter-takes)
+explains. blockverify judges the types against the block's `type-snapshot.json`,
 and compares that copy with the snapshot the platform serves, as
 [the type snapshot](#the-type-snapshot) explains. The platform alone runs the
 checks that need its records, such as whether the version is already
