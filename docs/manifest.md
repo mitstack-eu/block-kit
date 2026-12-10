@@ -87,9 +87,9 @@ not HTTPS, an operation outside `subscribe`, `unsubscribe`, `upgrade`,
 `validate`, `rotate`, `logs`, `log-values`, `verify-connection`, `lease`,
 `snapshot` and `restore`, an operation listed twice, `subscribe` without
 `unsubscribe`, `log-values` without `logs`, any `spec.observability`, and a
-type the platform does not serve. blockverify judges the types against the block's `type-snapshot.json`,
-and compares that copy with the snapshot the platform serves, as
-[the type snapshot](#the-type-snapshot) explains. The platform alone runs the
+type the platform does not serve. blockverify judges the types against the
+block's `type-snapshot.json`, and compares that copy with the snapshot the
+platform serves, as [the type snapshot](#the-type-snapshot) explains. The platform alone runs the
 checks that need its records, such as whether the version is already
 published, and the dry-run apply reaches them.
 
