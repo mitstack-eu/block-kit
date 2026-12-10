@@ -225,12 +225,14 @@ the log names that version. A fix that exists only as a commit does not count.
 A repository with no Go code calls the security workflow alone. It runs the
 same source scanners and silencer check, and writes its own
 `security-report.json`, which names the commit and repository the scans read.
-It takes these inputs beside `report` and `go-version`.
+It takes these inputs.
 
 | Input | What it sets | Default |
 |---|---|---|
+| `report` | Write `security-report.json` from these scans; `ci-go.yml` turns it off and writes one report for its whole run | `true` |
+| `go-version` | The Go release the scans install | `1.27.5` |
 | `ref` | The commit, branch or tag to scan in place of the run's own | Empty |
-| `source-artifact` | An artifact of the same run holding `source.tar`, scanned in place of your repository | Empty |
+| `source-artifact` | An artifact of the same run holding `source.tar`, a checkout packed with its whole git history as `scripts/fetch-source.sh` writes it, scanned in place of your repository. `ci-go.yml` hands its `ci-go-source` artifact over this way | Empty |
 | `runs-on` | The runner labels of every job, as a JSON list | `["ubuntu-latest"]` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability that would stop the run once a released version fixes it | `false` |
 
