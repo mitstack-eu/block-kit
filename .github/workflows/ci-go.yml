@@ -256,19 +256,20 @@ jobs:
       - name: Name the day the vulnerability database is cached for
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # A self-hosted runner keeps its home folder between runs but empties the temp folder per job, so only today's database lands here.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/govulndb
+          path: ${{ runner.temp }}/govulndb
           key: govulncheck-db-${{ steps.day.outputs.day }}
       - name: Fetch the day's Go vulnerability database once
         run: |
           set -euo pipefail
-          if [ ! -d ~/.cache/govulndb/index ]; then
-            mkdir -p ~/.cache/govulndb
+          if [ ! -d "$RUNNER_TEMP/govulndb/index" ]; then
+            mkdir -p "$RUNNER_TEMP/govulndb"
             curl -fsSL https://vuln.go.dev/vulndb.zip -o "$RUNNER_TEMP/vulndb.zip"
-            unzip -q -o "$RUNNER_TEMP/vulndb.zip" -d ~/.cache/govulndb
+            unzip -q -o "$RUNNER_TEMP/vulndb.zip" -d "$RUNNER_TEMP/govulndb"
           fi
-          echo "GOVULNCHECK_DB=file://$HOME/.cache/govulndb" >> "$GITHUB_ENV"
+          echo "GOVULNCHECK_DB=file://$RUNNER_TEMP/govulndb" >> "$GITHUB_ENV"
       - name: Scan every module for a vulnerable function it calls
         env:
           REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
