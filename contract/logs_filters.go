@@ -16,9 +16,21 @@ const (
 	MaxLogsContains   = 256
 )
 
+// The filters a log-values request may list the values of, and the most values it answers.
+const (
+	LogValuesNode    = "node"
+	LogValuesService = "service"
+	MaxLogValues     = 1000
+)
+
+// LogsFailedAtStore is what a failed logs or log-values answer's failedAt names when the block's log store failed it.
+const LogsFailedAtStore = "store"
+
 const (
 	maxNamespaceLength = 63
 	maxPodLength       = 253
+	maxNodeLength      = 253
+	maxServiceLength   = 63
 )
 
 var (
@@ -26,10 +38,12 @@ var (
 	podName       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 )
 
-// LogsFilters narrows a logs request to the lines a person asked for, and a zero field is a filter left out; Check holds each to its bound, and Window and Lines fill what was left out.
+// LogsFilters narrows a logs request to the lines a person asked for, and a zero field is a filter left out; Check holds each to its bound, and Window and Lines fill what was left out. Node keeps one node's lines, its pods' included, and Service the lines of one service a node runs outside any pod.
 type LogsFilters struct {
 	Namespace string    `json:"namespace,omitempty"`
 	Pod       string    `json:"pod,omitempty"`
+	Node      string    `json:"node,omitempty"`
+	Service   string    `json:"service,omitempty"`
 	Since     time.Time `json:"since,omitzero"`
 	Until     time.Time `json:"until,omitzero"`
 	Contains  string    `json:"contains,omitempty"`
@@ -45,6 +59,14 @@ func (f LogsFilters) Check(now time.Time, clockSkew time.Duration) error {
 	if !leftOutOrShaped(f.Pod, maxPodLength, podName) {
 		return fmt.Errorf("contract: envelope field %q must be a Kubernetes object name of at most %d lowercase letters, digits, hyphens and dots",
 			"filters.pod", maxPodLength)
+	}
+	if !leftOutOrShaped(f.Node, maxNodeLength, podName) {
+		return fmt.Errorf("contract: envelope field %q must be a Kubernetes node name of at most %d lowercase letters, digits, hyphens and dots",
+			"filters.node", maxNodeLength)
+	}
+	if !leftOutOrShaped(f.Service, maxServiceLength, namespaceName) {
+		return fmt.Errorf("contract: envelope field %q must be a service name of at most %d lowercase letters, digits and hyphens, starting and ending with a letter or digit",
+			"filters.service", maxServiceLength)
 	}
 	if err := checkContains(f.Contains); err != nil {
 		return err

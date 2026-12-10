@@ -26,6 +26,7 @@ type manifestDeclarations struct {
 	provided      map[string]bool
 	capability    bool
 	logs          bool
+	logValues     bool
 	leases        bool
 	snapshots     bool
 	snapshotUnits []string
@@ -57,6 +58,7 @@ func readManifestDeclarations(manifest []byte) (manifestDeclarations, error) {
 		snapshotUnits: snapshotUnits,
 		capability:    m.Block.Type == contract.ManifestTypeCapability,
 		logs:          slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationLogs),
+		logValues:     slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationLogValues),
 		leases:        slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationLease),
 		snapshots:     slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationSnapshot) || slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationRestore),
 		verifies:      slices.Contains(m.Block.Spec.Lifecycle.Operations, contract.OperationVerifyConnection),

@@ -184,8 +184,8 @@
     },
     "operation": {
       "type": "string",
-      "description": "The lifecycle verb being dispatched, issue, which asks a capability for one app's credential, logs, which asks a block for the subscription's recent lines on /logs, verify-connection, which asks a capability's operator whether the credential an org entered works, lease, which asks a block for a short-lived credential of a resource it provides or to retire the ones it minted, snapshot, which asks a block to snapshot one declared state and publish its handover once a scratch restore of it passes, or restore, which asks it to put that state back from the handover.",
-      "enum": ["subscribe", "unsubscribe", "upgrade", "validate", "issue", "logs", "verify-connection", "lease", "snapshot", "restore"]
+      "description": "The lifecycle verb being dispatched, issue, which asks a capability for one app's credential, logs, which asks a block for the subscription's recent lines on /logs, log-values, which asks it there for the values the node or service filter takes in those lines, verify-connection, which asks a capability's operator whether the credential an org entered works, lease, which asks a block for a short-lived credential of a resource it provides or to retire the ones it minted, snapshot, which asks a block to snapshot one declared state and publish its handover once a scratch restore of it passes, or restore, which asks it to put that state back from the handover.",
+      "enum": ["subscribe", "unsubscribe", "upgrade", "validate", "issue", "logs", "log-values", "verify-connection", "lease", "snapshot", "restore"]
     },
     "subscriptionId": {
       "type": "string",
@@ -306,13 +306,20 @@
       "description": "Fresh random value regenerated for every delivery attempt, covered by the Ed25519 signature, so a captured signed request cannot be replayed (T-357).",
       "minLength": 1
     },
+    "logValues": {
+      "type": "string",
+      "enum": ["node", "service"],
+      "description": "The filter a log-values request lists the values of. Required on a log-values request."
+    },
     "filters": {
       "type": "object",
-      "description": "Read on a logs request alone: the lines a person asked for, each filter optional. The kit's contract.LogsFilters.Check holds each filter to its bound and refuses the request naming the filter.",
+      "description": "Read on a logs or log-values request alone: the lines a person asked for, each filter optional. The kit's contract.LogsFilters.Check holds each filter to its bound and refuses the request naming the filter.",
       "additionalProperties": true,
       "properties": {
         "namespace": {"type": "string", "description": "A Kubernetes namespace name."},
         "pod": {"type": "string", "description": "A Kubernetes pod name."},
+        "node": {"type": "string", "description": "A Kubernetes node name, keeping that node's lines, its pods' included."},
+        "service": {"type": "string", "description": "A service a node runs outside any pod, such as etcd, or kernel for the node's kernel."},
         "since": {"type": "string", "format": "date-time", "description": "The start of the window, by default 15 minutes before until."},
         "until": {"type": "string", "format": "date-time", "description": "The end of the window, by default now."},
         "contains": {"type": "string", "description": "Text a line holds, matched as written and case-sensitive."},
