@@ -108,6 +108,9 @@ func (d manifestDecoder) requirement(n *yamlNode, path string) (ManifestRequirem
 	if e.optional && e.when != nil {
 		return ManifestRequirement{}, fmt.Errorf("%s is marked optional and carries when; when makes it needed for the values it lists and absent for the rest, so give it when alone", path)
 	}
+	if e.when != nil && e.when.Set {
+		return ManifestRequirement{}, fmt.Errorf("%s is for a resource entry alone; a requirement's when lists the values it is needed for", fieldPath(fieldPath(path, "when"), "set"))
+	}
 	return ManifestRequirement{Name: e.name, Types: e.types, Many: e.many, Optional: e.optional, When: e.when}, nil
 }
 
@@ -177,7 +180,8 @@ func (d manifestDecoder) entry(n *yamlNode, path string, requirement bool) (mani
 	return e, nil
 }
 
-// condition refuses a condition naming no input or listing no value, since either would leave its entry never created.
+// condition refuses a condition naming no input, and one that lists no value and is not set, since either would leave its
+// entry never created; it refuses set beside values, which would say two things.
 func (d manifestDecoder) condition(n *yamlNode, path string) (*ResourceCondition, error) {
 	c := &ResourceCondition{}
 	if err := d.decode(n, reflect.ValueOf(c).Elem(), path); err != nil {
@@ -185,6 +189,14 @@ func (d manifestDecoder) condition(n *yamlNode, path string) (*ResourceCondition
 	}
 	if c.Input == "" {
 		return nil, fmt.Errorf("%s is required and must not be empty", fieldPath(path, "input"))
+	}
+	switch {
+	case !c.Set && n.kind == yamlMap && slices.Contains(n.keys, "set"):
+		return nil, fmt.Errorf("%s is false, which conditions nothing; leave it out and list values instead", fieldPath(path, "set"))
+	case c.Set && len(c.Values) > 0:
+		return nil, fmt.Errorf("%s carries both set and values; set creates the entry for any value of the input, so give it set or values alone", path)
+	case c.Set:
+		return c, nil
 	}
 	if len(c.Values) == 0 {
 		return nil, fmt.Errorf("%s is required and must not be empty", fieldPath(path, "values"))

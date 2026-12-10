@@ -222,6 +222,27 @@ same through `Config.Types`. In a block carrying `when`, it also refuses an
 entry not marked many that lists a type `Config.Types` does not hold, since the
 condition could not read that type's inputs.
 
+A resource entry may carry `set: true` in place of `values`, so it is created
+while its input holds any value and left out while the input is empty. It suits
+an input with no allowed values to list, such as the number of a server the
+user already owns, where the entries that read that server exist only once a
+number is given:
+
+```yaml
+resources:
+  - { name: cluster, type: hetzner.network }
+  - name: dedicated-server
+    type: hetzner.dedicated-server
+    when: { input: serverNumber, set: true }
+```
+
+The input must still be one the block's resource types declare, but it needs no
+allowed values. A default every declaring type gives counts as a value, so an
+input with such a default always includes the entry. The parser refuses
+`set: false`, which would condition nothing, and `set` beside `values`, which
+would say two things. A requirement's `when` takes no `set`, so the parser and
+`contract.CheckManifest` refuse it there.
+
 A subscribe, an upgrade and a validate of the block reach only the entries the
 request's inputs include, and `contract.IncludedResources` lists them. The
 handler refuses the request with class `input-value` when the input is empty
