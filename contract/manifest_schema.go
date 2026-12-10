@@ -73,7 +73,7 @@ func conditionSchema() map[string]any {
 	}
 }
 
-// resourceConditionSchema is a condition that lists values or, set, holds while the input has any value, never both.
+// resourceConditionSchema is a condition that either lists values or is set, holding while its input has any value.
 func resourceConditionSchema() map[string]any {
 	c := conditionSchema()
 	c["required"] = []any{"input"}

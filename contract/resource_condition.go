@@ -60,7 +60,7 @@ func mergeInput(resources []ManifestResource, types TypeCatalogue, name string) 
 	return in
 }
 
-// CheckResourceConditions refuses, in a block carrying a condition, an entry not marked many listing a type the catalogue does not hold, a condition naming an input the types of those entries do not declare, or, unless it is set, list allowed values for, and a listed value one of them does not allow.
+// CheckResourceConditions refuses, in a block carrying a condition, an entry not marked many listing a type the catalogue does not hold, and each condition judgeCondition refuses.
 func CheckResourceConditions(resources []ManifestResource, types TypeCatalogue) error {
 	if !slices.ContainsFunc(resources, func(r ManifestResource) bool { return r.When != nil }) {
 		return nil
