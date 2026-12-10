@@ -907,15 +907,17 @@ func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVers
 	}
 }
 
-func TestScanSource_TrivyConfigCountsNoSettingsFileInATestdataOrTestsFolderAsOneItMustRead(t *testing.T) {
-	repo, _ := gitRepo(t, writes("testdata/Dockerfile", "FROM scratch\n"), writes("policies/tests/case/Dockerfile", "FROM scratch\n"),
-		writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"))
-	g := newGateRun(t, repo, []string{"trivy"})
-	g.answer("trivy", `{"Results":[]}`, "0")
+func TestScanSource_TrivyConfigMustReadEverySettingsFileOutsideATestdataOrTestsFolder(t *testing.T) {
+	for _, c := range []struct{ path, refusal string }{{"tests/y.tf", ""}, {"latests/Dockerfile", "zero files where 1 exist"}} {
+		repo, _ := gitRepo(t, writes("testdata/Dockerfile", "FROM scratch\n"), writes("policies/tests/case/Dockerfile", "FROM scratch\n"),
+			writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"), writes(c.path, "FROM scratch\n"))
+		g := newGateRun(t, repo, []string{"trivy"})
+		g.answer("trivy", `{"Results":[]}`, "0")
 
-	text, exit := g.run(nil, "scan-source.sh", "trivy-config", repo, t.TempDir())
+		text, exit := g.run(nil, "scan-source.sh", "trivy-config", repo, t.TempDir())
 
-	wantNaming(t, "scan-source.sh trivy-config", text, exit, 0)
+		wantNaming(t, "scan-source.sh trivy-config with "+c.path, text, exit, 2*min(len(c.refusal), 1), c.refusal)
+	}
 }
 
 func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
