@@ -80,8 +80,9 @@ main() {
   basic=$(printf 'x-access-token:%s' "$token" | base64 -w0)
   echo "::add-mask::$basic"
 
-  local auth=(env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${GITHUB_SERVER_URL:-}/.extraheader" "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $basic")
-  if ! "${auth[@]}" git clone --quiet --no-checkout "${GITHUB_SERVER_URL:-}/$repo" "$work/src"; then
+  # Assignments before the command hand git the header in its environment and put it in no process's arguments.
+  authed_git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" git "$@"; }
+  if ! authed_git clone --quiet --no-checkout "${GITHUB_SERVER_URL:-}/$repo" "$work/src"; then
     echo "FAIL: $repo could not be cloned from ${GITHUB_SERVER_URL:-} with the exchanged token"
     exit 1
   fi
@@ -89,7 +90,7 @@ main() {
     commit=$(git -C "$work/src" rev-parse --verify -q "origin/HEAD^{commit}")
   elif ! commit=$(git -C "$work/src" rev-parse --verify -q "$ref^{commit}"); then
     commit=""
-    "${auth[@]}" git -C "$work/src" fetch --quiet origin "$ref" && commit=$(git -C "$work/src" rev-parse --verify -q "FETCH_HEAD^{commit}")
+    authed_git -C "$work/src" fetch --quiet origin "$ref" && commit=$(git -C "$work/src" rev-parse --verify -q "FETCH_HEAD^{commit}")
   fi
   if [ -z "$commit" ] || ! git -C "$work/src" checkout --quiet --detach "$commit"; then
     echo "FAIL: $repo holds no commit ${ref:-at its default branch} to check out"
