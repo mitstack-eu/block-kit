@@ -815,7 +815,7 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 			basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs-read-one"))
 			checkFields(t, "fetch-source.sh", "", []struct{ name, got, want string }{
 				{"the identity is asked for the audience", fmt.Sprint(strings.Contains(calls, "id-token-request?api-version=2.0&audience=https%3A%2F%2Fplatform.invalid")), "true"},
-				{"the exchange posts the repository and purpose to the route", fmt.Sprint(strings.Contains(calls, `{"repo":"owner/app","purpose":"checkout"}`), strings.Contains(calls, c.url)), "true true"},
+				{"the exchange posts the repository and purpose to the route once", fmt.Sprint(strings.Contains(calls, `{"repo":"owner/app","purpose":"checkout"}`), strings.Contains(calls, c.url), strings.Count(calls, "-X POST")), "true true 1"},
 				{"the exchange carries the OIDC token as its bearer", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "curl.headers")), "Bearer oidc-token")), "true"},
 				{"git is handed the token as a header through its environment", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "git.env")), "basic "+basic)), "true"},
 				{"the tree is at the named commit", git(t, tree, "rev-parse", "HEAD"), shas[0]},

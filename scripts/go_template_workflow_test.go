@@ -396,8 +396,8 @@ func wantSourceSteps(t *testing.T, file string, all map[string]string, job, inpu
 		t.Errorf("%s %s checks out the caller's tree at a ref other than %s, or even when %s is set: %v", file, job, ref, input, steps)
 	case download < 0 || steps[download]["if"] != input+" != ''":
 		t.Errorf("%s %s never downloads %s when %s is set", file, job, artifact, input)
-	case unpack < download || steps[unpack]["if"] != input+" != ''":
-		t.Errorf("%s %s never unpacks source.tar after downloading it", file, job)
+	case unpack < download || steps[unpack]["if"] != input+" != ''" || !strings.HasPrefix(steps[unpack]["run"], `find "$GITHUB_WORKSPACE" -mindepth 1 -delete && `):
+		t.Errorf("%s %s never unpacks source.tar into a workspace emptied of an earlier run's files after downloading it: %q", file, job, steps[unpack]["run"])
 	}
 }
 
