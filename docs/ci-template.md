@@ -13,9 +13,11 @@ The template runs every check a Go repository needs in one call, and it pushes
 an image only after every check has passed. A pull request therefore shows the
 same verdict the merged commit gets.
 
-1. The source job names the commit the run builds. When you build another
-   repository, it also fetches that commit, as "Building another repository"
-   below explains.
+1. The source job names the commit the run builds. When you name a ref, every
+   later job checks out the commit the source job found for it, so a branch
+   that moves during the run changes nothing. When you build another
+   repository, the source job also fetches that commit, as "Building another
+   repository" below explains.
 2. The build job builds, vets, lints and tests every Go module in your
    repository, and fails when statement coverage drops below your floor. A
    module that holds no Go package, such as one that only pins tools, is
@@ -30,7 +32,8 @@ same verdict the merged commit gets.
    list of every package inside the image. It then checks that the image's user
    can write each folder you name, and records the base images the build
    pulled.
-6. Only when all four jobs pass, the push job pushes each image, tagged with
+6. Only when the build, govulncheck, security and image jobs all pass, the
+   push job pushes each image, tagged with
    the commit id it was built from. It never pushes on a pull request, or on
    the run GitHub's merge queue makes to test a pull request before merging it.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
@@ -84,12 +87,19 @@ jobs:
 | `runs-on` | The runner labels of every job that holds no identity token, as a JSON list | `["ubuntu-latest"]` |
 | `credential-runs-on` | The runner labels of the source, push and sign jobs, which hold one, as a JSON list | `["ubuntu-latest"]` |
 
-Each entry of `images` may add two keys of its own.
+Each entry of `images` may add three keys of its own.
 
 | Key | What it sets |
 |---|---|
+| `platform` | The platform to build the image for, such as `linux/arm64`; empty builds for the runner's own |
 | `build-args` | Build arguments, as an object of strings; each name must be a shell variable name |
-| `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; the image must hold the `test` command the check runs, and a path holding `..` is refused |
+| `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; a path holding `..` is refused |
+
+The writable-folder check starts the image offline, as its own user and for
+its own platform, and runs `test -d <path> -a -w <path>` for each folder. The
+image must therefore hold a `test` command, and the runner must be able to
+start an image of that platform. A folder that is missing or that the user
+cannot write fails the image, and so does an image the runner cannot start.
 
 The template hands four outputs to the job that called it.
 
@@ -97,7 +107,7 @@ The template hands four outputs to the job that called it.
 |---|---|
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
-| `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}` |
+| `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; an image whose build record cannot be read lists none, and its log says so without failing the run |
 | `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"` |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
@@ -206,15 +216,16 @@ An entry past its date fails the run, so an accepted finding comes back for a
 decision. An entry for a Trivy settings finding may expire at most one year
 ahead, so it is renewed each year.
 
-With `refuse-fixable-exceptions` set, an entry for a vulnerability whose
-package already has a fixed version is refused, and the log names that
-version.
+With `refuse-fixable-exceptions` set, an entry for a vulnerability that would
+stop the run is refused once a released version of the package fixes it, and
+the log names that version. A fix that exists only as a commit does not count.
 
 ## Scanning a repository with no Go
 
 A repository with no Go code calls the security workflow alone. It runs the
 same source scanners and silencer check, and writes its own
-`security-report.json`.
+`security-report.json`. A `ref` input scans that commit in place of the run's
+own, and the report names the commit and repository the scans read.
 
 ```yaml
 jobs:

@@ -50,6 +50,9 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
+    outputs:
+      commit: ${{ steps.scanned.outputs.commit }}
+      repository: ${{ steps.scanned.outputs.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.source-artifact == ''
@@ -64,6 +67,16 @@ jobs:
       - name: Unpack the fetched commit
         if: inputs.source-artifact != ''
         run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+      # The report names this tree, which a ref input or a fetched artifact makes other than the caller's event.
+      - name: Name the commit and repository the scans read
+        id: scanned
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          url=$(git remote get-url origin)
+          repository=${url#"$GITHUB_SERVER_URL"/}
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "repository=${repository%.git}" >> "$GITHUB_OUTPUT"
       # job.workflow_sha is the commit of this workflow, whichever tag or branch the caller named.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,9 +139,9 @@ jobs:
         with:
           path: ~/.cache/trivy
           key: ${{ matrix.tool }}-db-${{ steps.day.outputs.day }}
-      # A fetched repository holds none of the commits the caller's event names.
+      # A fetched repository or a named ref holds commits other than those the caller's event names.
       - name: Name the commits this run brings
-        if: inputs.source-artifact == ''
+        if: inputs.source-artifact == '' && inputs.ref == ''
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -189,13 +202,15 @@ jobs:
       - name: Write security-report.json and render it as the run summary
         env:
           NEEDS: ${{ toJSON(needs) }}
+          COMMIT: ${{ needs.policy.outputs.commit }}
+          REPOSITORY: ${{ needs.policy.outputs.repository }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/findings"
           gates=$(jq -c 'map_values(.result)' <<<"$NEEDS")
           go run ./security/securitygate report -findings "$RUNNER_TEMP/findings" -tools security/tools.pin \
             -gates "$gates" -images '[]' -expect gitleaks,osv-scanner,trivy-config,semgrep,zizmor \
-            -repository "$GITHUB_REPOSITORY" -commit "$GITHUB_SHA" \
+            -repository "$REPOSITORY" -commit "$COMMIT" \
             -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -out "$RUNNER_TEMP/findings/security-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

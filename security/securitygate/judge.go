@@ -144,13 +144,14 @@ type osvAffected struct {
 		Name string
 	}
 	Ranges []struct {
+		Type   string
 		Events []struct {
 			Fixed string
 		}
 	}
 }
 
-// osvFixed lists every version the advisory names as fixing the package, since each release line may have its own.
+// osvFixed lists every released version the advisory names as fixing the package, since each release line may have its own.
 func osvFixed(affected []osvAffected, pkg string) string {
 	var fixed []string
 	for _, a := range affected {
@@ -158,6 +159,10 @@ func osvFixed(affected []osvAffected, pkg string) string {
 			continue
 		}
 		for _, r := range a.Ranges {
+			// A GIT range's fix is a commit, which no caller can upgrade to.
+			if r.Type == "GIT" {
+				continue
+			}
 			for _, e := range r.Events {
 				if e.Fixed != "" && !slices.Contains(fixed, e.Fixed) {
 					fixed = append(fixed, e.Fixed)
@@ -460,10 +465,12 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		valid = append(valid, e)
 	}
 	findings, applied := applyExceptions(res.Findings, valid)
+	var refusedFindings []int
 	if *refuseFixable {
 		for i, f := range findings {
-			if f.Excepted && f.Fixed != "" {
+			if f.Stops && f.Excepted && f.Fixed != "" {
 				findings[i].Excepted = false
+				refusedFindings = append(refusedFindings, i)
 				refused = append(refused, fmt.Sprintf("FAIL: %s %s on %s: its exception is refused, since the fixed version %s exists", *tool, f.Rule, f.Object, f.Fixed))
 			}
 		}
@@ -488,8 +495,8 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "FAIL: %s: an invalid exception: %v\n", *tool, e)
 		code = 1
 	}
-	for _, f := range findings {
-		if f.Stops && !f.Excepted {
+	for i, f := range findings {
+		if f.Stops && !f.Excepted && !slices.Contains(refusedFindings, i) {
 			fmt.Fprintf(stdout, "FAIL: %s %s on %s (%s)\n", *tool, f.Rule, f.Object, f.Severity)
 			code = 1
 		}

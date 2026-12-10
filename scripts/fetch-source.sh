@@ -13,7 +13,7 @@
 #
 #   exit 0  <out>/source.tar is written, and commit= and repository= are appended to GITHUB_OUTPUT when set
 #   exit 1  the identity, the exchange or the checkout failed, naming which
-#   exit 2  an argument, the route or its audience is missing
+#   exit 2  an argument is missing or malformed, or the route or its audience is missing
 #
 # Why this exists. The job that holds the run's identity runs none of the code it fetches, and the token
 # reaches git only through its environment, so neither the tree nor the artifact holds a credential.
@@ -42,6 +42,8 @@ main() {
   [ "$#" -eq 3 ] || usage
   local repo="$1" ref="$2" out="$3" work audience reply oidc token basic commit
   [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "ERROR: $repo is no <owner>/<name>" >&2; exit 2; }
+  # git reads a leading dash as an option, in the job that holds the exchanged token.
+  [[ $ref != -* ]] || { echo "ERROR: the ref $ref starts with a dash, so git would read it as an option" >&2; exit 2; }
   if [ -z "${CHECKOUT_TOKEN_URL:-}" ]; then
     echo "ERROR: $repo is named but the checkout-token-url input is empty, so no token can read it" >&2
     exit 2

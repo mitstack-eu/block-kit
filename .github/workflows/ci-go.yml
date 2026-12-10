@@ -132,6 +132,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # exchanged for a token reading the named repository
+    # Every later job checks out this commit when a ref is named, so a branch moving mid-run changes no job's tree.
     outputs:
       commit: ${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}
       repository: ${{ inputs.repository || github.repository }}
@@ -182,7 +183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.repository != ''
@@ -228,7 +229,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.repository != ''
@@ -290,7 +291,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.repository != ''
@@ -365,7 +366,7 @@ jobs:
     with:
       report: false
       go-version: ${{ inputs.go-version }}
-      ref: ${{ inputs.ref }}
+      ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
       source-artifact: ${{ inputs.repository != '' && 'ci-go-source' || '' }}
       runs-on: ${{ inputs.runs-on }}
       refuse-fixable-exceptions: ${{ inputs.refuse-fixable-exceptions }}

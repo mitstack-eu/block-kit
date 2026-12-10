@@ -146,9 +146,11 @@ main() {
     status=1
   fi
   # The image starts with no network and no mount, so its own code reaches nothing while it answers.
+  local probe=(docker run --rm --pull never)
+  [ -z "$platform" ] || probe+=(--platform "$platform")
   for path in "${writable[@]}"; do
-    if ! docker run --rm --pull never --network none --entrypoint test "$ref" -d "$path" -a -w "$path"; then
-      echo "FAIL: $name: the image's user cannot write $path, or the image holds no test command to ask"
+    if ! "${probe[@]}" --network none --entrypoint test "$ref" -d "$path" -a -w "$path"; then
+      echo "FAIL: $name: the image's user cannot write $path, the image holds no test command to ask, or this runner cannot start a ${platform:-native} image"
       status=1
     fi
   done
