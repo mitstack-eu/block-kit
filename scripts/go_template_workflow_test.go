@@ -308,14 +308,14 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	fetch := stepWhere(ci, "source", runs("scripts/fetch-source.sh"))
 	hasSetup := func(s map[string]string) bool { return s["env.SETUP"] != "" }
 	setup, build := stepWhere(ci, "build", hasSetup), stepWhere(ci, "build", runs("scripts/build-go.sh"))
-	steps := jobSteps(ci, "build")
-	setupAt := slices.IndexFunc(steps, hasSetup)
+	steps, setupAt := jobSteps(ci, "build"), slices.IndexFunc(jobSteps(ci, "build"), hasSetup)
 	order := slices.IndexFunc(steps, uses("actions/setup-go")) < setupAt && setupAt < slices.IndexFunc(steps, runs("scripts/build-go.sh"))
 	variables := len(slices.DeleteFunc(slices.Collect(maps.Keys(setup)), func(k string) bool { return !strings.HasPrefix(k, "env.") }))
-	push := stepWhere(ci, "push", runs("scripts/push-images.sh"))
-	report, gates := stepWhere(ci, "report", runs("securitygate report")), stepWhere(ci, "report", withID("gates"))
+	push, report, gates := stepWhere(ci, "push", runs("scripts/push-images.sh")), stepWhere(ci, "report", runs("securitygate report")), stepWhere(ci, "report", withID("gates"))
+	notInput := func(k string) bool { return strings.Count(k, ".") != 3 || !strings.Contains(k, ".inputs.") }
 	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
+		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check go-version images login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign] [go-version ref refuse-fixable-exceptions report runs-on source-artifact]"},
 		{"repository names the code to build, by default the caller's own", inputOf(ci, "repository"), "string ''"},
 		{"ref names the commit to build, by default the caller's own", inputOf(ci, "ref"), "string ''"},
 		{"checkout-token-url names the route that exchanges the run's identity", inputOf(ci, "checkout-token-url"), "string ''"},

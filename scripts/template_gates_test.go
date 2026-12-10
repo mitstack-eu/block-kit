@@ -747,7 +747,7 @@ printf '%s' "$EXCHANGE_ANSWER"
 exit "${EXCHANGE_EXIT:-0}"
 `
 
-// gitSpy logs the configuration git is handed through the environment, then runs the real git.
+// gitSpy logs the configuration git is handed through the environment, and the arguments of any env command, then runs the real git.
 func gitSpy(t *testing.T, bin string) {
 	t.Helper()
 	real, err := exec.LookPath("git")
@@ -755,6 +755,7 @@ func gitSpy(t *testing.T, bin string) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(bin, "git"), "#!/usr/bin/env bash\nenv | grep '^GIT_CONFIG_\\(KEY\\|VALUE\\)' >> \"$STUB_LOG/git.env\" || true\nexec "+real+" \"$@\"\n")
+	writeFile(t, filepath.Join(bin, "env"), "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/env.args\"\nexec /usr/bin/env \"$@\"\n")
 }
 
 func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNamedCommitWithNoStoredCredential(t *testing.T) {
@@ -812,12 +813,11 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 				t.Fatalf("unpacking source.tar: %v\n%s", err, raw)
 			}
 			config := strings.ToLower(readFile(t, filepath.Join(tree, ".git", "config")))
-			basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs-read-one"))
 			checkFields(t, "fetch-source.sh", "", []struct{ name, got, want string }{
 				{"the identity is asked for the audience", fmt.Sprint(strings.Contains(calls, "id-token-request?api-version=2.0&audience=https%3A%2F%2Fplatform.invalid")), "true"},
 				{"the exchange posts the repository and purpose to the route once", fmt.Sprint(strings.Contains(calls, `{"repo":"owner/app","purpose":"checkout"}`), strings.Contains(calls, c.url), strings.Count(calls, "-X POST")), "true true 1"},
 				{"the exchange carries the OIDC token as its bearer", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "curl.headers")), "Bearer oidc-token")), "true"},
-				{"git is handed the token as a header through its environment", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "git.env")), "basic "+basic)), "true"},
+				{"git is handed the token as a header through its environment, and no env command's arguments carry it", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "git.env")), "basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs-read-one"))), strings.Contains(readLog(t, filepath.Join(g.log, "env.args")), "basic")), "true false"},
 				{"the tree is at the named commit", git(t, tree, "rev-parse", "HEAD"), shas[0]},
 				{"origin/HEAD is the default branch head the scans read", git(t, tree, "rev-parse", "origin/HEAD"), shas[1]},
 				{"the tree stores no credential", fmt.Sprint(strings.Contains(config, "ghs-read-one"), strings.Contains(config, "extraheader")), "false false"},
