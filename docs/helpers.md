@@ -3491,23 +3491,27 @@ boots:
    nothing to it. It returns a `robot.Reading` with the hardware, the vSwitch
    VLAN and the location. None of them is secret, so the block passes them to
    whatever creates the short-lived server.
-2. Once that server is running, the block calls `Install` again. This second
-   call boots the rescue system and reads the hardware again, so `handOff`
-   can check that the `mac` this read reports is the one the first read
-   reported, which the server's secret was rendered for.
+2. The block learns that the server is running however it chooses, for
+   example by finding it in a Cloud server list, and calls `Install` again.
+   This second call boots the rescue system and reads the hardware again.
+   The block keeps the `Reading` the first call returned, and its `handOff`
+   compares the `hw.MAC` it is given with that reading's MAC, since the
+   server's secret was rendered for that card. On a mismatch, `handOff`
+   returns the server's Cloud ID in `Standing` together with an error.
    In a one-boot install, `handOff` puts the server it renders in the
    `Server` field of its `robot.HandOff`. Here it sets `Standing` to the
    running server's Cloud ID instead, with the port the server serves on and
    the `sha256//` hash of its TLS key, and `Server` is then ignored. The
-   install creates no server. It reads the running server's address through
-   the installer's `Cloud`, writes the disk from it, and deletes it whether
-   the write succeeds or fails.
+   `Install` call creates no server. It reads the running server's address
+   through the installer's `Cloud`, writes the disk from it, and deletes it
+   whether the write succeeds or fails.
 
-The block owns the running server until `handOff` returns its ID. From then
-on the install owns it and deletes it, even when `handOff` returns the ID
-beside an error. An install that fails before `handOff` returns, at the
-rescue boot or the read, leaves the running server alone, for the block to
-delete or to hand to its next `Install`.
+The block answers for the running server, which something else made on its
+behalf, until `handOff` returns the server's ID in `Standing`. From that
+moment the `Install` call deletes the server, whether `handOff` returned a
+nil error or an error beside it. When the `Install` call fails before
+`handOff` returns, at the rescue boot or the read, it leaves the running
+server alone, for the block to delete or to hand to its next `Install` call.
 
 `Install` refuses a nil `handOff` before any Robot call.
 
