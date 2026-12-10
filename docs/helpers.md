@@ -3478,6 +3478,43 @@ supplies, creates it on the vSwitch. Whether the hand-off succeeds or fails,
 the install deletes the short-lived server and the rescue key, restores the
 firewall and resets the server into its disk.
 
+Sometimes the block's own process must never hold the secret the short-lived
+server serves. A cluster's join keys are one such secret, since they stay on
+the cluster's control-plane nodes once it is installed. The block then has
+the short-lived server created by something that holds the secret, such as a
+Kubernetes Job running inside the cluster, and the install takes two rescue
+boots:
+
+1. `Installer.Read(ctx, target)` runs the install's steps up to the hardware
+   `read`. It then cleans up as `Install` does: it deletes the rescue key,
+   restores the firewall and resets the server into its disk, writing
+   nothing to it. It returns a `robot.Reading` with the hardware, the vSwitch
+   VLAN and the location. None of them is secret, so the block passes them to
+   whatever creates the short-lived server.
+2. The block learns that the server is running however it chooses, for
+   example by finding it in a Cloud server list, and calls `Install` again.
+   This second call boots the rescue system and reads the hardware again.
+   The block keeps the `Reading` the first call returned, and its `handOff`
+   compares the `hw.MAC` it is given with that reading's MAC, since the
+   server's secret was rendered for that card. On a mismatch, `handOff`
+   returns the server's Cloud ID in `Standing` together with an error.
+   In a one-boot install, `handOff` puts the server it renders in the
+   `Server` field of its `robot.HandOff`. Here it sets `Standing` to the
+   running server's Cloud ID instead, with the port the server serves on and
+   the `sha256//` hash of its TLS key, and `Server` is then ignored. The
+   `Install` call creates no server. It reads the running server's address
+   through the installer's `Cloud`, writes the disk from it, and deletes it
+   whether the write succeeds or fails.
+
+The block answers for the running server, which something else made on its
+behalf, until `handOff` returns the server's ID in `Standing`. From that
+moment the `Install` call deletes the server, whether `handOff` returned a
+nil error or an error beside it. When the `Install` call fails before
+`handOff` returns, at the rescue boot or the read, it leaves the running
+server alone, for the block to delete or to hand to its next `Install` call.
+
+`Install` refuses a nil `handOff` before any Robot call.
+
 The kit's module holds no SSH client. `Installer.Dial` opens the session, and the module
 `github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/rescuessh`
 provides one: `rescuessh.Config{Script: script}.Dial` accepts only a host key
