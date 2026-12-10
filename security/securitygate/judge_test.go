@@ -332,13 +332,16 @@ func TestRun_JudgeRefusesASettingsExceptionExpiringMoreThanOneYearAhead(t *testi
 	}
 }
 
-func TestJudge_SemgrepStopsOnAWarnLevelPartialParseLikeAnyOtherError(t *testing.T) {
-	const report = `{"results":[],"paths":{"scanned":["run.sh"]},
-	 "errors":[{"code":3,"level":"warn","type":["PartialParsing",[{"path":"run.sh","start":{"line":76,"col":1},"end":{"line":76,"col":30}}]],"message":"Syntax error at line run.sh:76","path":"run.sh"}]}`
+func TestJudge_SemgrepStopsOnEveryErrorAWarnLevelPartialParseIncludedNamingIt(t *testing.T) {
+	errs := map[string]string{
+		"PartialParsing": `{"code":3,"level":"warn","type":["PartialParsing",[{"path":"run.sh","start":{"line":76,"col":1},"end":{"line":76,"col":30}}]],"message":"Syntax error at line run.sh:76","path":"run.sh"}`,
+		"Timeout":        `{"code":3,"level":"error","type":"Timeout","rule_id":"go.sql-injection","message":"Timeout when running go.sql-injection on main.go","path":"main.go"}`,
+	}
+	for kind, e := range errs {
+		_, err := judge("semgrep", []byte(`{"results":[],"paths":{"scanned":["run.sh","main.go"]},"errors":[`+e+`]}`))
 
-	_, err := judge("semgrep", []byte(report))
-
-	if err == nil || !strings.Contains(err.Error(), "PartialParsing") {
-		t.Errorf("judge(semgrep) of a partial parse = %v; want the gate stopped, naming the partial parse", err)
+		if err == nil || !strings.Contains(err.Error(), kind) {
+			t.Errorf("judge(semgrep) of a %s error = %v; want the gate stopped, naming it", kind, err)
+		}
 	}
 }
