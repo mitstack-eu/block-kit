@@ -85,7 +85,7 @@ jobs:
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
 | `checkout-token-url`, `checkout-token-audience` | The web address that trades the run's identity token for a token that can only read the named repository, and the audience that address expects the identity token to name. Both are required once `repository` is set | Empty |
 | `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
-| `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one | `["ubuntu-latest"]` |
+| `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one. A separate list lets a caller keep the runners that hold credentials apart from the runners that run its code | `["ubuntu-latest"]` |
 
 Each entry of `images` may add three keys of its own.
 
