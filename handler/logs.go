@@ -40,6 +40,8 @@ func StoreFailed(err error) error {
 // checkSubscriptionLogs refuses a logs or log-values function the platform would never call, and a manifest listing either that the handler could not answer.
 func checkSubscriptionLogs(cfg Config, declared manifestDeclarations) error {
 	switch {
+	case declared.logValues && !declared.logs:
+		return errors.New("handler: the manifest lists log-values without logs, so the platform's manifest check refuses it, since the values listed are those of the lines a logs request reads")
 	case declared.logs && cfg.SubscriptionLogs == nil:
 		return errors.New("handler: the manifest lists the operation logs, so Config.SubscriptionLogs must name the function that reads a subscription's lines")
 	case !declared.logs && cfg.SubscriptionLogs != nil:
@@ -138,12 +140,14 @@ func callLogsFunction(ctx context.Context, read readLogs, req contract.Request, 
 			safe.LogSafe(req.SubscriptionID, secrets...),
 			req.Operation,
 			panicValueForLog(p, secrets))
-		got, err = nil, errors.New("handler: the block panicked reading the subscription's logs")
+		got, err = nil, fmt.Errorf("handler: the block panicked answering the subscription's %s request", req.Operation)
 	}()
 	return read(ctx, req.Desired())
 }
 
+// distinctValues sorts values, dropping repeats and empty values, since an empty filter sent back reads as no filter and widens the read, and keeps the first MaxLogValues.
 func distinctValues(values []string) []string {
+	values = slices.DeleteFunc(values, func(v string) bool { return v == "" })
 	slices.Sort(values)
 	values = slices.Compact(values)
 	return values[:min(len(values), contract.MaxLogValues)]

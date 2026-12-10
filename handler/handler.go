@@ -76,7 +76,7 @@ type Snapshotter interface {
 	Restore(ctx context.Context, d contract.Desired, unit, handover string) error
 }
 
-// Config wires a Handler; Resource, Manifest and JWKSURL are required, a nil Logs answers GET /logs with 404, and SubscriptionLogs, required exactly when the manifest lists the operation logs, answers a signed POST /logs with the lines of the subscription its request names.
+// Config wires a Handler; Resource, Manifest and JWKSURL are required, a nil Logs answers GET /logs with 404, SubscriptionLogs, required exactly when the manifest lists the operation logs, answers a signed POST /logs with the lines of the subscription its request names, and SubscriptionLogValues, required exactly when it lists log-values, answers a log-values request on that route with the values a filter takes.
 type Config struct {
 	Resource Resource
 

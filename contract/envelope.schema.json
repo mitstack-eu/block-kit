@@ -38,6 +38,10 @@
       "then": {"required": ["unit"], "properties": {"unit": {"minLength": 1}}}
     },
     {
+      "if": {"properties": {"operation": {"const": "log-values"}}, "required": ["operation"]},
+      "then": {"required": ["logValues"]}
+    },
+    {
       "if": {"properties": {"operation": {"const": "lease"}}, "required": ["operation", "leaseId"]},
       "then": {"required": ["caller"], "properties": {"caller": {"required": ["subscriptionId"], "properties": {"subscriptionId": {"minLength": 1}}}}}
     }

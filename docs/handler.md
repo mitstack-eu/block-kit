@@ -1263,7 +1263,7 @@ request carried scrubbed from every line.
 |---|---|
 | A signature, replay or OBO token check fails | 401, before your function runs |
 | The request's operation is neither `logs` nor `log-values` | 400 |
-| A `log-values` request to a block whose manifest does not list `log-values` | 400 |
+| A `log-values` request to a block whose manifest does not list `log-values`, as [reading a node's own lines](#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains | 400 |
 | A `logs` or `log-values` request sent to `/hook` | 400 |
 | The request's `filters`, described in the next section, hold a value the handler refuses | 400, naming the filter, before your function runs |
 | Your function returns a `handler.Refuse` error | 400, carrying its class |
@@ -1299,8 +1299,8 @@ a `contract.Desired`, and reads the filters from `d.LogsFilters`, which only a
 |---|---|---|
 | `namespace` | A Kubernetes name of at most 63 lowercase letters, digits and hyphens | Every namespace the subscription owns |
 | `pod` | A Kubernetes object name of at most 253 characters, which may also hold dots | Every pod the subscription owns |
-| `node` | A Kubernetes node name of at most 253 characters, which may also hold dots, read only by a block whose manifest lists `log-values` | Every node |
-| `service` | A name of at most 63 lowercase letters, digits and hyphens, such as `etcd` or `kernel`, read only by a block whose manifest lists `log-values` | Pod lines and every node service's lines |
+| `node` | A Kubernetes node name of at most 253 characters, which may also hold dots, read only by a block whose manifest lists `log-values`, as [reading a node's own lines](#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains | Every node |
+| `service` | A name of at most 63 lowercase letters, digits and hyphens, such as `etcd` or `kernel`, which a node runs outside any pod, read only by a block whose manifest lists `log-values` | Pod lines and the lines of every service a node runs |
 | `since` | An RFC 3339 time before `until`, at most 24 hours before it, or 24 hours and the five-minute drift when `until` is left out, since the sender read its own clock | 15 minutes before `until` |
 | `until` | An RFC 3339 time no later than the block's clock, give or take the five minutes a signed request may drift | Now |
 | `contains` | Text of at most 256 characters holding no control character, line break, or zero-width or direction-changing character, such as a newline | No text match |
@@ -1365,7 +1365,7 @@ wherever the block keeps its lines, such as a Loki or Cockpit instance.
 Such a block sets two functions, each of the type
 `func(ctx context.Context, d contract.Desired) ([]string, error)`.
 `Config.SubscriptionLogs` answers a `logs` request with lines, as in the
-section above, and now also applies `node` and `service`.
+section above, and also applies `node` and `service`.
 `Config.SubscriptionLogValues` answers a `log-values` request with the values
 one filter takes.
 
@@ -1407,15 +1407,16 @@ The function reads `logValues` as `d.LogValues`, the string
 `until` on a `log-values` request, so a block may refuse any other. The
 function returns the node names, or the service names, that the
 subscription's lines within the window hold. The handler sorts them, drops
-repeats, keeps the first 1,000, whatever `limit` says, and answers
+repeats and empty values, keeps the first 1,000, whatever `limit` says, and answers
 `{"values": ["cp-1", "cp-2"]}`, each request secret scrubbed.
 
 Either function wraps an error its log store caused in `handler.StoreFailed`.
 The JSON answer then holds `"failedAt": "store"` beside its `error` field,
 which carries the cause, so the platform tells the person the store failed
 the read rather than the block. The status stays what the wrapped error gives:
-400 for a `handler.Refuse` error, such as a store refusing the token the
-request carries for reading it, and 500 for any other.
+400 for a `handler.Refuse` error, such as a store refusing the read token
+the platform leased for this request and passed among its secrets, and 500
+for any other.
 
 In this example, `nodesIn` and `servicesIn` stand for your block's own reads
 of its log store:
@@ -1436,4 +1437,6 @@ cfg.SubscriptionLogValues = func(ctx context.Context, d contract.Desired) ([]str
 ```
 
 `handler.New` refuses a manifest listing `log-values` without a
-`Config.SubscriptionLogValues`, and the reverse, as it does for `logs`.
+`Config.SubscriptionLogValues`, and the reverse, as it does for `logs`. It
+also refuses one listing `log-values` without `logs`, which the platform's
+manifest check refuses too.
