@@ -54,16 +54,15 @@ type Hardware struct {
 	Disk string
 }
 
-// HandOff is the short-lived server a caller renders for the hardware read, the port it serves on and its TLS key's pin.
+// HandOff is the short-lived server for the hardware read, the port it serves on and its TLS key's pin.
 type HandOff struct {
 	Server ShortLivedServer
-	// Standing is a short-lived server made elsewhere, used in place of creating Server and deleted after use all the same.
+	// Standing is the Cloud ID of a server made elsewhere, which replaces Server and is deleted after use like it.
 	Standing int64
 	Port     int
 	Pin      string
 }
 
-// Reading is what a rescue boot reads of a server before any write.
 type Reading struct {
 	Hardware Hardware
 	VLAN     int
@@ -92,12 +91,14 @@ type Installer struct {
 // Install runs once from adoption to the reset that boots the written disk, which takes longer than a subscribe
 // waits, so a block runs it in the background. It refuses a server outside Locations before any write.
 func (i Installer) Install(ctx context.Context, t Target, handOff func(hw Hardware, vlan int, location string) (HandOff, error)) error {
+	if handOff == nil {
+		return fmt.Errorf("the install of server %d names no hand-off, so it would write nothing", t.Server)
+	}
 	_, err := i.install(ctx, t, handOff)
 	return err
 }
 
-// Read runs Install's steps up to the hardware read and boots the server back into its disk unwritten, for a caller
-// whose short-lived server is made elsewhere from what the read reports.
+// Read runs Install's steps up to the hardware read, then boots the server back into its disk unwritten.
 func (i Installer) Read(ctx context.Context, t Target) (Reading, error) {
 	j, err := i.install(ctx, t, nil)
 	if err != nil {
@@ -106,7 +107,6 @@ func (i Installer) Read(ctx context.Context, t Target) (Reading, error) {
 	return Reading{Hardware: j.hw, VLAN: j.vlan, Location: j.server.Location()}, nil
 }
 
-// install stops after the hardware read when handOff is nil.
 func (i Installer) install(ctx context.Context, t Target, handOff func(Hardware, int, string) (HandOff, error)) (job *install, err error) {
 	server, err := i.Robot.GetServer(ctx, t.Server)
 	if err != nil && ErrorCode(err) != "SERVER_NOT_FOUND" {
@@ -174,10 +174,10 @@ func (j *install) run(ctx context.Context) error {
 		return err
 	}
 	offer, err := j.handOff(hw, j.vlan, j.server.Location())
-	if err != nil {
+	if j.serverID = offer.Standing; err != nil {
 		return err
 	}
-	if j.serverID = offer.Standing; j.serverID == 0 {
+	if j.serverID == 0 {
 		if j.serverID, err = j.Cloud.CreateServer(ctx, offer.Server); err != nil {
 			return fmt.Errorf("creating the short-lived server of server %d: %w", j.target.Server, err)
 		}
