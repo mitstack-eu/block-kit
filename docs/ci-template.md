@@ -53,7 +53,8 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 
 Call the template from a job of your own workflow, at a release tag of the
 kit. Every job then runs the scripts and pins of that one commit. The
-repository's releases page lists the tags, and `v1.2.3` below stands for one.
+releases page of `mitstack-eu/block-kit` on GitHub lists the tags, and
+`v1.2.3` below stands for one.
 
 ```yaml
 jobs:
@@ -108,7 +109,7 @@ The template hands four outputs to the job that called it.
 |---|---|
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
-| `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; an image whose build record cannot be read lists none, and its log says so without failing the run |
+| `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; the list comes from the record of pulled images that Docker writes during the build, and an image whose record cannot be read lists none, and its log says so without failing the run |
 | `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
