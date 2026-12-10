@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 
@@ -21,7 +22,12 @@ type StoreFailure struct {
 	Err error
 }
 
-func (e *StoreFailure) Error() string { return e.Err.Error() }
+func (e *StoreFailure) Error() string {
+	if e.Err == nil {
+		return "the log store failed the read"
+	}
+	return e.Err.Error()
+}
 func (e *StoreFailure) Unwrap() error { return e.Err }
 
 // StoreFailed marks err as the log store's failure, so a logs or log-values answer names the step store, and leaves nil as nil.
@@ -62,7 +68,7 @@ func (h *Handler) serveSubscriptionLogs(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	secrets := req.SecretValues().All()
-	got, err := callLogsFunction(requestContext(r.Context(), req), read, req.Desired())
+	got, err := callLogsFunction(requestContext(r.Context(), req), read, req, secrets)
 	if err != nil {
 		h.writeLogsFailure(w, err, secrets)
 		return
@@ -122,14 +128,21 @@ func (h *Handler) writeLogsFailure(w http.ResponseWriter, err error, secrets []s
 	writeResponse(w, status, resp)
 }
 
-// callLogsFunction turns a panic in a logs or log-values function into an error carrying nothing from the panic value, as a verb's panic is answered.
-func callLogsFunction(ctx context.Context, read readLogs, d contract.Desired) (got []string, err error) {
+// callLogsFunction turns a panic in a logs or log-values function into an error carrying nothing from the panic value, and logs the value scrubbed, as a verb's panic is answered and logged.
+func callLogsFunction(ctx context.Context, read readLogs, req contract.Request, secrets []string) (got []string, err error) {
 	defer func() {
-		if recover() != nil {
-			got, err = nil, errors.New("handler: the block panicked reading the subscription's logs")
+		p := recover()
+		if p == nil {
+			return
 		}
+		log.Printf("handler: block %s subscription %s: %s panicked: %s",
+			safe.LogSafe(req.BlockID, secrets...),
+			safe.LogSafe(req.SubscriptionID, secrets...),
+			req.Operation,
+			panicValueForLog(p, secrets))
+		got, err = nil, errors.New("handler: the block panicked reading the subscription's logs")
 	}()
-	return read(ctx, d)
+	return read(ctx, req.Desired())
 }
 
 // distinctValues sorts values, drops repeats and keeps the first contract.MaxLogValues.

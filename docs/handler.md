@@ -1371,6 +1371,11 @@ the lines of one service a node runs. The handler refuses either filter with a
 400 naming it when the manifest does not list `log-values`, because such a
 block would answer every node's lines as if no filter were set.
 
+A block that lists `log-values` applies `node` and `service` or returns a
+`handler.Refuse` error naming the one it cannot apply. Unlike the filters
+above, it never ignores them, since the platform tells the person their read
+was narrowed to that node or service.
+
 A `log-values` request is a signed `POST /logs` with the operation
 `log-values` and a `logValues` field, `node` or `service`. Your function
 returns the values that filter takes in the subscription's lines within the
