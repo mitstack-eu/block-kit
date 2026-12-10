@@ -3493,17 +3493,21 @@ boots:
    whatever creates the short-lived server.
 2. Once that server is running, the block calls `Install` again. This second
    call boots the rescue system and reads the hardware again, so `handOff`
-   can check that the card is the one the server's secret was rendered for.
-   `handOff` returns a `robot.HandOff` whose `Standing` holds the server's
-   Cloud ID, with the port it serves on and the `sha256//` hash of its TLS
-   key. The install creates no server then. It reads the server's address
-   through the installer's `Cloud`, writes the disk from it, and deletes it
-   whether the write succeeds or fails. It also deletes it when `handOff`
-   returns it beside an error. `Server` is ignored whenever `Standing` is set.
+   can check that the `mac` this read reports is the one the first read
+   reported, which the server's secret was rendered for.
+   In a one-boot install, `handOff` puts the server it renders in the
+   `Server` field of its `robot.HandOff`. Here it sets `Standing` to the
+   running server's Cloud ID instead, with the port the server serves on and
+   the `sha256//` hash of its TLS key, and `Server` is then ignored. The
+   install creates no server. It reads the running server's address through
+   the installer's `Cloud`, writes the disk from it, and deletes it whether
+   the write succeeds or fails.
 
-Until `handOff` returns the server, the block owns it. An install that fails
-earlier, at the rescue boot or the read, leaves the server running for the
-block to delete or to use in its next `Install`.
+The block owns the running server until `handOff` returns its ID. From then
+on the install owns it and deletes it, even when `handOff` returns the ID
+beside an error. An install that fails before `handOff` returns, at the
+rescue boot or the read, leaves the running server alone, for the block to
+delete or to hand to its next `Install`.
 
 `Install` refuses a nil `handOff` before any Robot call.
 
