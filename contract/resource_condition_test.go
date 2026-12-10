@@ -156,6 +156,24 @@ func TestSetCondition_HoldsOnTheDefaultEveryDeclaringTypeGives(t *testing.T) {
 	}
 }
 
+func TestSetCondition_RefusesAValueTheInputDoesNotAllow(t *testing.T) {
+	m, err := contract.ParseManifest(edit(t, betaManifest, "      type: aws.vpc\n", "      type: aws.vpc\n      when: { input: mode, set: true }\n"))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	types := contract.TypeSnapshot{Version: 1, Types: []contract.SnapshotType{
+		{ID: "aws.vpc", Inputs: []contract.SnapshotInput{{Name: "mode", AllowedValues: []string{"a", "b"}}}},
+		{ID: "aws.security-group"},
+		{ID: "aws.ec2-instance"},
+	}}
+
+	_, err = contract.IncludedResources(m.Block.Spec.Resources, types, map[string]string{"mode": "bogus"})
+
+	if want := `resource "fallback-network" is created only while input "mode" holds a value, but the request gives it "bogus", which the input does not allow (it allows a, b)`; errText(err) != want {
+		t.Errorf("IncludedResources with a value the input does not allow refused %q, want %q", errText(err), want)
+	}
+}
+
 func TestSetCondition_RefusesAnInputNoResourceTypeDeclares(t *testing.T) {
 	m, err := contract.ParseManifest(whenSet(t, "{ input: noSuchInput, set: true }"))
 	if err != nil {
@@ -177,6 +195,7 @@ func TestSetCondition_IsRefusedWhereItWouldSayNothingOrTwoThings(t *testing.T) {
 	}{
 		{"set: false", whenSet(t, "{ input: serverNumber, set: false }"), []string{"spec.resources[0].when.set", "leave"}},
 		{"set beside values", whenSet(t, "{ input: serverNumber, set: true, values: [\"1\"] }"), []string{"spec.resources[0].when", "set", "values"}},
+		{"set beside an empty values", whenSet(t, "{ input: serverNumber, set: true, values: [] }"), []string{"spec.resources[0].when", "set", "values"}},
 		{"set on a requirement", edit(t, betaManifest, "    - type: aws.ec2-instance\n", "    - type: aws.ec2-instance\n      when: { input: serverNumber, set: true }\n"),
 			[]string{"spec.requires[0].when.set", "requirement"}},
 	} {
