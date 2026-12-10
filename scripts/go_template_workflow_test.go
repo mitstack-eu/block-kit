@@ -99,6 +99,7 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 		{"the template hands the pushed digests to its caller", fieldOf(all, "on.workflow_call.outputs.digests.value"), "${{ jobs.push.outputs.digests }}"},
 		{"the template runs the security workflow from its own repository and commit, not its caller's", fieldOf(all, "jobs.security.uses"), "$/.github/workflows/security.yml"},
 		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
+		{"no input or event skips a gate job, so a merge runs every gate again", fieldOf(all, "jobs.build.if") + fieldOf(all, "jobs.govulncheck.if") + fieldOf(all, "jobs.image.if") + fieldOf(all, "jobs.security.if"), "<absent><absent><absent><absent>"},
 	}
 	checkFields(t, "ci-go.yml", "", cases)
 	for _, input := range []string{"severity", "ignore-unfixed", "exceptions", "skip", "trivyignore", "config"} {
@@ -342,7 +343,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"security is handed the strict exception setting", fieldOf(ci, "jobs.security.with.refuse-fixable-exceptions"), strict},
 		{"push tags the source job's commit", push["env.COMMIT"], "${{ needs.source.outputs.commit }}"},
 		{"push tags $COMMIT, never the run's own commit", fmt.Sprint(strings.Contains(push["run"], `"$COMMIT"`), strings.Contains(push["run"], "GITHUB_SHA")), "true false"},
-		{"push runs on repository_dispatch too", fmt.Sprint(strings.Contains(fieldOf(ci, "jobs.push.if"), "github.event_name == 'repository_dispatch'")), "true"},
+		{"push runs on push, workflow_dispatch and repository_dispatch alone", fieldOf(ci, "jobs.push.if"), "inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')"},
 		{"push is handed the private-images input", push["env.PRIVATE_IMAGES"], "${{ inputs.private-images }}"},
 		{"build runs setup only when given", setup["if"], "inputs.setup != ''"},
 		{"build runs setup after the toolchain and before the build", fmt.Sprint(order), "true"},
