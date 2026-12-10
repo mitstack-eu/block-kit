@@ -184,6 +184,18 @@ func TestServeLogs_APanicInTheLogsFunctionLogsItsValueScrubbedAsAVerbsPanicDoes(
 	}
 }
 
+func TestServeLogValues_APanicInTheValuesFunctionAnswersAnErrorNamingTheOperation(t *testing.T) {
+	_ = captureLog(t)
+	panicking := func(context.Context, contract.Desired) ([]string, error) { panic("store client nil") }
+	x := newHarness(t, &kittest.FakeResource{}, then(servesLogValues(t, &logsReader{}, &logsReader{}), func(c *handler.Config) { c.SubscriptionLogValues = panicking }))
+
+	status, body := x.postLogValues("node", nil)
+
+	if got := decodeResponse(t, body); status != http.StatusInternalServerError || !strings.Contains(got.Error, "log-values") {
+		t.Errorf("answered %d with %s, want a 500 whose error names the log-values request the block panicked on", status, body)
+	}
+}
+
 func TestNew_RefusesALogsDeclarationWithoutItsFunction(t *testing.T) {
 	naming := map[string]func(*handler.Config){
 		"Config.SubscriptionLogs": servesBlock(listsLogs(t)),
@@ -262,7 +274,7 @@ func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogV
 func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheRequestsSecretsScrubbed(t *testing.T) {
 	const secret = "cockpit-token-s3cret"
 	until := time.Now().UTC().Truncate(time.Second)
-	v := &logsReader{lines: []string{"cp-2", "cp-1", "cp-2", "echoes " + secret}}
+	v := &logsReader{lines: []string{"cp-2", "", "cp-1", "cp-2", "echoes " + secret}}
 	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
 
 	status, body := x.postLogValues("node", map[string]any{
@@ -277,7 +289,7 @@ func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheReq
 		t.Fatalf("answered %d with %s, want 200 and a values answer", status, body)
 	}
 	if len(answer.Values) != 3 || answer.Values[0] != "cp-1" || answer.Values[1] != "cp-2" || strings.Contains(string(body), secret) {
-		t.Errorf("answered values %q, want cp-1, cp-2 and the third with its secret scrubbed", answer.Values)
+		t.Errorf("answered values %q, want cp-1, cp-2 and the third with its secret scrubbed, and no empty value, which as a filter would widen the read", answer.Values)
 	}
 	if len(v.calls) != 1 || v.calls[0].LogValues != "node" || !v.calls[0].LogsFilters.Until.Equal(until) {
 		t.Errorf("the values function got %+v, want one call listing node values up to %v", v.calls, until)
@@ -309,12 +321,13 @@ func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNo
 		name         string
 		values       bool
 		err          error
+		wantStatus   int
 		wantFailedAt string
 	}{
-		{"a lines read whose store failed", false, storeDown, contract.LogsFailedAtStore},
-		{"a lines read whose store refused the token", false, storeRefused, contract.LogsFailedAtStore},
-		{"a lines read failing before the store", false, errors.New("reading the hosted apps"), ""},
-		{"a values read whose store failed", true, storeDown, contract.LogsFailedAtStore},
+		{"a lines read whose store failed", false, storeDown, http.StatusInternalServerError, contract.LogsFailedAtStore},
+		{"a lines read whose store refused the token", false, storeRefused, http.StatusBadRequest, contract.LogsFailedAtStore},
+		{"a lines read failing before the store", false, errors.New("reading the hosted apps"), http.StatusInternalServerError, ""},
+		{"a values read whose store failed", true, storeDown, http.StatusInternalServerError, contract.LogsFailedAtStore},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,8 +341,8 @@ func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNo
 			}
 
 			got := decodeResponse(t, body)
-			if status == http.StatusOK || got.FailedAt != tc.wantFailedAt || got.Error == "" || strings.Contains(string(body), secret) {
-				t.Errorf("answered %d with %s, want a failure at %q, its cause and the secret scrubbed", status, body, tc.wantFailedAt)
+			if status != tc.wantStatus || got.FailedAt != tc.wantFailedAt || got.Error == "" || strings.Contains(string(body), secret) {
+				t.Errorf("answered %d with %s, want %d failing at %q, its cause and the secret scrubbed", status, body, tc.wantStatus, tc.wantFailedAt)
 			}
 		})
 	}
@@ -339,6 +352,9 @@ func TestNew_RefusesALogValuesDeclarationWithoutItsFunction(t *testing.T) {
 	naming := map[string]func(*handler.Config){
 		"Config.SubscriptionLogValues": then(servesBlock(listsLogValues(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
 		"does not list log-values": then(servesLogs(t, &logsReader{}), func(c *handler.Config) {
+			c.SubscriptionLogValues = (&logsReader{}).read
+		}),
+		"lists log-values without logs": then(servesBlock(withManifestEdit(t, plainV1Beta(t), "validate]", "validate, log-values]")), func(c *handler.Config) {
 			c.SubscriptionLogValues = (&logsReader{}).read
 		}),
 	}

@@ -760,6 +760,22 @@ func TestEnvelopeSchema_ListsTheLeaseOperation(t *testing.T) {
 	}
 }
 
+func TestEnvelopeSchema_RequiresLogValuesOnALogValuesRequest(t *testing.T) {
+	doc := jsonObject(t, contract.EnvelopeSchema)
+	rules, _ := doc["allOf"].([]any)
+
+	for _, rule := range rules {
+		rule, _ := rule.(map[string]any)
+		condition, _ := json.Marshal(rule["if"])
+		then, _ := rule["then"].(map[string]any)
+		required, _ := then["required"].([]any)
+		if strings.Contains(string(condition), `"const":"log-values"`) && slices.Contains(required, any("logValues")) {
+			return
+		}
+	}
+	t.Errorf("envelope.schema.json allOf = %v, want a rule requiring logValues when the operation is log-values, as DecodeRequest does", rules)
+}
+
 func TestEnvelopeSchema_ListsTheLogsOperation(t *testing.T) {
 	doc := jsonObject(t, contract.EnvelopeSchema)
 	operation, _ := doc["properties"].(map[string]any)["operation"].(map[string]any)
