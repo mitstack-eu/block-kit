@@ -52,7 +52,8 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 ## How to call it
 
 Call the template from a job of your own workflow, at a release tag of the
-kit. Every job then runs the scripts and pins of that one commit.
+kit. Every job then runs the scripts and pins of that one commit. The
+repository's releases page lists the tags, and `v1.2.3` below stands for one.
 
 ```yaml
 jobs:
@@ -83,7 +84,7 @@ jobs:
 | `go-version` | The Go release every job installs | `1.27.5` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
-| `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience that address expects the identity token to name. Both are required once `repository` is set | Empty |
+| `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience, the name of the intended receiver that GitHub writes into the identity token, so that only a route expecting that name accepts it. Both are required once `repository` is set | Empty |
 | `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
 | `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one. A separate list lets a caller keep the runners that hold credentials apart from the runners that run its code | `["ubuntu-latest"]` |
 
