@@ -216,17 +216,19 @@ merged across its entries not marked many. An input's allowed values are the
 values every declaring type allows, and its default stands only when every
 declaring type gives the same one. A request that leaves the input empty reads
 that default. `contract.CheckManifest` refuses an input none of the types
-declares, an input that declares no allowed values, and a listed value the
-input does not allow, naming the entry and the input. `handler.New` refuses the
+declares, and for a condition listing values it also refuses an input that
+declares no allowed values and a listed value the input does not allow, naming
+the entry and the input. `handler.New` refuses the
 same through `Config.Types`. In a block carrying `when`, it also refuses an
 entry not marked many that lists a type `Config.Types` does not hold, since the
 condition could not read that type's inputs.
 
 A resource entry may carry `set: true` in place of `values`, so it is created
 while its input holds any value and left out while the input is empty. It suits
-an input with no allowed values to list, such as the number of a server the
-user already owns, where the entries that read that server exist only once a
-number is given:
+an input with no allowed values to list. One case is the number of a server the
+user already owns: the block creates an entry for that server only once the user
+gives its number. Here the type `hetzner.dedicated-server` declares the input
+`serverNumber`:
 
 ```yaml
 resources:
@@ -237,11 +239,13 @@ resources:
 ```
 
 The input must still be one the block's resource types declare, but it needs no
-allowed values. A default every declaring type gives counts as a value, so an
-input with such a default always includes the entry. The parser refuses
-`set: false`, which would condition nothing, and `set` beside `values`, which
-would say two things. A requirement's `when` takes no `set`, so the parser and
-`contract.CheckManifest` refuse it there.
+allowed values. When it has some, the handler still refuses a value outside
+them with class `input-value`. A default every declaring type gives counts as a
+value, so an input with such a default always includes the entry. The parser
+refuses `set: false`, which would condition nothing, and `set` beside `values`,
+even an empty list, which would say two things. A requirement's condition,
+described below, takes no `set`, so the parser and `contract.CheckManifest`
+refuse it there.
 
 A subscribe, an upgrade and a validate of the block reach only the entries the
 request's inputs include, and `contract.IncludedResources` lists them. The

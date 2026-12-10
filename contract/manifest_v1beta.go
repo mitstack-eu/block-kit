@@ -193,7 +193,7 @@ func (d manifestDecoder) condition(n *yamlNode, path string) (*ResourceCondition
 	switch {
 	case !c.Set && n.kind == yamlMap && slices.Contains(n.keys, "set"):
 		return nil, fmt.Errorf("%s is false, which conditions nothing; leave it out and list values instead", fieldPath(path, "set"))
-	case c.Set && len(c.Values) > 0:
+	case c.Set && n.kind == yamlMap && slices.Contains(n.keys, "values"):
 		return nil, fmt.Errorf("%s carries both set and values; set creates the entry for any value of the input, so give it set or values alone", path)
 	case c.Set:
 		return c, nil

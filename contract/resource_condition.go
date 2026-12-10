@@ -175,6 +175,9 @@ func conditionHolds(c *ResourceCondition, resources []ManifestResource, types Ty
 	in := mergeInput(resources, types, c.Input)
 	value := params[c.Input]
 	if c.Set {
+		if value != "" && !in.anyValue && !slices.Contains(in.allowed, value) {
+			return false, fmt.Errorf("%s only while input %q holds a value, but the request gives it %q, which the input does not allow (it allows %s)", subject, c.Input, value, strings.Join(in.allowed, ", "))
+		}
 		return value != "" || in.fallback != "", nil
 	}
 	switch {
