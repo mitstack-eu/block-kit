@@ -165,6 +165,13 @@ func TestTeardownAfterBrokenSetup_ServesABlockWhoseManifestListsLogs(t *testing.
 	kittest.AssertTeardownAfterBrokenSetup(t, listsLogs)
 }
 
+func TestTeardownAfterBrokenSetup_ServesABlockWhoseManifestListsLogValues(t *testing.T) {
+	listsLogValues := brokenSetup(t, func(p *heldProvider) { p.findsOnTeardown = true })
+	listsLogValues.Manifest = []byte(strings.Replace(containerOnlyManifest, "validate]", "validate, logs, log-values]", 1))
+
+	kittest.AssertTeardownAfterBrokenSetup(t, listsLogValues)
+}
+
 func TestTeardownAfterBrokenSetup_RefusesASetupThatCannotBreakAnything(t *testing.T) {
 	noSideEffect := brokenSetup(t, func(p *heldProvider) { p.ignoresFaults = true })
 	noProvider := brokenSetup(t, func(*heldProvider) {})
