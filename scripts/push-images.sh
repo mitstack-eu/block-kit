@@ -6,6 +6,9 @@
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
+#   PRIVATE_IMAGES  true fails an image an anonymous reader can read once it is pushed, and one whose
+#                   anonymous read fails for any reason other than a refusal
+#
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
 #           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
 #           is printed and written to GITHUB_OUTPUT as digests when that is set
@@ -20,6 +23,25 @@ set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
+
+# refused_to_anonymous reads the pushed digest with no credential at all; a package a registry makes public on
+# its first push would otherwise be served to anyone.
+refused_to_anonymous() {
+  local crane="$1" ref="$2" anon answer
+  anon=$(mktemp -d)
+  if answer=$(DOCKER_CONFIG="$anon" "$crane" manifest "$ref" 2>&1 >/dev/null); then
+    rm -rf "$anon"
+    echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
+    return 1
+  fi
+  rm -rf "$anon"
+  if grep -qE 'UNAUTHORIZED|DENIED|NAME_UNKNOWN|MANIFEST_UNKNOWN|\b(401|403|404)\b' <<<"$answer"; then
+    echo "ok: $ref is refused to an anonymous reader"
+    return 0
+  fi
+  echo "FAIL: whether $ref reads as public cannot be read: $answer"
+  return 1
+}
 
 main() {
   [ "$#" -eq 5 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>" >&2; exit 2; }
@@ -55,6 +77,10 @@ main() {
       continue
     elif ! pushed=$("$crane" push "$tar" "$ref") || [ "${pushed##*@}" != "$built" ]; then
       echo "FAIL: $name: pushing $ref failed or pushed another digest (${pushed:-nothing})"
+      status=1
+      continue
+    fi
+    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" "$registry/$name@$built"; then
       status=1
       continue
     fi

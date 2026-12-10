@@ -43,8 +43,10 @@ judge_scan() {
     echo "ERROR: $tool exited $exit, so its report cannot be read as complete"
     return 2
   fi
+  local strict=()
+  [ "${REFUSE_FIXABLE_EXCEPTIONS:-false}" != true ] || strict=(-refuse-fixable-exceptions)
   securitygate judge -tool "$tool" -report "$report" -out "$out/$tool.findings.json" \
-    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" 2>&1
+    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" "${strict[@]}" 2>&1
 }
 
 # known_login refuses a login method the template does not list, since each listed one uses a short-lived
@@ -80,5 +82,6 @@ signed_as() {
 tracked_count() {
   local files
   files=$(git -C "$1" ls-files 2>/dev/null) || return 2
+  [ -z "${3:-}" ] || files=$(grep -Ev "$3" <<<"$files")
   grep -Ec "$2" <<<"$files" || true
 }

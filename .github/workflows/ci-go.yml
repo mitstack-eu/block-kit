@@ -18,14 +18,19 @@ name: ci-go
 #         push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 #         coverage-floor: 60
 #
-# No input loosens a scan: a finding is accepted only by an entry of the caller's security/exceptions.yaml
-# with a rule, an object, a reason, a proof link and an expiry, and security.yml fails a repository that
-# tracks any other file able to silence a scanner.
+# A caller that builds another repository names it with repository and ref, and the route that exchanges
+# the run's identity for a token reading it. Only the source job holds the run's identity while it reads
+# that repository, and it runs none of the code; every job that does reads the commit from the artifact it
+# uploads.
+#
+# No input loosens a scan: a finding is accepted only by an entry of the built repository's
+# security/exceptions.yaml with a rule, an object, a reason, a proof link and an expiry, and security.yml
+# fails a repository that tracks any other file able to silence a scanner.
 on:
   workflow_call:
     inputs:
       images:
-        description: 'The images to build, as a JSON list of {"name", "dockerfile", "context", "platform"}; [] builds none'
+        description: 'The images to build, as a JSON list of {"name", "dockerfile", "context", "platform", "build-args", "writable-paths"}; [] builds none'
         required: true
         type: string
       registry:
@@ -37,7 +42,7 @@ on:
         type: string
         default: ''
       aws-role:
-        description: The role the ecr login assumes through the run's OIDC token
+        description: The role the ecr login assumes through the run's OIDC token; empty uses the credentials the runner holds
         type: string
         default: ''
       aws-region:
@@ -53,7 +58,7 @@ on:
         type: boolean
         default: true
       extra-check:
-        description: A script in the caller's repository run with each local image reference; non-zero fails the image gate
+        description: A script in the built repository run with each local image reference; non-zero fails the image gate
         type: string
         default: ''
       coverage-floor:
@@ -63,23 +68,132 @@ on:
       go-version:
         type: string
         default: '1.27.5'
+      repository:
+        description: The repository to build, as <owner>/<name>; empty builds the caller's own
+        type: string
+        default: ''
+      ref:
+        description: The commit, branch or tag to build; empty builds the run's own commit, or the named repository's default branch
+        type: string
+        default: ''
+      checkout-token-url:
+        description: The route that exchanges the run's OIDC token for a token reading the named repository
+        type: string
+        default: ''
+      checkout-token-audience:
+        description: The audience the run's OIDC token is minted for when it is exchanged
+        type: string
+        default: ''
+      runs-on:
+        description: The runner labels, as a JSON list, of every job holding no OIDC grant
+        type: string
+        default: '["ubuntu-latest"]'
+      credential-runs-on:
+        description: The runner labels, as a JSON list, of the source, push and sign jobs, which hold one
+        type: string
+        default: '["ubuntu-latest"]'
+      setup:
+        description: A shell command the build job runs from the repository's root after the toolchain is installed and before the build and tests
+        type: string
+        default: ''
+      race:
+        description: Run the tests with Go's race detector
+        type: boolean
+        default: false
+      private-images:
+        description: Fail a push whose image an anonymous reader can read afterwards
+        type: boolean
+        default: false
+      refuse-fixable-exceptions:
+        description: Refuse an exception for a vulnerability while a fixed version exists
+        type: boolean
+        default: false
     outputs:
       digests:
         description: 'Each pushed image by digest, as {"<name>": "<registry>/<name>@sha256:..."}'
         value: ${{ jobs.push.outputs.digests }}
+      coverage:
+        description: The joined statement coverage of every module, in percent, whether or not it met the floor
+        value: ${{ jobs.build.outputs.coverage }}
+      base-images:
+        description: 'The base images each image built on, as {"<name>": [{"reference", "digest"}]}'
+        value: ${{ jobs.image.outputs.base-images }}
+      gates:
+        description: 'Each gate''s result and the report''s verdict, as {"gates": {..}, "verdict": "pass"|"fail"}'
+        value: ${{ jobs.report.outputs.gates }}
 
 permissions: {}
 
 jobs:
-  build:
-    name: build and test
-    runs-on: ubuntu-latest
+  # The one job holding the run's identity while it reads the code; it runs none of that code.
+  source:
+    name: source
+    runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     permissions:
       contents: read
+      id-token: write # exchanged for a token reading the named repository
+    # Every later job checks out this commit when a ref is named, so a branch moving mid-run changes no job's tree.
+    outputs:
+      commit: ${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}
+      repository: ${{ inputs.repository || github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.repository == ''
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Name the commit the run builds
+        id: commit
+        if: inputs.repository == ''
+        run: |
+          commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.repository != ''
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Check out the named repository's commit with a token the run's identity is exchanged for
+        id: fetch
+        if: inputs.repository != ''
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          REF: ${{ inputs.ref }}
+          CHECKOUT_TOKEN_URL: ${{ inputs.checkout-token-url }}
+          CHECKOUT_TOKEN_AUDIENCE: ${{ inputs.checkout-token-audience }}
+        run: bash scripts/fetch-source.sh "$REPOSITORY" "$REF" "$RUNNER_TEMP/source"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.repository != ''
+        with:
+          name: ci-go-source
+          path: ${{ runner.temp }}/source/source.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: build and test
+    needs: source
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      coverage: ${{ steps.build.outputs.coverage }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.repository == ''
+        with:
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.repository != ''
+        with:
+          name: ci-go-source
+          path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
+      - name: Unpack the named repository's commit
+        if: inputs.repository != ''
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       # job.workflow_sha is the commit of this template, whichever tag or branch the caller named.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,20 +208,39 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           cache: false
+      - name: Run the caller's setup command
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -eo pipefail -c "$SETUP"
       - name: Build, vet, lint and test every module against the coverage floor
+        id: build
         env:
           FLOOR: ${{ inputs.coverage-floor }}
+          RACE: ${{ inputs.race }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/build-go.sh" . "$FLOOR" "$RUNNER_TEMP/build"
 
   govulncheck:
     name: govulncheck
-    runs-on: ubuntu-latest
+    needs: source
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.repository == ''
         with:
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.repository != ''
+        with:
+          name: ci-go-source
+          path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
+      - name: Unpack the named repository's commit
+        if: inputs.repository != ''
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit
@@ -123,20 +256,23 @@ jobs:
       - name: Name the day the vulnerability database is cached for
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # A self-hosted runner keeps its home folder between runs but empties the temp folder per job, so only today's database lands here.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/govulndb
+          path: ${{ runner.temp }}/govulndb
           key: govulncheck-db-${{ steps.day.outputs.day }}
       - name: Fetch the day's Go vulnerability database once
         run: |
           set -euo pipefail
-          if [ ! -d ~/.cache/govulndb/index ]; then
-            mkdir -p ~/.cache/govulndb
+          if [ ! -d "$RUNNER_TEMP/govulndb/index" ]; then
+            mkdir -p "$RUNNER_TEMP/govulndb"
             curl -fsSL https://vuln.go.dev/vulndb.zip -o "$RUNNER_TEMP/vulndb.zip"
-            unzip -q -o "$RUNNER_TEMP/vulndb.zip" -d ~/.cache/govulndb
+            unzip -q -o "$RUNNER_TEMP/vulndb.zip" -d "$RUNNER_TEMP/govulndb"
           fi
-          echo "GOVULNCHECK_DB=file://$HOME/.cache/govulndb" >> "$GITHUB_ENV"
+          echo "GOVULNCHECK_DB=file://$RUNNER_TEMP/govulndb" >> "$GITHUB_ENV"
       - name: Scan every module for a vulnerable function it calls
+        env:
+          REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/scan-govulncheck.sh" . "$RUNNER_TEMP/govulncheck"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -148,13 +284,27 @@ jobs:
 
   image:
     name: image gates
-    runs-on: ubuntu-latest
+    needs: source
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
+    outputs:
+      base-images: ${{ steps.images.outputs.base-images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.repository == ''
         with:
+          ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.repository != ''
+        with:
+          name: ci-go-source
+          path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
+      - name: Unpack the named repository's commit
+        if: inputs.repository != ''
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit
@@ -175,9 +325,11 @@ jobs:
           path: ~/.cache/trivy
           key: trivy-image-db-${{ steps.day.outputs.day }}
       - name: Build each image locally, scan it, write its SBOM and run the extra check
+        id: images
         env:
           IMAGES: ${{ inputs.images }}
           EXTRA_CHECK: ${{ inputs.extra-check }}
+          REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
         run: |
           set -uo pipefail
           specs=$(jq -c '.[]' <<<"$IMAGES") || { echo "FAIL: the images input is no JSON list"; exit 1; }
@@ -185,6 +337,13 @@ jobs:
           while IFS= read -r spec; do
             [ -z "$spec" ] || bash "$RUNNER_TEMP/block-kit/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/images" || status=1
           done <<<"$specs"
+          base='{}'
+          for file in "$RUNNER_TEMP"/images/*.base-images.json; do
+            [ -f "$file" ] || continue
+            merged=$(jq -c --slurpfile b "$file" '. + $b[0]' <<<"$base") && base=$merged \
+              || echo "WARNING: the base-image record $file could not be read, so the output leaves it out" >&2
+          done
+          echo "base-images=$base" >> "$GITHUB_OUTPUT"
           exit "$status"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -204,19 +363,24 @@ jobs:
 
   security:
     name: scans
+    needs: source
     uses: $/.github/workflows/security.yml
     permissions:
       contents: read
     with:
       report: false
       go-version: ${{ inputs.go-version }}
+      ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
+      source-artifact: ${{ inputs.repository != '' && 'ci-go-source' || '' }}
+      runs-on: ${{ inputs.runs-on }}
+      refuse-fixable-exceptions: ${{ inputs.refuse-fixable-exceptions }}
 
   # A job runs only once each job it needs succeeded, so reaching this one means every gate passed.
   push:
     name: push
-    needs: [build, govulncheck, image, security]
-    if: inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    needs: [source, build, govulncheck, image, security]
+    if: inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')
+    runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     permissions:
       contents: read
       packages: write # github-packages
@@ -234,7 +398,7 @@ jobs:
           name: ci-go-images
           path: ${{ runner.temp }}/images
       - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
-        if: inputs.login == 'ecr'
+        if: inputs.login == 'ecr' && inputs.aws-role != ''
         with:
           role-to-assume: ${{ inputs.aws-role }}
           aws-region: ${{ inputs.aws-region }}
@@ -246,7 +410,9 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
           AWS_REGION: ${{ inputs.aws-region }}
           IDENTITY: ${{ github.server_url }}/${{ job.workflow_ref }}
-        run: bash scripts/push-images.sh "$RUNNER_TEMP/images" "$REGISTRY" "$LOGIN" "$GITHUB_SHA" "$IDENTITY"
+          COMMIT: ${{ needs.source.outputs.commit }}
+          PRIVATE_IMAGES: ${{ inputs.private-images }}
+        run: bash scripts/push-images.sh "$RUNNER_TEMP/images" "$REGISTRY" "$LOGIN" "$COMMIT" "$IDENTITY"
 
   # The signing token sits in a job that checks out only the kit and downloads nothing, so no caller code
   # runs beside it.
@@ -254,7 +420,7 @@ jobs:
     name: sign
     needs: push
     if: inputs.sign
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     permissions:
       contents: read
       packages: write # the signature is pushed beside the image
@@ -266,7 +432,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
-        if: inputs.login == 'ecr'
+        if: inputs.login == 'ecr' && inputs.aws-role != ''
         with:
           role-to-assume: ${{ inputs.aws-role }}
           aws-region: ${{ inputs.aws-region }}
@@ -285,11 +451,13 @@ jobs:
 
   report:
     name: security report
-    needs: [build, govulncheck, image, security, push, sign]
+    needs: [source, build, govulncheck, image, security, push, sign]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
+    outputs:
+      gates: ${{ steps.gates.outputs.gates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -309,6 +477,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           IMAGES: ${{ inputs.images }}
           DIGESTS: ${{ needs.push.outputs.digests }}
+          REPOSITORY: ${{ needs.source.outputs.repository || github.repository }}
+          COMMIT: ${{ needs.source.outputs.commit || (inputs.repository == '' && inputs.ref == '' && github.sha || '') }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/findings"
@@ -319,9 +489,19 @@ jobs:
           expect=govulncheck,gitleaks,osv-scanner,trivy-config,semgrep,zizmor
           [ "$images" = "[]" ] || expect="$expect,trivy-image"
           go run ./security/securitygate report -findings "$RUNNER_TEMP/findings" -tools security/tools.pin \
-            -gates "$gates" -images "$images" -expect "$expect" -repository "$GITHUB_REPOSITORY" -commit "$GITHUB_SHA" \
+            -gates "$gates" -images "$images" -expect "$expect" -repository "$REPOSITORY" -commit "$COMMIT" \
             -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -out "$RUNNER_TEMP/findings/security-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Hand each gate's result and the verdict to the caller
+        id: gates
+        if: always()
+        run: |
+          set -uo pipefail
+          if gates=$(jq -c '{gates, verdict}' "$RUNNER_TEMP/findings/security-report.json"); then
+            echo "gates=$gates" >> "$GITHUB_OUTPUT"
+          else
+            echo "security-report.json was not written, so no gate result is handed on"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

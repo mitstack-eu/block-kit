@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Finding is one scanner result under the standard's stop rule for that scanner.
+// Finding is one scanner result under the standard's stop rule for that scanner; Fixed names the versions that fix a vulnerability.
 type Finding struct {
 	Tool     string `json:"tool"`
 	Rule     string `json:"rule"`
@@ -19,6 +21,7 @@ type Finding struct {
 	Severity string `json:"severity"`
 	Stops    bool   `json:"stops"`
 	Excepted bool   `json:"excepted"`
+	Fixed    string `json:"fixed,omitempty"`
 }
 
 // Result is what judge read from one report; Counted says the scanner reports how many files it read.
@@ -100,7 +103,8 @@ func judgeOSV(raw []byte) (Result, error) {
 					Name, Version string
 				}
 				Vulnerabilities []struct {
-					ID string
+					ID       string
+					Affected []osvAffected
 				}
 				Groups []struct {
 					IDs         []string
@@ -127,11 +131,46 @@ func judgeOSV(raw []byte) (Result, error) {
 						}
 					}
 				}
-				res.Findings = append(res.Findings, Finding{Rule: "osv:" + v.ID, Object: p.Package.Name + "@" + p.Package.Version, Severity: severity, Stops: true})
+				res.Findings = append(res.Findings, Finding{Rule: "osv:" + v.ID, Object: p.Package.Name + "@" + p.Package.Version, Severity: severity, Stops: true,
+					Fixed: osvFixed(v.Affected, p.Package.Name)})
 			}
 		}
 	}
 	return res, nil
+}
+
+type osvAffected struct {
+	Package struct {
+		Name string
+	}
+	Ranges []struct {
+		Type   string
+		Events []struct {
+			Fixed string
+		}
+	}
+}
+
+// osvFixed lists every released version the advisory names as fixing the package, since each release line may have its own.
+func osvFixed(affected []osvAffected, pkg string) string {
+	var fixed []string
+	for _, a := range affected {
+		if a.Package.Name != pkg {
+			continue
+		}
+		for _, r := range a.Ranges {
+			// A GIT range's fix is a commit, which no caller can upgrade to.
+			if r.Type == "GIT" {
+				continue
+			}
+			for _, e := range r.Events {
+				if e.Fixed != "" && !slices.Contains(fixed, e.Fixed) {
+					fixed = append(fixed, e.Fixed)
+				}
+			}
+		}
+	}
+	return strings.Join(fixed, ", ")
 }
 
 func cvssSeverity(score string) string {
@@ -166,8 +205,9 @@ func judgeGovulncheck(raw []byte) (Result, error) {
 				ScannerName string `json:"scanner_name"`
 			}
 			Finding *struct {
-				OSV   string
-				Trace []frame
+				OSV          string
+				FixedVersion string `json:"fixed_version"`
+				Trace        []frame
 			}
 		}
 		err := dec.Decode(&msg)
@@ -198,6 +238,9 @@ func judgeGovulncheck(raw []byte) (Result, error) {
 			i = len(res.Findings)
 			index[key] = i
 			res.Findings = append(res.Findings, Finding{Rule: "govulncheck:" + msg.Finding.OSV, Object: top.Module + "@" + top.Version})
+		}
+		if msg.Finding.FixedVersion != "" {
+			res.Findings[i].Fixed = msg.Finding.FixedVersion
 		}
 		if reachOrder(reach) > reachOrder(res.Findings[i].Severity) {
 			res.Findings[i].Severity = reach
@@ -241,7 +284,7 @@ func judgeTrivyImage(raw []byte) (Result, error) {
 	for _, r := range rep.Results {
 		for _, v := range r.Vulnerabilities {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:" + v.VulnerabilityID, Object: v.PkgName + "@" + v.InstalledVersion,
-				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != ""})
+				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != "", Fixed: v.FixedVersion})
 		}
 		for _, l := range r.Licenses {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:license:" + l.Name, Object: l.PkgName,
@@ -337,6 +380,15 @@ func judgeZizmor(raw []byte) (Result, error) {
 	return res, nil
 }
 
+func matchesAny(findings []Finding, e Exception) bool {
+	return slices.ContainsFunc(findings, func(f Finding) bool { return f.Rule == e.Rule && f.Object == e.Object })
+}
+
+func expiresPastAYear(e Exception, today time.Time) bool {
+	expires, err := time.Parse(time.DateOnly, e.Expires)
+	return err == nil && expires.After(today.AddDate(1, 0, 0))
+}
+
 // An exception matches on rule and object together, never on a rule alone.
 func applyExceptions(findings []Finding, entries []Exception) ([]Finding, []Exception) {
 	out := append([]Finding(nil), findings...)
@@ -363,6 +415,7 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	exceptionsPath := fs.String("exceptions", "", "security/exceptions.yaml, when the repository holds one")
 	expectFiles := fs.Int("expect-files", -1, "how many files the scanner should have read, failing a scan that read none")
 	todayFlag := fs.String("today", "", "the date expiries are judged against, by default today in UTC")
+	refuseFixable := fs.Bool("refuse-fixable-exceptions", false, "refuse an exception for a vulnerability while a fixed version exists")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -399,12 +452,32 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	var valid []Exception
+	var refused []string
 	for _, e := range entries {
-		if validateException(e, today) == nil {
-			valid = append(valid, e)
+		if validateException(e, today) != nil {
+			continue
 		}
+		if *tool == "trivy-config" && matchesAny(res.Findings, e) && expiresPastAYear(e, today) {
+			refused = append(refused, fmt.Sprintf("FAIL: %s: the exception for %s on %s expires %s, more than one year ahead, and a settings exception is renewed each year",
+				*tool, e.Rule, e.Object, e.Expires))
+			continue
+		}
+		valid = append(valid, e)
 	}
 	findings, applied := applyExceptions(res.Findings, valid)
+	var refusedFindings []int
+	if *refuseFixable {
+		for i, f := range findings {
+			if f.Stops && f.Excepted && f.Fixed != "" {
+				findings[i].Excepted = false
+				refusedFindings = append(refusedFindings, i)
+				refused = append(refused, fmt.Sprintf("FAIL: %s %s on %s: its exception is refused, since the fixed version %s exists", *tool, f.Rule, f.Object, f.Fixed))
+			}
+		}
+		applied = slices.DeleteFunc(applied, func(e Exception) bool {
+			return !slices.ContainsFunc(findings, func(f Finding) bool { return f.Excepted && f.Rule == e.Rule && f.Object == e.Object })
+		})
+	}
 	file := findingsFile{Tool: *tool, Findings: findings, Exceptions: applied}
 	if res.Counted {
 		file.Scanned = &res.Scanned
@@ -414,12 +487,16 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	code := 0
+	for _, line := range refused {
+		fmt.Fprintln(stdout, line)
+		code = 1
+	}
 	for _, e := range invalid {
 		fmt.Fprintf(stdout, "FAIL: %s: an invalid exception: %v\n", *tool, e)
 		code = 1
 	}
-	for _, f := range findings {
-		if f.Stops && !f.Excepted {
+	for i, f := range findings {
+		if f.Stops && !f.Excepted && !slices.Contains(refusedFindings, i) {
 			fmt.Fprintf(stdout, "FAIL: %s %s on %s (%s)\n", *tool, f.Rule, f.Object, f.Severity)
 			code = 1
 		}

@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # image-gates.sh builds one image of a repository locally, scans it once for vulnerabilities, licences and
-# secrets, writes its CycloneDX SBOM, runs the caller's one extra check, and saves the image only when every
-# gate passed.
+# secrets, writes its CycloneDX SBOM, proves the image's user can write each folder the caller names, runs
+# the caller's one extra check, and saves the image only when every gate passed.
 #
-# Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..]}' <out dir>
+# Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..][,"build-args":{..}][,"writable-paths":[..]]}' <out dir>
 #
-#   EXTRA_CHECK  a script in the repository run with the local image reference; non-zero fails the gate
+#   build-args      an object of build arguments, each name a shell variable name
+#   writable-paths  folders, absolute or relative to the image's working directory, its user must be able to
+#                   write; the image must hold the test command the check runs
+#
+#   EXTRA_CHECK                a script in the repository run with the local image reference; non-zero fails
+#                              the gate
+#   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #
 #   exit 0  every gate passed, and <out>/<name>.tar and <out>/<name>.cdx.json are written
 #   exit 1  a gate failed, each named, and no tarball is written
-#   exit 2  the image description cannot be read
+#   exit 2  the image description cannot be read, or names a build argument or folder it may not
+#
+# <out>/<name>.base-images.json lists each base image the build pulled with the digest a registry served it
+# under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
 #
 # Why this exists. The image is pushed by a later job only from the tarball this gate saves, so an image
 # that failed a gate never reaches a registry.
@@ -18,9 +27,75 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
+# buildkit names a base the runner already held by its top layer's chain id, so the registry digest is read
+# back from the local image; an image whose digest cannot be told is left out rather than listed wrong.
+registry_digest() {
+  local inspect chain layer repo digest
+  inspect="$(docker image inspect "$1" 2>/dev/null)" || { printf '%s' "$2"; return; }
+  if jq -e --arg d "$2" 'any(.[0].RepoDigests[]?; endswith("@" + $d))' <<<"$inspect" >/dev/null 2>&1; then
+    printf '%s' "$2"
+    return
+  fi
+  chain=""
+  while read -r layer; do
+    if [ -z "$chain" ]; then chain="$layer"; else chain="sha256:$(printf '%s %s' "$chain" "$layer" | sha256sum | cut -d' ' -f1)"; fi
+  done < <(jq -r '.[0].RootFS.Layers[]?' <<<"$inspect" 2>/dev/null)
+  if [ "$chain" != "$2" ]; then
+    echo "$1 on the runner no longer holds the layers the build named, so the record leaves it out" >&2
+    return
+  fi
+  repo="${1%%@*}"
+  [[ "${repo##*/}" == *:* ]] && repo="${repo%:*}"
+  digest="$(jq -r --arg repo "$repo" '
+    def short: sub("^docker\\.io/"; "") | sub("^library/"; "");
+    [.[0].RepoDigests[]? | select((split("@")[0] | short) == ($repo | short)) | split("@")[1]] | first // empty' <<<"$inspect" 2>/dev/null)"
+  [ -n "$digest" ] || echo "$1 came from the runner's own image store, which holds no registry digest, so the record leaves it out" >&2
+  printf '%s' "$digest"
+}
+
+# record_base_images lists the image each FROM line pulled from the provenance docker build wrote, leaving
+# out the Dockerfile frontend, and prints [] when the metadata cannot be read.
+record_base_images() {
+  local metadata="$1" list resolved='[]' reference digest
+  if [ ! -s "$metadata" ]; then
+    echo "docker build wrote no metadata, so the build records no base image" >&2
+    echo '[]'
+    return
+  fi
+  if ! list="$(jq -c '
+    def short: sub("@sha256:[0-9a-f]+$"; "") | sub("^docker\\.io/"; "") | sub("^library/"; "");
+    (.["buildx.build.provenance"] // {}) as $p
+    | (if ($p.invocation.parameters.frontend // "") == "gateway.v0" then ($p.invocation.parameters.args.source // "" | short) else "" end) as $frontend
+    | [ ($p.materials // [])[]
+        | select((.uri | type) == "string" and (.uri | startswith("pkg:docker/")))
+        | (.uri | ltrimstr("pkg:docker/") | split("?")) as [$path, $query]
+        | ($path | gsub("%3[Aa]"; ":") | split("@")) as [$name, $version]
+        | (($query // "") | split("&") | map(select(startswith("digest="))) | (first // "") | ltrimstr("digest=")) as $pinned
+        | {reference: (if $version then $name + ":" + $version + (if $pinned != "" then "@" + $pinned else "" end)
+                       elif $pinned != "" then $name + "@" + $pinned else $name end),
+           digest: ("sha256:" + ((.digest.sha256 // "") | tostring))}
+        | select(.digest | test("^sha256:[0-9a-f]{64}$"))
+        | select($frontend == "" or (.reference | short) != $frontend) ]
+    | .[:64]' "$metadata" 2>&1)" || [[ "$list" != \[* ]]; then
+    echo "the build's metadata could not be read: ${list:0:300}" >&2
+    echo '[]'
+    return
+  fi
+  while IFS=$'\t' read -r reference digest; do
+    [ -n "$reference" ] || continue
+    digest="$(registry_digest "$reference" "$digest")"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || continue
+    resolved="$(jq -c --arg r "$reference" --arg d "$digest" '. + [{reference: $r, digest: $d}]' <<<"$resolved")"
+  done < <(jq -r '.[] | [.reference, .digest] | @tsv' <<<"$list" 2>/dev/null)
+  echo "$resolved"
+}
+
+# A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
+readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$'
+
 main() {
   [ "$#" -eq 3 ] || { echo "Usage: image-gates.sh <repository> <image json> <out dir>" >&2; exit 2; }
-  local repo spec="$2" out="$3" name dockerfile context platform trivy ref status=0
+  local repo spec="$2" out="$3" name dockerfile context platform trivy ref status=0 key value path
   repo=$(cd "$1" && pwd) || exit 2
   mkdir -p "$out" && out=$(cd "$out" && pwd) || exit 2
   if ! name=$(jq -er '.name | select(test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$spec") \
@@ -28,14 +103,36 @@ main() {
     echo "ERROR: $spec names no image with a lowercase name, a dockerfile and a context" >&2
     exit 2
   fi
+  if ! jq -e '(.["build-args"] // {} | type == "object" and all(.[]; type == "string"))
+              and (.["writable-paths"] // [] | type == "array" and all(.[]; type == "string"))' <<<"$spec" >/dev/null; then
+    echo "ERROR: $name: build-args must be an object of strings and writable-paths a list of strings" >&2
+    exit 2
+  fi
   platform=$(jq -r '.platform // ""' <<<"$spec")
   ref="block-kit-ci/$name:${GITHUB_SHA:-local}"
-  local build=(build --load -f "$repo/$dockerfile" -t "$ref")
+  local build=(build --load -f "$repo/$dockerfile" -t "$ref" --metadata-file "$out/$name.metadata.json") writable=()
   [ -z "$platform" ] || build+=(--platform "$platform")
-  if ! docker "${build[@]}" "$repo/$context"; then
+  while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "ERROR: $name: the build argument \"$key\" is no variable name" >&2
+      exit 2
+    fi
+    build+=(--build-arg "$key=$value")
+  done < <(jq -j '.["build-args"] // {} | to_entries[] | .key, "\u0000", .value, "\u0000"' <<<"$spec")
+  while IFS= read -r -d '' path; do
+    if [[ ! $path =~ $WRITABLE_PATH || $path == *..* ]]; then
+      echo "ERROR: $name: the writable path \"$path\" is no folder name without .. or a leading dash" >&2
+      exit 2
+    fi
+    writable+=("$path")
+  done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
+  rm -f "$out/$name.metadata.json"
+  if ! BUILDX_METADATA_PROVENANCE=min docker "${build[@]}" "$repo/$context"; then
     echo "FAIL: $name: the image did not build"
     exit 1
   fi
+  jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
+    || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
   trivy=$(template_tool trivy) || exit 1
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
   rm -f "$report" "$sbom"
@@ -48,6 +145,15 @@ main() {
     echo "FAIL: $name: the CycloneDX SBOM is empty or unreadable"
     status=1
   fi
+  # The image starts with no network and no mount, so its own code reaches nothing while it answers.
+  local probe=(docker run --rm --pull never)
+  [ -z "$platform" ] || probe+=(--platform "$platform")
+  for path in "${writable[@]}"; do
+    if ! "${probe[@]}" --network none --entrypoint test "$ref" -d "$path" -a -w "$path"; then
+      echo "FAIL: $name: the image's user cannot write $path, the image holds no test command to ask, or this runner cannot start a ${platform:-native} image"
+      status=1
+    fi
+  done
   if [ -n "${EXTRA_CHECK:-}" ]; then
     if [[ ! $EXTRA_CHECK =~ ^[A-Za-z0-9._/-]+$ || $EXTRA_CHECK == /* || $EXTRA_CHECK == *..* ]]; then
       echo "FAIL: $name: the extra check $EXTRA_CHECK is no path inside the repository"

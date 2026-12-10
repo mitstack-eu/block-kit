@@ -7,6 +7,7 @@
 #   SCAN_RANGE        the commits gitleaks scans, such as <base>..<head>, when both ends are in the clone
 #   SCAN_DEFAULT_REF  the default branch, such as origin/main; without a usable range gitleaks scans the
 #                     commits since the head left it, or the head commit alone, and never the whole tree
+#   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #
 #   exit 0  no finding stops the run
 #   exit 1  a finding stops it, or an exception is invalid
@@ -16,11 +17,15 @@
 #
 # Why this exists. Every config and ignore path the scanners take is the kit's, and refuse-silencers.sh
 # fails a repository tracking a file a scanner would read in its place, so no file a pull request adds can
-# loosen a scan, and a scanner that read nothing is not read as clean.
+# loosen a scan, and a scanner that read nothing is not read as clean. The settings scan skips every folder
+# named testdata or tests at any depth.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
+
+# Test fixtures hold settings written to fail on purpose, so the settings scan reads no folder named for them.
+readonly FIXTURE_DIRS_GLOB='**/testdata' TEST_DIRS_GLOB='**/tests' FIXTURE_DIRS='(^|/)(testdata|tests)/'
 
 usage() {
   echo "Usage: scan-source.sh <gitleaks|osv-scanner|zizmor|trivy-config|semgrep> <repository> <out dir>" >&2
@@ -74,7 +79,9 @@ scan_gitleaks() {
 scan_osv() {
   local repo="$1" report="$2" bin
   bin=$(template_tool osv-scanner) || return 2
-  "$bin" scan --recursive --all-packages --allow-no-lockfiles --no-ignore --format json \
+  # govulncheck's own job judges whether a vulnerable Go function is called, and osv-scanner's call analysis
+  # fails on a module holding no package, so osv-scanner reports every vulnerable module it requires.
+  "$bin" scan --recursive --all-packages --allow-no-lockfiles --no-ignore --no-call-analysis=go --format json \
     --config "$TEMPLATE_KIT/security/osv-scanner-config.toml" --output-file "$report" "$repo"
 }
 
@@ -87,7 +94,8 @@ scan_zizmor() {
 scan_trivy_config() {
   local repo="$1" report="$2" bin
   bin=$(template_tool trivy) || return 2
-  "$bin" config --config "" --ignorefile "" --include-non-failures --format json --output "$report" "$repo"
+  "$bin" config --config "" --ignorefile "" --include-non-failures --skip-dirs "$FIXTURE_DIRS_GLOB" \
+    --skip-dirs "$TEST_DIRS_GLOB" --format json --output "$report" "$repo"
 }
 
 scan_semgrep() {
@@ -100,7 +108,7 @@ scan_semgrep() {
 
 # A directory git cannot list would count no files, which reads as nothing to scan.
 count_or_stop() {
-  tracked_count "$1" "$2" && return 0
+  tracked_count "$1" "$2" "${3:-}" && return 0
   echo "ERROR: git cannot list the files of $1, so what the scanner must read is unknown" >&2
   return 2
 }
@@ -121,7 +129,7 @@ main() {
       ;;
     zizmor) scan_zizmor "$repo" "$report" || status=$? ;;
     trivy-config)
-      expect=$(count_or_stop "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$') || exit 2
+      expect=$(count_or_stop "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$' "$FIXTURE_DIRS") || exit 2
       scan_trivy_config "$repo" "$report" || status=$?
       ;;
     semgrep)

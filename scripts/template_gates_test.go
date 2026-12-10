@@ -5,11 +5,14 @@ package scripts_test
 import (
 	"bufio"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -316,6 +319,12 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 					t.Errorf("%s args %q lack %q", c.tool, args, want)
 				}
 			}
+			// osv-scanner leaves reachability to govulncheck, and the settings scan skips the folders fixtures live in.
+			for _, want := range map[string][]string{"osv-scanner": {"--no-call-analysis=go"}, "trivy-config": {"--skip-dirs", "**/testdata", "**/tests"}}[c.tool] {
+				if !slices.Contains(args, want) {
+					t.Errorf("%s args %q lack %q", c.tool, args, want)
+				}
+			}
 			if c.tool == "osv-scanner" {
 				if config := valueAfter(args, "--config"); !strings.HasSuffix(config, "/security/osv-scanner-config.toml") {
 					t.Errorf("osv-scanner --config = %q; want the kit's own, so no osv-scanner.toml in the repository applies", config)
@@ -369,6 +378,7 @@ func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(
 		{"trivy config exiting 1", "trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, "1", 2, []string{"trivy-config", "exited 1"}},
 		{"semgrep exiting 2", "semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go"]},"errors":[]}`, "2", 2, []string{"semgrep", "exited 2"}},
 		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7"}},
+		{"osv-scanner's stop names the advisory and the vulnerable module", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7 on golang.org/x/text@0.2.0"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -719,5 +729,347 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 				}
 			}
 		})
+	}
+}
+
+// exchangeStub stands in for curl: it answers the run's identity request with an OIDC token and the checkout-token route with EXCHANGE_ANSWER, logging every call and header.
+const exchangeStub = `#!/usr/bin/env bash
+prev=""
+for a; do
+  case "$prev" in
+    -H|--header) case "$a" in @*) cat "${a#@}" >> "$STUB_LOG/curl.headers" ;; *) printf '%s\n' "$a" >> "$STUB_LOG/curl.headers" ;; esac ;;
+  esac
+  prev=$a
+done
+printf '%s\n' "$*" >> "$STUB_LOG/curl.calls"
+case "$*" in *id-token-request*) echo '{"value":"oidc-token"}'; exit 0 ;; esac
+printf '%s' "$EXCHANGE_ANSWER"
+exit "${EXCHANGE_EXIT:-0}"
+`
+
+// gitSpy logs the configuration git is handed through the environment, and the arguments of any env command, then runs the real git.
+func gitSpy(t *testing.T, bin string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(bin, "git"), "#!/usr/bin/env bash\nenv | grep '^GIT_CONFIG_\\(KEY\\|VALUE\\)' >> \"$STUB_LOG/git.env\" || true\nexec "+real+" \"$@\"\n")
+	writeFile(t, filepath.Join(bin, "env"), "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG/env.args\"\nexec /usr/bin/env \"$@\"\n")
+}
+
+func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNamedCommitWithNoStoredCredential(t *testing.T) {
+	repo, shas := gitRepo(t, writes("main.go", "package main\n"), writes("README.md", "later\n"))
+	server := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(server, "owner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repo, filepath.Join(server, "owner", "app")); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{
+		"GITHUB_SERVER_URL=file://" + server,
+		"ACTIONS_ID_TOKEN_REQUEST_URL=https://id.invalid/id-token-request?api-version=2.0",
+		"ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token",
+		"CHECKOUT_TOKEN_AUDIENCE=https://platform.invalid",
+	}
+	const route = "https://platform.invalid/checkout-token"
+	cases := []struct {
+		name, ref, url, answer, curlExit string
+		exit                             int
+		naming                           []string
+	}{
+		{"a named repository is checked out at the named commit with the exchanged token", shas[0], route, `{"token":"ghs-read-one"}`, "0", 0, nil},
+		{"no checkout-token-url fails, naming the missing input", shas[0], "", `{"token":"ghs-read-one"}`, "0", 2, []string{"checkout-token-url"}},
+		{"an exchange answering no token fails, naming the route", shas[0], route, `{"error":"denied"}`, "0", 1, []string{route}},
+		{"an exchange the route refuses fails, naming the route and its reason", shas[0], route, `{"message":"repository not allowed"}`, "22", 1, []string{route, "repository not allowed"}},
+		{"a checkout-token-url that is not https is refused before any identity is minted", shas[0], "http://platform.invalid/checkout-token", `{"token":"ghs-read-one"}`, "0", 2, []string{"http://platform.invalid/checkout-token", "https"}},
+		{"a ref git would read as an option is refused before any token is asked for", "--upload-pack=touch owned", route, `{"token":"ghs-read-one"}`, "0", 2, []string{"--upload-pack=touch owned"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", nil)
+			writeFile(t, filepath.Join(g.bin, "curl"), exchangeStub)
+			gitSpy(t, g.bin)
+			out, output := t.TempDir(), filepath.Join(t.TempDir(), "github-output")
+			writeFile(t, output, "")
+			env := append(slices.Clone(base), "CHECKOUT_TOKEN_URL="+c.url, "EXCHANGE_ANSWER="+c.answer, "EXCHANGE_EXIT="+c.curlExit, "GITHUB_OUTPUT="+output)
+
+			text, exit := g.run(env, "fetch-source.sh", "owner/app", c.ref, out)
+
+			wantNaming(t, "fetch-source.sh", text, exit, c.exit, c.naming...)
+			calls := readLog(t, filepath.Join(g.log, "curl.calls"))
+			if c.exit == 2 && calls != "" {
+				t.Errorf("fetch-source.sh asked for a token though its arguments are refused:\n%s", calls)
+			}
+			if c.exit != 0 {
+				if _, err := os.Stat(filepath.Join(out, "source.tar")); err == nil {
+					t.Error("fetch-source.sh wrote source.tar though it fetched nothing")
+				}
+				return
+			}
+			tree := t.TempDir()
+			if raw, err := exec.Command("tar", "-xf", filepath.Join(out, "source.tar"), "-C", tree).CombinedOutput(); err != nil {
+				t.Fatalf("unpacking source.tar: %v\n%s", err, raw)
+			}
+			config := strings.ToLower(readFile(t, filepath.Join(tree, ".git", "config")))
+			checkFields(t, "fetch-source.sh", "", []struct{ name, got, want string }{
+				{"the identity is asked for the audience", fmt.Sprint(strings.Contains(calls, "id-token-request?api-version=2.0&audience=https%3A%2F%2Fplatform.invalid")), "true"},
+				{"the exchange posts the repository and purpose to the route once", fmt.Sprint(strings.Contains(calls, `{"repo":"owner/app","purpose":"checkout"}`), strings.Contains(calls, c.url), strings.Count(calls, "-X POST")), "true true 1"},
+				{"the exchange carries the OIDC token as its bearer", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "curl.headers")), "Bearer oidc-token")), "true"},
+				{"git is handed the token as a header through its environment, and no env command's arguments carry it", fmt.Sprint(strings.Contains(readLog(t, filepath.Join(g.log, "git.env")), "basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs-read-one"))), strings.Contains(readLog(t, filepath.Join(g.log, "env.args")), "basic")), "true false"},
+				{"the tree is at the named commit", git(t, tree, "rev-parse", "HEAD"), shas[0]},
+				{"origin/HEAD is the default branch head the scans read", git(t, tree, "rev-parse", "origin/HEAD"), shas[1]},
+				{"the tree stores no credential", fmt.Sprint(strings.Contains(config, "ghs-read-one"), strings.Contains(config, "extraheader")), "false false"},
+				{"GITHUB_OUTPUT names the commit", fmt.Sprint(strings.Contains(readLog(t, output), "commit="+shas[0]+"\n")), "true"},
+			})
+		})
+	}
+}
+
+// toolsModule is a module that pins a tool through the tool directive and holds no package of its own.
+var toolsModule = writes("tools/go.mod", "module example.com/tools\n\ngo 1.26\n\ntool golang.org/x/text/cmd/gotext\n\nrequire golang.org/x/text v0.3.7 // indirect\n")
+
+func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.T) {
+	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
+	g := newGateRun(t, repo, []string{"golangci-lint"})
+	g.answer("golangci-lint", "", "0")
+
+	text, exit := g.run(nil, "build-go.sh", repo, "50", t.TempDir())
+
+	wantNaming(t, "build-go.sh", text, exit, 0, "example.com/tools holds no package")
+}
+
+func TestBuildGo_RunsTheTestsUnderTheRaceDetectorOnlyWhenAsked(t *testing.T) {
+	raceOnly := writes("race_test.go", "//go:build race\n\npackage m\n\nimport \"testing\"\n\nfunc TestUnderTheRaceDetector(t *testing.T) { t.Fatal(\"built with the race detector\") }\n")
+	for race, naming := range map[string][]string{"true": {"built with the race detector"}, "false": nil} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), raceOnly)...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
+
+		text, exit := g.run([]string{"RACE=" + race}, "build-go.sh", repo, "0", t.TempDir())
+
+		wantNaming(t, "build-go.sh with race "+race, text, exit, min(len(naming), 1), naming...)
+	}
+}
+
+var coverageOutput = regexp.MustCompile(`(?m)^coverage=\d+\.\d$`)
+
+func TestBuildGo_WritesTheJoinedCoverageAsAnOutputWhetherOrNotItMeetsTheFloor(t *testing.T) {
+	var figures [2]string
+	for i, floor := range []string{"0", "99"} {
+		repo, _ := gitRepo(t, goModule("", "example.com/m")...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
+		output := filepath.Join(t.TempDir(), "github-output")
+		writeFile(t, output, "")
+
+		text, exit := g.run([]string{"GITHUB_OUTPUT=" + output}, "build-go.sh", repo, floor, t.TempDir())
+
+		wantNaming(t, "build-go.sh -floor "+floor, text, exit, i)
+		figures[i] = coverageOutput.FindString(readLog(t, output))
+	}
+	if figures[0] == "" || figures[0] != figures[1] {
+		t.Errorf("the coverage output under the floors 0 and 99 = %q; want the same coverage=<percent> whether or not it meets the floor", figures)
+	}
+}
+
+// govulncheckStub answers like govulncheck: a directory holding no Go file matches no package, which it reports as an error.
+const govulncheckStub = `#!/usr/bin/env bash
+printf '%s\n' "$PWD" >> "$STUB_LOG/govulncheck.dirs"
+if [ -z "$(find . -name '*.go' -print -quit)" ]; then
+  echo "govulncheck: no packages matched the provided patterns" >&2
+  exit 2
+fi
+echo '{"config":{"scanner_name":"govulncheck"}}'
+`
+
+func TestScanGovulncheck_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.T) {
+	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
+	g := newGateRun(t, repo, []string{"govulncheck"})
+	g.stub("govulncheck", govulncheckStub)
+
+	text, exit := g.run(nil, "scan-govulncheck.sh", repo, t.TempDir())
+
+	wantNaming(t, "scan-govulncheck.sh", text, exit, 0, "tools holds no package")
+}
+
+func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVersionWhenStrict(t *testing.T) {
+	const called = `{"finding":{"osv":"GO-2026-7","fixed_version":"v0.3.0","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}`
+	const exception = "exceptions:\n  - rule: govulncheck:GO-2026-7\n    object: golang.org/x/text@v0.2.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 9999-12-31\n"
+	for strict, naming := range map[string][]string{"true": {"GO-2026-7", "v0.3.0"}, "false": nil} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), writes("security/exceptions.yaml", exception))...)
+		g := newGateRun(t, repo, []string{"govulncheck"})
+		g.answer("govulncheck", called, "0")
+
+		text, exit := g.run([]string{"REFUSE_FIXABLE_EXCEPTIONS=" + strict}, "scan-govulncheck.sh", repo, t.TempDir())
+
+		wantNaming(t, "scan-govulncheck.sh with strict "+strict, text, exit, min(len(naming), 1), naming...)
+	}
+}
+
+func TestScanSource_TrivyConfigMustReadEverySettingsFileOutsideATestdataOrTestsFolder(t *testing.T) {
+	for _, c := range []struct{ path, refusal string }{{"tests/y.tf", ""}, {"latests/Dockerfile", "zero files where 1 exist"}} {
+		repo, _ := gitRepo(t, writes("testdata/Dockerfile", "FROM scratch\n"), writes("policies/tests/case/Dockerfile", "FROM scratch\n"),
+			writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"), writes(c.path, "FROM scratch\n"))
+		g := newGateRun(t, repo, []string{"trivy"})
+		g.answer("trivy", `{"Results":[]}`, "0")
+
+		text, exit := g.run(nil, "scan-source.sh", "trivy-config", repo, t.TempDir())
+
+		wantNaming(t, "scan-source.sh trivy-config with "+c.path, text, exit, 2*min(len(c.refusal), 1), c.refusal)
+	}
+}
+
+func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
+	const app = `{"name":"app","dockerfile":"Dockerfile","context":"."`
+	const spec = app + `,"platform":"linux/arm64","build-args":{"WRITABLE_PATHS":"/data var/cache"},"writable-paths":["/data","var/cache"]}`
+	cases := []struct {
+		name, spec, runExit string
+		exit                int
+		naming              []string
+	}{
+		{name: "an image whose user can write every path passes and is saved", spec: spec, runExit: "0", exit: 0},
+		{name: "a path the image's user cannot write, or an image the runner cannot start, fails the gate, naming the path and the platform", spec: spec, runExit: "1", exit: 1,
+			naming: []string{"/data", "cannot write", "linux/arm64"}},
+		{name: "a writable path that climbs out through .. is refused", spec: app + `,"writable-paths":["data/../etc"]}`, runExit: "0", exit: 2, naming: []string{"data/../etc"}},
+		{name: "a build argument whose name is no variable name is refused", spec: app + `,"build-args":{"BAD KEY":"x"}}`, runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, writes("Dockerfile", "FROM scratch\n"))
+			g := newGateRun(t, repo, []string{"trivy"}, "docker")
+			g.answer("trivy", `{"Results":[]}`, "0")
+			g.answer("docker-run", "", c.runExit)
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			out := t.TempDir()
+
+			text, exit := g.run([]string{"GITHUB_SHA=c0ffee"}, "image-gates.sh", repo, c.spec, out)
+
+			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.exit == 0) {
+				t.Errorf("image tarball saved = %v; want %v", err == nil, c.exit == 0)
+			}
+			if c.spec != spec {
+				return
+			}
+			if arg := valueAfter(g.args("docker-build"), "--build-arg"); arg != "WRITABLE_PATHS=/data var/cache" {
+				t.Errorf("docker build --build-arg = %q; want WRITABLE_PATHS=/data var/cache", arg)
+			}
+			if c.runExit != "0" {
+				return
+			}
+			for _, path := range []string{"/data", "var/cache"} {
+				if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:c0ffee -d " + path + " -a -w " + path + "\n"; !strings.Contains(g.calls(), probe) {
+					t.Errorf("no offline docker run, started for the image's own platform, tests that its user can write %s:\n%s", path, g.calls())
+				}
+			}
+		})
+	}
+}
+
+// recordDocker writes the build metadata the test left in $STUB_LOG/metadata.json where docker build is told to, and answers docker image inspect from $STUB_LOG/inspect.json.
+const recordDocker = `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+prev=""
+case "$1" in
+  build)
+    for a; do
+      if [ "$prev" = --metadata-file ] && [ -f "$STUB_LOG/metadata.json" ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
+      prev=$a
+    done ;;
+  image) [ -f "$STUB_LOG/inspect.json" ] && cat "$STUB_LOG/inspect.json" || exit 1 ;;
+  save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
+esac
+exit 0
+`
+
+func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnTheRecord(t *testing.T) {
+	golang := "sha256:" + strings.Repeat("a", 64)
+	metadata := `{"buildx.build.provenance":{"materials":[` +
+		`{"uri":"pkg:docker/docker/dockerfile@1?platform=linux%2Famd64","digest":{"sha256":"` + strings.Repeat("f", 64) + `"}},` +
+		`{"uri":"pkg:docker/golang@1.27?platform=linux%2Famd64","digest":{"sha256":"` + strings.Repeat("a", 64) + `"}}],` +
+		`"invocation":{"parameters":{"frontend":"gateway.v0","args":{"source":"docker/dockerfile:1"}}}}}`
+	for _, c := range []struct{ name, metadata, want string }{
+		{"each base the build pulled is listed with its digest, the Dockerfile frontend left out", metadata, `{"app":[{"reference":"golang:1.27","digest":"` + golang + `"}]}`},
+		{"a build that wrote no metadata records an empty list and still passes", "", `{"app":[]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, writes("Dockerfile", "FROM golang:1.27\n"))
+			g := newGateRun(t, repo, []string{"trivy"})
+			writeFile(t, filepath.Join(g.bin, "docker"), recordDocker)
+			g.answer("trivy", `{"Results":[]}`, "0")
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			if c.metadata != "" {
+				writeFile(t, filepath.Join(g.log, "metadata.json"), c.metadata)
+			}
+			writeFile(t, filepath.Join(g.log, "inspect.json"), `[{"RepoDigests":["golang@`+golang+`"],"RootFS":{"Layers":["sha256:1"]}}]`)
+			out := t.TempDir()
+
+			text, exit := g.run(nil, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, out)
+
+			wantNaming(t, "image-gates.sh", text, exit, 0)
+			if got := strings.TrimSpace(readLog(t, filepath.Join(out, "app.base-images.json"))); got != c.want {
+				t.Errorf("app.base-images.json = %s; want %s\n%s", got, c.want, text)
+			}
+		})
+	}
+}
+
+func TestPushImages_FailsAPrivatePushWhoseImageReadsAsPublicToAnAnonymousReader(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	cases := []struct {
+		name, private, anonExit, anonErr string
+		exit                             int
+		naming                           []string
+	}{
+		{"an image an anonymous reader is refused passes", "true", "1", "UNAUTHORIZED: authentication required", 0, nil},
+		{"an image an anonymous reader can read fails, naming it", "true", "0", "", 1, []string{"ghcr.io/example/app", "public"}},
+		{"an anonymous read that fails for another reason fails closed", "true", "1", "dial tcp: connection refused", 1, []string{"ghcr.io/example/app", "connection refused"}},
+		{"without private-images no anonymous read runs", "false", "0", "", 0, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			images := t.TempDir()
+			writeFile(t, filepath.Join(images, "app.tar"), "image")
+			g := newGateRun(t, "", []string{"crane", "cosign"})
+			g.stub("cosign", "#!/usr/bin/env bash\nexit 1\n")
+			g.stub("crane", `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+case "$1" in
+  auth) cat >/dev/null ;;
+  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; else echo "MANIFEST_UNKNOWN" >&2; exit 1; fi ;;
+  push) echo "$3@sha256:aaaa" ;;
+  manifest)
+    if [ -z "${DOCKER_CONFIG:-}" ] || [ -n "$(ls -A "$DOCKER_CONFIG" 2>/dev/null)" ]; then echo "read with credentials" >&2; exit 3; fi
+    [ -z "$ANON_ERR" ] || echo "$ANON_ERR" >&2
+    exit "$ANON_EXIT" ;;
+esac
+`)
+
+			text, exit := g.run([]string{"PRIVATE_IMAGES=" + c.private, "ANON_EXIT=" + c.anonExit, "ANON_ERR=" + c.anonErr, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+				"push-images.sh", images, "ghcr.io/example", "github-packages", commit, "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main")
+
+			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
+			if read := strings.Contains(g.calls(), "manifest ghcr.io/example/app@sha256:aaaa"); read != (c.private == "true") {
+				t.Errorf("an anonymous read of the pushed digest ran = %v; want %v\n%s", read, c.private == "true", g.calls())
+			}
+		})
+	}
+}
+
+func TestRegistryLogin_ECRWithNoRoleLogsInWithTheCredentialsTheRunnerHolds(t *testing.T) {
+	g := newGateRun(t, "", []string{"crane"}, "aws")
+	g.answer("aws", "password", "0")
+	g.stub("crane", "#!/usr/bin/env bash\nprintf 'crane %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\ncat >/dev/null\n")
+
+	text, exit := g.run([]string{"AWS_REGION=eu-central-1"}, "registry-login.sh", "123456789012.dkr.ecr.eu-central-1.amazonaws.com/apps", "ecr")
+
+	wantNaming(t, "registry-login.sh", text, exit, 0)
+	if args := g.args("aws"); strings.Join(args, " ") != "ecr get-login-password --region eu-central-1" {
+		t.Errorf("aws args = %q; want ecr get-login-password --region eu-central-1 with the runner's own credentials", args)
+	}
+	if !strings.Contains(g.calls(), "crane auth login 123456789012.dkr.ecr.eu-central-1.amazonaws.com -u AWS --password-stdin") {
+		t.Errorf("crane was not logged in to the registry host:\n%s", g.calls())
 	}
 }
