@@ -895,7 +895,7 @@ func TestScanGovulncheck_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *
 
 func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVersionWhenStrict(t *testing.T) {
 	const called = `{"finding":{"osv":"GO-2026-7","fixed_version":"v0.3.0","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}`
-	const exception = "exceptions:\n  - rule: govulncheck:GO-2026-7\n    object: golang.org/x/text@v0.2.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 2027-06-01\n"
+	const exception = "exceptions:\n  - rule: govulncheck:GO-2026-7\n    object: golang.org/x/text@v0.2.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 9999-12-31\n"
 	for strict, naming := range map[string][]string{"true": {"GO-2026-7", "v0.3.0"}, "false": nil} {
 		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), writes("security/exceptions.yaml", exception))...)
 		g := newGateRun(t, repo, []string{"govulncheck"})
