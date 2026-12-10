@@ -944,7 +944,7 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
 			out := t.TempDir()
 
-			text, exit := g.run(nil, "image-gates.sh", repo, c.spec, out)
+			text, exit := g.run([]string{"GITHUB_SHA=c0ffee"}, "image-gates.sh", repo, c.spec, out)
 
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
 			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.exit == 0) {
@@ -960,7 +960,7 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 				return
 			}
 			for _, path := range []string{"/data", "var/cache"} {
-				if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:local -d " + path + " -a -w " + path + "\n"; !strings.Contains(g.calls(), probe) {
+				if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:c0ffee -d " + path + " -a -w " + path + "\n"; !strings.Contains(g.calls(), probe) {
 					t.Errorf("no offline docker run, started for the image's own platform, tests that its user can write %s:\n%s", path, g.calls())
 				}
 			}

@@ -25,11 +25,11 @@ func writes(path, content string) change { return change{write: map[string]strin
 
 func removes(path string) change { return change{remove: []string{path}} }
 
-// hermeticEnv keeps the caller's git config and storage variables out of the throwaway repository and the scans.
+// hermeticEnv keeps the caller's git settings and a CI runner's own variables out of the throwaway repository and the scripts.
 func hermeticEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
+		if prefix, _, _ := strings.Cut(kv, "_"); prefix != "GIT" && prefix != "GITHUB" && prefix != "RUNNER" && prefix != "ACTIONS" {
 			env = append(env, kv)
 		}
 	}
