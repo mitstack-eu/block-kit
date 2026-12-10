@@ -102,13 +102,14 @@ func CheckRequirementConditions(requires []ManifestRequirement, resources []Mani
 	return nil
 }
 
-// judgeCondition refuses an input the block's resource types do not declare, and, unless the condition is Set, one they list
-// no allowed values for and a listed value one of them does not allow; subject names the entry and verb says what the condition decides.
+// judgeCondition refuses an undeclared input, Set beside Values, and for listed values an input with none allowed or a value it does not allow.
 func judgeCondition(c ResourceCondition, resources []ManifestResource, types TypeCatalogue, subject, verb string) error {
 	in := mergeInput(resources, types, c.Input)
 	switch {
 	case !in.declared:
 		return fmt.Errorf("%s names input %q, which none of the block's resource types declares", subject, c.Input)
+	case c.Set && len(c.Values) > 0:
+		return fmt.Errorf("%s carries both set and values on input %q; set creates the entry for any value of the input, so give it set or values alone", subject, c.Input)
 	case c.Set:
 		return nil
 	case in.anyValue:
@@ -174,19 +175,20 @@ func conditionHolds(c *ResourceCondition, resources []ManifestResource, types Ty
 	}
 	in := mergeInput(resources, types, c.Input)
 	value := params[c.Input]
+	when := fmt.Sprintf("only for some values of input %q", c.Input)
 	if c.Set {
-		if value != "" && !in.anyValue && !slices.Contains(in.allowed, value) {
-			return false, fmt.Errorf("%s only while input %q holds a value, but the request gives it %q, which the input does not allow (it allows %s)", subject, c.Input, value, strings.Join(in.allowed, ", "))
-		}
-		return value != "" || in.fallback != "", nil
+		when = fmt.Sprintf("only while input %q holds a value", c.Input)
+	}
+	if value != "" && !in.anyValue && !slices.Contains(in.allowed, value) {
+		return false, fmt.Errorf("%s %s, but the request gives it %q, which the input does not allow (it allows %s)", subject, when, value, strings.Join(in.allowed, ", "))
 	}
 	switch {
+	case c.Set:
+		return value != "" || in.fallback != "", nil
 	case value == "" && in.fallback == "":
-		return false, fmt.Errorf("%s only for some values of input %q, but the request gives it no value and its types give no one default", subject, c.Input)
+		return false, fmt.Errorf("%s %s, but the request gives it no value and its types give no one default", subject, when)
 	case value == "":
 		value = in.fallback
-	case !in.anyValue && !slices.Contains(in.allowed, value):
-		return false, fmt.Errorf("%s only for some values of input %q, but the request gives it %q, which the input does not allow (it allows %s)", subject, c.Input, value, strings.Join(in.allowed, ", "))
 	}
 	return slices.Contains(c.Values, value), nil
 }

@@ -180,8 +180,7 @@ func (d manifestDecoder) entry(n *yamlNode, path string, requirement bool) (mani
 	return e, nil
 }
 
-// condition refuses a condition naming no input, and one that lists no value and is not set, since either would leave its
-// entry never created; it refuses set beside values, which would say two things.
+// condition refuses one naming no input or neither set nor values, which would never create its entry, and set beside values.
 func (d manifestDecoder) condition(n *yamlNode, path string) (*ResourceCondition, error) {
 	c := &ResourceCondition{}
 	if err := d.decode(n, reflect.ValueOf(c).Elem(), path); err != nil {

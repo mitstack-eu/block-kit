@@ -186,7 +186,7 @@ type ManifestResource struct {
 	When *ResourceCondition `json:"when,omitempty"`
 }
 
-// ResourceCondition names an input of the block's resource types and the values of it a resource entry is created for, or a requirement is needed for, or with Set a resource entry created while the input holds any value; an entry without one always is.
+// ResourceCondition makes an entry depend on one input of the block's resource types: on the listed Values, or for a resource entry with Set, on the input holding any value.
 type ResourceCondition struct {
 	Input  string   `json:"input"`
 	Values []string `json:"values,omitempty"`
