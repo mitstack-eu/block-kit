@@ -1,4 +1,4 @@
-// A logs request's filters reach a block on a logs request alone, are checked against their bounds, and fill what was left out with the read path's defaults.
+// A logs or log-values request's filters reach a block on those operations alone, are checked against their bounds, and fill what was left out with the read path's defaults.
 package contract_test
 
 import (
@@ -13,7 +13,7 @@ var filtersNow = time.Date(2026, 7, 15, 21, 15, 0, 0, time.UTC)
 
 const filtersSkew = 5 * time.Minute
 
-func TestRequestDesired_CarriesLogsFiltersOnALogsRequestAlone(t *testing.T) {
+func TestRequestDesired_CarriesLogsFiltersOnALogsOrLogValuesRequestAlone(t *testing.T) {
 	filters := contract.LogsFilters{Pod: "web-7d9", Limit: 200}
 	cases := []struct {
 		operation string

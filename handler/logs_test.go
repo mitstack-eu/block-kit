@@ -1,4 +1,4 @@
-// A block whose manifest lists logs answers a signed POST /logs with the lines its logs function reads for that subscription's request.
+// A block whose manifest lists logs or log-values answers a signed POST /logs with the lines or filter values its function reads for that subscription's request.
 package handler_test
 
 import (
