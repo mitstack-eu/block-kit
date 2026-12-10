@@ -26,8 +26,9 @@ const (
 var shortLivedAddress = netip.MustParseAddr("10.0.1.3")
 
 type fakeCloud struct {
-	created []robot.ShortLivedServer
-	deleted []int64
+	created   []robot.ShortLivedServer
+	addressed []int64
+	deleted   []int64
 }
 
 func (c *fakeCloud) CreateServer(_ context.Context, s robot.ShortLivedServer) (int64, error) {
@@ -35,7 +36,8 @@ func (c *fakeCloud) CreateServer(_ context.Context, s robot.ShortLivedServer) (i
 	return int64(len(c.created)), nil
 }
 
-func (c *fakeCloud) ServerAddress(context.Context, int64) (netip.Addr, error) {
+func (c *fakeCloud) ServerAddress(_ context.Context, id int64) (netip.Addr, error) {
+	c.addressed = append(c.addressed, id)
 	return shortLivedAddress, nil
 }
 
@@ -362,6 +364,122 @@ func TestInstall_ReturnsTheCallersRefusalAndCreatesNoServer(t *testing.T) {
 	}
 	if len(h.cloud.created) != 0 {
 		t.Errorf("the Cloud created %v, want nothing", h.cloud.created)
+	}
+	assertCleanedUp(t, h)
+}
+
+func TestRead_ReportsTheHardwareVLANAndLocationAndBootsTheServerBackIntoItsDiskWithNoWrite(t *testing.T) {
+	h := newHandOff(t, "NBG1-DC3")
+
+	got, err := h.installer.Read(context.Background(), h.target)
+
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	want := robot.Reading{Hardware: robot.Hardware{EFI: true, MAC: net.HardwareAddr{0x9c, 0x6b, 0x00, 0x55, 0xd8, 0xf5}, Disk: firstSerial}, VLAN: robot.FirstVLAN, Location: "nbg1"}
+	if got.Hardware.EFI != want.Hardware.EFI || got.Hardware.MAC.String() != want.Hardware.MAC.String() || got.Hardware.Disk != want.Hardware.Disk || got.VLAN != want.VLAN || got.Location != want.Location {
+		t.Errorf("Read = %+v, want %+v", got, want)
+	}
+	if wantRuns := [][]string{{"read"}}; !slices.EqualFunc(h.rescue.runs, wantRuns, slices.Equal[[]string]) || !h.rescue.closed {
+		t.Errorf("the rescue session ran %q and closed=%v, want the read alone and the session closed", h.rescue.runs, h.rescue.closed)
+	}
+	if len(h.cloud.created) != 0 || len(h.cloud.deleted) != 0 {
+		t.Errorf("the Cloud created %v and deleted %v, want no short-lived server", h.cloud.created, h.cloud.deleted)
+	}
+	if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
+		t.Errorf("the firewall after the read holds %v, want the target's %v", got, want)
+	}
+	assertCleanedUp(t, h)
+}
+
+func TestRead_RefusesALocationOutsideTheThreeAndChangesNothing(t *testing.T) {
+	h := newHandOff(t, "ASH-DC1")
+
+	_, err := h.installer.Read(context.Background(), h.target)
+
+	if refusedClass(err) != "location-unsupported" {
+		t.Fatalf("Read = %v, want the location-unsupported refusal", err)
+	}
+	if writes := h.robot.Writes(); len(writes) != 0 || len(h.dialed) != 0 {
+		t.Errorf("the refused read wrote %v to Robot and dialled %v, want nothing", writes, h.dialed)
+	}
+}
+
+func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *testing.T) {
+	const standing = 42
+	for _, tc := range []struct{ name, writeErr string }{
+		{"the write succeeds", ""},
+		{"the write fails", "the image server at 10.0.1.3 gave no answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandOff(t, "FSN1-DC14")
+			if tc.writeErr != "" {
+				h.rescue.writeErr = errors.New(tc.writeErr)
+			}
+
+			err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) {
+				return robot.HandOff{Standing: standing, Port: 8443, Pin: handOffPin}, nil
+			})
+
+			if tc.writeErr == "" && err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			if tc.writeErr != "" && (err == nil || !strings.Contains(err.Error(), tc.writeErr)) {
+				t.Fatalf("Install = %v, want the rescue script's %q", err, tc.writeErr)
+			}
+			if len(h.cloud.created) != 0 || !slices.Equal(h.cloud.addressed, []int64{standing}) {
+				t.Errorf("the Cloud created %v and was asked the address of %v, want no server created and the standing %d's address read", h.cloud.created, h.cloud.addressed, standing)
+			}
+			wantWrite := []string{"write", "4000", "10.0.1.2/24", "10.0.1.1", "10.0.1.3", "8443", handOffPin, firstSerial}
+			if len(h.rescue.runs) != 2 || !slices.Equal(h.rescue.runs[1], wantWrite) {
+				t.Errorf("the rescue session ran %q, want the read and then %q", h.rescue.runs, wantWrite)
+			}
+			if !slices.Equal(h.cloud.deleted, []int64{standing}) {
+				t.Errorf("the Cloud deleted %v, want the standing server %d deleted, since it holds the secret", h.cloud.deleted, standing)
+			}
+			assertCleanedUp(t, h)
+		})
+	}
+}
+
+func TestInstall_DeletesTheStandingServerAHandOffNamesBesideItsError(t *testing.T) {
+	h := newHandOff(t, "FSN1-DC14")
+	refused := errors.New("the card the server read is not the one the image was rendered for")
+
+	err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) {
+		return robot.HandOff{Standing: 42}, refused
+	})
+
+	if !errors.Is(err, refused) {
+		t.Fatalf("Install = %v, want the hand-off's error", err)
+	}
+	if !slices.Equal(h.cloud.deleted, []int64{42}) || len(h.rescue.runs) != 1 {
+		t.Errorf("the Cloud deleted %v and the session ran %q, want the standing server 42 deleted and only the read run", h.cloud.deleted, h.rescue.runs)
+	}
+	assertCleanedUp(t, h)
+}
+
+func TestInstall_RefusesANilHandOffBeforeAnyRobotCall(t *testing.T) {
+	h := newHandOff(t, "FSN1-DC14")
+
+	err := h.installer.Install(context.Background(), h.target, nil)
+
+	if err == nil {
+		t.Fatal("Install with no hand-off succeeded, want an error, since nothing would be written")
+	}
+	if requests := h.robot.Requests(); len(requests) != 0 || len(h.dialed) != 0 {
+		t.Errorf("Install sent Robot %v and dialled %v, want nothing", requests, h.dialed)
+	}
+}
+
+func TestRead_WhoseRescueReadFailsStillBootsTheServerBackIntoItsDisk(t *testing.T) {
+	h := newHandOff(t, "HEL1-DC1")
+	h.rescue.hardware = "efi yes\ndisk sda S1 1\n"
+
+	_, err := h.installer.Read(context.Background(), h.target)
+
+	if err == nil || !strings.Contains(err.Error(), "named no MAC") {
+		t.Fatalf("Read = %v, want the read's error naming the missing MAC", err)
 	}
 	assertCleanedUp(t, h)
 }
