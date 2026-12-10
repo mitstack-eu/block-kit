@@ -210,22 +210,12 @@ func TestServeLogs_AnswersAsBeforeHandingOnEachFilterOfOnePodsLastFiveMinutesAnd
 	}
 }
 
-type valuesReader struct {
-	calls  []contract.Desired
-	values []string
-	err    error
-}
-
-func (v *valuesReader) read(_ context.Context, d contract.Desired) ([]string, error) {
-	v.calls = append(v.calls, d)
-	return v.values, v.err
-}
-
 func listsLogValues(t *testing.T) []byte {
 	return withManifestEdit(t, plainV1Beta(t), "validate]", "validate, logs, log-values]")
 }
 
-func servesLogValues(t *testing.T, l *logsReader, v *valuesReader) func(*handler.Config) {
+// servesLogValues serves a block listing log-values whose lines l reads and whose values v lists.
+func servesLogValues(t *testing.T, l, v *logsReader) func(*handler.Config) {
 	return then(servesBlock(listsLogValues(t)), func(c *handler.Config) {
 		c.SubscriptionLogs = l.read
 		c.SubscriptionLogValues = v.read
@@ -260,7 +250,7 @@ func TestServeLogs_RefusesANodeOrServiceFilterBeforeTheFunctionOfABlockListingNo
 
 func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogValues(t *testing.T) {
 	l := &logsReader{lines: []string{"etcd: ready"}}
-	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, &valuesReader{}))
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, &logsReader{}))
 
 	status, body := x.postLogs(map[string]any{"filters": map[string]any{"node": "cp-1", "service": "etcd"}})
 
@@ -272,7 +262,7 @@ func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogV
 func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheRequestsSecretsScrubbed(t *testing.T) {
 	const secret = "cockpit-token-s3cret"
 	until := time.Now().UTC().Truncate(time.Second)
-	v := &valuesReader{values: []string{"cp-2", "cp-1", "cp-2", "echoes " + secret}}
+	v := &logsReader{lines: []string{"cp-2", "cp-1", "cp-2", "echoes " + secret}}
 	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
 
 	status, body := x.postLogValues("node", map[string]any{
@@ -295,9 +285,9 @@ func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheReq
 }
 
 func TestServeLogValues_AnswersAtMostAThousandValues(t *testing.T) {
-	v := &valuesReader{}
+	v := &logsReader{}
 	for i := range 1500 {
-		v.values = append(v.values, fmt.Sprintf("node-%04d", i))
+		v.lines = append(v.lines, fmt.Sprintf("node-%04d", i))
 	}
 	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
 
@@ -328,7 +318,7 @@ func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNo
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l, v := &logsReader{err: tc.err}, &valuesReader{err: tc.err}
+			l, v := &logsReader{err: tc.err}, &logsReader{err: tc.err}
 			x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, v))
 			secrets := map[string]any{"secrets": map[string]any{"lease:scaleway.cockpit": map[string]string{"token": secret}}}
 
@@ -349,7 +339,7 @@ func TestNew_RefusesALogValuesDeclarationWithoutItsFunction(t *testing.T) {
 	naming := map[string]func(*handler.Config){
 		"Config.SubscriptionLogValues": then(servesBlock(listsLogValues(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
 		"does not list log-values": then(servesLogs(t, &logsReader{}), func(c *handler.Config) {
-			c.SubscriptionLogValues = (&valuesReader{}).read
+			c.SubscriptionLogValues = (&logsReader{}).read
 		}),
 	}
 	for want, config := range naming {
