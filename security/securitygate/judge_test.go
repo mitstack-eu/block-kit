@@ -292,8 +292,11 @@ func TestRun_JudgeRefusesAnExceptionForAVulnerabilityWithAFixedVersionWhenTheStr
 
 			code, out := run(t, args...)
 
-			if code != c.code || strings.Count(out, "FAIL:") != c.code {
-				t.Errorf("judge %s strict=%v = %d, %q; want %d, with one FAIL line for a refused exception", c.tool, c.strict, code, out, c.code)
+			if code != c.code {
+				t.Errorf("judge %s strict=%v = %d, %q; want %d", c.tool, c.strict, code, out, c.code)
+			}
+			if wantLines := c.code; strings.Count(out, "FAIL:") != wantLines {
+				t.Errorf("judge %s strict=%v printed %q; want %d FAIL line(s), one per refused exception", c.tool, c.strict, out, wantLines)
 			}
 			for _, want := range c.naming {
 				if !strings.Contains(out, want) {

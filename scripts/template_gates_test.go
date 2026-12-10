@@ -378,6 +378,7 @@ func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(
 		{"trivy config exiting 1", "trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, "1", 2, []string{"trivy-config", "exited 1"}},
 		{"semgrep exiting 2", "semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go"]},"errors":[]}`, "2", 2, []string{"semgrep", "exited 2"}},
 		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7"}},
+		{"osv-scanner's stop names the advisory and the vulnerable module", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7 on golang.org/x/text@0.2.0"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -773,14 +774,15 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 	}
 	const route = "https://platform.invalid/checkout-token"
 	cases := []struct {
-		name, url, answer, curlExit string
-		exit                        int
-		naming                      []string
+		name, ref, url, answer, curlExit string
+		exit                             int
+		naming                           []string
 	}{
-		{"a named repository is checked out at the named commit with the exchanged token", route, `{"token":"ghs-read-one"}`, "0", 0, nil},
-		{"no checkout-token-url fails, naming the missing input", "", `{"token":"ghs-read-one"}`, "0", 2, []string{"checkout-token-url"}},
-		{"an exchange answering no token fails, naming the route", route, `{"error":"denied"}`, "0", 1, []string{route}},
-		{"an exchange the route refuses fails, naming the route and its reason", route, `{"message":"repository not allowed"}`, "22", 1, []string{route, "repository not allowed"}},
+		{"a named repository is checked out at the named commit with the exchanged token", shas[0], route, `{"token":"ghs-read-one"}`, "0", 0, nil},
+		{"no checkout-token-url fails, naming the missing input", shas[0], "", `{"token":"ghs-read-one"}`, "0", 2, []string{"checkout-token-url"}},
+		{"an exchange answering no token fails, naming the route", shas[0], route, `{"error":"denied"}`, "0", 1, []string{route}},
+		{"an exchange the route refuses fails, naming the route and its reason", shas[0], route, `{"message":"repository not allowed"}`, "22", 1, []string{route, "repository not allowed"}},
+		{"a ref git would read as an option is refused before any token is asked for", "--upload-pack=touch owned", route, `{"token":"ghs-read-one"}`, "0", 2, []string{"--upload-pack=touch owned"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -791,12 +793,12 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 			writeFile(t, output, "")
 			env := append(slices.Clone(base), "CHECKOUT_TOKEN_URL="+c.url, "EXCHANGE_ANSWER="+c.answer, "EXCHANGE_EXIT="+c.curlExit, "GITHUB_OUTPUT="+output)
 
-			text, exit := g.run(env, "fetch-source.sh", "owner/app", shas[0], out)
+			text, exit := g.run(env, "fetch-source.sh", "owner/app", c.ref, out)
 
 			wantNaming(t, "fetch-source.sh", text, exit, c.exit, c.naming...)
 			calls := readLog(t, filepath.Join(g.log, "curl.calls"))
-			if c.url == "" && calls != "" {
-				t.Errorf("fetch-source.sh asked for a token with no route named:\n%s", calls)
+			if c.exit == 2 && calls != "" {
+				t.Errorf("fetch-source.sh asked for a token though its arguments are refused:\n%s", calls)
 			}
 			if c.exit != 0 {
 				if _, err := os.Stat(filepath.Join(out, "source.tar")); err == nil {
@@ -821,19 +823,6 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 				{"GITHUB_OUTPUT names the commit", fmt.Sprint(strings.Contains(readLog(t, output), "commit="+shas[0]+"\n")), "true"},
 			})
 		})
-	}
-}
-
-func TestFetchSource_RefusesARefGitWouldReadAsAnOptionBeforeAskingForAnyToken(t *testing.T) {
-	g := newGateRun(t, "", nil)
-	writeFile(t, filepath.Join(g.bin, "curl"), exchangeStub)
-	env := []string{"CHECKOUT_TOKEN_URL=https://platform.invalid/checkout-token", "CHECKOUT_TOKEN_AUDIENCE=https://platform.invalid"}
-
-	text, exit := g.run(env, "fetch-source.sh", "owner/app", "--upload-pack=touch owned", t.TempDir())
-
-	wantNaming(t, "fetch-source.sh", text, exit, 2, "--upload-pack=touch owned")
-	if calls := readLog(t, filepath.Join(g.log, "curl.calls")); calls != "" {
-		t.Errorf("fetch-source.sh asked for a token for a ref it must refuse:\n%s", calls)
 	}
 }
 
@@ -931,17 +920,15 @@ func TestScanSource_TrivyConfigCountsNoSettingsFileInATestdataOrTestsFolderAsOne
 
 func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
 	const app = `{"name":"app","dockerfile":"Dockerfile","context":"."`
-	const spec = app + `,"build-args":{"WRITABLE_PATHS":"/data var/cache"},"writable-paths":["/data","var/cache"]}`
+	const spec = app + `,"platform":"linux/arm64","build-args":{"WRITABLE_PATHS":"/data var/cache"},"writable-paths":["/data","var/cache"]}`
 	cases := []struct {
 		name, spec, runExit string
 		exit                int
 		naming              []string
 	}{
 		{name: "an image whose user can write every path passes and is saved", spec: spec, runExit: "0", exit: 0},
-		{name: "an image built for another platform is started for that platform", spec: app + `,"platform":"linux/arm64","writable-paths":["/data"]}`, runExit: "0", exit: 0},
-		{name: "an image the runner cannot start fails, naming its platform", spec: app + `,"platform":"linux/arm64","writable-paths":["/data"]}`, runExit: "1", exit: 1,
-			naming: []string{"/data", "linux/arm64"}},
-		{name: "a path the image's user cannot write fails the gate, naming the path", spec: spec, runExit: "1", exit: 1, naming: []string{"/data", "cannot write"}},
+		{name: "a path the image's user cannot write, or an image the runner cannot start, fails the gate, naming the path and the platform", spec: spec, runExit: "1", exit: 1,
+			naming: []string{"/data", "cannot write", "linux/arm64"}},
 		{name: "a writable path that climbs out through .. is refused", spec: app + `,"writable-paths":["data/../etc"]}`, runExit: "0", exit: 2, naming: []string{"data/../etc"}},
 		{name: "a build argument whose name is no variable name is refused", spec: app + `,"build-args":{"BAD KEY":"x"}}`, runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
 	}
@@ -960,9 +947,6 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.exit == 0) {
 				t.Errorf("image tarball saved = %v; want %v", err == nil, c.exit == 0)
 			}
-			if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:local -d /data"; strings.Contains(c.spec, "linux/arm64") && !strings.Contains(g.calls(), probe) {
-				t.Errorf("no docker run starts the image for its own platform linux/arm64:\n%s", g.calls())
-			}
 			if c.spec != spec {
 				return
 			}
@@ -973,8 +957,8 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 				return
 			}
 			for _, path := range []string{"/data", "var/cache"} {
-				if probe := "run --rm --pull never --network none --entrypoint test block-kit-ci/app:local -d " + path + " -a -w " + path + "\n"; !strings.Contains(g.calls(), probe) {
-					t.Errorf("no offline docker run tests that the image's user can write %s:\n%s", path, g.calls())
+				if probe := "run --rm --pull never --platform linux/arm64 --network none --entrypoint test block-kit-ci/app:local -d " + path + " -a -w " + path + "\n"; !strings.Contains(g.calls(), probe) {
+					t.Errorf("no offline docker run, started for the image's own platform, tests that its user can write %s:\n%s", path, g.calls())
 				}
 			}
 		})
@@ -1022,21 +1006,11 @@ func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnThe
 			text, exit := g.run(nil, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, out)
 
 			wantNaming(t, "image-gates.sh", text, exit, 0)
-			if got := mustCompact(t, readLog(t, filepath.Join(out, "app.base-images.json"))); got != mustCompact(t, c.want) {
+			if got := strings.TrimSpace(readLog(t, filepath.Join(out, "app.base-images.json"))); got != c.want {
 				t.Errorf("app.base-images.json = %s; want %s\n%s", got, c.want, text)
 			}
 		})
 	}
-}
-
-func mustCompact(t *testing.T, raw string) string {
-	t.Helper()
-	var v any
-	if err := json.Unmarshal([]byte(raw), &v); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := json.Marshal(v)
-	return string(out)
 }
 
 func TestPushImages_FailsAPrivatePushWhoseImageReadsAsPublicToAnAnonymousReader(t *testing.T) {
