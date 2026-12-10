@@ -108,7 +108,7 @@ The template hands four outputs to the job that called it.
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
 | `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; an image whose build record cannot be read lists none, and its log says so without failing the run |
-| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"` |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped` |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version.
