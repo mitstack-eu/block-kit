@@ -48,6 +48,7 @@ main() {
     echo "ERROR: $repo is named but the checkout-token-url input is empty, so no token can read it" >&2
     exit 2
   fi
+  [[ $CHECKOUT_TOKEN_URL == https://* ]] || { echo "ERROR: the checkout-token-url $CHECKOUT_TOKEN_URL is no https address, so the run's identity token would cross the network unencrypted" >&2; exit 2; }
   if [ -z "${CHECKOUT_TOKEN_AUDIENCE:-}" ]; then
     echo "ERROR: $repo is named but the checkout-token-audience input is empty, so no identity can be minted for the route" >&2
     exit 2
