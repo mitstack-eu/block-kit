@@ -226,7 +226,6 @@ func listsLogValues(t *testing.T) []byte {
 	return withManifestEdit(t, plainV1Beta(t), "validate]", "validate, logs, log-values]")
 }
 
-// servesLogValues serves a block listing log-values whose lines l reads and whose values v lists.
 func servesLogValues(t *testing.T, l, v *logsReader) func(*handler.Config) {
 	return then(servesBlock(listsLogValues(t)), func(c *handler.Config) {
 		c.SubscriptionLogs = l.read
