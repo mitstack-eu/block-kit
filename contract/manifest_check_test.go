@@ -104,6 +104,38 @@ func TestCheckManifest_HoldsSnapshotAndRestoreToTheStateTheManifestDeclares(t *t
 	}
 }
 
+func TestCheckManifest_AcceptsLogValuesOnlyBesideLogs(t *testing.T) {
+	var accepted contract.ManifestVerdict
+	for _, row := range verdictRows(t) {
+		if row.Name == "accepted.yaml" {
+			accepted = row
+		}
+	}
+	if accepted.Manifest == nil {
+		t.Fatal("the verdict table has no accepted.yaml row")
+	}
+	const ops = "operations: [subscribe, unsubscribe, upgrade, validate]"
+	cases := []struct {
+		label      string
+		operations string
+		want       string
+	}{
+		{"log-values listed beside logs", "subscribe, unsubscribe, logs, log-values", ""},
+		{"log-values listed without logs", "subscribe, unsubscribe, log-values", `"log-values"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			row := contract.ManifestVerdict{Name: tc.label, Manifest: []byte(strings.Replace(string(accepted.Manifest), ops, "operations: ["+tc.operations+"]", 1))}
+
+			got := checkRow(t, row, contract.CheckOptions{})
+
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("CheckManifest(%s) refused %q; want a refusal naming %q (empty for accepted)", tc.label, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckManifest_AcceptsAnHTTPEndpointOnlyWhenAllowed(t *testing.T) {
 	var insecure contract.ManifestVerdict
 	for _, row := range verdictRows(t) {

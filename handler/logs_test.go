@@ -3,7 +3,9 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -104,6 +106,12 @@ func TestServeLogs_RefusesARequestItMustNotServeBeforeTheLogsFunction(t *testing
 		{"a logs request sent to /hook is a 400", func(x *harness) *http.Request {
 			return x.s.HookRequest(t, "/hook", x.logsBody(nil))
 		}, http.StatusBadRequest},
+		{"a log-values request sent to /hook is a 400", func(x *harness) *http.Request {
+			return x.s.HookRequest(t, "/hook", x.logsBody(map[string]any{"operation": "log-values", "logValues": "node"}))
+		}, http.StatusBadRequest},
+		{"a log-values request to a block listing no log-values is a 400", func(x *harness) *http.Request {
+			return x.s.HookRequest(t, "/logs", x.logsBody(map[string]any{"operation": "log-values", "logValues": "node"}))
+		}, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,5 +194,157 @@ func TestServeLogs_AnswersAsBeforeHandingOnEachFilterOfOnePodsLastFiveMinutesAnd
 	tooMany, refusal := x.postLogs(map[string]any{"filters": map[string]any{"limit": 1001}})
 	if string(answer) != `{"lines":["app: ready"]}`+"\n" || len(l.calls) != 1 || l.calls[0].LogsFilters != sent || tooMany != http.StatusBadRequest || !strings.Contains(string(refusal), "1000") {
 		t.Errorf("answered %s, then %d with %s, and the function got %+v; want the block's lines read for %+v, then a 400 naming the bound 1000 with no second read", answer, tooMany, refusal, l.calls, sent)
+	}
+}
+
+type valuesReader struct {
+	calls  []contract.Desired
+	values []string
+	err    error
+}
+
+func (v *valuesReader) read(_ context.Context, d contract.Desired) ([]string, error) {
+	v.calls = append(v.calls, d)
+	return v.values, v.err
+}
+
+func listsLogValues(t *testing.T) []byte {
+	return withManifestEdit(t, plainV1Beta(t), "validate]", "validate, logs, log-values]")
+}
+
+func servesLogValues(t *testing.T, l *logsReader, v *valuesReader) func(*handler.Config) {
+	return then(servesBlock(listsLogValues(t)), func(c *handler.Config) {
+		c.SubscriptionLogs = l.read
+		c.SubscriptionLogValues = v.read
+	})
+}
+
+func (x *harness) postLogValues(of string, extra map[string]any) (int, []byte) {
+	x.t.Helper()
+	fields := map[string]any{"operation": "log-values", "logValues": of}
+	for k, v := range extra {
+		fields[k] = v
+	}
+	return x.postLogs(fields)
+}
+
+func TestServeLogs_RefusesANodeOrServiceFilterBeforeTheFunctionOfABlockListingNoLogValues(t *testing.T) {
+	cases := map[string]map[string]any{
+		`"filters.node"`:    {"node": "cp-1"},
+		`"filters.service"`: {"service": "etcd"},
+	}
+	for naming, filters := range cases {
+		l := &logsReader{lines: []string{"must not leave the block"}}
+		x := newHarness(t, &kittest.FakeResource{}, servesLogs(t, l))
+
+		status, body := x.postLogs(map[string]any{"filters": filters})
+
+		if status != http.StatusBadRequest || !strings.Contains(string(body), naming) || len(l.calls) != 0 {
+			t.Errorf("a logs request with %v answered %d with %s after %d reads, want a 400 naming %s and no read", filters, status, body, len(l.calls), naming)
+		}
+	}
+}
+
+func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogValues(t *testing.T) {
+	l := &logsReader{lines: []string{"etcd: ready"}}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, &valuesReader{}))
+
+	status, body := x.postLogs(map[string]any{"filters": map[string]any{"node": "cp-1", "service": "etcd"}})
+
+	if status != http.StatusOK || len(l.calls) != 1 || l.calls[0].LogsFilters.Node != "cp-1" || l.calls[0].LogsFilters.Service != "etcd" {
+		t.Errorf("answered %d with %s, and the function got %+v; want 200 and one read of node cp-1's etcd lines", status, body, l.calls)
+	}
+}
+
+func TestServeLogValues_AnswersTheSortedDistinctValuesTheFunctionListsWithTheRequestsSecretsScrubbed(t *testing.T) {
+	const secret = "cockpit-token-s3cret"
+	until := time.Now().UTC().Truncate(time.Second)
+	v := &valuesReader{values: []string{"cp-2", "cp-1", "cp-2", "echoes " + secret}}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
+
+	status, body := x.postLogValues("node", map[string]any{
+		"filters": map[string]any{"since": until.Add(-time.Hour), "until": until},
+		"secrets": map[string]any{"lease:scaleway.cockpit": map[string]string{"token": secret}},
+	})
+
+	var answer struct {
+		Values []string `json:"values"`
+	}
+	if err := json.Unmarshal(body, &answer); status != http.StatusOK || err != nil {
+		t.Fatalf("answered %d with %s, want 200 and a values answer", status, body)
+	}
+	if len(answer.Values) != 3 || answer.Values[0] != "cp-1" || answer.Values[1] != "cp-2" || strings.Contains(string(body), secret) {
+		t.Errorf("answered values %q, want cp-1, cp-2 and the third with its secret scrubbed", answer.Values)
+	}
+	if len(v.calls) != 1 || v.calls[0].LogValues != "node" || !v.calls[0].LogsFilters.Until.Equal(until) {
+		t.Errorf("the values function got %+v, want one call listing node values up to %v", v.calls, until)
+	}
+}
+
+func TestServeLogValues_AnswersAtMostAThousandValues(t *testing.T) {
+	v := &valuesReader{}
+	for i := range 1500 {
+		v.values = append(v.values, fmt.Sprintf("node-%04d", i))
+	}
+	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, &logsReader{}, v))
+
+	_, body := x.postLogValues("node", nil)
+
+	var answer struct {
+		Values []string `json:"values"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || len(answer.Values) != contract.MaxLogValues || answer.Values[0] != "node-0000" {
+		t.Errorf("answered %d values starting %v (%v), want the first %d in order", len(answer.Values), answer.Values[:min(1, len(answer.Values))], err, contract.MaxLogValues)
+	}
+}
+
+func TestServeLogs_AFailureOfTheLogStoreAnswersTheStepStoreAndAnyOtherFailureNoStep(t *testing.T) {
+	const secret = "cockpit-token-s3cret"
+	storeDown := handler.StoreFailed(errors.New("the store did not answer within 8s with " + secret))
+	storeRefused := handler.StoreFailed(handler.Refuse("logs-read-refused", "the store refused %s", secret))
+	cases := []struct {
+		name     string
+		values   bool
+		err      error
+		wantStep string
+	}{
+		{"a lines read whose store failed", false, storeDown, contract.LogsStepStore},
+		{"a lines read whose store refused the token", false, storeRefused, contract.LogsStepStore},
+		{"a lines read failing before the store", false, errors.New("reading the hosted apps"), ""},
+		{"a values read whose store failed", true, storeDown, contract.LogsStepStore},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l, v := &logsReader{err: tc.err}, &valuesReader{err: tc.err}
+			x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, v))
+			secrets := map[string]any{"secrets": map[string]any{"lease:scaleway.cockpit": map[string]string{"token": secret}}}
+
+			status, body := x.postLogs(secrets)
+			if tc.values {
+				status, body = x.postLogValues("service", secrets)
+			}
+
+			got := decodeResponse(t, body)
+			if status == http.StatusOK || got.Step != tc.wantStep || got.Error == "" || strings.Contains(string(body), secret) {
+				t.Errorf("answered %d with %s, want a failure with step %q, its cause and the secret scrubbed", status, body, tc.wantStep)
+			}
+		})
+	}
+}
+
+func TestNew_RefusesALogValuesDeclarationWithoutItsFunction(t *testing.T) {
+	naming := map[string]func(*handler.Config){
+		"Config.SubscriptionLogValues": then(servesBlock(listsLogValues(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
+		"does not list log-values": then(servesLogs(t, &logsReader{}), func(c *handler.Config) {
+			c.SubscriptionLogValues = (&valuesReader{}).read
+		}),
+	}
+	for want, config := range naming {
+		cfg := baseConfig(t, &kittest.FakeResource{}, kittest.NewSigner(t, "kid-1", 7))
+		config(&cfg)
+
+		if _, err := handler.New(cfg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("handler.New error = %v, want a refusal naming %q", err, want)
+		}
 	}
 }
