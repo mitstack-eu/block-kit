@@ -298,20 +298,20 @@ func TestServeLogValues_AnswersAtMostAThousandValues(t *testing.T) {
 	}
 }
 
-func TestServeLogs_AFailureOfTheLogStoreAnswersTheStepStoreAndAnyOtherFailureNoStep(t *testing.T) {
+func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNoPlace(t *testing.T) {
 	const secret = "cockpit-token-s3cret"
 	storeDown := handler.StoreFailed(errors.New("the store did not answer within 8s with " + secret))
 	storeRefused := handler.StoreFailed(handler.Refuse("logs-read-refused", "the store refused %s", secret))
 	cases := []struct {
-		name     string
-		values   bool
-		err      error
-		wantStep string
+		name         string
+		values       bool
+		err          error
+		wantFailedAt string
 	}{
-		{"a lines read whose store failed", false, storeDown, contract.LogsStepStore},
-		{"a lines read whose store refused the token", false, storeRefused, contract.LogsStepStore},
+		{"a lines read whose store failed", false, storeDown, contract.LogsFailedAtStore},
+		{"a lines read whose store refused the token", false, storeRefused, contract.LogsFailedAtStore},
 		{"a lines read failing before the store", false, errors.New("reading the hosted apps"), ""},
-		{"a values read whose store failed", true, storeDown, contract.LogsStepStore},
+		{"a values read whose store failed", true, storeDown, contract.LogsFailedAtStore},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -325,8 +325,8 @@ func TestServeLogs_AFailureOfTheLogStoreAnswersTheStepStoreAndAnyOtherFailureNoS
 			}
 
 			got := decodeResponse(t, body)
-			if status == http.StatusOK || got.Step != tc.wantStep || got.Error == "" || strings.Contains(string(body), secret) {
-				t.Errorf("answered %d with %s, want a failure with step %q, its cause and the secret scrubbed", status, body, tc.wantStep)
+			if status == http.StatusOK || got.FailedAt != tc.wantFailedAt || got.Error == "" || strings.Contains(string(body), secret) {
+				t.Errorf("answered %d with %s, want a failure at %q, its cause and the secret scrubbed", status, body, tc.wantFailedAt)
 			}
 		})
 	}
