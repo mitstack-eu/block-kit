@@ -30,8 +30,8 @@ same verdict the merged commit gets.
 5. The image job builds each image on the runner, scans it once with Trivy for
    vulnerabilities, licences and secrets, and writes its CycloneDX SBOM, the
    list of every package inside the image. It then checks that the image's user
-   can write each folder you name, and records the base images the build
-   pulled.
+   can write each folder its `writable-paths` key names, and records the base
+   images the build pulled.
 6. Only when the build, govulncheck, security and image jobs all pass, the
    push job pushes each image, tagged with
    the commit id it was built from. It never pushes on a pull request, or on
@@ -83,7 +83,7 @@ jobs:
 | `go-version` | The Go release every job installs | `1.27.5` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
-| `checkout-token-url`, `checkout-token-audience` | The web address that trades the run's identity token for a token that can only read the named repository, and the audience that address expects the identity token to name. Both are required once `repository` is set | Empty |
+| `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience that address expects the identity token to name. Both are required once `repository` is set | Empty |
 | `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
 | `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one. A separate list lets a caller keep the runners that hold credentials apart from the runners that run its code | `["ubuntu-latest"]` |
 
@@ -108,7 +108,7 @@ The template hands four outputs to the job that called it.
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
 | `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; an image whose build record cannot be read lists none, and its log says so without failing the run |
-| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped` |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version.
