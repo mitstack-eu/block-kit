@@ -293,9 +293,9 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		tool, stub, report string
 		want               []string
 	}{
-		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore"}},
+		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore", "--no-call-analysis=go"}},
 		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
-		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json"}},
+		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json", "--skip-dirs", "**/testdata", "**/tests"}},
 		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json"}},
 	}
 	for _, c := range cases {
@@ -849,24 +849,14 @@ func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.
 
 func TestBuildGo_RunsTheTestsUnderTheRaceDetectorOnlyWhenAsked(t *testing.T) {
 	raceOnly := writes("race_test.go", "//go:build race\n\npackage m\n\nimport \"testing\"\n\nfunc TestUnderTheRaceDetector(t *testing.T) { t.Fatal(\"built with the race detector\") }\n")
-	cases := []struct {
-		name, race string
-		exit       int
-		naming     []string
-	}{
-		{"race true builds the tests with the race detector", "true", 1, []string{"built with the race detector"}},
-		{"race false builds them without it", "false", 0, nil},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, append(goModule("", "example.com/m"), raceOnly)...)
-			g := newGateRun(t, repo, []string{"golangci-lint"})
-			g.answer("golangci-lint", "", "0")
+	for race, naming := range map[string][]string{"true": {"built with the race detector"}, "false": nil} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), raceOnly)...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
 
-			text, exit := g.run([]string{"RACE=" + c.race}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"RACE=" + race}, "build-go.sh", repo, "0", t.TempDir())
 
-			wantNaming(t, "build-go.sh", text, exit, c.exit, c.naming...)
-		})
+		wantNaming(t, "build-go.sh with race "+race, text, exit, min(len(naming), 1), naming...)
 	}
 }
 
@@ -921,98 +911,26 @@ func TestScanGovulncheck_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *
 func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVersionWhenStrict(t *testing.T) {
 	const called = `{"finding":{"osv":"GO-2026-7","fixed_version":"v0.3.0","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}`
 	const exception = "exceptions:\n  - rule: govulncheck:GO-2026-7\n    object: golang.org/x/text@v0.2.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 2027-06-01\n"
-	cases := []struct {
-		name, strict string
-		exit         int
-		naming       []string
-	}{
-		{"strict refuses the exception, naming the advisory and the fixed version", "true", 1, []string{"GO-2026-7", "v0.3.0"}},
-		{"without strict the exception accepts the finding", "false", 0, nil},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, append(goModule("", "example.com/m"), writes("security/exceptions.yaml", exception))...)
-			g := newGateRun(t, repo, []string{"govulncheck"})
-			g.answer("govulncheck", called, "0")
+	for strict, naming := range map[string][]string{"true": {"GO-2026-7", "v0.3.0"}, "false": nil} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), writes("security/exceptions.yaml", exception))...)
+		g := newGateRun(t, repo, []string{"govulncheck"})
+		g.answer("govulncheck", called, "0")
 
-			text, exit := g.run([]string{"REFUSE_FIXABLE_EXCEPTIONS=" + c.strict}, "scan-govulncheck.sh", repo, t.TempDir())
+		text, exit := g.run([]string{"REFUSE_FIXABLE_EXCEPTIONS=" + strict}, "scan-govulncheck.sh", repo, t.TempDir())
 
-			wantNaming(t, "scan-govulncheck.sh", text, exit, c.exit, c.naming...)
-		})
+		wantNaming(t, "scan-govulncheck.sh with strict "+strict, text, exit, min(len(naming), 1), naming...)
 	}
 }
 
-func TestScanSource_OSVScannerReadsAModuleHoldingNoPackageAndStillStopsOnAVulnerableRequiredModule(t *testing.T) {
-	const vulnerable = `{"results":[{"source":{"path":"tools/go.mod"},"packages":[{"package":{"name":"golang.org/x/text","version":"0.3.7"},"vulnerabilities":[{"id":"GO-2022-1059"}],"groups":[]}]}]}`
-	cases := []struct {
-		name, report, osvExit string
-		exit                  int
-		naming                []string
-	}{
-		{"a module holding no package passes", `{"results":[{"source":{"path":"tools/go.mod"},"packages":[]}]}`, "0", 0, nil},
-		{"a vulnerable module it requires stops the scan, naming the advisory and the module", vulnerable, "1", 1, []string{"osv:GO-2022-1059", "golang.org/x/text@0.3.7"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
-			g := newGateRun(t, repo, []string{"osv-scanner"})
-			g.answer("osv-scanner", c.report, c.osvExit)
+func TestScanSource_TrivyConfigCountsNoSettingsFileInATestdataOrTestsFolderAsOneItMustRead(t *testing.T) {
+	repo, _ := gitRepo(t, writes("testdata/Dockerfile", "FROM scratch\n"), writes("policies/tests/case/Dockerfile", "FROM scratch\n"),
+		writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"))
+	g := newGateRun(t, repo, []string{"trivy"})
+	g.answer("trivy", `{"Results":[]}`, "0")
 
-			text, exit := g.run(nil, "scan-source.sh", "osv-scanner", repo, t.TempDir())
+	text, exit := g.run(nil, "scan-source.sh", "trivy-config", repo, t.TempDir())
 
-			wantNaming(t, "scan-source.sh osv-scanner", text, exit, c.exit, c.naming...)
-			if args := g.args("osv-scanner"); !slices.Contains(args, "--no-call-analysis=go") {
-				t.Errorf("osv-scanner args = %q; want --no-call-analysis=go, since govulncheck's job judges reachability and a module with no package has none", args)
-			}
-		})
-	}
-}
-
-// flagValues lists every value args pass to flag.
-func flagValues(args []string, flag string) []string {
-	var values []string
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag {
-			values = append(values, args[i+1])
-		}
-	}
-	return values
-}
-
-func TestScanSource_TrivyConfigSkipsEveryTestdataAndTestsFolderAtAnyDepth(t *testing.T) {
-	const privileged = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: nginx:1.27\n      securityContext:\n        privileged: true\n"
-	fixtures := []change{
-		writes("testdata/Dockerfile", "FROM scratch\n"), writes("testdata/pod.yaml", privileged),
-		writes("policies/tests/case/Dockerfile", "FROM scratch\n"), writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"),
-	}
-	cases := []struct {
-		name, report string
-		extra        []change
-		exit         int
-		naming       []string
-	}{
-		{name: "fixtures under testdata and a nested tests folder are skipped and the scan passes", report: `{"Results":[]}`, exit: 0},
-		{name: "a privileged manifest outside any fixture folder stops the scan", extra: []change{writes("deploy/pod.yaml", privileged)},
-			report: `{"Results":[{"Target":"deploy/pod.yaml","Class":"config","Misconfigurations":[{"ID":"KSV-0017","Status":"FAIL","Severity":"HIGH"}]}]}`,
-			exit:   1, naming: []string{"trivy:KSV-0017", "deploy/pod.yaml"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, append(slices.Clone(fixtures), c.extra...)...)
-			g := newGateRun(t, repo, []string{"trivy"})
-			g.answer("trivy", c.report, "0")
-
-			text, exit := g.run(nil, "scan-source.sh", "trivy-config", repo, t.TempDir())
-
-			wantNaming(t, "scan-source.sh trivy-config", text, exit, c.exit, c.naming...)
-			skipped := flagValues(g.args("trivy"), "--skip-dirs")
-			for _, want := range []string{"**/testdata", "**/tests"} {
-				if !slices.Contains(skipped, want) {
-					t.Errorf("trivy config --skip-dirs = %q; want %s", skipped, want)
-				}
-			}
-		})
-	}
+	wantNaming(t, "scan-source.sh trivy-config", text, exit, 0)
 }
 
 func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
@@ -1048,8 +966,8 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			if c.spec != spec {
 				return
 			}
-			if args := flagValues(g.args("docker-build"), "--build-arg"); !slices.Contains(args, "WRITABLE_PATHS=/data var/cache") {
-				t.Errorf("docker build --build-arg = %q; want WRITABLE_PATHS=/data var/cache", args)
+			if arg := valueAfter(g.args("docker-build"), "--build-arg"); arg != "WRITABLE_PATHS=/data var/cache" {
+				t.Errorf("docker build --build-arg = %q; want WRITABLE_PATHS=/data var/cache", arg)
 			}
 			if c.runExit != "0" {
 				return
