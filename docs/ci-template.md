@@ -72,7 +72,7 @@ jobs:
 | `images` | The images to build, as a JSON list; each names `name`, `dockerfile` and `context`, and may add `platform`, `build-args` and `writable-paths` as the next table shows; `[]` builds none | Required |
 | `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
 | `login` | How the push logs in: `github-packages` with the run's token, or `ecr`; any other value is refused | Empty |
-| `aws-role`, `aws-region` | The role an `ecr` login assumes through the run's OIDC token, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
+| `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
 | `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only | `false` |
 | `sign` | Sign each pushed digest | `true` |
 | `private-images` | Fail the push when an anonymous reader can read a pushed image, or when whether one can cannot be told | `false` |
@@ -83,9 +83,9 @@ jobs:
 | `go-version` | The Go release every job installs | `1.27.5` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
-| `checkout-token-url`, `checkout-token-audience` | The route that gives a token reading the named repository, and the audience the run's identity is shown to it under | Empty |
-| `runs-on` | The runner labels of every job that holds no identity token, as a JSON list | `["ubuntu-latest"]` |
-| `credential-runs-on` | The runner labels of the source, push and sign jobs, which hold one, as a JSON list | `["ubuntu-latest"]` |
+| `checkout-token-url`, `checkout-token-audience` | The web address that trades the run's identity token for a token that can only read the named repository, and the audience that address expects the identity token to name. Both are required once `repository` is set | Empty |
+| `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
+| `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one | `["ubuntu-latest"]` |
 
 Each entry of `images` may add three keys of its own.
 
