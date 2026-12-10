@@ -230,8 +230,8 @@ func (x *harness) postLogValues(of string, extra map[string]any) (int, []byte) {
 
 func TestServeLogs_RefusesANodeOrServiceFilterBeforeTheFunctionOfABlockListingNoLogValues(t *testing.T) {
 	cases := map[string]map[string]any{
-		`"filters.node"`:    {"node": "cp-1"},
-		`"filters.service"`: {"service": "etcd"},
+		"filters.node":    {"node": "cp-1"},
+		"filters.service": {"service": "etcd"},
 	}
 	for naming, filters := range cases {
 		l := &logsReader{lines: []string{"must not leave the block"}}
