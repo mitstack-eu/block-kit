@@ -67,6 +67,7 @@ func mergeProfiles(paths []string) (covered, total int, err error) {
 func runCoverage(args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("coverage", stderr)
 	floor := fs.Float64("floor", 0, "the lowest statement coverage, in percent, that passes")
+	output := fs.String("output", "", "a file the measured figure is appended to as coverage=<percent>, whether or not it meets the floor")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -84,10 +85,28 @@ func runCoverage(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	percent := float64(covered) * 100 / float64(total)
+	if *output != "" {
+		if err := appendLine(*output, fmt.Sprintf("coverage=%.1f", percent)); err != nil {
+			fmt.Fprintf(stderr, "ERROR: writing the coverage to %s: %v\n", *output, err)
+			return 2
+		}
+	}
 	if float64(covered)*100 < *floor*float64(total) {
 		fmt.Fprintf(stdout, "FAIL: coverage %.1f%% of %d statements is below the floor of %g%%\n", percent, total, *floor)
 		return 1
 	}
 	fmt.Fprintf(stdout, "ok: coverage %.1f%% of %d statements, floor %g%%\n", percent, total, *floor)
 	return 0
+}
+
+func appendLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(f, line); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

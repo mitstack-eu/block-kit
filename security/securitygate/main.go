@@ -12,9 +12,9 @@ import (
 
 const usage = `Usage:
   securitygate exceptions -file security/exceptions.yaml [-today YYYY-MM-DD]
-  securitygate judge -tool <scanner> -report <file> -out <findings.json> [-exceptions <file>] [-expect-files <n>] [-today YYYY-MM-DD]
+  securitygate judge -tool <scanner> -report <file> -out <findings.json> [-exceptions <file>] [-expect-files <n>] [-today YYYY-MM-DD] [-refuse-fixable-exceptions]
   securitygate report -findings <dir> -tools <tools.pin> -gates <json> -images <json> -expect <tool,...> -repository <owner/name> -commit <sha> -run <url> -out <file>
-  securitygate coverage -floor <percent> <profile>...
+  securitygate coverage -floor <percent> [-output <file>] <profile>...
 `
 
 func main() {

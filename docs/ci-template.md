@@ -13,25 +13,32 @@ The template runs every check a Go repository needs in one call, and it pushes
 an image only after every check has passed. A pull request therefore shows the
 same verdict the merged commit gets.
 
-1. The build job builds, vets, lints and tests every Go module in your
-   repository, and fails when statement coverage drops below your floor.
-2. The govulncheck job looks for a known vulnerability in a function your code
+1. The source job names the commit the run builds. When you build another
+   repository, it also fetches that commit, as "Building another repository"
+   below explains.
+2. The build job builds, vets, lints and tests every Go module in your
+   repository, and fails when statement coverage drops below your floor. A
+   module that holds no Go package, such as one that only pins tools, is
+   skipped and named in the log.
+3. The govulncheck job looks for a known vulnerability in a function your code
    calls.
-3. The security job runs the source scanners: gitleaks over the commits the run
+4. The security job runs the source scanners: gitleaks over the commits the run
    brings, osv-scanner over every lockfile, Trivy over settings files, Semgrep
    over Go and shell code, and zizmor over your workflows.
-4. The image job builds each image on the runner, scans it once with Trivy for
+5. The image job builds each image on the runner, scans it once with Trivy for
    vulnerabilities, licences and secrets, and writes its CycloneDX SBOM, the
-   list of every package inside the image.
-5. Only when all four jobs pass, the push job pushes each image, tagged with
+   list of every package inside the image. It then checks that the image's user
+   can write each folder you name, and records the base images the build
+   pulled.
+6. Only when all four jobs pass, the push job pushes each image, tagged with
    the commit id it was built from. It never pushes on a pull request, or on
    the run GitHub's merge queue makes to test a pull request before merging it.
-6. The sign job signs each pushed digest, the sha256 that names exactly one
+7. The sign job signs each pushed digest, the sha256 that names exactly one
    image, keyless with cosign, which ties the signature to the run's identity
    instead of a stored key, then verifies it.
    It runs only the kit's own scripts, so nothing from your repository runs
    beside the signing token.
-7. The report job writes `security-report.json` with every finding and every
+8. The report job writes `security-report.json` with every finding and every
    job's result, and shows it as the run's summary.
 
 Each tool the template runs is fixed by version and sha256 in block-kit's
@@ -59,23 +66,79 @@ jobs:
 
 | Input | What it sets | Default |
 |---|---|---|
-| `images` | The images to build, as a JSON list of `name`, `dockerfile`, `context` and an optional `platform`; `[]` builds none | Required |
+| `images` | The images to build, as a JSON list; each names `name`, `dockerfile` and `context`, and may add `platform`, `build-args` and `writable-paths` as the next table shows; `[]` builds none | Required |
 | `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
-| `login` | How the push logs in: `github-packages` with the run's token, or `ecr` through the run's OIDC token; any other value is refused | Empty |
-| `aws-role`, `aws-region` | The role and region of an `ecr` login | Empty, `eu-central-1` |
-| `push` | Push the images once every check passed, on a push or a manual run only | `false` |
+| `login` | How the push logs in: `github-packages` with the run's token, or `ecr`; any other value is refused | Empty |
+| `aws-role`, `aws-region` | The role an `ecr` login assumes through the run's OIDC token, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
+| `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only | `false` |
 | `sign` | Sign each pushed digest | `true` |
+| `private-images` | Fail the push when an anonymous reader can read a pushed image, or when whether one can cannot be told | `false` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
+| `race` | Run the tests with Go's race detector | `false` |
+| `setup` | A shell command the build job runs from your repository's root after Go is installed and before the build, such as one that builds files your Go code embeds | Empty |
 | `go-version` | The Go release every job installs | `1.27.5` |
+| `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
+| `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
+| `checkout-token-url`, `checkout-token-audience` | The route that gives a token reading the named repository, and the audience the run's identity is shown to it under | Empty |
+| `runs-on` | The runner labels of every job that holds no identity token, as a JSON list | `["ubuntu-latest"]` |
+| `credential-runs-on` | The runner labels of the source, push and sign jobs, which hold one, as a JSON list | `["ubuntu-latest"]` |
 
-The `digests` output lists each pushed image with its digest, so a later job
-can tag or deploy exactly what was checked. The kit's own `ci.yml` calls the
-template this way and tags the pushed digest with the release version.
+Each entry of `images` may add two keys of its own.
+
+| Key | What it sets |
+|---|---|
+| `build-args` | Build arguments, as an object of strings; each name must be a shell variable name |
+| `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; the image must hold the `test` command the check runs, and a path holding `..` is refused |
+
+The template hands four outputs to the job that called it.
+
+| Output | What it holds |
+|---|---|
+| `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
+| `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
+| `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}` |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"` |
+
+The kit's own `ci.yml` calls the template this way and tags the pushed digest
+with the release version.
+
+Every repository is linted with the kit's settings in
+`security/golangci.yml`. A `.golangci.yml` in your repository is not read.
 
 No input loosens a scan. A run that should report a finding always fails until
 the code is fixed or the finding is accepted as "Accepting a finding you cannot
 fix yet" below shows.
+
+## Building another repository
+
+A caller can build a repository other than its own, such as a service that
+builds its users' apps. It names the repository and its ref, and a route that
+exchanges the run's identity for a token reading that one repository.
+
+```yaml
+jobs:
+  go:
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    permissions: {contents: read, packages: write, id-token: write}
+    with:
+      repository: example/app
+      ref: 0123456789abcdef0123456789abcdef01234567
+      checkout-token-url: https://example.com/checkout-token
+      checkout-token-audience: https://example.com
+      images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
+```
+
+The source job asks GitHub for the run's OIDC token for that audience, posts
+it to the route with `{"repo": "<owner>/<name>", "purpose": "checkout"}`, and
+reads `token` from the answer. It clones the commit with that token, which
+reaches git only through its environment, so neither the checkout nor the
+artifact holds it. The commit then travels to every other job as the
+artifact `ci-go-source`, with its git history, so no job that runs the
+repository's code holds the run's identity.
+
+A route that is empty, or that gives no token, fails the source job and names
+the route.
 
 ## What stops a run
 
@@ -98,7 +161,17 @@ it should read, since such a pass would prove nothing.
 
 Semgrep keeps its own default of leaving test code out. It reads no file
 ending in `_test.go` and nothing under a folder named `test` or `tests`. Keep
-code that ships out of such folders, since Semgrep never reads it there.
+code that ships out of such folders, since Semgrep never reads it there. A
+file Semgrep could only partly read stops the run as any other Semgrep error
+does.
+
+Trivy's settings scan skips every folder named `testdata` or `tests`, at any
+depth, since test fixtures hold settings written to fail on purpose. Keep
+settings that ship out of such folders.
+
+osv-scanner reports every vulnerable module your Go modules require, whether
+or not your code calls it. govulncheck alone judges whether a call reaches the
+vulnerable function.
 
 ## Accepting a finding you cannot fix yet
 
@@ -130,7 +203,12 @@ exceptions:
 ```
 
 An entry past its date fails the run, so an accepted finding comes back for a
-decision.
+decision. An entry for a Trivy settings finding may expire at most one year
+ahead, so it is renewed each year.
+
+With `refuse-fixable-exceptions` set, an entry for a vulnerability whose
+package already has a fixed version is refused, and the log names that
+version.
 
 ## Scanning a repository with no Go
 
@@ -173,12 +251,13 @@ jobs:
 | Part | File |
 |---|---|
 | The template and its jobs | `.github/workflows/ci-go.yml` |
+| Fetching another repository's commit | `scripts/fetch-source.sh` |
 | The source scanners on their own | `.github/workflows/security.yml` |
 | The SBOM rescan | `.github/workflows/scan-sbom.yml` |
 | Build, vet, lint, test and the coverage floor | `scripts/build-go.sh` |
 | Each source scanner's run | `scripts/scan-source.sh` and `scripts/scan-govulncheck.sh` |
-| The image build, scan and SBOM | `scripts/image-gates.sh` |
-| The push, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
+| The image build, scan, SBOM, writable folders and base images | `scripts/image-gates.sh` |
+| The push, the private check, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
 | The silencer check | `scripts/refuse-silencers.sh` |
 | The stop rules, the exceptions and the report | `security/securitygate`, in `judge.go`, `exceptions.go` and `report.go` |
 | The pinned tools and the scanners' own settings | `security/tools.pin` and the other files in `security/` |
