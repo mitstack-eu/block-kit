@@ -216,18 +216,46 @@ merged across its entries not marked many. An input's allowed values are the
 values every declaring type allows, and its default stands only when every
 declaring type gives the same one. A request that leaves the input empty reads
 that default. `contract.CheckManifest` refuses an input none of the types
-declares, an input that declares no allowed values, and a listed value the
-input does not allow, naming the entry and the input. `handler.New` refuses the
+declares, and for a condition listing values it also refuses an input that
+declares no allowed values and a listed value the input does not allow, naming
+the entry and the input. `handler.New` refuses the
 same through `Config.Types`. In a block carrying `when`, it also refuses an
 entry not marked many that lists a type `Config.Types` does not hold, since the
 condition could not read that type's inputs.
 
+A resource entry may carry `set: true` in place of `values`, so it is created
+while its input holds a value and left out while the input is empty. A default
+that every declaring type gives counts as a value, so an input with such a
+default always includes the entry. `set` suits an input with no allowed values
+to list. One case is a dedicated server the user already rents from Hetzner,
+which Hetzner's Robot service names by a number: the block creates an entry for
+that server only once the user gives its number. Here the type
+`hetzner.dedicated-server` declares the input `robotServerNumber`:
+
+```yaml
+resources:
+  - { name: cluster, type: hetzner.network }
+  - name: dedicated-server
+    type: hetzner.dedicated-server
+    when: { input: robotServerNumber, set: true }
+```
+
+The input must still be one the block's resource types declare, but it needs no
+allowed values. When it has some, the handler still refuses a value outside
+them with class `input-value`. The parser refuses `set: false`, which would
+condition nothing. It also refuses `set` beside `values`, even an empty list,
+which would say two things. A requirement's condition, described below, takes
+no `set`, so the parser and `contract.CheckManifest` refuse it there.
+
 A subscribe, an upgrade and a validate of the block reach only the entries the
 request's inputs include, and `contract.IncludedResources` lists them. The
-handler refuses the request with class `input-value` when the input is empty
-and the types give no one default, or when its value is one the input does not
-allow. It refuses with class `undeclared-resource` a block that reports a
-resource of an entry the inputs leave out. An unsubscribe reaches every entry,
+handler refuses the request with class `input-value` when it gives a
+condition's input a value the input does not allow. For a condition listing
+values, the handler also refuses the request when the input is empty and its
+types do not all give the same default. For a `set` condition, an empty input
+is no error: the entry is left out. The handler refuses with class
+`undeclared-resource` a block that reports a resource of an entry the inputs
+leave out. An unsubscribe reaches every entry,
 since a resource an earlier input created may still stand. When an upgrade's
 inputs leave out an entry that was created, the block's Ensure removes it, and
 `kittest.CheckBlock` fails a block that leaves it standing.

@@ -640,7 +640,7 @@
         },
         "resources": {
           "items": {
-            "description": "A resource the block creates: a type id, or an object of its type, its name, many and when, which creates it only for the listed values of one input of the block's resource types.",
+            "description": "A resource the block creates: a type id, or an object of its type, its name, many and when, which creates it only for the listed values of one input of the block's resource types, or with set: true only while that input holds a value.",
             "oneOf": [
               {
                 "$ref": "#/$defs/typeId"
@@ -660,10 +660,25 @@
                   },
                   "when": {
                     "additionalProperties": false,
+                    "oneOf": [
+                      {
+                        "required": [
+                          "values"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "set"
+                        ]
+                      }
+                    ],
                     "properties": {
                       "input": {
                         "minLength": 1,
                         "type": "string"
+                      },
+                      "set": {
+                        "const": true
                       },
                       "values": {
                         "items": {
@@ -674,8 +689,7 @@
                       }
                     },
                     "required": [
-                      "input",
-                      "values"
+                      "input"
                     ],
                     "type": "object"
                   }

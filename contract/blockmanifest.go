@@ -186,10 +186,11 @@ type ManifestResource struct {
 	When *ResourceCondition `json:"when,omitempty"`
 }
 
-// ResourceCondition names an input of the block's resource types and the values of it a resource entry is created for, or a requirement is needed for; an entry without one always is.
+// ResourceCondition makes an entry depend on one input of the block's resource types: on the listed Values, or for a resource entry with Set, on the input holding any value.
 type ResourceCondition struct {
 	Input  string   `json:"input"`
-	Values []string `json:"values"`
+	Values []string `json:"values,omitempty"`
+	Set    bool     `json:"set,omitempty"`
 }
 
 var memberKeyPattern = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)

@@ -73,14 +73,23 @@ func conditionSchema() map[string]any {
 	}
 }
 
+// resourceConditionSchema is a condition that either lists values or is set, holding while its input has any value.
+func resourceConditionSchema() map[string]any {
+	c := conditionSchema()
+	c["required"] = []any{"input"}
+	c["properties"].(map[string]any)["set"] = map[string]any{"const": true}
+	c["oneOf"] = []any{map[string]any{"required": []any{"values"}}, map[string]any{"required": []any{"set"}}}
+	return c
+}
+
 func typeSchema(t reflect.Type, required bool) (map[string]any, error) {
 	switch t {
 	case requirementType:
 		return entrySchema("A requirement: a type id, or an object of its type, its name, many, optional, which accepts one offer or none and is never set beside many or when, and when, which needs it only for the listed values of one input of the block's resource types.",
 			map[string]any{"optional": map[string]any{"type": "boolean"}, "when": conditionSchema()}), nil
 	case resourceType:
-		return entrySchema("A resource the block creates: a type id, or an object of its type, its name, many and when, which creates it only for the listed values of one input of the block's resource types.",
-			map[string]any{"when": conditionSchema()}), nil
+		return entrySchema("A resource the block creates: a type id, or an object of its type, its name, many and when, which creates it only for the listed values of one input of the block's resource types, or with set: true only while that input holds a value.",
+			map[string]any{"when": resourceConditionSchema()}), nil
 	case durationType:
 		return map[string]any{"description": "A positive Go duration, such as 75m.", "type": "string"}, nil
 	}
