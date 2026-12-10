@@ -13,7 +13,7 @@
 #
 #   exit 0  <out>/source.tar is written, and commit= and repository= are appended to GITHUB_OUTPUT when set
 #   exit 1  the identity, the exchange or the checkout failed, naming which
-#   exit 2  an argument is missing or malformed, or the route or its audience is missing
+#   exit 2  an argument is missing or malformed, the route or its audience is missing, or the route is no https address
 #
 # Why this exists. The job that holds the run's identity runs none of the code it fetches, and the token
 # reaches git only through its environment, so neither the tree nor the artifact holds a credential.

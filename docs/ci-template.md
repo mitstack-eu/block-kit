@@ -147,8 +147,8 @@ artifact holds it. The commit then travels to every other job as the
 artifact `ci-go-source`, with its git history, so no job that runs the
 repository's code holds the run's identity.
 
-A route that is empty, or that gives no token, fails the source job and names
-the route.
+A route that is empty, is no https address, or gives no token fails the source
+job and names the route.
 
 ## What stops a run
 
