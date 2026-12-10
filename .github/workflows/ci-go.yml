@@ -190,9 +190,10 @@ jobs:
         with:
           name: ci-go-source
           path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
       - name: Unpack the named repository's commit
         if: inputs.repository != ''
-        run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       # job.workflow_sha is the commit of this template, whichever tag or branch the caller named.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,9 +237,10 @@ jobs:
         with:
           name: ci-go-source
           path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
       - name: Unpack the named repository's commit
         if: inputs.repository != ''
-        run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit
@@ -298,9 +300,10 @@ jobs:
         with:
           name: ci-go-source
           path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the gates would read as this commit's.
       - name: Unpack the named repository's commit
         if: inputs.repository != ''
-        run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit

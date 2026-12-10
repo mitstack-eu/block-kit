@@ -64,9 +64,10 @@ jobs:
         with:
           name: ${{ inputs.source-artifact }}
           path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the scans would read as this commit's.
       - name: Unpack the fetched commit
         if: inputs.source-artifact != ''
-        run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       # The report names this tree, which a ref input or a fetched artifact makes other than the caller's event.
       - name: Name the commit and repository the scans read
         id: scanned
@@ -116,9 +117,10 @@ jobs:
         with:
           name: ${{ inputs.source-artifact }}
           path: ${{ runner.temp }}/source
+      # A self-hosted runner keeps an earlier run's files, which the scans would read as this commit's.
       - name: Unpack the fetched commit
         if: inputs.source-artifact != ''
-        run: tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete && tar -xf "$RUNNER_TEMP/source/source.tar" -C "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit
