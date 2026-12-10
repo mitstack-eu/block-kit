@@ -94,8 +94,7 @@ type Request struct {
 
 	// LogsFilters is read on a logs or log-values request alone, and Desired carries it on no other operation.
 	LogsFilters LogsFilters `json:"filters,omitzero"`
-	// LogValues names the filter a log-values request lists the values of, LogValuesNode or LogValuesService.
-	LogValues string `json:"logValues,omitempty"`
+	LogValues   string      `json:"logValues,omitempty"`
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
