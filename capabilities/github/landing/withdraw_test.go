@@ -279,14 +279,21 @@ func TestReadWithdrawal_SaysWhatAWithdrawWouldDoAndWithdrawThenDoesIt(t *testing
 	}
 }
 
-func TestReadWithdrawal_AsksGitHubNothingWhileTheNewSetDropsNoFile(t *testing.T) {
-	f, rec := landedWithProposal(t)
-	mark := len(f.Requests())
+func TestReadWithdrawal_WhileTheNewSetDropsNoFileReportsAPullRequestLeftOpenInOneRequest(t *testing.T) {
+	for _, leftOpen := range []bool{false, true} {
+		f, rec := landedWithProposal(t)
+		if leftOpen {
+			f.RequireCheck(requiredCheck)
+			_, err := withdraw(f, keptFiles, rec)
+			withdrawalWaits(t, err, requiredCheck)
+		}
+		mark := len(f.Requests())
 
-	state, err := landing.ReadWithdrawal(context.Background(), client(f), subscription, landing.Landing{Repository: repo, Files: threeFiles, Prior: rec})
+		state, err := landing.ReadWithdrawal(context.Background(), client(f), subscription, landing.Landing{Repository: repo, Files: threeFiles, Prior: rec})
 
-	if err != nil || !state.Carried || len(f.Requests()) != mark {
-		t.Errorf("ReadWithdrawal = %+v, %v after %d requests, want it carried after none", state, err, len(f.Requests())-mark)
+		if err != nil || state.Carried == leftOpen || state.Changes() != leftOpen || len(f.Requests())-mark != 1 {
+			t.Errorf("with a pull request left open %v: ReadWithdrawal = %+v, %v after %d requests, want it carried only without one, after one request", leftOpen, state, err, len(f.Requests())-mark)
+		}
 	}
 }
 
