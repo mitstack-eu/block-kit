@@ -88,7 +88,8 @@ scan_osv() {
 scan_zizmor() {
   local repo="$1" report="$2" bin
   bin=$(template_tool zizmor) || return 2
-  "$bin" --no-config --no-ignores --offline --format json --no-exit-codes "$repo" > "$report"
+  # zizmor by default skips a file .gitignore hides and one it cannot parse, though GitHub may run both.
+  "$bin" --no-config --no-ignores --collect=all --strict-collection --offline --format json --no-exit-codes "$repo" > "$report"
 }
 
 scan_trivy_config() {
@@ -115,7 +116,7 @@ count_or_stop() {
 
 main() {
   [ "$#" -eq 3 ] || usage
-  local tool="$1" repo out="$3" expect=-1 status=0
+  local tool="$1" repo out="$3" expect=-1 status=0 readable
   repo=$(cd "$2" && pwd) || usage
   mkdir -p "$out" || exit 2
   out=$(cd "$out" && pwd)
@@ -127,7 +128,15 @@ main() {
       expect=$(count_or_stop "$repo" '(^|/)(go\.mod|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|requirements\.txt)$') || exit 2
       scan_osv "$repo" "$report" || status=$?
       ;;
-    zizmor) scan_zizmor "$repo" "$report" || status=$? ;;
+    zizmor)
+      readable=$(count_or_stop "$repo" '^\.github/(workflows/[^/]+|dependabot)\.ya?ml$|(^|/)action\.ya?ml$|^\.pre-commit-(config|hooks)\.yaml$') || exit 2
+      scan_zizmor "$repo" "$report" || status=$?
+      # zizmor exits 3 when it collected no file, which is a pass only where git tracks none it reads.
+      if [ "$status" -eq 3 ] && [ "$readable" -eq 0 ]; then
+        echo '[]' > "$report"
+        status=0
+      fi
+      ;;
     trivy-config)
       expect=$(count_or_stop "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$' "$FIXTURE_DIRS") || exit 2
       scan_trivy_config "$repo" "$report" || status=$?

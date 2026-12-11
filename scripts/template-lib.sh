@@ -81,7 +81,8 @@ signed_as() {
 
 tracked_count() {
   local files
-  files=$(git -C "$1" ls-files 2>/dev/null) || return 2
+  # Without -z git quotes a name holding a special character, so a pattern ending in $ would miss that file.
+  files=$(set -o pipefail; git -C "$1" ls-files -z 2>/dev/null | tr '\0' '\n') || return 2
   [ -z "${3:-}" ] || files=$(grep -Ev "$3" <<<"$files")
   grep -Ec "$2" <<<"$files" || true
 }
