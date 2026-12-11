@@ -2979,15 +2979,22 @@ after its `Land`. Suppose main requires a check that only the replacement
 workflow runs. A withdrawal pull request opened before that workflow exists
 would wait for a check nothing ever runs.
 
-This example is the end of the block's function that creates the resource. That
-function returns the resource's identity, the values the platform stores for
-it, and an error. `client` is the repository's `*ghapi.Client`, `d` is the
-`contract.Desired` the block was called with, and `files` is what the new
-version lands. `prior` is the record the resource's identity holds, and
-`logger` is a `*slog.Logger`. The returned identity carries the new record, so
-the next call reads its `Prior` from it:
+This example is the end of the block's function that creates the resource
+`build-files`. That function returns the resource's identity, the values the
+platform stores for it, and an error. `client` is the repository's
+`*ghapi.Client`, `d` is the `contract.Desired` the block was called with,
+`files` is what the new version lands, and `logger` is a `*slog.Logger`. The
+platform hands the stored identity back in `d.RecordedResources`, which holds
+nothing for the resource on its first call:
 
 ```go
+var prior landing.Record
+if recorded, ok := d.RecordedResources["build-files"]; ok {
+	var err error
+	if prior, err = landing.RecordFromIdentity(recorded.Identity); err != nil {
+		return nil, err
+	}
+}
 l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
 record, err := landing.Land(ctx, client, l)
 if err != nil {
@@ -3005,14 +3012,17 @@ return record.Identity()
 
 A block with several landings in one repository passes all of them in one call,
 as `landing.Withdraw(ctx, client, d.SubscriptionID, first, second)`, because
-the subscription has one withdrawal branch there. A call that leaves a landing
-out closes the pull request that landing's files wait in. `Withdraw` also
-leaves alone a file that moved from one of those landings to another.
+they share the subscription's one withdrawal pull request there. Each call
+makes that pull request hold only the dropped files of the landings it was
+given, so a landing left out of the call keeps its dropped files on main.
+`Withdraw` also leaves alone a file that moved from one of those landings to
+another.
 
 `Withdraw` looks only at the files a landing's `Prior` records as `created` and
 no landing's `Files` lists. When no file is dropped that way, it reads whether
 its own branch still stands and sends nothing else. It returns a
-`landing.Result`, whose `Kept` lists each file the app changed.
+`landing.Result`, whose `Kept` lists each file the app changed as a
+`contract.Kept`, with its `Repository`, `Path` and `Reason`.
 
 | What main holds at a dropped path | What `Withdraw` does |
 |---|---|
@@ -3032,12 +3042,19 @@ reads that one as an unsubscribe under way. The merge builds and deploys the
 app like any other. When the app edits the file while the pull request waits,
 the next call closes the pull request and keeps the edit.
 
-`Land` and `Offer` keep a dropped file in the record they return while main
-still holds it unchanged. An unsubscribe that comes before the withdrawal has
-merged therefore removes the file with the rest, and closes the withdrawal by
-deleting its branch. The record forgets the file once main lacks it or holds
-the app's own content there. `Withdraw` therefore lists an edited file as kept
-only until the new record is stored, and after that the file is the app's.
+The record that `Land` or `Offer` returns decides how long a dropped file
+stays known:
+
+1. While main holds the file unchanged, the record keeps it. An unsubscribe
+   that comes before the withdrawal has merged can then still remove it, and it
+   deletes the withdrawal's branch too, which closes the pull request.
+2. Once main lacks the file, or holds the app's own content there, the record
+   leaves it out.
+3. `Withdraw` judges the files in `Prior`, the record before that one. So the
+   first call after the app's edit still lists the file in `Kept`.
+4. The next call gets the new record as its `Prior`, which no longer names the
+   file. The file is then the app's own, and neither `Withdraw` nor an
+   unsubscribe mentions it again.
 
 After an upgrade that waits, the engine checks the subscription through the
 block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
@@ -3055,12 +3072,16 @@ a `ProposalState`:
 An observer that skips this read answers the resource present, and the upgrade
 then ends with the pull request still open. While no file is dropped, the read
 asks GitHub once, whether its branch still stands. Use the state as this
-observer does. It builds `l` as the example above does, with `Prior` from
-`landing.RecordFromIdentity(ref.Identity)`, where `ref` is the
-`contract.ResourceRef` it was asked about:
+observer does. `ref` is the `contract.ResourceRef` it was asked about, and
+`client` and `files` are the same two values the creating function used:
 
 ```go
-state, err := landing.ReadWithdrawal(ctx, client, d.SubscriptionID, l)
+prior, err := landing.RecordFromIdentity(ref.Identity)
+if err != nil {
+	return contract.Observation{}, err
+}
+l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+state, err := landing.ReadWithdrawal(ctx, client, ref.Desired.SubscriptionID, l)
 if err != nil {
 	return contract.Observation{}, err
 }
@@ -3070,16 +3091,25 @@ if !state.Carried {
 return contract.Observation{State: contract.Present}, nil
 ```
 
-One case needs a change to the first example. A required check on the
-withdrawal pull request may itself read an output of the version being
-installed, such as a workflow reference the platform must hold before it
-answers the check's run. `EnsureResources`, the block's function that creates
-its resources, must not return the wait then. The kit observes no resource once
-`EnsureResources` has returned a wait, so the new output never reaches the
-platform and the check can never pass. Have `EnsureResources` keep the
-`*handler.Waiting` for the resource's observer and return no error. The
-observer then returns that wait on the same call, after the resources listed
-before it have answered their outputs.
+Returning the wait from the creating function, as the first example does, also
+holds back every output of the new version. The kit asks no observer once that
+function has returned a wait, and an observer is what answers an output. That
+is a deadlock when a required check on the withdrawal pull request passes only
+once the platform holds one of those outputs. Such a block drops the wait in
+the creating function and leaves it to the observer above, which reads the same
+state from GitHub:
+
+```go
+withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
+var waiting *handler.Waiting
+if err != nil && !errors.As(err, &waiting) {
+	return nil, err
+}
+```
+
+The kit asks the observers in the order `manifest.yaml` lists the resources,
+and stops at the first one that is not present. List the resource that answers
+the output before the one that waits.
 
 ## Testing a block that lands files
 
