@@ -17,7 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
-// NodeReport is one report as GET /v1/subscriptions/{id}/node-reports serves it, with the verdict the platform stored.
+// NodeReport is one report as GET /v1/subscriptions/{id}/node-reports serves it, with the verdict the platform stored; within one reqcache.Snapshot its Body and Verdict bytes are shared between callers, so modify neither.
 type NodeReport struct {
 	ReceivedAt time.Time       `json:"receivedAt"`
 	Body       json.RawMessage `json:"body"`
@@ -73,11 +73,29 @@ func (c NodeReportsClient) ClusterReports(ctx context.Context, _ contract.Desire
 	return c.listReports(ctx, subscriptionID, "")
 }
 
+// reportsListing keys one answer of the node reports route, which changes as nodes report, so a request remembers it only under reqcache.Snapshot.
+type reportsListing struct{ base, subscriptionID, query string }
+
 func (c NodeReportsClient) listReports(ctx context.Context, subscriptionID, query string) (ClusterReports, error) {
 	base, token, err := events.PlatformFrom(ctx)
 	if err != nil {
 		return ClusterReports{}, fmt.Errorf("observe: reading the node reports of %s: %w", subscriptionID, err)
 	}
+	listed, err := reqcache.Viewed(ctx, reportsListing{base: base, subscriptionID: subscriptionID, query: query}, func() (ClusterReports, error) {
+		return c.readReports(ctx, base, token, subscriptionID, query)
+	})
+	if err != nil {
+		return ClusterReports{}, err
+	}
+	out := ClusterReports{Reports: slices.Clone(listed.Reports)}
+	if listed.Enrolment != nil {
+		enrolment := *listed.Enrolment
+		out.Enrolment = &enrolment
+	}
+	return out, nil
+}
+
+func (c NodeReportsClient) readReports(ctx context.Context, base, token, subscriptionID, query string) (ClusterReports, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/subscriptions/"+url.PathEscape(subscriptionID)+"/node-reports"+query, nil)
 	if err != nil {
 		return ClusterReports{}, fmt.Errorf("observe: building the node reports request for %s: %w", subscriptionID, err)
