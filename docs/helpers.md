@@ -37,7 +37,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
 | `capabilities/github/ghapi` | Calls the GitHub REST API, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
-| `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe |
+| `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
 | `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
@@ -2975,14 +2975,17 @@ with `Offer`.
 
 Call it with the same `landing.Landing`, and only once whatever replaces the
 file is in place. When the same landing brings the replacement, that means
-after its `Land`. The replacement may be what runs a check main requires, and a
-withdrawal pull request opened before it would wait on that check for good. In
-this example `client` is the repository's `*ghapi.Client`, `d` is the
+after its `Land`. Suppose main requires a check that only the replacement
+workflow runs. A withdrawal pull request opened before that workflow exists
+would wait for a check nothing ever runs.
+
+This example is the end of the block's function that creates the resource. That
+function returns the resource's identity, the values the platform stores for
+it, and an error. `client` is the repository's `*ghapi.Client`, `d` is the
 `contract.Desired` the block was called with, and `files` is what the new
 version lands. `prior` is the record the resource's identity holds, and
-`logger` is a `*slog.Logger`. The example returns the record as the resource's
-new identity, the values the platform stores for the resource, so the next call
-reads its `Prior` from it:
+`logger` is a `*slog.Logger`. The returned identity carries the new record, so
+the next call reads its `Prior` from it:
 
 ```go
 l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
@@ -3007,13 +3010,14 @@ out closes the pull request that landing's files wait in. `Withdraw` also
 leaves alone a file that moved from one of those landings to another.
 
 `Withdraw` looks only at the files a landing's `Prior` records as `created` and
-no landing's `Files` lists. When there is none, it reads whether its own branch
-still stands and sends nothing else.
+no landing's `Files` lists. When no file is dropped that way, it reads whether
+its own branch still stands and sends nothing else. It returns a
+`landing.Result`, whose `Kept` lists each file the app changed.
 
 | What main holds at a dropped path | What `Withdraw` does |
 |---|---|
 | The content `Prior` recorded | Deletes it through one pull request from the branch `mitstack/<subscription>/withdrawal` |
-| Any other content, which the app wrote | Keeps it, and lists it in the result's `Kept` with the reason `changed` |
+| Any other content, which the app wrote | Keeps it, and lists it in `Kept` with the reason `changed` |
 | Nothing | Leaves it out of the pull request |
 
 A call that finds no file left to delete closes the pull request an earlier
@@ -3023,32 +3027,37 @@ pull request waits, the next call rebuilds the pull request without that file.
 `Withdraw` merges the pull request on the first call that finds main's required
 checks passed on it, and then deletes that one branch. Until then it returns a
 `*handler.Waiting` naming the pull request and the check, as `Propose` does.
-That wait is never the one `handler.WaitOnRemoval` returns. The engine reads
-that one as an unsubscribe under way, which an upgrade is not. The merge builds and deploys the app like
-any other. When the app edits the file while the pull request waits, the next
-call closes the pull request and keeps the edit.
+It never returns the wait `handler.WaitOnRemoval` builds, because the platform
+reads that one as an unsubscribe under way. The merge builds and deploys the
+app like any other. When the app edits the file while the pull request waits,
+the next call closes the pull request and keeps the edit.
 
 `Land` and `Offer` keep a dropped file in the record they return while main
-still holds it. An unsubscribe that comes before the withdrawal has merged
-therefore removes the file with the rest, and closes the withdrawal by deleting
-its branch. The record forgets the file once main lacks it.
+still holds it unchanged. An unsubscribe that comes before the withdrawal has
+merged therefore removes the file with the rest, and closes the withdrawal by
+deleting its branch. The record forgets the file once main lacks it or holds
+the app's own content there. `Withdraw` therefore lists an edited file as kept
+only until the new record is stored, and after that the file is the app's.
 
 After an upgrade that waits, the engine checks the subscription through the
 block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
 arguments as `Withdraw` and tells the observer what a `Withdraw` would find, in
 a `ProposalState`:
 
-- `Carried` is true once main holds no file left to delete, and no pull request
-  or branch of the withdrawal is left to clear.
+- `Carried` is true once the withdrawal is done: main holds no file left to
+  delete, and no pull request or branch of the withdrawal is left to clear.
 - `Changes()` is true when a `Withdraw` would write now, such as to merge the
-  pull request once its checks passed.
+  pull request once its checks passed. Returned as `Redrive`, it makes the
+  engine send `subscribe` again, which calls `Withdraw`.
 - `WaitsOn` names what holds the withdrawal, such as the check that has not
   passed.
 
 An observer that skips this read answers the resource present, and the upgrade
 then ends with the pull request still open. While no file is dropped, the read
 asks GitHub once, whether its branch still stands. Use the state as this
-observer does, whose `client`, `d` and `l` are the ones from the example above:
+observer does. It builds `l` as the example above does, with `Prior` from
+`landing.RecordFromIdentity(ref.Identity)`, where `ref` is the
+`contract.ResourceRef` it was asked about:
 
 ```go
 state, err := landing.ReadWithdrawal(ctx, client, d.SubscriptionID, l)
@@ -3061,11 +3070,16 @@ if !state.Carried {
 return contract.Observation{State: contract.Present}, nil
 ```
 
-A required check on the withdrawal pull request may itself need an output of
-the version being installed. Then return the wait from the observer alone, and
-not from `EnsureResources`, the block's function that creates its resources.
-The kit observes no resource once `EnsureResources` has returned a wait, so the
-new version's outputs never reach the platform and the check can never pass.
+One case needs a change to the first example. A required check on the
+withdrawal pull request may itself read an output of the version being
+installed, such as a workflow reference the platform must hold before it
+answers the check's run. `EnsureResources`, the block's function that creates
+its resources, must not return the wait then. The kit observes no resource once
+`EnsureResources` has returned a wait, so the new output never reaches the
+platform and the check can never pass. Have `EnsureResources` keep the
+`*handler.Waiting` for the resource's observer and return no error. The
+observer then returns that wait on the same call, after the resources listed
+before it have answered their outputs.
 
 ## Testing a block that lands files
 
