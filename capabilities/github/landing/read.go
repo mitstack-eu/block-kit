@@ -18,6 +18,15 @@ type mainState struct {
 	changed   []string
 }
 
+// kept is every file of repo the app changed since it was recorded.
+func (st mainState) kept(repo string) []Kept {
+	kept := make([]Kept, 0, len(st.changed))
+	for _, path := range st.changed {
+		kept = append(kept, Kept{Repository: repo, Path: path, Reason: keptChanged})
+	}
+	return kept
+}
+
 // readMain reads main for each file rec created; a read that fails is an error and never absence.
 func readMain(ctx context.Context, c *ghapi.Client, rec Record) (mainState, error) {
 	if c.Token == "" {

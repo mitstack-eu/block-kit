@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
@@ -14,7 +15,7 @@ type Landing struct {
 	Repository string
 	Message    string
 	Files      map[string]string
-	// Prior is the record an earlier landing of the same resource returned, so a path it created stays recorded created.
+	// Prior is the record an earlier landing of the same resource returned, so a path it created stays recorded created, and one Files drops stays recorded while main holds it unchanged.
 	Prior Record
 }
 
@@ -47,22 +48,46 @@ func record(ctx context.Context, c *ghapi.Client, l Landing) (string, Record, er
 	}
 	rec := Record{Repository: l.Repository}
 	for _, path := range slices.Sorted(maps.Keys(l.Files)) {
-		held, err := heldAt(ctx, c, l.Repository, head, path)
+		_, held, err := contentAt(ctx, c, l.Repository, head, path)
 		if err != nil {
 			return "", Record{}, err
 		}
 		rec.Files = append(rec.Files, File{Path: path, Blob: BlobHash([]byte(l.Files[path])), Created: !held || l.Prior.created(l.Repository, path)})
 	}
+	for _, f := range l.dropped() {
+		content, held, err := contentAt(ctx, c, l.Repository, head, f.Path)
+		if err != nil {
+			return "", Record{}, err
+		}
+		if held && BlobHash(content) == f.Blob {
+			rec.Files = append(rec.Files, f)
+		}
+	}
+	slices.SortFunc(rec.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	return head, rec, nil
 }
 
-func heldAt(ctx context.Context, c *ghapi.Client, repo, head, path string) (bool, error) {
+// dropped is every file l.Prior created in l.Repository that l.Files lacks.
+func (l Landing) dropped() []File {
+	if l.Prior.Repository != l.Repository {
+		return nil
+	}
+	var files []File
+	for _, f := range l.Prior.Files {
+		if _, landed := l.Files[f.Path]; !landed && f.Created {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+func contentAt(ctx context.Context, c *ghapi.Client, repo, head, path string) (content []byte, held bool, err error) {
 	if head == "" {
-		return false, nil
+		return nil, false, nil
 	}
-	_, held, err := c.ReadFileAt(ctx, repo, head, path)
+	content, held, err = c.ReadFileAt(ctx, repo, head, path)
 	if err != nil {
-		return false, fmt.Errorf("landing: read %s on main of %s: %w", path, repo, err)
+		return nil, false, fmt.Errorf("landing: read %s on main of %s: %w", path, repo, err)
 	}
-	return held, nil
+	return content, held, nil
 }

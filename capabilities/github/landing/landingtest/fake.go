@@ -518,7 +518,7 @@ func (f *Fake) readCommit(sha string) (int, any) {
 		parents = append(parents, map[string]any{"sha": c.parent})
 	}
 	return http.StatusOK, map[string]any{"sha": sha, "tree": map[string]any{"sha": f.treeID(c.tree)}, "parents": parents,
-		"committer": map[string]any{"date": c.at.Format(time.RFC3339)}}
+		"message": f.messages[sha], "committer": map[string]any{"date": c.at.Format(time.RFC3339)}}
 }
 
 // listTree lists a tree's every file, as GitHub's recursive listing does, holding no directory entry.
@@ -677,7 +677,7 @@ func (f *Fake) mergePull(number string, body map[string]any) (int, any) {
 	return http.StatusOK, map[string]any{"sha": merged, "merged": true, "message": "Pull Request successfully merged"}
 }
 
-// updatePull mirrors GitHub's update route, which closes a pull request unmerged.
+// updatePull mirrors GitHub's update route, which closes a pull request unmerged or replaces its description.
 func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
 	n, _ := strconv.Atoi(number)
 	if n < 1 || n > len(f.pulls) {
@@ -686,6 +686,9 @@ func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
 	p := f.pulls[n-1]
 	if str(body["state"]) == "closed" && !p.Merged {
 		p.Open = false
+	}
+	if description, ok := body["body"].(string); ok {
+		p.Body = description
 	}
 	return http.StatusOK, f.pullBody(p)
 }
