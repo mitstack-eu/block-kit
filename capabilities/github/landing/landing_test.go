@@ -210,6 +210,46 @@ func TestOffer_AgainOnceTheFilesAreOnMainKeepsThePathsItCreatedRecordedCreated(t
 	}
 }
 
+func TestLandAndOffer_KeepAPathTheNewFileSetDropsRecordedOnlyWhileMainHoldsAFileTheyCreated(t *testing.T) {
+	dropped := landing.File{Path: "Dockerfile", Blob: landing.BlobHash([]byte(threeFiles["Dockerfile"])), Created: true}
+	for _, tc := range []struct {
+		name     string
+		heldLast string
+		heldNow  string
+		want     []landing.File
+	}{
+		{"main holds it unchanged", "", threeFiles["Dockerfile"], []landing.File{dropped}},
+		{"main holds it edited by the app", "", "FROM scratch\n", []landing.File{dropped}},
+		{"it never reached main", "", "", nil},
+		{"main held it before the first landing", "FROM scratch\n", "FROM scratch\n", nil},
+	} {
+		for verb, again := range map[string]func(*testing.T, *landingtest.Fake, map[string]string, landing.Record) landing.Record{"Land": land, "Offer": offer} {
+			t.Run(verb+": "+tc.name, func(t *testing.T) {
+				f := landingtest.New(t, repo)
+				seedDockerfile(f, tc.heldLast)
+				first := offer(t, f, map[string]string{"Dockerfile": threeFiles["Dockerfile"]}, landing.Record{})
+				seedDockerfile(f, tc.heldNow)
+
+				rec := again(t, f, map[string]string{"notes.txt": "kept\n"}, first)
+
+				want := append(tc.want, landing.File{Path: "notes.txt", Blob: landing.BlobHash([]byte("kept\n")), Created: true})
+				if !reflect.DeepEqual(rec.Files, want) {
+					t.Errorf("recorded files = %+v, want %+v", rec.Files, want)
+				}
+			})
+		}
+	}
+}
+
+// seedDockerfile commits a README onto main, and beside it a Dockerfile unless content is empty.
+func seedDockerfile(f *landingtest.Fake, content string) {
+	files := map[string]string{"README.md": "# weather\n"}
+	if content != "" {
+		files["Dockerfile"] = content
+	}
+	f.Seed(files)
+}
+
 func TestOfferObserver_OutsideAnUnsubscribeAnswersPresentWhileTheRepositoryCanBeRead(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

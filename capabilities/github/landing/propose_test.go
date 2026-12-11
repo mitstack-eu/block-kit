@@ -224,6 +224,7 @@ func TestProposeAndReadProposal_RefuseAMalformedProposalBeforeAnyRequest(t *test
 		{"a repository that is no owner/name", func(p *landing.Proposal) { p.Repository = "../weather" }},
 		{"a name that is no branch segment", func(p *landing.Proposal) { p.Name = "a/b" }},
 		{"the name the removal uses", func(p *landing.Proposal) { p.Name = "remove" }},
+		{"the name the withdrawal uses", func(p *landing.Proposal) { p.Name = "withdrawal" }},
 		{"no file", func(p *landing.Proposal) { p.Files = nil }},
 		{"a path both written and removed", func(p *landing.Proposal) { p.Removes = []string{pointer} }},
 		{"an empty path to remove", func(p *landing.Proposal) { p.Removes = []string{""} }},
