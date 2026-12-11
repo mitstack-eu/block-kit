@@ -210,11 +210,20 @@ A validate is the call the platform sends to learn what stands. The handler
 answers it by observing each resource the block's manifest declares, as [What
 the handler calls for each call](handler.md#what-the-handler-calls-for-each-call)
 describes. When the platform ends a validate's request before the block answers,
-the handler writes one more line, formatted by `calllog.Ended`. It says how long
-the validate ran and the resource it had reached. It ends with the `resource`
-and `check` fields, which hold what they hold on a call's line. The lines of
-the calls it was waiting on come before that line, each marked `canceled`, or
-`timeout` when a deadline ended the request.
+the handler writes one more line. Like the `calllog:` lines, it goes through
+Go's standard `log` package. The handler formats it with `calllog.Ended`, so
+your block never calls that. The line holds these parts:
+
+- The subscription, and how long the validate ran.
+- After `at resource`, the resource the handler was working on when the request
+  ended. The line reads `before any resource` there when it had reached none.
+- In `resource=`, the one resource the request named, and in `check=`, its check
+  id. Each reads `-` when the request carries none.
+
+The resource worked on and the resource named can differ, as [Serving lifecycle
+calls](handler.md#the-line-of-a-validate-whose-request-ended) shows. The lines
+of the calls the validate was waiting on come before this line, each marked
+`canceled`, or `timeout` when a deadline ended the request.
 
 ```text
 validate: subscription sub_681cd5ccfbb0: the request ended after 5s at resource "scaleway.cockpit" resource=scaleway.cockpit check=chk_5d1e88a0

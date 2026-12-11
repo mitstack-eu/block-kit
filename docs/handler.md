@@ -242,10 +242,11 @@ check. Your block can then list its provider's servers once for the whole check
 instead of once for each resource.
 
 Read the id from the context the handler gives your code. `events.EnvelopeFrom`
-in `helpers/events` returns a struct whose `CheckID`, `SubscriptionID` and
-`Resource` hold the check id, the subscription and the named resource. Its
-second result is `false` when the context comes from no served request. The id is
-then empty too, so this example ignores that result:
+in `helpers/events` returns a struct. Its `CheckID` holds the check id, its
+`SubscriptionID` the subscription, and its `Resource` the name your manifest
+gives the one resource the request names. The second result is `false` when the
+context comes from no served request. The id is then empty too, so this example
+ignores that result:
 
 ```go
 env, _ := events.EnvelopeFrom(ctx)
@@ -266,11 +267,13 @@ correct:
 - Guard the store with a lock, because validates can arrive at the same time.
 
 The id is empty on a request that belongs to no health check, such as a
-subscribe, and on every request of an engine that does not send it. Your code
+subscribe, and on every request of a platform that does not send it. Your code
 then works for that one request alone, as the first branch does.
 
-The kit's HTTP clients write one log line for each outside call your block
-makes, and that line names the id too, as [Logging each call a client
+The log names the id too. An HTTP client wrapped by `helpers/calllog` writes one
+line for each call it makes, and that line holds the check id. The kit's own
+clients are already wrapped, and you wrap a client you build yourself, as
+[Logging each call a client
 makes](helpers.md#logging-each-call-a-client-makes) describes.
 
 ## What the handler calls for each call
@@ -495,6 +498,8 @@ The handler checks the request's context before each resource. Once the
 context is done, the call stops before that resource, names it in
 `statusDetail`, and answers `pending:true`, or `absent:false` on an
 unsubscribe.
+
+### The line of a validate whose request ended
 
 A request ends when the platform stops waiting for the answer. The platform's
 dry run, for example, gives each block's validate 5 seconds by default. The
