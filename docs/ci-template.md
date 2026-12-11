@@ -77,7 +77,7 @@ jobs:
 | `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
 | `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only, the last being a run another system starts through GitHub's API | `false` |
 | `sign` | Sign each pushed digest | `true` |
-| `private-images` | Fail the push when an anonymous reader can read a pushed image, or when whether one can cannot be told | `false` |
+| `private-images` | Keep the images private. Before a push the job asks the registry for the package's list of tags with no credential. When the registry answers with the list, the package is public, so the job pushes nothing and fails. After the push it asks for the pushed image the same way, and fails when it gets it. A read that fails for another reason than the registry's refusal, such as a network error, fails the job too | `false` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
@@ -96,6 +96,23 @@ Each entry of `images` may add three keys of its own.
 | `platform` | The platform to build the image for, such as `linux/arm64`; empty builds for the runner's own |
 | `build-args` | Build arguments, as an object of strings; each name must be a shell variable name |
 | `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; a path holding `..` is refused |
+
+Each image is built from the files of the commit the run checked out and from
+nothing else, and the Dockerfile comes from the same commit. The build sees no
+`.git` folder, so a Dockerfile that copies everything with `COPY . .` ships no
+history. It sees no file your repository does not hold, such as one your
+`setup` command made. A Dockerfile that reads `.git` fails. A Go binary built
+inside the image carries no version stamp, the commit and time that
+`go version -m` prints. If your program shows its commit, hand it over as a
+build argument, such as `"build-args":{"COMMIT":"${{ github.sha }}"}`, and read
+it in the Dockerfile with `ARG COMMIT`.
+
+A file kept in Git LFS, Git's store for large files, arrives as the small
+pointer file Git holds in its place. To keep a committed file out of the image,
+list it in a `.dockerignore` file.
+
+An entry whose `dockerfile` or `context` holds `..` fails before the build,
+since such a path could name a file outside the commit.
 
 The writable-folder check starts the image offline, as its own user and for
 its own platform, and runs `test -d <path> -a -w <path>` for each folder. The
@@ -173,14 +190,16 @@ it should read, since such a pass would prove nothing. A repository that holds
 no file zizmor reads passes the zizmor scan.
 
 zizmor reads the workflows in `.github/workflows`, `.github/dependabot.yml`,
-the pre-commit files at your repository's root, and every `action.yml` in any
-folder. It reads such a file even when your `.gitignore` lists it.
+`.pre-commit-config.yaml` and `.pre-commit-hooks.yaml` at your repository's
+root, and every `action.yml` in any folder. It reads such a file even when your
+`.gitignore` lists it.
 
 A file zizmor cannot load stops the run, and the job log names the file and the
 reason. Only such a file does: a key zizmor does not know, in a workflow it can
-otherwise load, stops nothing. If GitHub accepts a workflow the pinned zizmor
-cannot load, your run stays stopped until you change the file or the kit takes
-a newer zizmor.
+otherwise load, stops nothing. The kit pins zizmor's version in
+`security/tools.pin`. If GitHub accepts a workflow that version cannot load,
+your run stays stopped until you change the file or the kit takes a newer
+zizmor.
 
 Semgrep keeps its own default of leaving test code out. It reads no file
 ending in `_test.go` and nothing under a folder named `test` or `tests`. Keep

@@ -625,12 +625,13 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
 	cases := []struct {
-		name, login, existing, verifyExit string
-		exit                              int
-		naming                            []string
-		pushed, verified                  bool
+		name, login, existing, unread, verifyExit string
+		exit                                      int
+		naming                                    []string
+		pushed, verified                          bool
 	}{
-		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", unread: "MANIFEST_UNKNOWN", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", verifyExit: "1", exit: 1, naming: []string{"cannot be read", "timeout"}},
 		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", verifyExit: "1", exit: 0, naming: []string{"sha256:aaaa"}},
 		{name: "a re-run reuses the digest its tag names when the template signed it, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", verifyExit: "0", exit: 0,
 			naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
@@ -648,12 +649,12 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 case "$1" in
   auth) cat >/dev/null ;;
-  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; elif [ -n "$EXISTING" ]; then echo "$EXISTING"; else echo "MANIFEST_UNKNOWN" >&2; exit 1; fi ;;
+  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; elif [ -n "$EXISTING" ]; then echo "$EXISTING"; else echo "$UNREAD" >&2; exit 1; fi ;;
   push) echo "$3@sha256:aaaa" ;;
 esac
 `)
 
-			text, exit := g.run([]string{"EXISTING=" + c.existing, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
 				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
@@ -952,6 +953,8 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 			naming: []string{"/data", "cannot write", "linux/arm64"}},
 		{name: "a writable path that climbs out through .. is refused", spec: app + `,"writable-paths":["data/../etc"]}`, runExit: "0", exit: 2, naming: []string{"data/../etc"}},
 		{name: "a build argument whose name is no variable name is refused", spec: app + `,"build-args":{"BAD KEY":"x"}}`, runExit: "0", exit: 2, naming: []string{"BAD KEY"}},
+		{name: "a context outside the repository is refused", spec: `{"name":"app","dockerfile":"Dockerfile","context":"web/../.."}`, runExit: "0", exit: 2, naming: []string{"web/../.."}},
+		{name: "a Dockerfile outside the repository is refused", spec: `{"name":"app","dockerfile":"../Dockerfile","context":"."}`, runExit: "0", exit: 2, naming: []string{"../Dockerfile"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -983,6 +986,30 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 				}
 			}
 		})
+	}
+}
+
+func TestImageGates_BuildsTheCommitsOwnFilesWithoutTheGitFolderAndStopsWhenItHasNone(t *testing.T) {
+	for context, want := range map[string]string{".": "./.gitattributes\n./Dockerfile\n./web/run.sh\nFROM scratch\n", "web": "./run.sh\nFROM scratch\n"} {
+		repo, _ := gitRepo(t, writes("Dockerfile", "FROM scratch\n"), writes("web/run.sh", "echo\n"), writes(".gitattributes", "run.sh export-ignore filter=lfs\n"))
+		writeFile(t, filepath.Join(repo, "Dockerfile"), "FROM uncommitted\n")
+		writeFile(t, filepath.Join(repo, "web/uncommitted"), "")
+		g := newGateRun(t, repo, []string{"trivy"})
+		writeFile(t, filepath.Join(g.bin, "docker"), `#!/usr/bin/env bash
+[ "$1" != build ] || { cd "${@: -1}" && find . -name .git -prune -print -o -type f -print | LC_ALL=C sort && cat "$4"; } > "$STUB_LOG/build"
+`)
+		spec := `{"name":"app","dockerfile":"Dockerfile","context":"` + context + `"}`
+		lfsWithoutDownload := []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=filter.lfs.required", "GIT_CONFIG_VALUE_0=true",
+			"GIT_CONFIG_KEY_1=filter.lfs.smudge", `GIT_CONFIG_VALUE_1=test "$GIT_LFS_SKIP_SMUDGE" = 1 && cat`}
+
+		g.run(lfsWithoutDownload, "image-gates.sh", repo, spec, t.TempDir())
+		built := readLog(t, filepath.Join(g.log, "build"))
+		text, exit := g.run(nil, "image-gates.sh", t.TempDir(), spec, t.TempDir())
+
+		if built != want {
+			t.Errorf("docker built the context %s from the files and the Dockerfile\n%s\nwant\n%s", context, built, want)
+		}
+		wantNaming(t, "image-gates.sh over a folder git tracks nothing in", text, exit, 1, "the commit's files cannot be read")
 	}
 }
 
@@ -1034,22 +1061,27 @@ func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnThe
 	}
 }
 
-func TestPushImages_FailsAPrivatePushWhoseImageReadsAsPublicToAnAnonymousReader(t *testing.T) {
-	const commit = "0123456789abcdef0123456789abcdef01234567"
+func TestPushImages_KeepsAPrivatePushFromAnAnonymousReaderBeforeAndAfterIt(t *testing.T) {
+	const commit, denied, offline = "0123456789abcdef0123456789abcdef01234567", "UNAUTHORIZED: authentication required", `Get "https://ghcr.io/v2/example/app-404/tags/list": dial tcp: connection refused`
 	cases := []struct {
-		name, private, anonExit, anonErr string
-		exit                             int
-		naming                           []string
+		// before and after are the registry's refusals to an anonymous reader around the push; an empty one serves the read.
+		name, private, before, after string
+		exit                         int
+		naming                       []string
+		pushed                       bool
 	}{
-		{"an image an anonymous reader is refused passes", "true", "1", "UNAUTHORIZED: authentication required", 0, nil},
-		{"an image an anonymous reader can read fails, naming it", "true", "0", "", 1, []string{"ghcr.io/example/app", "public"}},
-		{"an anonymous read that fails for another reason fails closed", "true", "1", "dial tcp: connection refused", 1, []string{"ghcr.io/example/app", "connection refused"}},
-		{"without private-images no anonymous read runs", "false", "0", "", 0, nil},
+		{"a package that does not exist yet is pushed, and passes when an anonymous reader is refused the image", "true", "NAME_UNKNOWN", denied, 0, nil, true},
+		{"an image an anonymous reader can read fails, naming it", "true", denied, "", 1, []string{"ghcr.io/example/app-404@", "public"}, true},
+		{"an anonymous read that fails for another reason fails closed", "true", denied, offline, 1, []string{"ghcr.io/example/app-404@", offline}, true},
+		{"a pushed image an anonymous reader is told is missing fails closed", "true", "NAME_UNKNOWN", "MANIFEST_UNKNOWN", 1, []string{"ghcr.io/example/app-404@", "MANIFEST_UNKNOWN"}, true},
+		{"a package already public is sent nothing", "true", "", denied, 1, []string{"ghcr.io/example/app-404 ", "public"}, false},
+		{"a package whose visibility cannot be read is sent nothing", "true", offline, denied, 1, []string{"ghcr.io/example/app-404 ", offline}, false},
+		{"without private-images no anonymous read runs", "false", "", "", 0, nil, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			images := t.TempDir()
-			writeFile(t, filepath.Join(images, "app.tar"), "image")
+			writeFile(t, filepath.Join(images, "app-404.tar"), "image")
 			g := newGateRun(t, "", []string{"crane", "cosign"})
 			g.stub("cosign", "#!/usr/bin/env bash\nexit 1\n")
 			g.stub("crane", `#!/usr/bin/env bash
@@ -1058,19 +1090,23 @@ case "$1" in
   auth) cat >/dev/null ;;
   digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; else echo "MANIFEST_UNKNOWN" >&2; exit 1; fi ;;
   push) echo "$3@sha256:aaaa" ;;
-  manifest)
+  ls|manifest)
     if [ -z "${DOCKER_CONFIG:-}" ] || [ -n "$(ls -A "$DOCKER_CONFIG" 2>/dev/null)" ]; then echo "read with credentials" >&2; exit 3; fi
-    [ -z "$ANON_ERR" ] || echo "$ANON_ERR" >&2
-    exit "$ANON_EXIT" ;;
+    refusal=$BEFORE; [ "$1" = ls ] || refusal=$AFTER
+    [ -z "$refusal" ] || { echo "$refusal" >&2; exit 1; } ;;
 esac
 `)
 
-			text, exit := g.run([]string{"PRIVATE_IMAGES=" + c.private, "ANON_EXIT=" + c.anonExit, "ANON_ERR=" + c.anonErr, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"PRIVATE_IMAGES=" + c.private, "BEFORE=" + c.before, "AFTER=" + c.after, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
 				"push-images.sh", images, "ghcr.io/example", "github-packages", commit, "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main")
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
-			if read := strings.Contains(g.calls(), "manifest ghcr.io/example/app@sha256:aaaa"); read != (c.private == "true") {
-				t.Errorf("an anonymous read of the pushed digest ran = %v; want %v\n%s", read, c.private == "true", g.calls())
+			calls := strings.Split(g.calls(), "\n")
+			if pushed := slices.ContainsFunc(calls, func(call string) bool { return strings.HasPrefix(call, "push ") }); pushed != c.pushed {
+				t.Errorf("the image was pushed = %v; want %v\n%q", pushed, c.pushed, calls)
+			}
+			if read := slices.Contains(calls, "manifest ghcr.io/example/app-404@sha256:aaaa"); read != (c.pushed && c.private == "true") {
+				t.Errorf("an anonymous read of the pushed digest ran = %v\n%q", read, calls)
 			}
 		})
 	}

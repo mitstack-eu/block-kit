@@ -6,14 +6,15 @@
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
-#   PRIVATE_IMAGES  true fails an image an anonymous reader can read once it is pushed, and one whose
-#                   anonymous read fails for any reason other than a refusal
+#   PRIVATE_IMAGES  true pushes nothing to a package an anonymous reader can read, and fails an image one can
+#                   read once it is pushed; an anonymous read that fails for any reason other than the
+#                   registry's refusal fails the image too
 #
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
 #           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
 #           is printed and written to GITHUB_OUTPUT as digests when that is set
 #   exit 1  a tag already names another digest the template did not sign, so it is refused and nothing is
-#           pushed for it, or a push failed
+#           pushed for it, or a push, a read of the registry or the PRIVATE_IMAGES check failed
 #   exit 2  the login method is not one the template lists
 #
 # Why this exists. A tag never moves to new bytes, so what a caller pulled by tag stays what was scanned,
@@ -24,18 +25,20 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-# refused_to_anonymous reads the pushed digest with no credential at all; a package a registry makes public on
-# its first push would otherwise be served to anyone.
+# refused_to_anonymous reads a package's tags (ls) before a push, or the pushed image (manifest), with no credential.
 refused_to_anonymous() {
-  local crane="$1" ref="$2" anon answer
-  anon=$(mktemp -d)
-  if answer=$(DOCKER_CONFIG="$anon" "$crane" manifest "$ref" 2>&1 >/dev/null); then
+  local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'
+  # Only before the push can the package be missing.
+  [ "$verb" != ls ] || refusal+='|NAME_UNKNOWN|status code 404\b'
+  anon=$(mktemp -d) || return 1
+  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$verb" "$ref" 2>&1 >/dev/null); then
     rm -rf "$anon"
     echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
     return 1
   fi
   rm -rf "$anon"
-  if grep -qE 'UNAUTHORIZED|DENIED|NAME_UNKNOWN|MANIFEST_UNKNOWN|\b(401|403|404)\b' <<<"$answer"; then
+  # A network error names the address it could not reach, and a package may be called app-404.
+  if grep -qE "$refusal" <<<"$answer"; then
     echo "ok: $ref is refused to an anonymous reader"
     return 0
   fi
@@ -60,6 +63,10 @@ main() {
       status=1
       continue
     fi
+    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" ls "$registry/$name"; then
+      status=1
+      continue
+    fi
     if existing=$("$crane" digest "$ref" 2>"$err"); then
       if [ "$existing" != "$built" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing"; then
         echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
@@ -71,7 +78,7 @@ main() {
       else
         echo "ok: $ref already names $built"
       fi
-    elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|404' "$err"; then
+    elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|status code 404\b' "$err"; then
       echo "FAIL: $name: whether $ref exists cannot be read: $(cat "$err")"
       status=1
       continue
@@ -80,7 +87,7 @@ main() {
       status=1
       continue
     fi
-    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" "$registry/$name@$built"; then
+    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" manifest "$registry/$name@$built"; then
       status=1
       continue
     fi

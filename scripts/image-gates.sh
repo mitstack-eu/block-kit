@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# image-gates.sh builds one image of a repository locally, scans it once for vulnerabilities, licences and
-# secrets, writes its CycloneDX SBOM, proves the image's user can write each folder the caller names, runs
-# the caller's one extra check, and saves the image only when every gate passed.
+# image-gates.sh builds one image of a repository locally from the files of its checked-out commit, scans it
+# once for vulnerabilities, licences and secrets, writes its CycloneDX SBOM, proves the image's user can
+# write each folder the caller names, runs the caller's one extra check, and saves the image only when every
+# gate passed.
 #
 # Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..][,"build-args":{..}][,"writable-paths":[..]]}' <out dir>
 #
@@ -15,13 +16,14 @@
 #
 #   exit 0  every gate passed, and <out>/<name>.tar and <out>/<name>.cdx.json are written
 #   exit 1  a gate failed, each named, and no tarball is written
-#   exit 2  the image description cannot be read, or names a build argument or folder it may not
+#   exit 2  the image description cannot be read, or names a build argument, file or folder it may not
 #
 # <out>/<name>.base-images.json lists each base image the build pulled with the digest a registry served it
 # under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
 #
 # Why this exists. The image is pushed by a later job only from the tarball this gate saves, so an image
-# that failed a gate never reaches a registry.
+# that failed a gate never reaches a registry. The build sees no .git folder, so a COPY of everything ships
+# no history.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -90,6 +92,14 @@ record_base_images() {
   echo "$resolved"
 }
 
+# commit_files writes every file of the checked-out commit to <folder>/tree, where git archive would leave out a file
+# an export-ignore attribute names.
+commit_files() {
+  # This job holds no credential to download a Git LFS file, so it stays the pointer the commit holds.
+  GIT_INDEX_FILE="$2/index" git -C "$1" read-tree HEAD \
+    && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+}
+
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
 readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$'
 
@@ -103,6 +113,10 @@ main() {
     echo "ERROR: $spec names no image with a lowercase name, a dockerfile and a context" >&2
     exit 2
   fi
+  if [[ $dockerfile/$context == *..* ]]; then
+    echo "ERROR: $name: the dockerfile \"$dockerfile\" or the context \"$context\" holds .., which could leave the repository" >&2
+    exit 2
+  fi
   if ! jq -e '(.["build-args"] // {} | type == "object" and all(.[]; type == "string"))
               and (.["writable-paths"] // [] | type == "array" and all(.[]; type == "string"))' <<<"$spec" >/dev/null; then
     echo "ERROR: $name: build-args must be an object of strings and writable-paths a list of strings" >&2
@@ -110,7 +124,7 @@ main() {
   fi
   platform=$(jq -r '.platform // ""' <<<"$spec")
   ref="block-kit-ci/$name:${GITHUB_SHA:-local}"
-  local build=(build --load -f "$repo/$dockerfile" -t "$ref" --metadata-file "$out/$name.metadata.json") writable=()
+  local build=(-t "$ref" --metadata-file "$out/$name.metadata.json") writable=() files
   [ -z "$platform" ] || build+=(--platform "$platform")
   while IFS= read -r -d '' key && IFS= read -r -d '' value; do
     if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -127,7 +141,13 @@ main() {
     writable+=("$path")
   done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
   rm -f "$out/$name.metadata.json"
-  if ! BUILDX_METADATA_PROVENANCE=min docker "${build[@]}" "$repo/$context"; then
+  files=$(mktemp -d) || exit 1
+  trap 'rm -rf "$files"' EXIT
+  if ! commit_files "$repo" "$files"; then
+    echo "FAIL: $name: the commit's files cannot be read"
+    exit 1
+  fi
+  if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" "${build[@]}" "$files/tree/$context"; then
     echo "FAIL: $name: the image did not build"
     exit 1
   fi
