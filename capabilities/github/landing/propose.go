@@ -237,7 +237,7 @@ func (a api) carries(ctx context.Context, commit string, p Proposal) (bool, erro
 func (a api) heldPaths(ctx context.Context, commit string, paths []string) ([]string, error) {
 	var held []string
 	for _, path := range paths {
-		found, err := heldAt(ctx, a.c, a.repo, commit, path)
+		_, found, err := contentAt(ctx, a.c, a.repo, commit, path)
 		if err != nil {
 			return nil, err
 		}
