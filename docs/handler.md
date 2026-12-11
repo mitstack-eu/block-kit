@@ -232,6 +232,31 @@ answer as follows:
 - A teardown probe leaves the resource not proven absent, so the unsubscribe is
   driven again and the removal waits until a probe answers.
 
+### The requests of one health check
+
+A health check of one subscription can arrive as several validates, each naming
+one resource. They may carry a `checkId`, which is the same on every request of
+one check and new on the next check. Your block can then list its provider's
+servers once for the whole check instead of once for each resource.
+
+Read the id from the context the handler gives your code, where
+`events.EnvelopeFrom` in `helpers/events` also holds the subscription and the
+named resource:
+
+```go
+env, _ := events.EnvelopeFrom(ctx)
+if env.CheckID == "" {
+	return b.listServers(ctx)
+}
+return b.listOnce(ctx, env.SubscriptionID, env.CheckID)
+```
+
+The id is empty on a request that belongs to no health check, such as a
+subscribe, and on every request of an engine that does not send it. Your code
+then works for that one request alone, as the first branch does. The handler
+also writes the id on each line your calls log, as [Logging each call a client
+makes](helpers.md#logging-each-call-a-client-makes) describes.
+
 ## What the handler calls for each call
 
 Your block's code is a `handler.Resource`. It also implements
@@ -460,10 +485,11 @@ dry run, for example, gives each block's validate 5 seconds by default. The
 platform then knows only that its deadline passed, so the handler writes one
 line through Go's standard `log` package for a validate whose request ended. The
 line names the request's subscription, how long the validate ran, and the
-resource from your manifest it had reached:
+resource from your manifest it had reached. It ends with the one resource the
+request named and its check id, each `-` when the request carries none:
 
 ```
-validate: subscription sub-1: the request ended after 5.001s at resource "hostname"
+validate: subscription sub-1: the request ended after 5.001s at resource "hostname" resource=- check=chk-1
 ```
 
 The line reads `before any resource` when the request ended sooner, in

@@ -65,6 +65,8 @@ type Request struct {
 	// ResourceUnsubscribing marks a request naming one resource as a teardown's probe, so the resource's observer answers as it does during an unsubscribe.
 	ResourceUnsubscribing bool `json:"resourceUnsubscribing,omitempty"`
 	AppDeleting           bool `json:"appDeleting,omitempty"`
+	// CheckID is the same on every request of one health check and new on the next, and empty outside a check or from an older engine.
+	CheckID string `json:"checkId,omitempty"`
 
 	ResourceType      string                      `json:"resourceType,omitempty"`
 	RecordedResources map[string]RecordedResource `json:"recordedResources,omitempty"`
