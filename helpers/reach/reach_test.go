@@ -19,7 +19,7 @@ import (
 
 const (
 	app = "https://app.example/"
-	box = "https://52.57.246.147/"
+	box = "https://203.0.113.10/"
 )
 
 // fakeTransport records every URL dialled, the one observable that tells a refusal from a failed connection, and answers status or err; with dnsNames a hostname fails to resolve while an IP gets err.
@@ -68,8 +68,8 @@ func TestApply(t *testing.T) {
 			map[string]string{"appUrl": app, "publicIp": "203.0.113.9"}, reach.Result{Reachable: true, ServingURL: "https://203.0.113.9/"},
 			map[string]string{"appUrl": "https://203.0.113.9/", "appHostname": app, "publicIp": "203.0.113.9", "reachable": "true", "certTrusted": "false"}},
 		{"a promotion advertises the hostname again and leaves no stale appHostname",
-			map[string]string{"appUrl": box, "appHostname": app, "publicIp": "52.57.246.147"}, reach.Result{Reachable: true, CertTrusted: true, ServingURL: app},
-			map[string]string{"appUrl": app, "publicIp": "52.57.246.147", "reachable": "true", "certTrusted": "true"}},
+			map[string]string{"appUrl": box, "appHostname": app, "publicIp": "203.0.113.10"}, reach.Result{Reachable: true, CertTrusted: true, ServingURL: app},
+			map[string]string{"appUrl": app, "publicIp": "203.0.113.10", "reachable": "true", "certTrusted": "true"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,17 +121,17 @@ func TestEvaluate_WithAnInjectedProbe(t *testing.T) {
 		{"a diagnosis is appended without changing the verdict", map[string]reach.Result{app: dns}, "apps.example is not delegated", map[string]string{"appUrl": app},
 			reach.Result{DNSFailure: true, Reason: "no such host — apps.example is not delegated"}, []string{app}},
 		{"a hostname that now serves is probed and promoted back, with its own certificate trust",
-			map[string]reach.Result{box: up, app: trusted}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "52.57.246.147"},
+			map[string]reach.Result{box: up, app: trusted}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "203.0.113.10"},
 			promoted, []string{box, app}},
 		{"a serving hostname with an untrusted certificate still promotes, claiming no trust",
-			map[string]reach.Result{box: up, app: up}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "52.57.246.147"},
+			map[string]reach.Result{box: up, app: up}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "203.0.113.10"},
 			reach.Result{Reachable: true, EdgeUp: true, ServingURL: app}, []string{box, app}},
 		{"a hostname that answers but does not serve leaves the box address advertised",
-			map[string]reach.Result{box: up, app: {EdgeUp: true}}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "52.57.246.147"},
+			map[string]reach.Result{box: up, app: {EdgeUp: true}}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "203.0.113.10"},
 			up, []string{box, app}},
 		{"a hostname that still does not resolve keeps the box address and says why",
-			map[string]reach.Result{box: up, app: dns}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "52.57.246.147"},
-			reach.Result{Reachable: true, EdgeUp: true, Reason: "serving on https://52.57.246.147/; the app hostname still does not resolve, so the platform is staying on the box address"},
+			map[string]reach.Result{box: up, app: dns}, "", map[string]string{"appUrl": box, "appHostname": app, "publicIp": "203.0.113.10"},
+			reach.Result{Reachable: true, EdgeUp: true, Reason: "serving on https://203.0.113.10/; the app hostname still does not resolve, so the platform is staying on the box address"},
 			[]string{box, app}},
 		{"with nothing to promote a healthy app is probed exactly once", map[string]reach.Result{app: trusted}, "", map[string]string{"appUrl": app}, trusted, []string{app}},
 		{"an appHostname equal to appUrl is nothing to promote and adds no probe", map[string]reach.Result{app: trusted}, "",

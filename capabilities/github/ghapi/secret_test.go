@@ -23,7 +23,7 @@ const (
 	publicKey = secrets + "public-key"
 	accessKey = "STORE_ACCESS_KEY"
 	secretKey = "STORE_SECRET_KEY"
-	keyID     = "3380204578043523366"
+	keyID     = "1234567890123456789"
 )
 
 // repoKey is a repository's Actions key pair, whose public half the fake serves as GitHub does.

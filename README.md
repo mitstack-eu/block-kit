@@ -350,9 +350,9 @@ commit message, that names the subscription being removed. Both the pull
 request's own commit and the squash commit the merge puts on main carry it:
 
 ```text
-mitstack: remove the files subscription sub_641d1fee2774 landed
+mitstack: remove the files subscription sub_0a1b2c3d4e5f landed
 
-Mitstack-Subscription: sub_641d1fee2774
+Mitstack-Subscription: sub_0a1b2c3d4e5f
 ```
 
 The platform's CI webhook reads that trailer, so a removal never builds or

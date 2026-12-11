@@ -20,7 +20,7 @@ import (
 const (
 	repo         = "acme/weather"
 	token        = "ghs_landingtest0001"
-	subscription = "sub_641d1fee2774"
+	subscription = "sub_0a1b2c3d4e5f"
 )
 
 var threeFiles = map[string]string{"CLAUDE.md": "# weather\n", "Dockerfile": "FROM nginx:1.27\n", "index.html": "<h1>weather</h1>\n"}

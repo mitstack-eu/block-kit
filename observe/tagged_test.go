@@ -164,7 +164,7 @@ func TestHetznerLabelled_ListsEachLabelledObjectAsItsType(t *testing.T) {
 }
 
 const (
-	ghSub       = "sub_3e304e324312"
+	ghSub       = "sub_9e8d7c6b5a40"
 	ghProcessor = "https://api.mitstack.dev/cicd/hook"
 	ghTrailer   = "\n\nMitstack-Subscription: " + ghSub
 )
@@ -230,11 +230,11 @@ func (f *fakeGitHub) Commits(_ context.Context, _ contract.Desired, repo string)
 func ghWorld() *fakeGitHub {
 	return &fakeGitHub{
 		topics: map[string][]string{
-			"acme/app-ci":     {"team-ci", "mitstack-sub-3e304e324312"},
+			"acme/app-ci":     {"team-ci", "mitstack-sub-9e8d7c6b5a40"},
 			"acme/app":        {"production"},
 			"acme/untagged":   nil,
 			"acme/other-ci":   {"mitstack-sub-9f9f9f9f9f9f"},
-			"acme/longer-ci":  {"mitstack-sub-3e304e3243129"},
+			"acme/longer-ci":  {"mitstack-sub-9e8d7c6b5a409"},
 			"acme/elsewhere":  nil,
 			"acme/app-gitops": {"mitstack-sub-5a5a5a5a5a5a"},
 		},
@@ -259,7 +259,7 @@ func ghWorld() *fakeGitHub {
 				{Message: "docs: a person's commit", Paths: []string{"README.md"}},
 				{Message: "mitstack: reseed" + ghTrailer + "\n", Paths: []string{".github/workflows/build.yml"}},
 				{Message: "mitstack: another subscription's seed\n\nMitstack-Subscription: sub_9f9f9f9f9f9f", Paths: []string{"other.yml"}},
-				{Message: "mitstack: a longer id's seed\n\nMitstack-Subscription: sub_3e304e3243129", Paths: []string{"longer.yml"}},
+				{Message: "mitstack: a longer id's seed\n\nMitstack-Subscription: sub_9e8d7c6b5a409", Paths: []string{"longer.yml"}},
 				{Message: "Mitstack-Subscription: " + ghSub + "\n\nnames the trailer in its subject only", Paths: []string{"subject.yml"}},
 			},
 			"acme/app": {
@@ -409,7 +409,7 @@ func TestGitHubTagged_AsksForTheSubscriptionsTopic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTagged: %v", err)
 	}
-	if want := []string{"mitstack-sub-3e304e324312"}; !reflect.DeepEqual(api.asked, want) {
+	if want := []string{"mitstack-sub-9e8d7c6b5a40"}; !reflect.DeepEqual(api.asked, want) {
 		t.Errorf("asked for repositories with topics %q; want %q", api.asked, want)
 	}
 }
@@ -486,9 +486,9 @@ func TestGitHubSubscriptionHelpers_FollowADR0085(t *testing.T) {
 	cases := []struct {
 		name, got, want string
 	}{
-		{"the topic turns each underscore into a hyphen", observe.GitHubSubscriptionTopic("sub_3e304e324312"), "mitstack-sub-3e304e324312"},
+		{"the topic turns each underscore into a hyphen", observe.GitHubSubscriptionTopic("sub_9e8d7c6b5a40"), "mitstack-sub-9e8d7c6b5a40"},
 		{"the topic keeps the id's case", observe.GitHubSubscriptionTopic("sub_AB"), "mitstack-sub-AB"},
-		{"the trailer names the id as issued", observe.GitHubSubscriptionTrailer("sub_3e304e324312"), "Mitstack-Subscription: sub_3e304e324312"},
+		{"the trailer names the id as issued", observe.GitHubSubscriptionTrailer("sub_9e8d7c6b5a40"), "Mitstack-Subscription: sub_9e8d7c6b5a40"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

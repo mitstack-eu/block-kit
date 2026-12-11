@@ -1,6 +1,6 @@
 {
   "name": "removal-branch",
-  "request": {"method": "GET", "path": "/repos/acme/weather/git/ref/heads/mitstack/sub_641d1fee2774/remove", "headers": {"Authorization": "*"}},
+  "request": {"method": "GET", "path": "/repos/acme/weather/git/ref/heads/mitstack/sub_0a1b2c3d4e5f/remove", "headers": {"Authorization": "*"}},
   "response": {
     "status": 404,
     "headers": {"Content-Type": "application/json; charset=utf-8"},

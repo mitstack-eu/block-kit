@@ -73,7 +73,7 @@ func TestEdge_ARealCaddyRunsTheSignInRoute(t *testing.T) {
 			_, _ = io.WriteString(w, "the companion")
 		case strings.Contains(r.Header.Get("Cookie"), "member=yes"):
 			w.Header().Set("X-Mitstack-User", "user_3f9c2a1b")
-			w.Header().Set("X-Mitstack-Email", "yael@example.com")
+			w.Header().Set("X-Mitstack-Email", "builder@example.com")
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.Redirect(w, r, "/.mitstack/start?return=%2F", http.StatusFound)
@@ -122,7 +122,7 @@ func TestEdge_ARealCaddyRunsTheSignInRoute(t *testing.T) {
 		if res.StatusCode != http.StatusOK || r == nil {
 			t.Fatalf("a member's POST answered %d and reached the app %v; want 200 from the app", res.StatusCode, r != nil)
 		}
-		want := map[string]string{"X-Mitstack-User": "user_3f9c2a1b", "X-Mitstack-Email": "yael@example.com",
+		want := map[string]string{"X-Mitstack-User": "user_3f9c2a1b", "X-Mitstack-Email": "builder@example.com",
 			"X-Mitstack-Name": "", "X-Mitstack-Org": "", "X-Mitstack-Role": ""}
 		for name, value := range want {
 			if got := r.Header.Values(name); strings.Join(got, ",") != value {

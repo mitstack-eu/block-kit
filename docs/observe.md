@@ -815,7 +815,7 @@ type and the id that names it.
 `observe.GitHubTagged` works over `observe.GitHubTagAPI`, which your GitHub
 client or your fake GitHub implements. A repository belongs to the
 subscription when it carries the topic `observe.GitHubSubscriptionTopic`
-gives, which for `sub_3e304e324312` is `mitstack-sub-3e304e324312`. On such a
+gives, which for `sub_9e8d7c6b5a40` is `mitstack-sub-9e8d7c6b5a40`. On such a
 repository the lister also reports:
 
 - Every webhook.
