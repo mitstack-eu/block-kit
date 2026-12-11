@@ -37,7 +37,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
 | `capabilities/github/ghapi` | Calls the GitHub REST API, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
-| `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe |
+| `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
 | `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
@@ -2722,9 +2722,9 @@ err := landing.Propose(ctx, client, landing.Proposal{
 The proposal names its `Subscription`, its `Repository` as `owner/name`, its
 `Name`, the pull request's `Title`, and its `Files`, a map from each path to
 the content main carries once the pull request merges. A `Name` is lowercase letters,
-digits and dashes. It is never `remove`, because `mitstack/<subscription>/remove`
-is the branch `landing.Remove` opens at unsubscribe, as the next section
-describes. One subscription may keep several proposals, one per name.
+digits and dashes. It is never `remove` or `withdrawal`, the branches
+`landing.Remove` and `landing.Withdraw` open, which the next two sections
+describe. One subscription may keep several proposals, one per name.
 
 `Removes` is optional. It lists the paths main no longer holds once the pull
 request merges, such as a file the block kept at an earlier path. The commit
@@ -2965,6 +2965,153 @@ When the handler observes it after an unsubscribe's delete, where
 `landing.Observer` does. A record that lists no files reads absent then. A
 repository proven deleted reads absent either way, and an unreadable one reads
 unknown.
+
+## Withdrawing a file an upgrade drops
+
+A block's new version may stop landing a file its old version landed, such as
+a workflow another repository now runs. `landing.Withdraw` takes that file off
+the app's main, whether the block commits its files with `Land` or offers them
+with `Offer`.
+
+Call it with the same `landing.Landing`, and only once whatever replaces the
+file is in place. When the same landing brings the replacement, that means
+after its `Land`. Suppose main requires a check that only the replacement
+workflow runs. A withdrawal pull request opened before that workflow exists
+would wait for a check nothing ever runs.
+
+This example is the end of the block's function that creates the resource
+`build-files`. That function returns the resource's identity, the values the
+platform stores for it, and an error. `client` is the repository's
+`*ghapi.Client`, `d` is the `contract.Desired` the block was called with,
+`files` is what the new version lands, and `logger` is a `*slog.Logger`. The
+platform hands the stored identity back in `d.RecordedResources`, which holds
+nothing for the resource on its first call:
+
+```go
+var prior landing.Record
+if recorded, ok := d.RecordedResources["build-files"]; ok {
+	var err error
+	if prior, err = landing.RecordFromIdentity(recorded.Identity); err != nil {
+		return nil, err
+	}
+}
+l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+record, err := landing.Land(ctx, client, l)
+if err != nil {
+	return nil, err
+}
+withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
+if err != nil {
+	return nil, err
+}
+for _, k := range withdrawn.Kept {
+	logger.InfoContext(ctx, "the app changed a file this version no longer lands, so it stays", "path", k.Path)
+}
+return record.Identity()
+```
+
+A block with several landings in one repository passes all of them in one call,
+as `landing.Withdraw(ctx, client, d.SubscriptionID, first, second)`, because
+they share the subscription's one withdrawal pull request there. Each call
+makes that pull request hold only the dropped files of the landings it was
+given, so a landing left out of the call keeps its dropped files on main.
+`Withdraw` also leaves alone a file that moved from one of those landings to
+another.
+
+`Withdraw` looks only at the files a landing's `Prior` records as `created` and
+no landing's `Files` lists. When no file is dropped that way, it reads whether
+its own branch still stands and sends nothing else. It returns a
+`landing.Result`, whose `Kept` lists each file the app changed as a
+`contract.Kept`, with its `Repository`, `Path` and `Reason`.
+
+| What main holds at a dropped path | What `Withdraw` does |
+|---|---|
+| The content `Prior` recorded | Deletes it through one pull request from the branch `mitstack/<subscription>/withdrawal` |
+| Any other content, which the app wrote | Keeps it, and lists it in `Kept` with the reason `changed` |
+| Nothing | Leaves it out of the pull request |
+
+A call that finds no file left to delete closes the pull request an earlier
+call opened. When the block starts landing one of the files again while the
+pull request waits, the next call rebuilds the pull request without that file.
+
+`Withdraw` merges the pull request on the first call that finds main's required
+checks passed on it, and then deletes that one branch. Until then it returns a
+`*handler.Waiting` naming the pull request and the check, as `Propose` does.
+It never returns the wait `handler.WaitOnRemoval` builds, because the platform
+reads that one as an unsubscribe under way. The merge builds and deploys the
+app like any other. When the app edits the file while the pull request waits,
+the next call closes the pull request and keeps the edit.
+
+The record that `Land` or `Offer` returns decides how long a dropped file
+stays known:
+
+1. While main holds the file unchanged, the record keeps it. An unsubscribe
+   that comes before the withdrawal has merged can then still remove it, and it
+   deletes the withdrawal's branch too, which closes the pull request.
+2. Once main lacks the file, or holds the app's own content there, the record
+   leaves it out.
+3. `Withdraw` judges the files in `Prior`, the record before that one. So the
+   first call after the app's edit still lists the file in `Kept`.
+4. The next call gets the new record as its `Prior`, which no longer names the
+   file. The file is then the app's own, and neither `Withdraw` nor an
+   unsubscribe mentions it again.
+
+After an upgrade that waits, the engine checks the subscription through the
+block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
+arguments as `Withdraw` and tells the observer what a `Withdraw` would find, in
+a `ProposalState`:
+
+- `Carried` is true once the withdrawal is done: main holds no file left to
+  delete, and no pull request or branch of the withdrawal is left to clear.
+- `Changes()` is true when a `Withdraw` would write now, such as to merge the
+  pull request once its checks passed. Returned as `Redrive`, it makes the
+  engine send `subscribe` again, which calls `Withdraw`.
+- `WaitsOn` names what holds the withdrawal, such as the check that has not
+  passed.
+
+An observer that skips this read answers the resource present, and the upgrade
+then ends with the pull request still open. While no file is dropped, the read
+asks GitHub once, whether its branch still stands. Use the state as this
+observer does. `ref` is the `contract.ResourceRef` it was asked about, and
+`client` and `files` are the same two values the creating function used:
+
+```go
+prior, err := landing.RecordFromIdentity(ref.Identity)
+if err != nil {
+	return contract.Observation{}, err
+}
+l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+state, err := landing.ReadWithdrawal(ctx, client, ref.Desired.SubscriptionID, l)
+if err != nil {
+	return contract.Observation{}, err
+}
+if !state.Carried {
+	return contract.Observation{State: contract.Unknown, Redrive: state.Changes(), StatusDetail: state.WaitsOn}, nil
+}
+return contract.Observation{State: contract.Present}, nil
+```
+
+Returning the wait from the creating function, as the first example does, also
+holds back every output of the new version. The kit asks no observer once that
+function has returned a wait, and an observer is what answers an output. That
+is a deadlock when a required check on the withdrawal pull request passes only
+once the platform holds one of those outputs. Such a block drops the wait in
+the creating function and leaves it to the observer above, which reads the same
+state from GitHub:
+
+```go
+withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
+var waiting *handler.Waiting
+if err != nil && !errors.As(err, &waiting) {
+	return nil, err
+}
+```
+
+The kit asks the observers in the order `manifest.yaml` lists the resources,
+and stops at the first one that is not present. List the resource that answers
+the output before the one that waits.
+
+## Testing a block that lands files
 
 `capabilities/github/landing/landingtest` is a fake of the GitHub routes the
 package calls, holding one repository's main, branches, pull requests and

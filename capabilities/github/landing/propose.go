@@ -29,7 +29,7 @@ type Proposal struct {
 	Removes []string
 }
 
-// proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove", the subscription's removal branch.
+// proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
 var proposalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal, and WaitsOn naming what holds it unwritten, its open pull request on main's head under a required check or main's first push.
@@ -56,7 +56,13 @@ func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalSta
 		return ProposalState{WaitsOn: wait}, err
 	case s.carried:
 		return ProposalState{Carried: true}, nil
-	case s.built == "":
+	}
+	return a.standingState(ctx, s)
+}
+
+// standingState is what the files main does not carry yet wait on, with no write.
+func (a api) standingState(ctx context.Context, s standing) (ProposalState, error) {
+	if s.built == "" {
 		return ProposalState{}, nil
 	}
 	pr, open, err := a.openPullRequest(ctx, s.branch)
@@ -90,19 +96,24 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	case s.carried:
 		return nil
 	}
-	return a.propose(ctx, s, p)
+	return a.propose(ctx, s, p, p.Title+"\n\n"+observe.GitHubSubscriptionTrailer(p.Subscription), proposalBody(p.Files, s.removed))
 }
 
 // propose finds or opens the pull request only once the branch is written, so a run overlapping this one finds the pull request it opened instead of opening a second.
-func (a api) propose(ctx context.Context, s standing, p Proposal) error {
-	trailer := observe.GitHubSubscriptionTrailer(p.Subscription)
-	commit, err := a.proposalCommit(ctx, s, p.Title+"\n\n"+trailer, p)
+func (a api) propose(ctx context.Context, s standing, p Proposal, message, body string) error {
+	commit, err := a.proposalCommit(ctx, s, message, p)
 	if err != nil {
 		return err
 	}
-	pr, err := a.pullRequest(ctx, s.branch, p.Title, proposalBody(p.Files, s.removed))
+	pr, err := a.pullRequest(ctx, s.branch, p.Title, body)
 	if err != nil {
 		return err
+	}
+	// A pull request open before the rebuild still describes the commit it replaced.
+	if s.current != "" && s.built == "" {
+		if err := a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", pr.number), map[string]any{"body": body}, nil); err != nil {
+			return err
+		}
 	}
 	pr.head = commit
 	wait, err := a.proposalWait(ctx, pr)
@@ -112,7 +123,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal) error {
 	case wait != "":
 		return handler.Wait("%s", wait)
 	}
-	return a.merge(ctx, pr, p.Title, trailer)
+	return a.merge(ctx, pr, p.Title, observe.GitHubSubscriptionTrailer(p.Subscription))
 }
 
 // standing is what main and the proposal's branch hold, the one judgement Propose acts on and ReadProposal reports.
@@ -196,8 +207,8 @@ func checkProposal(p Proposal) error {
 	if _, err := ghapi.SafeRepo(p.Repository); err != nil {
 		return err
 	}
-	if !proposalName.MatchString(p.Name) || p.Name == "remove" {
-		return fmt.Errorf("landing: proposal name %q is not a lowercase branch segment other than remove", p.Name)
+	if !proposalName.MatchString(p.Name) || p.Name == "remove" || p.Name == withdrawalName {
+		return fmt.Errorf("landing: proposal name %q is not a lowercase branch segment other than remove and %s", p.Name, withdrawalName)
 	}
 	if len(p.Files) == 0 {
 		return fmt.Errorf("landing: proposal %s holds no file", p.Name)
@@ -226,7 +237,7 @@ func (a api) carries(ctx context.Context, commit string, p Proposal) (bool, erro
 func (a api) heldPaths(ctx context.Context, commit string, paths []string) ([]string, error) {
 	var held []string
 	for _, path := range paths {
-		found, err := heldAt(ctx, a.c, a.repo, commit, path)
+		_, found, err := contentAt(ctx, a.c, a.repo, commit, path)
 		if err != nil {
 			return nil, err
 		}
