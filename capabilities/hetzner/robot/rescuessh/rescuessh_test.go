@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	server = int64(3041839)
+	server = int64(1234567)
 	script = "printf 'ran %s\\n' \"$*\"\n"
 )
 

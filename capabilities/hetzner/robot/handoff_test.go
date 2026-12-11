@@ -19,8 +19,8 @@ import (
 const (
 	handOffSecret = "a cluster key only the short-lived server holds"
 	handOffPin    = "sha256//qHFy7mJk1n0Jt8Yb2Yc8Q2hX3o1oQ8m1Vb1z3C4sY5E="
-	firstSerial   = "S675NF0WC35363"
-	hardwareRead  = "efi yes\nmac 9c:6b:00:55:d8:f5\ndisk nvme0n1 S675NF0WC35475 1000215216\ndisk nvme1n1 " + firstSerial + " 1000215216\n"
+	firstSerial   = "SERIAL000001"
+	hardwareRead  = "efi yes\nmac 02:00:00:00:00:01\ndisk nvme0n1 SERIAL000002 1000215216\ndisk nvme1n1 " + firstSerial + " 1000215216\n"
 )
 
 var shortLivedAddress = netip.MustParseAddr("10.0.1.3")
@@ -161,10 +161,10 @@ func TestInstall_HandsOffThroughTheShortLivedServerInEachLocation(t *testing.T) 
 			if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
 				t.Errorf("the firewall after the install holds %v, want the target's %v", got, want)
 			}
-			if want := []string{"65.108.234.220:22"}; !slices.Equal(h.dialed, want) {
+			if want := []string{"198.51.100.20:22"}; !slices.Equal(h.dialed, want) {
 				t.Errorf("the rescue session dialled %v, want %v", h.dialed, want)
 			}
-			wantHW := robot.Hardware{EFI: true, MAC: net.HardwareAddr{0x9c, 0x6b, 0x00, 0x55, 0xd8, 0xf5}, Disk: firstSerial}
+			wantHW := robot.Hardware{EFI: true, MAC: net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}, Disk: firstSerial}
 			if len(h.seen) != 1 || h.seen[0].EFI != wantHW.EFI || h.seen[0].MAC.String() != wantHW.MAC.String() || h.seen[0].Disk != wantHW.Disk || h.vlans[0] != robot.FirstVLAN {
 				t.Errorf("the hand-off was asked for with %+v on VLANs %v, want %+v on VLAN %d", h.seen, h.vlans, wantHW, robot.FirstVLAN)
 			}
@@ -268,7 +268,7 @@ func TestInstall_AFailedRescueStepNamesTheScriptsOutputWhenItPrintedAny(t *testi
 
 func TestInstall_StopsBeforeAnyServerWhenTheRescueSessionIsRefused(t *testing.T) {
 	h := newHandOff(t, "HEL1-DC1")
-	refused := errors.New("the rescue system of server 3041839 presented host key SHA256:x, none of the host keys Robot named")
+	refused := errors.New("the rescue system of server 1234567 presented host key SHA256:x, none of the host keys Robot named")
 	h.installer.Dial = func(context.Context, string, robot.RescueKey, robot.RescueSession) (robot.RescueShell, error) {
 		return nil, refused
 	}
@@ -319,9 +319,9 @@ func TestInstall_RefusesToSendAPinOrAddressMatchingNoPattern(t *testing.T) {
 
 func TestInstall_ReadsTheHardwareTheRescueSystemReports(t *testing.T) {
 	for _, tc := range []struct{ name, read, wantErr, wantClass string }{
-		{"a disk without a serial pattern is skipped", "efi no\nmac 9c:6b:00:55:d8:f5\ndisk sda bad/serial 1\ndisk sdb S1 1\n", "", ""},
+		{"a disk without a serial pattern is skipped", "efi no\nmac 02:00:00:00:00:01\ndisk sda bad/serial 1\ndisk sdb S1 1\n", "", ""},
 		{"no MAC", "efi yes\ndisk sda S1 1\n", "named no MAC", ""},
-		{"no disk", "efi yes\nmac 9c:6b:00:55:d8:f5\n", "", "no-disk"},
+		{"no disk", "efi yes\nmac 02:00:00:00:00:01\n", "", "no-disk"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHandOff(t, "HEL1-DC1")
@@ -376,7 +376,7 @@ func TestRead_ReportsTheHardwareVLANAndLocationAndBootsTheServerBackIntoItsDiskW
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	want := robot.Reading{Hardware: robot.Hardware{EFI: true, MAC: net.HardwareAddr{0x9c, 0x6b, 0x00, 0x55, 0xd8, 0xf5}, Disk: firstSerial}, VLAN: robot.FirstVLAN, Location: "nbg1"}
+	want := robot.Reading{Hardware: robot.Hardware{EFI: true, MAC: net.HardwareAddr{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}, Disk: firstSerial}, VLAN: robot.FirstVLAN, Location: "nbg1"}
 	if got.Hardware.EFI != want.Hardware.EFI || got.Hardware.MAC.String() != want.Hardware.MAC.String() || got.Hardware.Disk != want.Hardware.Disk || got.VLAN != want.VLAN || got.Location != want.Location {
 		t.Errorf("Read = %+v, want %+v", got, want)
 	}
