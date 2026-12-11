@@ -1073,6 +1073,7 @@ func TestPushImages_KeepsAPrivatePushFromAnAnonymousReaderBeforeAndAfterIt(t *te
 		{"a package that does not exist yet is pushed, and passes when an anonymous reader is refused the image", "true", "NAME_UNKNOWN", denied, 0, nil, true},
 		{"an image an anonymous reader can read fails, naming it", "true", denied, "", 1, []string{"ghcr.io/example/app-404@", "public"}, true},
 		{"an anonymous read that fails for another reason fails closed", "true", denied, offline, 1, []string{"ghcr.io/example/app-404@", offline}, true},
+		{"a pushed image an anonymous reader is told is missing fails closed", "true", "NAME_UNKNOWN", "MANIFEST_UNKNOWN", 1, []string{"ghcr.io/example/app-404@", "MANIFEST_UNKNOWN"}, true},
 		{"a package already public is sent nothing", "true", "", denied, 1, []string{"ghcr.io/example/app-404 ", "public"}, false},
 		{"a package whose visibility cannot be read is sent nothing", "true", offline, denied, 1, []string{"ghcr.io/example/app-404 ", offline}, false},
 		{"without private-images no anonymous read runs", "false", "", "", 0, nil, true},
