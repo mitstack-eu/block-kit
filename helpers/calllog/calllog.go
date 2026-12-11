@@ -58,7 +58,7 @@ func carried(ctx context.Context, key contextKey) string {
 	return v
 }
 
-// fieldFormat makes a field's value safe to log with secrets scrubbed, and an empty one read as unnamed.
+// fieldFormat writes an empty field as unnamed, so a reader that splits a line on spaces finds a value in every field.
 func fieldFormat(secrets []string) func(string) string {
 	return func(v string) string { return safe.LogSafe(cmp.Or(v, unnamed), secrets...) }
 }
