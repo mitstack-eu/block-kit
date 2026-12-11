@@ -25,20 +25,21 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-# refused_to_anonymous runs one crane read with no credential: before a push to catch a package already public,
-# and after it one the registry made public on its first push. A registry refuses a missing package as it
-# does a private one, so a first push passes.
+# refused_to_anonymous runs one crane read with no credential: ls before a push, to catch a package already
+# public, and manifest after it, to catch one the registry made public on its first push. Only before the
+# push may the registry answer that nothing is there, as it does for a package not pushed yet.
 refused_to_anonymous() {
-  local crane="$1" read="$2" ref="$3" anon answer
+  local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'
+  [ "$verb" != ls ] || refusal+='|NAME_UNKNOWN|status code 404\b'
   anon=$(mktemp -d) || return 1
-  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$read" "$ref" 2>&1 >/dev/null); then
+  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$verb" "$ref" 2>&1 >/dev/null); then
     rm -rf "$anon"
     echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
     return 1
   fi
   rm -rf "$anon"
   # A network error names the address it could not reach, and a package may be called app-404.
-  if grep -qE 'UNAUTHORIZED|DENIED|NAME_UNKNOWN|MANIFEST_UNKNOWN|status code (401|403|404)\b' <<<"$answer"; then
+  if grep -qE "$refusal" <<<"$answer"; then
     echo "ok: $ref is refused to an anonymous reader"
     return 0
   fi
