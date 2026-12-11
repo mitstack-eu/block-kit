@@ -78,7 +78,7 @@ main() {
       else
         echo "ok: $ref already names $built"
       fi
-    elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|404' "$err"; then
+    elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|status code 404\b' "$err"; then
       echo "FAIL: $name: whether $ref exists cannot be read: $(cat "$err")"
       status=1
       continue
