@@ -39,7 +39,6 @@ func NewGitHubRepository(d contract.Desired, repoFullName string) (*GitHubReposi
 	return &GitHubRepository{Client: ghapi.NewClient(base.String(), token, nil), Repo: repo}, nil
 }
 
-// branchTip keys the commit main points at, which moves, so a request remembers it only under reqcache.Snapshot.
 type branchTip struct{ base, repo string }
 
 // Head returns the commit main points at, or "" before main exists, read once per reqcache.Snapshot only in a request that can write nothing, since a commit retried on a stale base or read back must see the moved tip.
