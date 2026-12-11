@@ -1,7 +1,8 @@
-// Package calllog writes one log line for each outbound HTTP call a kit client makes, naming its subscription, method, host, route, answer, milliseconds and the response's RateLimit-Remaining figure, and never a query, any other header value or a body.
+// Package calllog writes one log line for each outbound HTTP call a kit client makes, naming its subscription, resource, check, method, host, route, answer, milliseconds and the response's RateLimit-Remaining figure, and never a query, any other header value or a body.
 package calllog
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,8 +21,8 @@ import (
 )
 
 const (
-	idSegment      = "{id}"
-	noSubscription = "-"
+	idSegment = "{id}"
+	unnamed   = "-"
 )
 
 var (
@@ -29,22 +30,39 @@ var (
 	hostLabel   = regexp.MustCompile(`^(?:[a-z]+(?:-[a-z]+)*|[0-9]+)$`)
 )
 
-type subscriptionKey struct{}
+type contextKey int
 
-// WithSubscription returns ctx carrying the subscription each call made under it names.
+const (
+	subscriptionKey contextKey = iota
+	resourceKey
+	checkIDKey
+)
+
+// WithSubscription, like WithResource and WithCheckID, returns ctx carrying a value the line of each call made under it names.
 func WithSubscription(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, subscriptionKey{}, id)
+	return context.WithValue(ctx, subscriptionKey, id)
 }
 
-func subscription(ctx context.Context) string {
-	if id, _ := ctx.Value(subscriptionKey{}).(string); id != "" {
-		return id
-	}
-	return noSubscription
+func WithResource(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, resourceKey, name)
+}
+
+func WithCheckID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, checkIDKey, id)
+}
+
+func carried(ctx context.Context, key contextKey) string {
+	v, _ := ctx.Value(key).(string)
+	return v
+}
+
+// fieldFormat writes an empty field as unnamed, so a reader that splits a line on spaces finds a value in every field.
+func fieldFormat(secrets []string) func(string) string {
+	return func(v string) string { return safe.LogSafe(cmp.Or(v, unnamed), secrets...) }
 }
 
 type Line struct {
-	Subscription, Method, Host, Route, Answer string
+	Subscription, Resource, CheckID, Method, Host, Route, Answer string
 	// RateLimitRemaining is the response's RateLimit-Remaining header, set only when it reads as a whole number.
 	RateLimitRemaining string
 	Took               time.Duration
@@ -52,9 +70,9 @@ type Line struct {
 
 // Format renders the line with each field made safe to log and every secret scrubbed.
 func (l Line) Format(secrets ...string) string {
-	field := func(v string) string { return safe.LogSafe(v, secrets...) }
-	line := fmt.Sprintf("calllog: subscription=%s method=%s host=%s route=%s answer=%s ms=%d",
-		field(l.Subscription), field(l.Method), field(l.Host), field(l.Route), field(l.Answer), l.Took.Milliseconds())
+	field := fieldFormat(secrets)
+	line := fmt.Sprintf("calllog: subscription=%s resource=%s check=%s method=%s host=%s route=%s answer=%s ms=%d",
+		field(l.Subscription), field(l.Resource), field(l.CheckID), field(l.Method), field(l.Host), field(l.Route), field(l.Answer), l.Took.Milliseconds())
 	if l.RateLimitRemaining != "" {
 		line += " RateLimit-Remaining=" + field(l.RateLimitRemaining)
 	}
@@ -97,29 +115,29 @@ func Counted(ctx context.Context, verb string, secrets ...string) (string, bool)
 	if len(c.byHost) == 0 {
 		return "", false
 	}
-	field := func(v string) string { return safe.LogSafe(v, secrets...) }
+	field := fieldFormat(secrets)
 	var line strings.Builder
-	fmt.Fprintf(&line, "calls: subscription=%s verb=%s", field(subscription(ctx)), field(verb))
+	fmt.Fprintf(&line, "calls: subscription=%s verb=%s", field(carried(ctx, subscriptionKey)), field(verb))
 	for _, host := range slices.Sorted(maps.Keys(c.byHost)) {
 		fmt.Fprintf(&line, " %s=%d", field(host), c.byHost[host])
 	}
 	return line.String(), true
 }
 
-// Ended is the line a validate whose request ended writes, naming the resource it had reached.
+// Ended is the line a validate whose request ended writes, naming the resource it had Reached beside the one Resource its request named.
 type Ended struct {
-	Subscription, Reached string
-	Took                  time.Duration
+	Subscription, Reached, Resource, CheckID string
+	Took                                     time.Duration
 }
 
 // Format renders the ended line with each field made safe to log and every secret scrubbed.
 func (e Ended) Format(secrets ...string) string {
-	at := "before any resource"
+	field, at := fieldFormat(secrets), "before any resource"
 	if e.Reached != "" {
-		at = fmt.Sprintf("at resource %q", safe.LogSafe(e.Reached, secrets...))
+		at = fmt.Sprintf("at resource %q", field(e.Reached))
 	}
-	return fmt.Sprintf("validate: subscription %s: the request ended after %s %s",
-		safe.LogSafe(e.Subscription, secrets...), e.Took.Round(time.Millisecond), at)
+	return fmt.Sprintf("validate: subscription %s: the request ended after %s %s resource=%s check=%s",
+		field(e.Subscription), e.Took.Round(time.Millisecond), at, field(e.Resource), field(e.CheckID))
 }
 
 // Option shapes how a wrapped transport names its calls.
@@ -168,7 +186,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	started := time.Now()
 	resp, err := next.RoundTrip(req)
 	line := Line{
-		Subscription:       subscription(req.Context()),
+		Subscription:       carried(req.Context(), subscriptionKey),
+		Resource:           carried(req.Context(), resourceKey),
+		CheckID:            carried(req.Context(), checkIDKey),
 		Method:             req.Method,
 		Host:               Host(req.URL.Host),
 		Route:              Route(req.URL.EscapedPath(), t.fixed...),

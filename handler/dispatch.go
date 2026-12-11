@@ -76,6 +76,8 @@ func requestContext(ctx context.Context, req contract.Request) context.Context {
 	}
 	return events.WithEnvelope(reqcache.With(ctx), events.Envelope{
 		SubscriptionID: req.SubscriptionID,
+		Resource:       req.Resource,
+		CheckID:        req.CheckID,
 		Operation:      req.Operation,
 		IdempotencyKey: req.IdempotencyKey,
 		Callback:       callback,

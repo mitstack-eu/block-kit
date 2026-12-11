@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +74,10 @@ func (p probe) ObserveResource(ctx context.Context, _ contract.ResourceRef) (con
 	return contract.Observation{State: contract.Present}, p(ctx)
 }
 
+func observing(o handler.Observer) func(*handler.Config) {
+	return func(cfg *handler.Config) { cfg.Observers = map[string]handler.Observer{"r": o} }
+}
+
 type reports struct{ calls atomic.Int64 }
 
 var web = map[string]string{"kind": "deployment.apps", "name": "web", "namespace": "ns", "clusterSubscription": "cluster"}
@@ -108,8 +114,33 @@ func serveGitHub(t *testing.T, files int) (*gitops.GitHubRepository, *githubFake
 
 func validateWith(t *testing.T, p probe, settling bool) (int, contract.Response) {
 	t.Helper()
-	x := newHarness(t, &kittest.FakeResource{}, func(cfg *handler.Config) { cfg.Observers = map[string]handler.Observer{"r": p} })
-	return x.answer(map[string]any{"operation": "validate", "settling": settling})
+	return newHarness(t, &kittest.FakeResource{}, observing(p)).answer(map[string]any{"operation": "validate", "settling": settling})
+}
+
+var callLogNames = regexp.MustCompile(`calllog: (.*?) method=`)
+
+func TestServe_EachCallLogLineNamesItsRequestsSubscriptionResourceAndCheck(t *testing.T) {
+	repo, _, _ := serveGitHub(t, 0)
+	oneCall := probe(func(ctx context.Context) error { _, err := repo.Head(ctx); return err })
+	for _, tc := range []struct {
+		name, want string
+		fields     map[string]any
+	}{
+		{"a validate naming a resource and a check id", "subscription=sub-1 resource=r check=chk-1", map[string]any{"operation": "validate", "resource": "r", "checkId": "chk-1"}},
+		{"an older engine's validate with no check id writes - for the check", "subscription=sub-1 resource=r check=-", map[string]any{"operation": "validate", "resource": "r"}},
+		{"a subscribe naming no resource and no check id writes - for both", "subscription=sub-1 resource=- check=-", map[string]any{"operation": "subscribe"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+
+			status, resp := newHarness(t, &kittest.FakeResource{}, observing(oneCall)).answer(tc.fields)
+
+			lines := callLogNames.FindAllStringSubmatch(logs.String(), -1)
+			if status != http.StatusOK || resp.Error != "" || len(lines) == 0 || slices.ContainsFunc(lines, func(l []string) bool { return l[1] != tc.want }) {
+				t.Errorf("answered %d (%s) and logged %q; want 200 and a call-log line, each one naming %q", status, resp.Error, logs, tc.want)
+			}
+		})
+	}
 }
 
 func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlockAsks(t *testing.T) {
@@ -186,9 +217,7 @@ func TestSubscribe_AWaitThatPollsStillSeesAReportThatArrivesDuringTheCall(t *tes
 			}
 		}
 		return nil
-	}}, func(cfg *handler.Config) {
-		cfg.Observers = map[string]handler.Observer{"r": probe(func(context.Context) error { return nil })}
-	})
+	}}, observing(probe(func(context.Context) error { return nil })))
 
 	x.post(map[string]any{"operation": "subscribe", "subscriptionId": "sub-1"})
 
@@ -210,22 +239,16 @@ func (pollingBlock) Delete(context.Context, contract.Desired) (map[string]string
 func TestValidate_ServesNoSubscriptionFromAnotherWhenTwoValidateAtOnce(t *testing.T) {
 	repo, github, revision := serveGitHub(t, 2)
 	cluster := &reports{}
-	x := newHarness(t, &kittest.FakeResource{}, func(cfg *handler.Config) {
-		cfg.Observers = map[string]handler.Observer{"r": probe(func(ctx context.Context) error {
-			_, _, _ = repo.ReadFile(ctx, revision, "held-0.json")
-			_, _, _ = repo.ReadFile(ctx, revision, "held-1.json")
-			_, err := cluster.observe(ctx, contract.Desired{})
-			return err
-		})}
-	})
+	x := newHarness(t, &kittest.FakeResource{}, observing(probe(func(ctx context.Context) error {
+		_, _, _ = repo.ReadFile(ctx, revision, "held-0.json")
+		_, _, _ = repo.ReadFile(ctx, revision, "held-1.json")
+		_, err := cluster.observe(ctx, contract.Desired{})
+		return err
+	})))
 
 	var wg sync.WaitGroup
 	for _, sub := range []string{"sub-1", "sub-2"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			x.post(map[string]any{"operation": "validate", "subscriptionId": sub})
-		}()
+		wg.Go(func() { x.post(map[string]any{"operation": "validate", "subscriptionId": sub}) })
 	}
 	wg.Wait()
 

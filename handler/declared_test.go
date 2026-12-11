@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,9 +71,10 @@ func githubToken(token string) map[string]any {
 func TestDeclared_AValidateWhoseRequestEndsLogsItsElapsedTimeAndTheResourceItReachedAndNoSecret(t *testing.T) {
 	const token = "ghp_ended-validate-leak-7c1f"
 	for _, tc := range []struct {
-		name, ending, want string
-		err                error
+		name, ending, resource, want string
+		err                          error
 	}{
+		{name: "during the read of the one resource its request names", ending: "b", resource: "b", want: `at resource "b"`},
 		{name: "during a read that fails", ending: "aws.ec2-instance", want: `at resource "aws.ec2-instance"`, err: errors.New("killed reading with " + token)},
 		{name: "after one read, before the next", ending: "aws.vpc", want: `at resource "aws.ec2-instance"`},
 		{name: "during the last read, which still answers", ending: "b", want: `at resource "b"`},
@@ -89,11 +91,11 @@ func TestDeclared_AValidateWhoseRequestEndsLogsItsElapsedTimeAndTheResourceItRea
 				block, obs[tc.ending] = &blockResource{}, cancellingObserver{Observer: &observer{obs: contract.Observation{State: contract.Present}, err: tc.err}, settledOn: contract.Present, cancel: end}
 			}
 			fields := githubToken(token)
-			fields["subscriptionId"] = "sub-" + token
+			fields["subscriptionId"], fields["resource"], fields["checkId"] = "sub-"+token, tc.resource, "chk-"+token
 
 			serveBlock(t, blockCall{ctx: ctx, r: block, obs: obs, op: "validate", fields: fields, config: []func(*handler.Config){func(c *handler.Config) { c.Now = clock.Now }}})
 
-			want := "validate: subscription sub-[REDACTED]: the request ended after 5s " + tc.want
+			want := "validate: subscription sub-[REDACTED]: the request ended after 5s " + tc.want + " resource=" + cmp.Or(tc.resource, "-") + " check=chk-[REDACTED]\n"
 			if got := logs.String(); !strings.Contains(got, want) || strings.Contains(got, token) {
 				t.Errorf("logs = %q; want them to carry %q and not the secret", got, want)
 			}

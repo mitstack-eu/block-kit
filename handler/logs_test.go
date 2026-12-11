@@ -196,10 +196,15 @@ func TestServeLogValues_APanicInTheValuesFunctionAnswersAnErrorNamingTheOperatio
 	}
 }
 
-func TestNew_RefusesALogsDeclarationWithoutItsFunction(t *testing.T) {
+func TestNew_RefusesALogsOrLogValuesDeclarationWithoutItsFunction(t *testing.T) {
+	readsLogs := func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }
+	readsValues := func(c *handler.Config) { c.SubscriptionLogValues = (&logsReader{}).read }
 	naming := map[string]func(*handler.Config){
-		"Config.SubscriptionLogs": servesBlock(listsLogs(t)),
-		"does not list logs":      then(servesBlock(plainV1Beta(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
+		"Config.SubscriptionLogs":       servesBlock(listsLogs(t)),
+		"does not list logs":            then(servesBlock(plainV1Beta(t)), readsLogs),
+		"Config.SubscriptionLogValues":  then(servesBlock(listsLogValues(t)), readsLogs),
+		"does not list log-values":      then(servesLogs(t, &logsReader{}), readsValues),
+		"lists log-values without logs": then(servesBlock(withManifestEdit(t, plainV1Beta(t), "validate]", "validate, log-values]")), readsValues),
 	}
 	for want, config := range naming {
 		cfg := baseConfig(t, &kittest.FakeResource{}, kittest.NewSigner(t, "kid-1", 7))
@@ -344,25 +349,5 @@ func TestServeLogs_AFailureOfTheLogStoreAnswersFailedAtStoreAndAnyOtherFailureNo
 				t.Errorf("answered %d with %s, want %d failing at %q, its cause and the secret scrubbed", status, body, tc.wantStatus, tc.wantFailedAt)
 			}
 		})
-	}
-}
-
-func TestNew_RefusesALogValuesDeclarationWithoutItsFunction(t *testing.T) {
-	naming := map[string]func(*handler.Config){
-		"Config.SubscriptionLogValues": then(servesBlock(listsLogValues(t)), func(c *handler.Config) { c.SubscriptionLogs = (&logsReader{}).read }),
-		"does not list log-values": then(servesLogs(t, &logsReader{}), func(c *handler.Config) {
-			c.SubscriptionLogValues = (&logsReader{}).read
-		}),
-		"lists log-values without logs": then(servesBlock(withManifestEdit(t, plainV1Beta(t), "validate]", "validate, log-values]")), func(c *handler.Config) {
-			c.SubscriptionLogValues = (&logsReader{}).read
-		}),
-	}
-	for want, config := range naming {
-		cfg := baseConfig(t, &kittest.FakeResource{}, kittest.NewSigner(t, "kid-1", 7))
-		config(&cfg)
-
-		if _, err := handler.New(cfg); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("handler.New error = %v, want a refusal naming %q", err, want)
-		}
 	}
 }

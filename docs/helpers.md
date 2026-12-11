@@ -118,14 +118,17 @@ as [Serving lifecycle calls](handler.md) describes. When a call your block
 makes while serving one is slow or fails, you need to know which call it was. A body or
 a header can carry a credential, so the line leaves them out.
 `helpers/calllog` wraps an `*http.Client` so that each call it makes writes
-one log line. The line names the subscription, the method, the host, the route
-and the answer, and says how many milliseconds the call took. When the answer
-says how many calls its rate limit has left, the line carries that figure too.
-It never holds the query, a body or any other header value.
+one log line. The line names the subscription the lifecycle call is for, the one
+resource it names and the [health
+check](handler.md#the-requests-of-one-health-check) it belongs to. It then names
+the method, the host, the route and the answer, and says how many milliseconds
+the call took. When the answer says how many calls its rate limit has left, the
+line carries that figure too. It never holds the query, a body or any other
+header value.
 
 ```text
-calllog: subscription=sub_681cd5ccfbb0 method=GET host=api.scaleway.com route=/cockpit/v1/regions/fr-par/data-sources answer=200 ms=212
-calllog: subscription=sub_681cd5ccfbb0 method=GET host=api.hetzner.cloud route=/v1/primary_ips answer=200 ms=95 RateLimit-Remaining=3597
+calllog: subscription=sub_0123456789ab resource=- check=- method=GET host=api.scaleway.com route=/cockpit/v1/regions/fr-par/data-sources answer=200 ms=212
+calllog: subscription=sub_0123456789ab resource=server check=chk_5d1e88a0 method=GET host=api.hetzner.cloud route=/v1/primary_ips answer=200 ms=95 RateLimit-Remaining=3597
 ```
 
 The kit's own clients already write this line. They are
@@ -149,6 +152,8 @@ The fields follow these rules:
 | Field | What it holds |
 |---|---|
 | `subscription` | The id of the subscription whose lifecycle call the block is serving. The handler puts it on the request's context, so your code passes nothing. A call made outside a served call reads `-` |
+| `resource` | The one resource the lifecycle call names, as a validate may, read from the same context. It reads `-` when the call names none, as a subscribe does |
+| `check` | The [check id](handler.md#the-requests-of-one-health-check) the lifecycle call carries, the same for every request of one health check. It reads `-` when the call carries none |
 | `host` | The host and port. Each label, the part of the host name between two dots, reads `{id}` unless it is a word or a number |
 | `route` | The path. Each segment, the part between two slashes, reads `{id}` unless it is a word, as in `/v1/servers/{id}` |
 | `answer` | The status, or `canceled` when the request's context was cancelled, `timeout` when a deadline passed, and `error` for any other failure |
@@ -185,11 +190,11 @@ the per-address one is unproven.
 
 The handler also writes one line for each lifecycle call it serves that made
 calls through these clients. The line names the subscription, the verb and how
-many calls went to each host, so you can see which subscription spends a
-token's budget:
+many calls went to each host, so you can see which subscription spends a token's
+budget. The verb is the lifecycle call's name, such as `validate`:
 
 ```text
-calls: subscription=sub_681cd5ccfbb0 verb=validate api.hetzner.cloud=4
+calls: subscription=sub_0123456789ab verb=validate api.hetzner.cloud=4
 ```
 
 Only a call made under the request's context is counted. A call your block
@@ -205,13 +210,23 @@ A validate is the call the platform sends to learn what stands. The handler
 answers it by observing each resource the block's manifest declares, as [What
 the handler calls for each call](handler.md#what-the-handler-calls-for-each-call)
 describes. When the platform ends a validate's request before the block answers,
-the handler writes one more line, formatted by `calllog.Ended`. It says how long
-the validate ran and the resource it had reached. The lines of the calls it was waiting on come before
-that line, each marked `canceled`, or `timeout` when a deadline ended the
-request.
+the handler writes one more line. Like the `calllog:` lines, it goes through
+Go's standard `log` package. The handler formats it with `calllog.Ended`, so
+your block never calls that. The line holds these parts:
+
+- The subscription, and how long the validate ran.
+- After `at resource`, the resource the handler was working on when the request
+  ended. The line reads `before any resource` there when it had reached none.
+- In `resource=`, the one resource the request named, and in `check=`, its check
+  id. Each reads `-` when the request carries none.
+
+The resource worked on and the resource named can differ, as [Serving lifecycle
+calls](handler.md#the-line-of-a-validate-whose-request-ended) shows. The lines
+of the calls the validate was waiting on come before this line, each marked
+`canceled`, or `timeout` when a deadline ended the request.
 
 ```text
-validate: subscription sub_681cd5ccfbb0: the request ended after 5s at resource "scaleway.cockpit"
+validate: subscription sub_0123456789ab: the request ended after 5s at resource "scaleway.cockpit" resource=scaleway.cockpit check=chk_5d1e88a0
 ```
 
 ## Reporting progress and reading the platform
@@ -3846,7 +3861,7 @@ client makes](#logging-each-call-a-client-makes) describes, naming the
 subscription the call serves:
 
 ```text
-calllog: subscription=sub_681cd5ccfbb0 method=GET host=s3.fr-par.scw.cloud route=/backups answer=200 ms=84
+calllog: subscription=sub_0123456789ab resource=- check=- method=GET host=s3.fr-par.scw.cloud route=/backups answer=200 ms=84
 ```
 
 When the store refuses a listing, the error is an `*s3store.Error` holding the
