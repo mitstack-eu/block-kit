@@ -77,7 +77,7 @@ jobs:
 | `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
 | `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only, the last being a run another system starts through GitHub's API | `false` |
 | `sign` | Sign each pushed digest | `true` |
-| `private-images` | Fail the push when an anonymous reader can read a pushed image, or when whether one can cannot be told | `false` |
+| `private-images` | Push nothing to a package an anonymous reader can already read, and fail the push when one can read the pushed image; either stops the push when whether one can cannot be told | `false` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
@@ -96,6 +96,14 @@ Each entry of `images` may add three keys of its own.
 | `platform` | The platform to build the image for, such as `linux/arm64`; empty builds for the runner's own |
 | `build-args` | Build arguments, as an object of strings; each name must be a shell variable name |
 | `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; a path holding `..` is refused |
+
+Each image is built from the files of the commit alone, and the Dockerfile comes
+from the same commit. The build sees no `.git` folder, so `COPY . .` ships no
+history, and it sees no file another step left behind. A Dockerfile that reads
+`.git` fails. A Go binary built inside the image carries no version stamp, the
+commit and time that `go version -m` prints, so hand it the commit through
+`build-args` if your program shows it. To keep a committed file out of the
+image, list it in a `.dockerignore` file.
 
 The writable-folder check starts the image offline, as its own user and for
 its own platform, and runs `test -d <path> -a -w <path>` for each folder. The
