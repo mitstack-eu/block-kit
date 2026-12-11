@@ -94,7 +94,7 @@ record_base_images() {
 
 # commit_files writes every file of the checked-out commit to <folder>/tree through an index of its own, so
 # the repository stays as it is and no export-ignore attribute leaves a file out, as git archive would. A Git
-# LFS file stays the pointer actions/checkout leaves, since this job holds no credential to download it.
+# LFS file stays the pointer the commit holds, since this job holds no credential to download it.
 commit_files() {
   GIT_INDEX_FILE="$2/index" git -C "$1" read-tree HEAD \
     && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
