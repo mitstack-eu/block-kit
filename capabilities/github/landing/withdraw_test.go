@@ -327,6 +327,25 @@ func TestWithdraw_EndsItsPullRequestUnmergedWhenTheFileChangesWhileItWaits(t *te
 	}
 }
 
+func TestWithdraw_AfterItsPullRequestWasClosedAndMainMovedOpensAnotherWithoutWritingItsDescriptionAgain(t *testing.T) {
+	f, rec := landedWithProposal(t)
+	f.RequireCheck(requiredCheck)
+	_, err := withdraw(f, keptFiles, rec)
+	withdrawalWaits(t, err, "withdrawal pull request #1")
+	f.ClosePull(1)
+	f.Edit("README.md", "# shop\n")
+	mark := len(f.Writes())
+
+	_, err = withdraw(f, keptFiles, rec)
+
+	withdrawalWaits(t, err, "withdrawal pull request #2")
+	for _, w := range f.Writes()[mark:] {
+		if w.Method == http.MethodPatch && strings.Contains(w.Path, "/pulls/") {
+			t.Errorf("Withdraw sent %s %s, want no write to the pull request it opened with its description", w.Method, w.Path)
+		}
+	}
+}
+
 func TestWithdraw_KeepsAnEditTheAppMakesWhileItBuildsItsCommit(t *testing.T) {
 	f, rec := landedWithProposal(t)
 	f.BeforeWrite(func(_, path string) error {

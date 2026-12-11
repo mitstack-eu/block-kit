@@ -105,12 +105,12 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 	if err != nil {
 		return err
 	}
-	pr, err := a.pullRequest(ctx, s.branch, p.Title, body)
+	pr, found, err := a.pullRequest(ctx, s.branch, p.Title, body)
 	if err != nil {
 		return err
 	}
 	// A pull request open before the rebuild still describes the commit it replaced.
-	if s.current != "" && s.built == "" {
+	if found && s.built == "" {
 		if err := a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", pr.number), map[string]any{"body": body}, nil); err != nil {
 			return err
 		}

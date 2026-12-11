@@ -156,7 +156,7 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	if err != nil {
 		return err
 	}
-	pr, err := a.pullRequest(ctx, branch, title, removalBody(st.unchanged, kept))
+	pr, _, err := a.pullRequest(ctx, branch, title, removalBody(st.unchanged, kept))
 	if err != nil {
 		return err
 	}
@@ -286,15 +286,15 @@ func (a api) openPullRequest(ctx context.Context, branch string) (openPull, bool
 	return open[0].open(), true, nil
 }
 
-// pullRequest returns the open pull request from branch, opening one when none is.
-func (a api) pullRequest(ctx context.Context, branch, title, body string) (openPull, error) {
-	pr, found, err := a.openPullRequest(ctx, branch)
+// pullRequest returns the pull request open from branch and whether it was found open, opening one when none is.
+func (a api) pullRequest(ctx context.Context, branch, title, body string) (pr openPull, found bool, err error) {
+	pr, found, err = a.openPullRequest(ctx, branch)
 	if err != nil || found {
-		return pr, err
+		return pr, found, err
 	}
 	var opened pullAnswer
 	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body}, &opened)
-	return opened.open(), err
+	return opened.open(), false, err
 }
 
 func removalBody(removed []string, kept []Kept) string {
