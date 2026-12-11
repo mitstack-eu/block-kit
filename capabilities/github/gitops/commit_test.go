@@ -428,7 +428,7 @@ func TestSecretValues_CollectsEveryValueInSecretInputsAppSecretsAndSecrets(t *te
 }
 
 const (
-	sliceProjectPath = "cluster/app-s4168-c1-app-project.json"
+	sliceProjectPath = "cluster/app-shop-c1-app-project.json"
 	sliceGithubToken = "ghs_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 	sliceClusterCred = "k3s-credential-Zm9vYmFyYmF6cXV4"
 	slicePAT         = "github_pat_fake0123456789"
@@ -436,7 +436,7 @@ const (
 
 func sliceRequest() contract.Desired {
 	return contract.Desired{
-		Params: map[string]string{"appName": "s4168-c1", "repoUrl": "https://github.com/mitstack-eu/k4168c", "quotaCpu": "1", "quotaMemory": "1Gi"},
+		Params: map[string]string{"appName": "shop-c1", "repoUrl": "https://github.com/mitstack-eu/shop", "quotaCpu": "1", "quotaMemory": "1Gi"},
 		Secrets: map[string]map[string]string{
 			"github":  {"token": sliceGithubToken, "owner": "mitstack-eu"},
 			"cluster": {"clusterCredential": sliceClusterCred},
@@ -445,7 +445,7 @@ func sliceRequest() contract.Desired {
 }
 
 func TestCommitManifests_TheSliceRequestsSecrets(t *testing.T) {
-	project, err := os.ReadFile("testdata/slice-app-project/app-s4168-c1-app-project.json")
+	project, err := os.ReadFile("testdata/slice-app-project/app-shop-c1-app-project.json")
 	if err != nil {
 		t.Fatalf("reading the rendered AppProject: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestCommitManifests_TheSliceRequestsSecrets(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := gitops.CommitManifests(context.Background(), gitopstest.NewRepository(), tc.files, "app-s4168-c1", gitops.SecretValues(sliceRequest()))
+			_, _, err := gitops.CommitManifests(context.Background(), gitopstest.NewRepository(), tc.files, "app-shop-c1", gitops.SecretValues(sliceRequest()))
 
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Errorf("CommitManifests = %v, want %v", err, tc.want)

@@ -3,16 +3,16 @@
   "kind": "AppProject",
   "metadata": {
     "labels": {
-      "mitstack.dev/app": "s4168-c1",
-      "mitstack.dev/subscription": "sub_54812a3c56e0"
+      "mitstack.dev/app": "shop-c1",
+      "mitstack.dev/subscription": "sub_1f2e3d4c5b6a"
     },
-    "name": "app-s4168-c1",
+    "name": "app-shop-c1",
     "namespace": "argocd"
   },
   "spec": {
     "destinations": [
       {
-        "namespace": "app-s4168-c1",
+        "namespace": "app-shop-c1",
         "server": "https://kubernetes.default.svc"
       }
     ],
@@ -31,7 +31,7 @@
       }
     ],
     "sourceRepos": [
-      "https://github.com/mitstack-eu/k4168c"
+      "https://github.com/mitstack-eu/shop"
     ]
   }
 }

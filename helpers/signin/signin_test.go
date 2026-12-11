@@ -75,7 +75,7 @@ func (p *platform) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"sub": "user_3f9c2a1b", "email": "yael@example.com", "name": "Yael Tassenaar",
+			"sub": "user_3f9c2a1b", "email": "builder@example.com", "name": "Sam Builder",
 			"org_id": "org_8d21b0c4", "role": p.role, "app_id": p.userinfoApp,
 		})
 	default:
@@ -228,7 +228,7 @@ func wantRedirect(t *testing.T, res *http.Response, location string) {
 func wantMember(t *testing.T, res *http.Response, role string) {
 	t.Helper()
 	want := map[string]string{
-		"X-Mitstack-User": "user_3f9c2a1b", "X-Mitstack-Email": "yael@example.com", "X-Mitstack-Name": "Yael Tassenaar",
+		"X-Mitstack-User": "user_3f9c2a1b", "X-Mitstack-Email": "builder@example.com", "X-Mitstack-Name": "Sam Builder",
 		"X-Mitstack-Org": "org_8d21b0c4", "X-Mitstack-Role": role,
 	}
 	if res.StatusCode != http.StatusOK {
@@ -300,7 +300,7 @@ func TestSignIn_ReturnsAMemberToThePathTheyAskedForWithASealedAppSession(t *test
 	if session == nil || !session.Secure || !session.HttpOnly || session.SameSite != http.SameSiteLaxMode || session.Path != "/" || session.Domain != "" {
 		t.Fatalf("callback set app session %+v; want a Secure, HttpOnly, SameSite=Lax host cookie", session)
 	}
-	if strings.Contains(session.Value, token) || strings.Contains(session.Value, "yael") {
+	if strings.Contains(session.Value, token) || strings.Contains(session.Value, "builder") {
 		t.Errorf("app session %q holds the token or the member's details in the clear", session.Value)
 	}
 	if cleared := cookie(res, signin.SignInCookie); cleared == nil || cleared.MaxAge >= 0 {
@@ -335,13 +335,13 @@ func TestStart_ReturnsOnlyToAPathOnTheSameHostname(t *testing.T) {
 
 func TestCallback_RefusesAStateThatIsNotThisBrowsersSignIn(t *testing.T) {
 	c := newCompanion(t)
-	attacker, yael := c.visitor("203.0.113.66"), c.visitor("198.51.100.7")
+	attacker, member := c.visitor("203.0.113.66"), c.visitor("198.51.100.7")
 	started := attacker.do(http.MethodGet, signInHost, "/.mitstack/start?return=%2F", nil)
 	to, _ := url.Parse(started.Header.Get("Location"))
 	forged := url.Values{"code": {code}, "state": {to.Query().Get("state")}}
-	yael.do(http.MethodGet, signInHost, "/.mitstack/start?return=%2F", nil)
+	member.do(http.MethodGet, signInHost, "/.mitstack/start?return=%2F", nil)
 
-	for name, v := range map[string]*visitor{"another browser's state": yael, "no sign-in cookie": c.visitor("198.51.100.8")} {
+	for name, v := range map[string]*visitor{"another browser's state": member, "no sign-in cookie": c.visitor("198.51.100.8")} {
 		res := v.do(http.MethodGet, signInHost, "/.mitstack/callback?"+forged.Encode(), nil)
 
 		if res.StatusCode != http.StatusBadRequest || cookie(res, signin.SessionCookie) != nil {

@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	appID       = "4175240"
+	appID       = "1234567"
 	rulesets    = widget + "/rulesets"
 	listed      = rulesets + "?includes_parents=false&per_page=100"
 	ours        = rulesets + "/42"
@@ -89,7 +89,7 @@ func TestEnsureRepo_KeepsTheRulesetOnMain(t *testing.T) {
 			r["bypass_actors"] = []any{map[string]any{"actor_id": 29110, "actor_type": "Integration", "bypass_mode": "always"}}
 		}),
 		repaired("a ruleset letting the App bypass only through a pull request lets it push again", func(r map[string]any) {
-			r["bypass_actors"] = []any{map[string]any{"actor_id": 4175240, "actor_type": "Integration", "bypass_mode": "pull_request"}}
+			r["bypass_actors"] = []any{map[string]any{"actor_id": 1234567, "actor_type": "Integration", "bypass_mode": "pull_request"}}
 		}),
 		repaired("a ruleset missing the deletion rule is repaired", func(r map[string]any) { r["rules"] = r["rules"].([]any)[:2] }),
 		repaired("a ruleset carrying a rule of its own is repaired", func(r map[string]any) {
@@ -115,7 +115,7 @@ func TestEnsureRepo_KeepsTheRulesetOnMain(t *testing.T) {
 			call: ensureWith(appID), want: "acme/widget", requests: []string{get(widget), get(listed), get(ours)}},
 		{name: "no App id fails naming it before any request", call: ensureWith(""), want: "", err: ghapi.ErrNoAppID, errHas: "App id"},
 		{name: "an App id that is no number fails naming it before any request", call: ensureWith("mitstack-platform"), want: "", err: errAny, errHas: `"mitstack-platform"`},
-		{name: "a negative App id fails naming it before any request", call: ensureWith("-4175240"), want: "", err: errAny, errHas: `"-4175240"`},
+		{name: "a negative App id fails naming it before any request", call: ensureWith("-1234567"), want: "", err: errAny, errHas: `"-1234567"`},
 		{name: "a ruleset create refused with a body echoing the token fails naming its route without carrying it",
 			routes: with(existing, map[string][]reply{get(listed): {listingNothing}, post(rulesets): {{http.StatusForbidden, `{"message":"Resource not accessible by integration","auth":"{auth}"}`}}}),
 			call:   ensureWith(appID), want: "", err: errAny, errHas: "POST /repos/acme/widget/rulesets returned 403", requests: []string{get(widget), get(listed), post(rulesets)}},
