@@ -6,8 +6,9 @@
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
-#   PRIVATE_IMAGES  true fails an image an anonymous reader can read once it is pushed, and one whose
-#                   anonymous read fails for any reason other than a refusal
+#   PRIVATE_IMAGES  true pushes nothing to a package an anonymous reader can read, and fails an image one can
+#                   read once it is pushed; an anonymous read that fails for any reason other than a refusal
+#                   counts as public
 #
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
 #           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
@@ -24,12 +25,13 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-# refused_to_anonymous reads the pushed digest with no credential at all; a package a registry makes public on
-# its first push would otherwise be served to anyone.
+# refused_to_anonymous runs one crane read with no credential: before a push to catch a package already public,
+# and after it one the registry made public on its first push. A registry refuses a missing package as it
+# does a private one, so a first push passes.
 refused_to_anonymous() {
-  local crane="$1" ref="$2" anon answer
+  local crane="$1" read="$2" ref="$3" anon answer
   anon=$(mktemp -d)
-  if answer=$(DOCKER_CONFIG="$anon" "$crane" manifest "$ref" 2>&1 >/dev/null); then
+  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$read" "$ref" 2>&1 >/dev/null); then
     rm -rf "$anon"
     echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
     return 1
@@ -60,6 +62,10 @@ main() {
       status=1
       continue
     fi
+    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" ls "$registry/$name"; then
+      status=1
+      continue
+    fi
     if existing=$("$crane" digest "$ref" 2>"$err"); then
       if [ "$existing" != "$built" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing"; then
         echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
@@ -80,7 +86,7 @@ main() {
       status=1
       continue
     fi
-    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" "$registry/$name@$built"; then
+    if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" manifest "$registry/$name@$built"; then
       status=1
       continue
     fi

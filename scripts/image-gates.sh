@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# image-gates.sh builds one image of a repository locally, scans it once for vulnerabilities, licences and
-# secrets, writes its CycloneDX SBOM, proves the image's user can write each folder the caller names, runs
-# the caller's one extra check, and saves the image only when every gate passed.
+# image-gates.sh builds one image of a repository locally from the files of its checked-out commit, scans it
+# once for vulnerabilities, licences and secrets, writes its CycloneDX SBOM, proves the image's user can
+# write each folder the caller names, runs the caller's one extra check, and saves the image only when every
+# gate passed.
 #
 # Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..][,"build-args":{..}][,"writable-paths":[..]]}' <out dir>
 #
@@ -21,7 +22,8 @@
 # under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
 #
 # Why this exists. The image is pushed by a later job only from the tarball this gate saves, so an image
-# that failed a gate never reaches a registry.
+# that failed a gate never reaches a registry. The build sees no .git folder, so a COPY of everything ships
+# no history.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -90,6 +92,13 @@ record_base_images() {
   echo "$resolved"
 }
 
+# commit_files writes every file of the checked-out commit to <folder>/tree through an index of its own, so
+# the repository stays as it is and no export-ignore attribute leaves a file out, as git archive would.
+commit_files() {
+  GIT_INDEX_FILE="$2/index" git -C "$1" read-tree HEAD \
+    && GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+}
+
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
 readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$'
 
@@ -110,7 +119,7 @@ main() {
   fi
   platform=$(jq -r '.platform // ""' <<<"$spec")
   ref="block-kit-ci/$name:${GITHUB_SHA:-local}"
-  local build=(build --load -f "$repo/$dockerfile" -t "$ref" --metadata-file "$out/$name.metadata.json") writable=()
+  local build=(-t "$ref" --metadata-file "$out/$name.metadata.json") writable=() files
   [ -z "$platform" ] || build+=(--platform "$platform")
   while IFS= read -r -d '' key && IFS= read -r -d '' value; do
     if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -127,7 +136,13 @@ main() {
     writable+=("$path")
   done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
   rm -f "$out/$name.metadata.json"
-  if ! BUILDX_METADATA_PROVENANCE=min docker "${build[@]}" "$repo/$context"; then
+  files=$(mktemp -d) || exit 1
+  trap 'rm -rf "$files"' EXIT
+  if ! commit_files "$repo" "$files"; then
+    echo "FAIL: $name: the commit's files cannot be read"
+    exit 1
+  fi
+  if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" "${build[@]}" "$files/tree/$context"; then
     echo "FAIL: $name: the image did not build"
     exit 1
   fi

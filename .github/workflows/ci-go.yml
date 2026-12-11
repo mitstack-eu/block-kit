@@ -101,7 +101,7 @@ on:
         type: boolean
         default: false
       private-images:
-        description: Fail a push whose image an anonymous reader can read afterwards
+        description: Refuse to push to a package an anonymous reader can read, and fail a push whose image one can read afterwards
         type: boolean
         default: false
       refuse-fixable-exceptions:
