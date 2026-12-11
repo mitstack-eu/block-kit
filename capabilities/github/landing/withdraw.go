@@ -44,11 +44,11 @@ func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, landing
 	return Result{Kept: w.kept}, a.deleteBranch(ctx, w.branch)
 }
 
-// ReadWithdrawal reads what a Withdraw of the same landings would still change or wait on, a pull request or branch left to clear included, with no write and, while they drop no file, no request.
+// ReadWithdrawal reads what a Withdraw of the same landings would still change or wait on, a pull request or branch left to clear included, with no write and, while they drop no file, one request.
 func ReadWithdrawal(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (ProposalState, error) {
 	rec, err := droppedBy(subscription, landings)
-	if err != nil || len(rec.Files) == 0 {
-		return ProposalState{Carried: err == nil}, err
+	if err != nil {
+		return ProposalState{}, err
 	}
 	a := api{c: c, repo: rec.Repository, purpose: withdrawalName}
 	w, err := a.readWithdrawal(ctx, subscription, rec)
