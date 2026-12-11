@@ -77,7 +77,7 @@ jobs:
 | `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
 | `push` | Push the images once every check passed, on a push, a manual run or a `repository_dispatch` run only, the last being a run another system starts through GitHub's API | `false` |
 | `sign` | Sign each pushed digest | `true` |
-| `private-images` | Push nothing to a package an anonymous reader can already read, and fail the push when one can read the pushed image; either stops the push when whether one can cannot be told | `false` |
+| `private-images` | Keep the images private. Before a push the job reads the image's name in the registry with no credential, and pushes nothing when the read succeeds. After the push it reads the pushed image the same way, and fails when that read succeeds. A read that fails for another reason than the registry's refusal, such as a network error, fails the job too | `false` |
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
@@ -99,13 +99,17 @@ Each entry of `images` may add three keys of its own.
 
 Each image is built from the files of the commit alone, and the Dockerfile comes
 from the same commit. The build sees no `.git` folder, so `COPY . .` ships no
-history, and it sees no file another step left behind. A Dockerfile that reads
-`.git` fails. A Go binary built inside the image carries no version stamp, the
-commit and time that `go version -m` prints, so hand it the commit through
-`build-args` if your program shows it. A file kept in Git LFS, Git's store for
-large files, arrives as the small pointer file Git holds in its place. To keep
-a committed file out of the image, list it in a `.dockerignore` file. An entry
-whose `dockerfile` or `context` holds `..` is refused.
+history, and it sees no file your repository does not hold, such as one your
+`setup` command made. A Dockerfile that reads `.git` fails. A Go binary built
+inside the image carries no version stamp, the commit and time that
+`go version -m` prints. If your program shows its commit, hand it over as a
+build argument, such as `"build-args":{"COMMIT":"${{ github.sha }}"}`, and read
+it in the Dockerfile with `ARG COMMIT`.
+
+A file kept in Git LFS, Git's store for large files, arrives as the small
+pointer file Git holds in its place. To keep a committed file out of the image,
+list it in a `.dockerignore` file. An entry whose `dockerfile` or `context`
+holds `..` is refused.
 
 The writable-folder check starts the image offline, as its own user and for
 its own platform, and runs `test -d <path> -a -w <path>` for each folder. The
@@ -184,7 +188,8 @@ no file zizmor reads passes the zizmor scan.
 
 zizmor reads the workflows in `.github/workflows`, `.github/dependabot.yml`,
 `.pre-commit-config.yaml` and `.pre-commit-hooks.yaml` at your repository's
-root, and every `action.yml` in any folder. It reads such a file even when your `.gitignore` lists it.
+root, and every `action.yml` in any folder. It reads such a file even when your
+`.gitignore` lists it.
 
 A file zizmor cannot load stops the run, and the job log names the file and the
 reason. Only such a file does: a key zizmor does not know, in a workflow it can

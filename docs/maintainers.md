@@ -175,8 +175,9 @@ FAIL: trivy-image trivy:CVE-2026-97050 on stdlib@v1.26.11 (unknown)
 ```
 
 To learn which Go release fixes it, run the same gate on your machine from the
-repository root. Then read the `FixedVersion` of each standard-library finding
-in the Trivy report it writes:
+repository root. It builds your last commit and not your uncommitted edits.
+Then read the `FixedVersion` of each standard-library finding in the Trivy
+report it writes:
 
 ```sh
 EXTRA_CHECK=scripts/check-tools-image.sh bash scripts/image-gates.sh . \
