@@ -89,7 +89,7 @@ func TestRefusedClass(t *testing.T) {
 	}
 }
 
-var eventsCallLine = regexp.MustCompile(`(?m)^.* calllog: subscription=sub-1 method=POST host=\S+ route=/ answer=200 ms=\d+\n`)
+var eventsCallLine = regexp.MustCompile(`(?m)^.* calllog: subscription=sub-1 resource=- check=- method=POST host=\S+ route=/ answer=200 ms=\d+\n`)
 
 func TestServe_ARefusalKeepsTheClassItsBlockChoseAndMasksEachSecretInTheTextAroundIt(t *testing.T) {
 	const detail = "the host runs amd64 and the image is arm64"

@@ -116,6 +116,10 @@
       "type": "string",
       "description": "The name of the one resource the block's manifest declares that a validate observes. Omitted, the verb runs on every declared resource, in creation order and in reverse for a teardown. A block refuses a name on any verb but validate."
     },
+    "checkId": {
+      "type": "string",
+      "description": "The id every request of one health check of a subscription carries, new on the next check, so a block can share one listing between them and a log reader can group their calls. Omitted on a request outside a health check and by an engine that does not name its checks."
+    },
     "resourceIdentity": {
       "type": "object",
       "description": "The identity the ensure of the resource named under resource stored, the values that address it where it lives, keyed by name. Present only with a non-empty resource.",

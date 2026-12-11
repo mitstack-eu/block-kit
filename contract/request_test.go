@@ -211,6 +211,7 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 		{"settlesAt a number", func(m map[string]any) { m["settlesAt"] = 1752613200 }, []string{`"settlesAt"`}},
 		{"neverActive a string", func(m map[string]any) { m["neverActive"] = "true" }, []string{`"neverActive"`}},
 		{"settling a string", func(m map[string]any) { m["settling"] = "true" }, []string{`"settling"`}},
+		{"a check id a number", func(m map[string]any) { m["checkId"] = 7 }, []string{`"checkId"`}},
 		{"own secrets not strings", func(m map[string]any) { m["ownSecrets"] = map[string]any{"gatewayCaKey": 7} }, []string{`"ownSecrets`}},
 		{"cloudIdentity without provider", without("provider"), []string{"cloudIdentity.provider"}},
 		{"cloudIdentity without roleArn", without("roleArn"), []string{"cloudIdentity.roleArn"}},
@@ -257,6 +258,10 @@ func TestDecodeRequest_CarriesWhatTheRequestNamesOntoDesired(t *testing.T) {
 		}, func(t *testing.T, req contract.Request, d contract.Desired) {
 			wantField(t, "DecodeRequest", req, decodeGolden(t, "subscribe"))
 		}},
+		{"a check id is decoded", func(m map[string]any) { m["operation"], m["checkId"] = "validate", "chk-1" },
+			func(t *testing.T, req contract.Request, d contract.Desired) {
+				wantField(t, "CheckID", req.CheckID, "chk-1")
+			}},
 		{"a named resource is decoded", func(m map[string]any) { m["operation"] = "validate"; m["resource"] = "firewall" },
 			func(t *testing.T, req contract.Request, d contract.Desired) {
 				wantField(t, "Resource", req.Resource, "firewall")
@@ -389,6 +394,7 @@ var requestGoldenBehaviours = []struct {
 	{"names no resource on the request or Desired", func(t *testing.T, req contract.Request) {
 		wantField(t, "Resource, Desired().Resource", []string{req.Resource, req.Desired().Resource}, []string{"", ""})
 	}},
+	{"names no check", func(t *testing.T, req contract.Request) { wantField(t, "CheckID", req.CheckID, "") }},
 	{"decodes no resource identity", func(t *testing.T, req contract.Request) {
 		if req.ResourceIdentity != nil || req.Desired().ResourceIdentity != nil {
 			t.Errorf("ResourceIdentity, Desired().ResourceIdentity = %v, %v; want nil", req.ResourceIdentity, req.Desired().ResourceIdentity)
@@ -532,6 +538,8 @@ func TestRequestMarshal_EncodesEachResourceFieldUnderItsWireNameOnlyWhenSet(t *t
 			"ownSecrets", map[string]any{"gatewayCaKey": "own-secret-not-a-real-key"}},
 		{"no own secrets key when the subscription keeps none", contract.Request{}, "ownSecrets", nil},
 		{"a resource's unsubscribing marker", contract.Request{Resource: "firewall", ResourceUnsubscribing: true}, "resourceUnsubscribing", true},
+		{"a check id", contract.Request{Operation: "validate", CheckID: "chk-1"}, "checkId", "chk-1"},
+		{"no check id key when unset", contract.Request{Operation: "validate"}, "checkId", nil},
 		{"no unsubscribing marker when unset", contract.Request{}, "resourceUnsubscribing", nil},
 		{"the resources a confirmed replacement names", contract.Request{Operation: "upgrade", Replacing: true, Replace: []string{"node-fsn1"}}, "replace", []any{"node-fsn1"}},
 		{"no replace key on an upgrade that replaces nothing", contract.Request{Operation: "upgrade"}, "replace", nil},
@@ -652,6 +660,11 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 		}},
 		{"ownSecrets", func(t *testing.T, prop map[string]any) {
 			objectOfStrings(t, doc, prop, "properties.ownSecrets")
+		}},
+		{"checkId", func(t *testing.T, prop map[string]any) {
+			if !hasType(prop, "string") {
+				t.Errorf("properties.checkId type = %v, want string", schemaTypes(prop))
+			}
 		}},
 		{"leaseId", func(t *testing.T, prop map[string]any) {
 			if !hasType(prop, "string") {

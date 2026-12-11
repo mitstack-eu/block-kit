@@ -232,6 +232,50 @@ answer as follows:
 - A teardown probe leaves the resource not proven absent, so the unsubscribe is
   driven again and the removal waits until a probe answers.
 
+### The requests of one health check
+
+In a health check, the platform asks at intervals whether what a subscription
+built still works. One check of one subscription can arrive as several health
+probes, each a validate naming one resource. Those validates may carry a
+`checkId`, which is the same on every request of one check and new on the next
+check. Your block can then list its provider's servers once for the whole check
+instead of once for each resource.
+
+Read the id from the context the handler gives your code. `events.EnvelopeFrom`
+in `helpers/events` returns a struct. Its `CheckID` holds the check id, its
+`SubscriptionID` the subscription, and its `Resource` the name your manifest
+gives the one resource the request names. The second result is `false` when the
+context comes from no served request. The id is then empty too, so this example
+ignores that result:
+
+```go
+env, _ := events.EnvelopeFrom(ctx)
+if env.CheckID == "" {
+	return b.listServers(ctx)
+}
+return b.listOnce(ctx, env.SubscriptionID, env.CheckID)
+```
+
+Both methods are your own code. `listServers` calls the provider. `listOnce`
+stores what `listServers` returned under the subscription and the check id, and
+hands it to the other requests of that check. Three rules keep the store
+correct:
+
+- Drop a subscription's old list when a new check id arrives, or the store grows
+  for as long as your operator runs.
+- Store no failed listing, or one failed call fails the whole check.
+- Guard the store with a lock, because validates can arrive at the same time.
+
+The id is empty on a request that belongs to no health check, such as a
+subscribe, and on every request of a platform that does not send it. Your code
+then works for that one request alone, as the first branch does.
+
+The log names the id too. An HTTP client wrapped by `helpers/calllog` writes one
+line for each call it makes, and that line holds the check id. The kit's own
+clients are already wrapped, and you wrap a client you build yourself, as
+[Logging each call a client
+makes](helpers.md#logging-each-call-a-client-makes) describes.
+
 ## What the handler calls for each call
 
 Your block's code is a `handler.Resource`. It also implements
@@ -455,16 +499,25 @@ context is done, the call stops before that resource, names it in
 `statusDetail`, and answers `pending:true`, or `absent:false` on an
 unsubscribe.
 
+### The line of a validate whose request ended
+
 A request ends when the platform stops waiting for the answer. The platform's
 dry run, for example, gives each block's validate 5 seconds by default. The
 platform then knows only that its deadline passed, so the handler writes one
 line through Go's standard `log` package for a validate whose request ended. The
 line names the request's subscription, how long the validate ran, and the
-resource from your manifest it had reached:
+resource from your manifest it had reached. It ends with the one resource the
+request itself named and its [check id](#the-requests-of-one-health-check), each
+`-` when the request carries none:
 
 ```
-validate: subscription sub-1: the request ended after 5.001s at resource "hostname"
+validate: subscription sub-1: the request ended after 5.001s at resource "hostname" resource=- check=-
 ```
+
+The resource reached and the resource named can differ, as they do here. The
+validate had reached `hostname` when its request ended, so `at resource` names
+it. The request itself named no resource and carried no check id, so `resource=`
+and `check=` both read `-`.
 
 The line reads `before any resource` when the request ended sooner, in
 `PlanReplacements` or in the `Converging` check that

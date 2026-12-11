@@ -113,7 +113,7 @@ func TestScrubDetail(t *testing.T) {
 }
 
 func TestEnvelopeFrom(t *testing.T) {
-	full := events.Envelope{SubscriptionID: "sub-1", Operation: "subscribe", IdempotencyKey: "key-1", Callback: &events.Callback{URL: "https://api.mitstack.dev/v1/webhooks/operator-events", Token: "evt-token"}}
+	full := events.Envelope{SubscriptionID: "sub-1", Resource: "web", CheckID: "chk-1", Operation: "subscribe", IdempotencyKey: "key-1", Callback: &events.Callback{URL: "https://api.mitstack.dev/v1/webhooks/operator-events", Token: "evt-token"}}
 	cases := []struct {
 		name   string
 		ctx    context.Context

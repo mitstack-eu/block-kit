@@ -79,7 +79,7 @@ func (h *Handler) dispatchDeclared(ctx context.Context, req contract.Request, se
 		asksTeardownReport: asksTeardownReport(req)}
 	status, resp := run.serveBlock(ctx, operation)
 	if operation == "validate" && ctx.Err() != nil {
-		run.logEnded()
+		run.logEnded(req.CheckID)
 	}
 	return status, resp
 }
@@ -448,10 +448,12 @@ func (r *declaredRun) held(w *Waiting) (int, contract.Response) {
 }
 
 // logEnded writes one line for a validate whose request ended, naming no output or identity value, since the caller reads only that its deadline passed.
-func (r *declaredRun) logEnded() {
+func (r *declaredRun) logEnded(checkID string) {
 	ended := calllog.Ended{
 		Subscription: r.d.SubscriptionID,
 		Reached:      r.reached,
+		Resource:     r.d.Resource,
+		CheckID:      checkID,
 		Took:         r.h.now().Sub(r.started),
 	}
 	log.Print(ended.Format(r.secrets...))

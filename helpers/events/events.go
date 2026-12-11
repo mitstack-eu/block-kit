@@ -22,9 +22,11 @@ type Callback struct {
 	Token string `json:"token"`
 }
 
-// Envelope is the subset of the operator's decoded request the emit helpers need, built by the operator so the kit never knows its request type.
+// Envelope is the subset of the operator's decoded request the emit helpers and the call log need, built by the operator so the kit never knows its request type.
 type Envelope struct {
 	SubscriptionID string
+	Resource       string
+	CheckID        string
 	Operation      string
 	IdempotencyKey string
 	Callback       *Callback
@@ -32,9 +34,12 @@ type Envelope struct {
 
 type envelopeKey struct{}
 
-// WithEnvelope stashes the events envelope on ctx so downstream code can emit without threading the request.
+// WithEnvelope stashes the events envelope on ctx so downstream code can emit, and name the request on each call-log line, without threading the request.
 func WithEnvelope(ctx context.Context, env Envelope) context.Context {
-	return context.WithValue(calllog.WithSubscription(ctx, env.SubscriptionID), envelopeKey{}, &env)
+	ctx = calllog.WithSubscription(ctx, env.SubscriptionID)
+	ctx = calllog.WithResource(ctx, env.Resource)
+	ctx = calllog.WithCheckID(ctx, env.CheckID)
+	return context.WithValue(ctx, envelopeKey{}, &env)
 }
 
 // EnvelopeFrom returns the envelope WithEnvelope stashed on ctx, which may still hold a nil Callback, and false when there is none.
