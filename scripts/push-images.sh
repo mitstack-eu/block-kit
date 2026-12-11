@@ -25,11 +25,10 @@ set -uo pipefail
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
-# refused_to_anonymous runs one crane read with no credential: ls before a push, to catch a package already
-# public, and manifest after it, to catch one the registry made public on its first push. Only before the
-# push may the registry answer that nothing is there, as it does for a package not pushed yet.
+# refused_to_anonymous reads a package's tags (ls) before a push, or the pushed image (manifest), with no credential.
 refused_to_anonymous() {
   local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'
+  # Only before the push can the package be missing.
   [ "$verb" != ls ] || refusal+='|NAME_UNKNOWN|status code 404\b'
   anon=$(mktemp -d) || return 1
   if answer=$(DOCKER_CONFIG="$anon" "$crane" "$verb" "$ref" 2>&1 >/dev/null); then
