@@ -89,7 +89,7 @@ func TestTransport_EachCallWritesOneLineNamingItsRouteAndAnswerAndNothingItCarri
 		ctx                                                              func(context.Context) context.Context
 		atLeast                                                          time.Duration
 	}{
-		{name: "a call names its resource and check id, with a secret in either masked", status: http.StatusOK, method: http.MethodGet, path: "/v1/servers",
+		{name: "a call names its resource and check id, masking in either a secret its own headers carry", status: http.StatusOK, method: http.MethodGet, path: "/v1/servers",
 			ctx: func(ctx context.Context) context.Context {
 				return calllog.WithCheckID(calllog.WithResource(ctx, "node-"+token), "chk-"+token)
 			},
