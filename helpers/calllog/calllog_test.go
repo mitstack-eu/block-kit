@@ -1,4 +1,4 @@
-// Each call through a calllog client writes one line naming its subscription, method, host, route, answer, milliseconds and the response's RateLimit-Remaining figure, and nothing else the call carried, and a counted request names its calls per host.
+// Each call through a calllog client writes one line naming its subscription, resource, check, method, host, route, answer, milliseconds and the response's RateLimit-Remaining figure, and nothing else the call carried, and a counted request names its calls per host.
 package calllog_test
 
 import (
@@ -83,12 +83,17 @@ func TestTransport_EachCallWritesOneLineNamingItsRouteAndAnswerAndNothingItCarri
 		return ctx
 	}
 	cases := []struct {
-		name, method, path, subscription, route, answer string
-		status                                          int
-		client                                          *http.Client
-		ctx                                             func(context.Context) context.Context
-		atLeast                                         time.Duration
+		name, method, path, subscription, resource, check, route, answer string
+		status                                                           int
+		client                                                           *http.Client
+		ctx                                                              func(context.Context) context.Context
+		atLeast                                                          time.Duration
 	}{
+		{name: "a call names its resource and check id, with a secret in either masked", status: http.StatusOK, method: http.MethodGet, path: "/v1/servers",
+			ctx: func(ctx context.Context) context.Context {
+				return calllog.WithCheckID(calllog.WithResource(ctx, "node-"+token), "chk-"+token)
+			},
+			subscription: "sub_a", resource: "node-[REDACTED]", check: "chk-[REDACTED]", route: "/v1/servers", answer: "200"},
 		{name: "a GET answered 200 names its route with {id} and no query or header value", status: http.StatusOK, method: http.MethodGet,
 			path: "/cockpit/v1/projects/" + project + "/data-sources?project_id=" + project + "&token=" + token, subscription: "sub_a",
 			route: "/cockpit/v1/projects/{id}/data-sources", answer: "200"},
@@ -131,7 +136,7 @@ func TestTransport_EachCallWritesOneLineNamingItsRouteAndAnswerAndNothingItCarri
 				t.Errorf("ms = %q; want a whole number of milliseconds of at least %d", got[0]["ms"], tc.atLeast.Milliseconds())
 			}
 			delete(got[0], "ms")
-			want := map[string]string{"subscription": tc.subscription, "method": tc.method, "host": strings.TrimPrefix(srv.URL, "http://"), "route": tc.route, "answer": tc.answer}
+			want := map[string]string{"subscription": tc.subscription, "resource": cmp.Or(tc.resource, "-"), "check": cmp.Or(tc.check, "-"), "method": tc.method, "host": strings.TrimPrefix(srv.URL, "http://"), "route": tc.route, "answer": tc.answer}
 			if !reflect.DeepEqual(got[0], want) || strings.Contains(logs.String(), token) || strings.Contains(logs.String(), project) {
 				t.Errorf("line = %v in logs %q; want %v and neither the token nor the project id", got[0], logs, want)
 			}
