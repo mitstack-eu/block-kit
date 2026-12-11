@@ -625,12 +625,13 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
 	cases := []struct {
-		name, login, existing, verifyExit string
-		exit                              int
-		naming                            []string
-		pushed, verified                  bool
+		name, login, existing, unread, verifyExit string
+		exit                                      int
+		naming                                    []string
+		pushed, verified                          bool
 	}{
-		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", unread: "MANIFEST_UNKNOWN", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", verifyExit: "1", exit: 1, naming: []string{"cannot be read", "timeout"}},
 		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", verifyExit: "1", exit: 0, naming: []string{"sha256:aaaa"}},
 		{name: "a re-run reuses the digest its tag names when the template signed it, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", verifyExit: "0", exit: 0,
 			naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
@@ -648,12 +649,12 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 case "$1" in
   auth) cat >/dev/null ;;
-  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; elif [ -n "$EXISTING" ]; then echo "$EXISTING"; else echo "MANIFEST_UNKNOWN" >&2; exit 1; fi ;;
+  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; elif [ -n "$EXISTING" ]; then echo "$EXISTING"; else echo "$UNREAD" >&2; exit 1; fi ;;
   push) echo "$3@sha256:aaaa" ;;
 esac
 `)
 
-			text, exit := g.run([]string{"EXISTING=" + c.existing, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
 				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
