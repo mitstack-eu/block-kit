@@ -20,7 +20,6 @@ const (
 	standingProposal = "mitstack/" + subscription + "/upstream"
 )
 
-// keptFiles is threeFiles without its Dockerfile, the path each withdrawal below drops.
 var keptFiles = map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"], "index.html": threeFiles["index.html"]}
 
 // landedWithProposal is a main holding threeFiles as the returned record has them, beside another branch the subscription keeps open.
@@ -121,7 +120,7 @@ func TestWithdraw_LeavesMainAsItIsWhenItHoldsNoUnchangedFileTheNewSetDrops(t *te
 	}
 }
 
-func TestWithdraw_AsksGitHubNothingWhileTheNewSetDropsNoFile(t *testing.T) {
+func TestWithdraw_ReadsOnlyItsOwnBranchWhileTheNewSetDropsNoFile(t *testing.T) {
 	f, rec := landedWithProposal(t)
 	mark := len(f.Requests())
 
@@ -129,8 +128,92 @@ func TestWithdraw_AsksGitHubNothingWhileTheNewSetDropsNoFile(t *testing.T) {
 		t.Fatalf("Withdraw: %v", err)
 	}
 
-	if got := f.Requests()[mark:]; len(got) != 0 {
-		t.Errorf("requests = %+v, want none", got)
+	got := f.Requests()[mark:]
+	if len(got) != 1 || got[0].Method != http.MethodGet || !strings.HasSuffix(got[0].Path, "/withdrawal") {
+		t.Errorf("requests = %+v, want one read of the withdrawal's branch", got)
+	}
+}
+
+func TestWithdraw_LeavesOnMainAFileTheLandingListsAgainWhileItsWithdrawalWaits(t *testing.T) {
+	onlyClaude := map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"]}
+	for _, tc := range []struct {
+		name  string
+		again map[string]string
+	}{
+		{"every dropped file", threeFiles},
+		{"one of two dropped files", keptFiles},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec := landedWithProposal(t)
+			f.RequireCheck(requiredCheck)
+			_, err := withdraw(f, onlyClaude, rec)
+			withdrawalWaits(t, err, requiredCheck)
+			f.ReportCheck(requiredCheck, "success")
+
+			_, err = withdraw(f, tc.again, rec)
+
+			if err != nil {
+				t.Fatalf("Withdraw: %v", err)
+			}
+			wantMain(t, f, tc.again)
+			wantBranches(t, f, standingProposal)
+			if f.Pulls()[0].Open {
+				t.Error("pull request #1 is open, want it merged or closed")
+			}
+		})
+	}
+}
+
+func TestReadWithdrawal_SaysWhatAWithdrawWouldDoAndWithdrawThenDoesIt(t *testing.T) {
+	opened := func(t *testing.T, f *landingtest.Fake, rec landing.Record) {
+		t.Helper()
+		f.RequireCheck(requiredCheck)
+		_, err := withdraw(f, keptFiles, rec)
+		withdrawalWaits(t, err, requiredCheck)
+	}
+	for _, tc := range []struct {
+		name             string
+		arrange          func(t *testing.T, f *landingtest.Fake, rec landing.Record)
+		carried, changes bool
+		waitsOn          string
+	}{
+		{"no pull request is open", func(*testing.T, *landingtest.Fake, landing.Record) {}, false, true, ""},
+		{"the required check has not reported", opened, false, false, "withdrawal pull request #1"},
+		{"the required check passed", func(t *testing.T, f *landingtest.Fake, rec landing.Record) {
+			opened(t, f, rec)
+			f.ReportCheck(requiredCheck, "success")
+		}, false, true, ""},
+		{"the app deleted the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Remove("Dockerfile") }, true, false, ""},
+		{"the app edited the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Edit("Dockerfile", "FROM scratch\n") }, true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec := landedWithProposal(t)
+			tc.arrange(t, f, rec)
+			mark := len(f.Writes())
+
+			state, err := landing.ReadWithdrawal(context.Background(), client(f), subscription, landing.Landing{Repository: repo, Files: keptFiles, Prior: rec})
+			read := len(f.Writes())
+			_, _ = withdraw(f, keptFiles, rec)
+			wrote := len(f.Writes()) > read
+
+			if err != nil || state.Carried != tc.carried || state.Changes() != tc.changes || !strings.Contains(state.WaitsOn, tc.waitsOn) {
+				t.Errorf("ReadWithdrawal = %+v, %v, want carried %v, changes %v and a wait naming %q", state, err, tc.carried, tc.changes, tc.waitsOn)
+			}
+			if read != mark || wrote != tc.changes {
+				t.Errorf("ReadWithdrawal made %d writes and the Withdraw after it wrote %v, want none and %v", read-mark, wrote, tc.changes)
+			}
+		})
+	}
+}
+
+func TestReadWithdrawal_AsksGitHubNothingWhileTheNewSetDropsNoFile(t *testing.T) {
+	f, rec := landedWithProposal(t)
+	mark := len(f.Requests())
+
+	state, err := landing.ReadWithdrawal(context.Background(), client(f), subscription, landing.Landing{Repository: repo, Files: threeFiles, Prior: rec})
+
+	if err != nil || !state.Carried || len(f.Requests()) != mark {
+		t.Errorf("ReadWithdrawal = %+v, %v after %d requests, want it carried after none", state, err, len(f.Requests())-mark)
 	}
 }
 

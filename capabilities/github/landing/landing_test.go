@@ -241,7 +241,7 @@ func TestLandAndOffer_KeepAPathTheNewFileSetDropsRecordedOnlyWhileMainHoldsAFile
 	}
 }
 
-// seedDockerfile commits a README onto main, and beside it a Dockerfile unless content is empty.
+// seedDockerfile always commits a README, since a main with no commit is read as holding nothing.
 func seedDockerfile(f *landingtest.Fake, content string) {
 	files := map[string]string{"README.md": "# weather\n"}
 	if content != "" {
