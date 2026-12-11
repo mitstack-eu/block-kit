@@ -309,7 +309,7 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore", "--no-call-analysis=go"}},
 		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
 		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json", "--skip-dirs", "**/testdata", "**/tests"}},
-		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json"}},
+		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json", "/kit/security/semgrep/go", "/kit/security/semgrep/shell"}},
 	}
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
@@ -336,13 +336,6 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 					}
 				}
 			}
-			if c.tool == "semgrep" {
-				for _, rules := range []string{"/kit/security/semgrep/go", "/kit/security/semgrep/shell"} {
-					if valueAfter(args, "--config") != rules && !slices.Contains(args, rules) {
-						t.Errorf("semgrep args %q do not load the kit's rules %s", args, rules)
-					}
-				}
-			}
 		})
 	}
 }
@@ -363,7 +356,7 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 		{"a nested action", []change{writes("setup/action.yml", action)}, 1, []string{"unpinned-uses", "setup/action.yml"}},
 		{"a workflow .gitignore hides beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/hidden.yml", unpinned),
 			writes(".gitignore", "hidden.yml\n")}, 1, []string{"unpinned-uses", "hidden.yml"}},
-		{"a workflow it cannot read beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/odd.yml", clean+"extra: 1\n")},
+		{"a workflow it cannot read beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/odd.yml", "on: push\njobs: {a: {extra: 1}}\n")},
 			2, []string{"odd.yml", "'extra' was unexpected"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
