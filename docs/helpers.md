@@ -118,11 +118,13 @@ as [Serving lifecycle calls](handler.md) describes. When a call your block
 makes while serving one is slow or fails, you need to know which call it was. A body or
 a header can carry a credential, so the line leaves them out.
 `helpers/calllog` wraps an `*http.Client` so that each call it makes writes
-one log line. The line names the subscription, the resource and the check the
-lifecycle call belongs to. It then names the method, the host, the route and
-the answer, and says how many milliseconds the call took. When the answer says
-how many calls its rate limit has left, the line carries that figure too. It
-never holds the query, a body or any other header value.
+one log line. The line names the subscription the lifecycle call is for, the one
+resource it names and the [health
+check](handler.md#the-requests-of-one-health-check) it belongs to. It then names
+the method, the host, the route and the answer, and says how many milliseconds
+the call took. When the answer says how many calls its rate limit has left, the
+line carries that figure too. It never holds the query, a body or any other
+header value.
 
 ```text
 calllog: subscription=sub_681cd5ccfbb0 resource=- check=- method=GET host=api.scaleway.com route=/cockpit/v1/regions/fr-par/data-sources answer=200 ms=212
@@ -188,8 +190,8 @@ the per-address one is unproven.
 
 The handler also writes one line for each lifecycle call it serves that made
 calls through these clients. The line names the subscription, the verb and how
-many calls went to each host, so you can see which subscription spends a
-token's budget:
+many calls went to each host, so you can see which subscription spends a token's
+budget. The verb is the lifecycle call's name, such as `validate`:
 
 ```text
 calls: subscription=sub_681cd5ccfbb0 verb=validate api.hetzner.cloud=4
@@ -215,7 +217,7 @@ the calls it was waiting on come before that line, each marked `canceled`, or
 `timeout` when a deadline ended the request.
 
 ```text
-validate: subscription sub_681cd5ccfbb0: the request ended after 5s at resource "scaleway.cockpit" resource=- check=chk_5d1e88a0
+validate: subscription sub_681cd5ccfbb0: the request ended after 5s at resource "scaleway.cockpit" resource=scaleway.cockpit check=chk_5d1e88a0
 ```
 
 ## Reporting progress and reading the platform
