@@ -2975,11 +2975,14 @@ with `Offer`.
 
 Call it with the same `landing.Landing`, and only once whatever replaces the
 file is in place. When the same landing brings the replacement, that means
-after its `Land`: a required check that runs from the replacement never reports
-on a pull request that came before it. In this example `prior` is the record
-the resource's identity holds, and `logger` is a `*slog.Logger`. The example
-returns the new identity, which the block records on the resource, so the next
-call reads its `Prior` from it:
+after its `Land`. The replacement may be what runs a check main requires, and a
+withdrawal pull request opened before it would wait on that check for good. In
+this example `client` is the repository's `*ghapi.Client`, `d` is the
+`contract.Desired` the block was called with, and `files` is what the new
+version lands. `prior` is the record the resource's identity holds, and
+`logger` is a `*slog.Logger`. The example returns the record as the resource's
+new identity, the values the platform stores for the resource, so the next call
+reads its `Prior` from it:
 
 ```go
 l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
@@ -3020,8 +3023,8 @@ pull request waits, the next call rebuilds the pull request without that file.
 `Withdraw` merges the pull request on the first call that finds main's required
 checks passed on it, and then deletes that one branch. Until then it returns a
 `*handler.Waiting` naming the pull request and the check, as `Propose` does.
-That wait is never the one `handler.WaitOnRemoval` returns, which tells the
-engine an unsubscribe is under way. The merge builds and deploys the app like
+That wait is never the one `handler.WaitOnRemoval` returns. The engine reads
+that one as an unsubscribe under way, which an upgrade is not. The merge builds and deploys the app like
 any other. When the app edits the file while the pull request waits, the next
 call closes the pull request and keeps the edit.
 
@@ -3043,24 +3046,26 @@ a `ProposalState`:
   passed.
 
 An observer that skips this read answers the resource present, and the upgrade
-then ends with the pull request still open. Use the state as this observer
-does, whose `client`, `d` and `l` are the ones from the example above:
+then ends with the pull request still open. While no file is dropped, the read
+asks GitHub once, whether its branch still stands. Use the state as this
+observer does, whose `client`, `d` and `l` are the ones from the example above:
 
 ```go
 state, err := landing.ReadWithdrawal(ctx, client, d.SubscriptionID, l)
-switch {
-case err != nil:
+if err != nil {
 	return contract.Observation{}, err
-case !state.Carried:
+}
+if !state.Carried {
 	return contract.Observation{State: contract.Unknown, Redrive: state.Changes(), StatusDetail: state.WaitsOn}, nil
 }
+return contract.Observation{State: contract.Present}, nil
 ```
 
 A required check on the withdrawal pull request may itself need an output of
 the version being installed. Then return the wait from the observer alone, and
-not from `EnsureResources`. The kit observes no resource once `EnsureResources`
-has returned a wait, so the new version's outputs never reach the platform and
-the check can never pass.
+not from `EnsureResources`, the block's function that creates its resources.
+The kit observes no resource once `EnsureResources` has returned a wait, so the
+new version's outputs never reach the platform and the check can never pass.
 
 ## Testing a block that lands files
 
