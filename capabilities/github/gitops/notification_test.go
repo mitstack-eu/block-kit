@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
@@ -325,6 +327,32 @@ func TestPlatformNotifications_Latest(t *testing.T) {
 				t.Errorf("error %q carries the bearer token", err)
 			}
 		})
+	}
+}
+
+func TestPlatformNotifications_LatestReadsEachRevisionOnceUnderASnapshotAndOnEveryCallOtherwise(t *testing.T) {
+	var mu sync.Mutex
+	var reads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, r.URL.Query().Get("revision"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(adrBody))
+	}))
+	t.Cleanup(srv.Close)
+	src := gitops.PlatformNotifications{BaseURL: srv.URL, Token: platformToken, HTTPClient: srv.Client()}
+	snapshot, polling := reqcache.Snapshot(context.Background()), reqcache.With(context.Background())
+
+	for _, ctx := range []context.Context{snapshot, snapshot, polling, polling} {
+		for _, revision := range []string{adrRevision, ""} {
+			if n, ok, err := src.Latest(ctx, "app-alpha", revision); err != nil || !ok || !reflect.DeepEqual(n, decodeADR(t, adrBody)) {
+				t.Fatalf("Latest(%q) = %+v, %v, %v; want the ADR notification", revision, n, ok, err)
+			}
+		}
+	}
+
+	if want := []string{adrRevision, "", adrRevision, "", adrRevision, ""}; !reflect.DeepEqual(reads, want) {
+		t.Errorf("reading two revisions twice under a snapshot, as a validate does, then twice outside one, as a wait polls, read %q, want %q", reads, want)
 	}
 }
 

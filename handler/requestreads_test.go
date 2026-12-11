@@ -106,10 +106,10 @@ func serveGitHub(t *testing.T, files int) (*gitops.GitHubRepository, *githubFake
 	return &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, "token", nil), Repo: "acme/gitops"}, github, revision
 }
 
-func validateWith(t *testing.T, p probe) (int, contract.Response) {
+func validateWith(t *testing.T, p probe, settling bool) (int, contract.Response) {
 	t.Helper()
 	x := newHarness(t, &kittest.FakeResource{}, func(cfg *handler.Config) { cfg.Observers = map[string]handler.Observer{"r": p} })
-	return x.answer(map[string]any{"operation": "validate"})
+	return x.answer(map[string]any{"operation": "validate", "settling": settling})
 }
 
 func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlockAsks(t *testing.T) {
@@ -125,15 +125,16 @@ func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlo
 						_, _ = cluster.observe(ctx, contract.Desired{})
 					}
 					_, _, _ = repo.Changed(ctx, revision)
+					_, _ = repo.Head(ctx)
 				}
 				return nil
-			})
+			}, false)
 
 			if status != http.StatusOK || resp.Error != "" {
 				t.Fatalf("validate answered %d (%s)", status, resp.Error)
 			}
-			if got, want := github.total(), 3*files+1; got != want {
-				t.Errorf("%d held and %d missing files read five times made %d GitHub requests (%v), want %d: a held file once, a missing file's read and its revision check once, the commit once", files, files, got, github.routes, want)
+			if got, want := github.total(), 3*files+2; got != want {
+				t.Errorf("%d held and %d missing files, the commit and the head read five times in a validate that settles no verb made %d GitHub requests (%v), want %d: a held file once, a missing file's read and its revision check once, the commit once, the head once", files, files, got, github.routes, want)
 			}
 			if got := cluster.calls.Load(); got != 1 {
 				t.Errorf("the node reports were read %d times, want once", got)
@@ -145,8 +146,7 @@ func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlo
 func TestValidate_KeepsNeitherTheHeadNorAFailedReadNorABranchName(t *testing.T) {
 	repo, github, revision := serveGitHub(t, 1)
 	var heads []string
-	var failures []error
-	var branchReads []error
+	var failures, branchReads []error
 	validateWith(t, func(ctx context.Context) error {
 		for range 3 {
 			head, _ := repo.Head(ctx)
@@ -161,7 +161,7 @@ func TestValidate_KeepsNeitherTheHeadNorAFailedReadNorABranchName(t *testing.T) 
 			branchReads = append(branchReads, err)
 		}
 		return nil
-	})
+	}, true)
 
 	if heads[0] == heads[1] || heads[1] == heads[2] {
 		t.Errorf("three head reads gave %v, want three different heads as the branch moved", heads)

@@ -266,19 +266,36 @@ each commit it lands on a host's repository this way.
 
 ## Reading each thing once in a request
 
-The handler gives every request a cache, so a block's passes over the same
-data cost one read each. A block that reads through `gitops.GitHubRepository`
-and `observe.NodeReported` gets this with no code of its own.
+The handler gives every request the platform sends a block a cache, so a
+block's passes over the same data cost one read each. A block gets this with no
+code of its own when it reads a GitOps repository through
+`gitops.GitHubRepository`, the reports a cluster's nodes send through
+`observe.NodeReportsClient` or `observe.NodeReported`, and Argo CD's sync
+notifications through `gitops.PlatformNotifications`.
+
+A `validate` checks a block's resources. While it judges them, the handler
+opens one snapshot, a single view of data that changes over time, and the
+changing reads below are kept within it. Only one `validate` may write: the
+one the platform sends after a `subscribe` or an `upgrade` to let the block
+finish the work that call started. It alone carries `"settling": true` and
+names no resource. Every other `validate` is read-only, and the kit's
+GitHub and Hetzner clients refuse its writes, so it commits nothing. The
+handler guide's section on
+[a validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
+says more.
 
 | What is read | Kept for |
 |---|---|
 | A file of a commit, present or absent, and the files a commit changed | The request, since a commit never changes |
-| The newest node report of a cluster | One `validate`, which judges one view of the reports |
+| A cluster's node reports, and an app's newest Argo CD notification at a revision | The snapshot of one `validate` |
+| The repository's head | The snapshot of one read-only `validate` |
 
-Three reads are never kept. The repository's head is read on every call,
-because a branch moves, so a read after your own commit sees the new head.
-The node reports are read afresh in every other verb, so a `Wait` that polls
-still sees a report that arrives during the call. A read that failed is not
+Some reads are never kept. Any other request reads the head on every call,
+because it may commit: a commit retried after the branch moved, or a read
+after your own commit, must see the new head. Every request but a `validate`
+reads the node reports and the notifications afresh. That way a block that
+waits inside a `subscribe`, polling with `gitops.Wait`, still sees a report or
+notification that arrives during the call. A read that failed is not
 remembered, so the next ask tries again. Nothing is shared between two
 requests.
 

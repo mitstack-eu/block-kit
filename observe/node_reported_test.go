@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
@@ -216,13 +217,10 @@ const callbackToken = "callback-token-7f3a"
 
 func TestNodeReportsClient_NewestNodeReportsAsksForThatManyAndNodeReportsForEvery(t *testing.T) {
 	var queries []string
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.URL.RawQuery)
 		_, _ = w.Write([]byte(`{"reports":[]}`))
-	}))
-	t.Cleanup(platform.Close)
-	client := observe.NodeReportsClient{HTTPClient: platform.Client()}
-	ctx := withCallback(platform.URL+"/v1/webhooks/operator-events", callbackToken)
+	})
 
 	_, everyErr := client.NodeReports(ctx, contract.Desired{}, "sub-host")
 	_, newestErr := client.NewestNodeReports(ctx, contract.Desired{}, "sub-host", 1)
@@ -258,6 +256,35 @@ func platformServing(t *testing.T, cluster string, reports ...observe.NodeReport
 
 func withCallback(url, token string) context.Context {
 	return events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: "sub-1", Callback: &events.Callback{URL: url, Token: token}})
+}
+
+func clientOf(t *testing.T, handle http.HandlerFunc) (observe.NodeReportsClient, context.Context) {
+	platform := httptest.NewTLSServer(handle)
+	t.Cleanup(platform.Close)
+	return observe.NodeReportsClient{HTTPClient: platform.Client()}, withCallback(platform.URL+"/v1/webhooks/operator-events", callbackToken)
+}
+
+func TestNodeReportsClient_ReadsEachSubscriptionOnceUnderASnapshotAndOnEveryCallOtherwise(t *testing.T) {
+	var reads []string
+	client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
+		reads = append(reads, strings.Split(r.URL.Path, "/")[3])
+		_, _ = w.Write([]byte(`{"reports":[{"receivedAt":"2026-10-07T11:00:00Z","body":{}}],"enrolledAt":"2026-10-07T11:00:00Z"}`))
+	})
+	snapshot, polling := reqcache.Snapshot(ctx), reqcache.With(ctx)
+
+	for _, ctx := range []context.Context{snapshot, snapshot, polling, polling} {
+		for _, sub := range []string{"sub-a", "sub-b"} {
+			got, err := client.ClusterReports(ctx, contract.Desired{}, sub)
+			if err != nil || len(got.Reports) != 1 || got.Reports[0].Body == nil || got.Enrolment == nil || got.Enrolment.SpentAt.IsZero() {
+				t.Fatalf("ClusterReports(%s) = %+v, %v, want the report and the enrolment the platform serves, whatever an earlier caller did to its copy", sub, got, err)
+			}
+			got.Reports[0].Body, got.Enrolment.SpentAt = nil, time.Time{}
+		}
+	}
+
+	if want := []string{"sub-a", "sub-b", "sub-a", "sub-b", "sub-a", "sub-b"}; !reflect.DeepEqual(reads, want) {
+		t.Errorf("reading sub-a and sub-b twice under a snapshot, as a validate does, then twice outside one, as a wait polls, read %q, want %q", reads, want)
+	}
 }
 
 func TestNodeReportsClient_ReadsTheReportsAndTheirVerdictsWithTheCallbacksToken(t *testing.T) {
@@ -300,13 +327,11 @@ func TestNodeReportsClient_IsAnErrorCarryingNoTokenWhenThePlatformCannotAnswer(t
 }
 
 func TestNodeReportsClient_AnAnswerPastItsBoundFailsNamingTheSubscriptionAndTheBound(t *testing.T) {
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client, ctx := clientOf(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"reports":[],"pad":"` + strings.Repeat("a", 32<<20+1-len(`{"reports":[],"pad":""}`)) + `"}`))
-	}))
-	t.Cleanup(platform.Close)
-	client := observe.NodeReportsClient{HTTPClient: platform.Client()}
+	})
 
-	_, err := client.NodeReports(withCallback(platform.URL+"/v1/webhooks/operator-events", callbackToken), contract.Desired{}, "sub-cluster")
+	_, err := client.NodeReports(ctx, contract.Desired{}, "sub-cluster")
 
 	if want := "the node reports of sub-cluster: the answer is longer than 33554432 bytes"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("NodeReports = %v; want an error naming %q", err, want)
@@ -322,11 +347,9 @@ func TestNodeReported_NamesWhetherAClusterThatSentNoReportEnrolledANode(t *testi
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.listing) }))
-			defer platform.Close()
-			observer := observe.NodeReported{API: observe.NodeReportsClient{HTTPClient: platform.Client()}}
+			client, ctx := clientOf(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.listing) })
 
-			got, err := observer.ObserveResource(withCallback(platform.URL+"/v1/webhooks/operator-events", callbackToken), namespaceRef())
+			got, err := observe.NodeReported{API: client}.ObserveResource(ctx, namespaceRef())
 
 			if err != nil || got.State != contract.Unknown || got.StatusDetail != tc.want {
 				t.Errorf("ObserveResource = %+v, %v; want unknown, detail %q", got, err, tc.want)

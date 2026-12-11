@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"unicode/utf8"
 
@@ -38,9 +39,15 @@ func NewGitHubRepository(d contract.Desired, repoFullName string) (*GitHubReposi
 	return &GitHubRepository{Client: ghapi.NewClient(base.String(), token, nil), Repo: repo}, nil
 }
 
-// Head returns the commit main points at, or "" before main exists.
+type branchTip struct{ base, repo string }
+
+// Head returns the commit main points at, or "" before main exists, read once per reqcache.Snapshot only in a request that can write nothing, since a commit retried on a stale base or read back must see the moved tip.
 func (r *GitHubRepository) Head(ctx context.Context) (string, error) {
-	return r.Client.HeadCommit(ctx, r.Repo)
+	read := func() (string, error) { return r.Client.HeadCommit(ctx, r.Repo) }
+	if contract.RefuseWrite(ctx, http.MethodPost) == nil {
+		return read()
+	}
+	return reqcache.Viewed(ctx, branchTip{base: r.Client.Base, repo: r.Repo}, read)
 }
 
 // commitData keys what a commit holds, which never changes.

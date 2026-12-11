@@ -11,6 +11,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/helpers/bounded"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
 // Notification is one Argo CD notification of an Application's sync, which asks a block for a fresh verdict and fails it only alongside the objects it owns.
@@ -51,8 +52,24 @@ type PlatformNotifications struct {
 	HTTPClient *http.Client
 }
 
-// A 404 is none yet, and any status but 200 an error.
+// notificationOf keys an app's newest notification at a revision, which changes as Argo CD syncs, so a request remembers it only under reqcache.Snapshot.
+type notificationOf struct{ base, app, revision string }
+
+type latestNotification struct {
+	notification Notification
+	found        bool
+}
+
+// A 404 is none yet, and any status but 200 an error; each app's revision is read once per reqcache.Snapshot and afresh on every call outside one.
 func (p PlatformNotifications) Latest(ctx context.Context, app, revision string) (Notification, bool, error) {
+	got, err := reqcache.Viewed(ctx, notificationOf{base: p.BaseURL, app: app, revision: revision}, func() (latestNotification, error) {
+		n, found, err := p.read(ctx, app, revision)
+		return latestNotification{notification: n, found: found}, err
+	})
+	return got.notification, got.found, err
+}
+
+func (p PlatformNotifications) read(ctx context.Context, app, revision string) (Notification, bool, error) {
 	query := url.Values{"app": {app}}
 	if revision != "" {
 		query.Set("revision", revision)

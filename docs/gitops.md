@@ -428,10 +428,13 @@ when an observe has no recorded commit and must name the one head still
 holds. The walk is `walkLineage` in `capabilities/github/gitops/repository.go`.
 
 `GitHubRepository` reads each file of a revision, and each revision's changed
-paths, once per request, so the passes a block makes over its files cost one
-GitHub request per distinct path (two for an absent one). It reads the head
-every time. [The optional helpers](helpers.md#reading-each-thing-once-in-a-request)
-say what else is kept.
+paths, once per request the platform sends the block. The passes a block makes
+over its files therefore cost one call to GitHub per distinct path, or two for
+an absent one. It reads the head once in a read-only `validate`, where the
+kit's GitHub client refuses every write, and on every call in any other request. That way a
+commit retried after the branch moved sees the new head.
+[The optional helpers](helpers.md#reading-each-thing-once-in-a-request) say
+what a read-only `validate` is and what else is kept.
 
 ## Which notifications a block reads
 
