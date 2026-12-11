@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
@@ -14,7 +15,7 @@ type Landing struct {
 	Repository string
 	Message    string
 	Files      map[string]string
-	// Prior is the record an earlier landing of the same resource returned, so a path it created stays recorded created.
+	// Prior is the record an earlier landing of the same resource returned, so a path it created stays recorded created, and one Files drops stays recorded while main holds it.
 	Prior Record
 }
 
@@ -53,7 +54,31 @@ func record(ctx context.Context, c *ghapi.Client, l Landing) (string, Record, er
 		}
 		rec.Files = append(rec.Files, File{Path: path, Blob: BlobHash([]byte(l.Files[path])), Created: !held || l.Prior.created(l.Repository, path)})
 	}
+	for _, f := range l.dropped() {
+		held, err := heldAt(ctx, c, l.Repository, head, f.Path)
+		if err != nil {
+			return "", Record{}, err
+		}
+		if held {
+			rec.Files = append(rec.Files, f)
+		}
+	}
+	slices.SortFunc(rec.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	return head, rec, nil
+}
+
+// dropped is every file l.Prior created in l.Repository that l.Files lacks.
+func (l Landing) dropped() []File {
+	if l.Prior.Repository != l.Repository {
+		return nil
+	}
+	var files []File
+	for _, f := range l.Prior.Files {
+		if _, landed := l.Files[f.Path]; !landed && f.Created {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 func heldAt(ctx context.Context, c *ghapi.Client, repo, head, path string) (bool, error) {

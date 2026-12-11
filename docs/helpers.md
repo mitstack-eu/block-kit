@@ -2722,9 +2722,9 @@ err := landing.Propose(ctx, client, landing.Proposal{
 The proposal names its `Subscription`, its `Repository` as `owner/name`, its
 `Name`, the pull request's `Title`, and its `Files`, a map from each path to
 the content main carries once the pull request merges. A `Name` is lowercase letters,
-digits and dashes. It is never `remove`, because `mitstack/<subscription>/remove`
-is the branch `landing.Remove` opens at unsubscribe, as the next section
-describes. One subscription may keep several proposals, one per name.
+digits and dashes. It is never `remove` or `withdrawal`, the branches
+`landing.Remove` and `landing.Withdraw` open, which the next two sections
+describe. One subscription may keep several proposals, one per name.
 
 `Removes` is optional. It lists the paths main no longer holds once the pull
 request merges, such as a file the block kept at an earlier path. The commit
@@ -2965,6 +2965,49 @@ When the handler observes it after an unsubscribe's delete, where
 `landing.Observer` does. A record that lists no files reads absent then. A
 repository proven deleted reads absent either way, and an unreadable one reads
 unknown.
+
+## Withdrawing a file an Update drops
+
+A block's new version may stop landing a file its old version landed, such as
+a workflow another repository now runs. `landing.Withdraw` takes that file off
+the app's main, whether the block commits its files with `Land` or offers them
+with `Offer`.
+
+Call it with the same `landing.Landing`, before the `Land` or `Offer`, and only
+once whatever replaces the file is in place. In this example `prior` is the
+record the resource's identity holds:
+
+```go
+l := landing.Landing{Repository: "acme/shop", Files: files, Prior: prior}
+withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
+if err != nil {
+	return err
+}
+record, err := landing.Offer(ctx, client, l)
+```
+
+`Withdraw` looks only at the files `Prior` records as `created` and `Files`
+lacks. When there is none, it sends no request.
+
+| What main holds at a dropped path | What `Withdraw` does |
+|---|---|
+| The content `Prior` recorded | Deletes it through one pull request from the branch `mitstack/<subscription>/withdrawal` |
+| Any other content, which the app wrote | Keeps it, and lists it in the result's `Kept` with the reason `changed` |
+| Nothing | Closes a withdrawal pull request an earlier call left open, when there is no other file to withdraw |
+
+`Withdraw` merges the pull request on the first call that finds main's required
+checks passed on it, and then deletes that one branch. Until then it returns a
+`*handler.Waiting` naming the pull request and the check, as `Propose` does.
+That wait never reads as an unsubscribe, and the merge builds and deploys the
+app like any other. When the app edits the file while the pull request waits,
+the next call closes the pull request and keeps the edit.
+
+`Land` and `Offer` keep a dropped file in the record they return while main
+still holds it. An unsubscribe that comes before the withdrawal has merged
+therefore removes the file with the rest, and closes the withdrawal by deleting
+its branch. The record forgets the file once main lacks it.
+
+## Testing a block that lands files
 
 `capabilities/github/landing/landingtest` is a fake of the GitHub routes the
 package calls, holding one repository's main, branches, pull requests and

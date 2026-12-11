@@ -112,10 +112,7 @@ func removeFrom(ctx context.Context, c *ghapi.Client, rec Record, subscription s
 	if st.deleted {
 		return nil, nil
 	}
-	kept := make([]Kept, 0, len(st.changed))
-	for _, path := range st.changed {
-		kept = append(kept, Kept{Repository: rec.Repository, Path: path, Reason: keptChanged})
-	}
+	kept := st.kept(rec.Repository)
 	if len(st.unchanged) > 0 {
 		if err := a.removeThroughPullRequest(ctx, st, subscription, kept); err != nil {
 			return nil, err
@@ -136,15 +133,15 @@ func (a api) leaveInPlace(ctx context.Context, subscription string) error {
 	case deleted:
 		return nil
 	}
-	if err := a.closeRemoval(ctx, subscription); err != nil {
+	if err := a.closePullRequest(ctx, removalBranch(subscription)); err != nil {
 		return err
 	}
 	return a.deleteBranches(ctx, subscription)
 }
 
-// closeRemoval closes the subscription's open removal pull request unmerged, when there is one.
-func (a api) closeRemoval(ctx context.Context, subscription string) error {
-	pr, found, err := a.openPullRequest(ctx, removalBranch(subscription))
+// closePullRequest closes the open pull request from branch unmerged, when there is one.
+func (a api) closePullRequest(ctx context.Context, branch string) error {
+	pr, found, err := a.openPullRequest(ctx, branch)
 	if err != nil || !found {
 		return err
 	}
@@ -317,19 +314,27 @@ func (a api) merge(ctx context.Context, pr openPull, title, message string) erro
 	return err
 }
 
-// deleteBranches deletes every branch under the subscription's prefix, a branch already gone included.
+// deleteBranches deletes every branch under the subscription's prefix.
 func (a api) deleteBranches(ctx context.Context, subscription string) error {
 	names, err := a.branches(ctx, subscription)
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
-		err := a.repos(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
-		if err != nil && statusOf(err) != http.StatusUnprocessableEntity {
+		if err := a.deleteBranch(ctx, name); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// deleteBranch deletes the branch name, and one already gone, which GitHub answers 422, is no error.
+func (a api) deleteBranch(ctx context.Context, name string) error {
+	err := a.repos(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
+	if statusOf(err) == http.StatusUnprocessableEntity {
+		return nil
+	}
+	return err
 }
 
 // branches names every branch under the subscription's prefix.

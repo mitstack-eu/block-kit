@@ -29,7 +29,7 @@ type Proposal struct {
 	Removes []string
 }
 
-// proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove", the subscription's removal branch.
+// proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
 var proposalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal, and WaitsOn naming what holds it unwritten, its open pull request on main's head under a required check or main's first push.
@@ -90,17 +90,17 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	case s.carried:
 		return nil
 	}
-	return a.propose(ctx, s, p)
+	return a.propose(ctx, s, p, proposalBody(p.Files, s.removed))
 }
 
 // propose finds or opens the pull request only once the branch is written, so a run overlapping this one finds the pull request it opened instead of opening a second.
-func (a api) propose(ctx context.Context, s standing, p Proposal) error {
+func (a api) propose(ctx context.Context, s standing, p Proposal, body string) error {
 	trailer := observe.GitHubSubscriptionTrailer(p.Subscription)
 	commit, err := a.proposalCommit(ctx, s, p.Title+"\n\n"+trailer, p)
 	if err != nil {
 		return err
 	}
-	pr, err := a.pullRequest(ctx, s.branch, p.Title, proposalBody(p.Files, s.removed))
+	pr, err := a.pullRequest(ctx, s.branch, p.Title, body)
 	if err != nil {
 		return err
 	}
@@ -196,8 +196,8 @@ func checkProposal(p Proposal) error {
 	if _, err := ghapi.SafeRepo(p.Repository); err != nil {
 		return err
 	}
-	if !proposalName.MatchString(p.Name) || p.Name == "remove" {
-		return fmt.Errorf("landing: proposal name %q is not a lowercase branch segment other than remove", p.Name)
+	if !proposalName.MatchString(p.Name) || p.Name == "remove" || p.Name == withdrawalName {
+		return fmt.Errorf("landing: proposal name %q is not a lowercase branch segment other than remove and %s", p.Name, withdrawalName)
 	}
 	if len(p.Files) == 0 {
 		return fmt.Errorf("landing: proposal %s holds no file", p.Name)
