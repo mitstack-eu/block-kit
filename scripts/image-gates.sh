@@ -16,7 +16,7 @@
 #
 #   exit 0  every gate passed, and <out>/<name>.tar and <out>/<name>.cdx.json are written
 #   exit 1  a gate failed, each named, and no tarball is written
-#   exit 2  the image description cannot be read, or names a build argument or folder it may not
+#   exit 2  the image description cannot be read, or names a build argument, file or folder it may not
 #
 # <out>/<name>.base-images.json lists each base image the build pulled with the digest a registry served it
 # under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
@@ -93,10 +93,11 @@ record_base_images() {
 }
 
 # commit_files writes every file of the checked-out commit to <folder>/tree through an index of its own, so
-# the repository stays as it is and no export-ignore attribute leaves a file out, as git archive would.
+# the repository stays as it is and no export-ignore attribute leaves a file out, as git archive would. A Git
+# LFS file stays the pointer actions/checkout leaves, since this job holds no credential to download it.
 commit_files() {
   GIT_INDEX_FILE="$2/index" git -C "$1" read-tree HEAD \
-    && GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+    && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
 }
 
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
@@ -110,6 +111,10 @@ main() {
   if ! name=$(jq -er '.name | select(test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$spec") \
      || ! dockerfile=$(jq -er '.dockerfile' <<<"$spec") || ! context=$(jq -er '.context' <<<"$spec"); then
     echo "ERROR: $spec names no image with a lowercase name, a dockerfile and a context" >&2
+    exit 2
+  fi
+  if [[ $dockerfile/$context == *..* ]]; then
+    echo "ERROR: $name: the dockerfile \"$dockerfile\" or the context \"$context\" holds .., which could leave the repository" >&2
     exit 2
   fi
   if ! jq -e '(.["build-args"] // {} | type == "object" and all(.[]; type == "string"))

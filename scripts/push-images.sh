@@ -7,14 +7,14 @@
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
 #   PRIVATE_IMAGES  true pushes nothing to a package an anonymous reader can read, and fails an image one can
-#                   read once it is pushed; an anonymous read that fails for any reason other than a refusal
-#                   counts as public
+#                   read once it is pushed; an anonymous read that fails for any reason other than the
+#                   registry's refusal fails the image too
 #
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
 #           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
 #           is printed and written to GITHUB_OUTPUT as digests when that is set
 #   exit 1  a tag already names another digest the template did not sign, so it is refused and nothing is
-#           pushed for it, or a push failed
+#           pushed for it, or a push, a read of the registry or the PRIVATE_IMAGES check failed
 #   exit 2  the login method is not one the template lists
 #
 # Why this exists. A tag never moves to new bytes, so what a caller pulled by tag stays what was scanned,
@@ -30,14 +30,15 @@ set -uo pipefail
 # does a private one, so a first push passes.
 refused_to_anonymous() {
   local crane="$1" read="$2" ref="$3" anon answer
-  anon=$(mktemp -d)
+  anon=$(mktemp -d) || return 1
   if answer=$(DOCKER_CONFIG="$anon" "$crane" "$read" "$ref" 2>&1 >/dev/null); then
     rm -rf "$anon"
     echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
     return 1
   fi
   rm -rf "$anon"
-  if grep -qE 'UNAUTHORIZED|DENIED|NAME_UNKNOWN|MANIFEST_UNKNOWN|\b(401|403|404)\b' <<<"$answer"; then
+  # A network error names the address it could not reach, and a package may be called app-404.
+  if grep -qE 'UNAUTHORIZED|DENIED|NAME_UNKNOWN|MANIFEST_UNKNOWN|status code (401|403|404)\b' <<<"$answer"; then
     echo "ok: $ref is refused to an anonymous reader"
     return 0
   fi
