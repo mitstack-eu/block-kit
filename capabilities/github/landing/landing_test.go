@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -210,7 +211,36 @@ func TestOffer_AgainOnceTheFilesAreOnMainKeepsThePathsItCreatedRecordedCreated(t
 	}
 }
 
-func TestLandAndOffer_KeepAPathTheNewFileSetDropsRecordedOnlyWhileMainHoldsAFileTheyCreated(t *testing.T) {
+func TestLandAndOffer_ThatDropNoFileReadMainAndEachListedFileOnce(t *testing.T) {
+	reads := []string{"GET /git/ref/heads/main", "GET /contents/CLAUDE.md", "GET /contents/Dockerfile", "GET /contents/index.html"}
+	for _, tc := range []struct {
+		verb  string
+		again func(*testing.T, *landingtest.Fake, map[string]string, landing.Record) landing.Record
+		want  []string
+	}{
+		{"Offer", offer, reads},
+		{"Land", land, append(slices.Clone(reads), "GET /git/commits/HEAD", "POST /git/trees")},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			first := land(t, f, threeFiles, landing.Record{})
+			head, mark := f.Head(), len(f.Requests())
+
+			tc.again(t, f, threeFiles, first)
+
+			var got []string
+			for _, r := range f.Requests()[mark:] {
+				path := strings.NewReplacer("/repos/"+repo, "", "?ref="+head, "", head, "HEAD").Replace(r.Path)
+				got = append(got, r.Method+" "+path)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("requests = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLandAndOffer_KeepAPathTheNewFileSetDropsRecordedOnlyWhileMainHoldsItAsTheyCreatedIt(t *testing.T) {
 	dropped := landing.File{Path: "Dockerfile", Blob: landing.BlobHash([]byte(threeFiles["Dockerfile"])), Created: true}
 	for _, tc := range []struct {
 		name     string
@@ -219,7 +249,7 @@ func TestLandAndOffer_KeepAPathTheNewFileSetDropsRecordedOnlyWhileMainHoldsAFile
 		want     []landing.File
 	}{
 		{"main holds it unchanged", "", threeFiles["Dockerfile"], []landing.File{dropped}},
-		{"main holds it edited by the app", "", "FROM scratch\n", []landing.File{dropped}},
+		{"main holds it edited by the app", "", "FROM scratch\n", nil},
 		{"it never reached main", "", "", nil},
 		{"main held it before the first landing", "FROM scratch\n", "FROM scratch\n", nil},
 	} {
