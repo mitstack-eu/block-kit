@@ -92,7 +92,7 @@ var InternalRules = []robot.Rule{
 }
 
 func New(t testing.TB) *Fake {
-	f := &Fake{servers: map[int64]*server{}, keyData: map[string]string{}, vswitches: map[int64]*vswitch{}, nextVS: 87417, atReset: map[int64][]robot.Firewall{}}
+	f := &Fake{servers: map[int64]*server{}, keyData: map[string]string{}, vswitches: map[int64]*vswitch{}, nextVS: 12345, atReset: map[int64][]robot.Firewall{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -118,7 +118,7 @@ func (f *Fake) SetRateLimited(limited bool) {
 	f.rateLimited = limited
 }
 
-// Calls counts the requests sent with method to path, such as GET /server/3041839.
+// Calls counts the requests sent with method to path, such as GET /server/1234567.
 func (f *Fake) Calls(method, path string) int {
 	n := 0
 	for _, r := range f.Requests() {
