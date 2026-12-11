@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -14,17 +15,18 @@ import (
 // withdrawalName is the branch segment under the subscription's prefix, and the purpose a wait names the pull request by, of the one withdrawal a subscription has open in a repository.
 const withdrawalName = "withdrawal"
 
-// Withdraw takes every file l.Prior created and l.Files lacks off main while main still carries it at its recorded blob, through one pull request merged once main's required checks pass, and returns each one the app changed as kept.
-// Call it before the Land or Offer of the same l, whose record keeps such a file until main lacks it; while a check or a read holds it, it returns a handler.Waiting that is no removal wait.
-func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, l Landing) (Result, error) {
-	if err := checkWithdrawal(subscription, l); err != nil {
+// Withdraw takes every file a landing's Prior created and no landing's Files lists off main while main still carries it at its recorded blob, through one pull request merged once main's required checks pass, and returns each one the app changed as kept.
+// Pass every landing the subscription has in the repository in one call, since its one branch there carries them all; while a check or a read holds it, it returns a handler.Waiting that is no removal wait.
+func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (Result, error) {
+	rec, err := droppedBy(subscription, landings)
+	if err != nil {
 		return Result{}, err
 	}
 	if err := contract.RefuseWrite(ctx, http.MethodPost); err != nil {
-		return Result{}, fmt.Errorf("landing: withdraw from %s: %w", l.Repository, err)
+		return Result{}, fmt.Errorf("landing: withdraw from %s: %w", rec.Repository, err)
 	}
-	a := api{c: c, repo: l.Repository, purpose: withdrawalName}
-	w, err := a.readWithdrawal(ctx, subscription, l)
+	a := api{c: c, repo: rec.Repository, purpose: withdrawalName}
+	w, err := a.readWithdrawal(ctx, subscription, rec)
 	if err != nil {
 		return Result{}, err
 	}
@@ -42,30 +44,40 @@ func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, l Landi
 	return Result{Kept: w.kept}, a.deleteBranch(ctx, w.branch)
 }
 
-// ReadWithdrawal reads what a Withdraw of the same l would find, making no write and, while l drops no file, no request.
-func ReadWithdrawal(ctx context.Context, c *ghapi.Client, subscription string, l Landing) (ProposalState, error) {
-	if err := checkWithdrawal(subscription, l); err != nil || len(l.dropped()) == 0 {
+// ReadWithdrawal reads what a Withdraw of the same landings would find, its pull request or branch left to clear included, making no write and, while they drop no file, no request.
+func ReadWithdrawal(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (ProposalState, error) {
+	rec, err := droppedBy(subscription, landings)
+	if err != nil || len(rec.Files) == 0 {
 		return ProposalState{Carried: err == nil}, err
 	}
-	a := api{c: c, repo: l.Repository, purpose: withdrawalName}
-	w, err := a.readWithdrawal(ctx, subscription, l)
-	switch {
-	case err != nil:
-		return ProposalState{}, err
-	case len(w.Removes) == 0:
-		return ProposalState{Carried: true}, nil
+	a := api{c: c, repo: rec.Repository, purpose: withdrawalName}
+	w, err := a.readWithdrawal(ctx, subscription, rec)
+	if err != nil || len(w.Removes) == 0 {
+		return ProposalState{Carried: err == nil && w.current == ""}, err
 	}
 	return a.standingState(ctx, w.standing)
 }
 
-func checkWithdrawal(subscription string, l Landing) error {
+// droppedBy is the record of every file one of landings created and none of them lists, refusing landings that are not all of one repository.
+func droppedBy(subscription string, landings []Landing) (Record, error) {
 	if !subscriptionID.MatchString(subscription) {
-		return fmt.Errorf("landing: subscription %q is not a subscription id", subscription)
+		return Record{}, fmt.Errorf("landing: subscription %q is not a subscription id", subscription)
 	}
-	if _, err := ghapi.SafeRepo(l.Repository); err != nil {
-		return fmt.Errorf("landing: withdraw from %q: %w", l.Repository, err)
+	listed := func(f File) bool {
+		return slices.ContainsFunc(landings, func(l Landing) bool { _, lists := l.Files[f.Path]; return lists })
 	}
-	return nil
+	records := make([]Record, 0, len(landings))
+	for _, l := range landings {
+		records = append(records, Record{Repository: l.Repository, Files: slices.DeleteFunc(l.dropped(), listed)})
+	}
+	joined := byRepository(records)
+	if len(joined) != 1 {
+		return Record{}, fmt.Errorf("landing: a withdrawal takes the landings of one repository, and %d were given", len(joined))
+	}
+	if _, err := ghapi.SafeRepo(joined[0].Repository); err != nil {
+		return Record{}, fmt.Errorf("landing: withdraw from %q: %w", joined[0].Repository, err)
+	}
+	return joined[0], nil
 }
 
 // withdrawal is the proposal that removes the dropped files main carries unchanged, what it stands on, and the ones the app changed.
@@ -81,28 +93,28 @@ func (w withdrawal) message() string {
 }
 
 // readWithdrawal judges the dropped files at the head it returns, so a commit built there cannot merge over an edit made since.
-func (a api) readWithdrawal(ctx context.Context, subscription string, l Landing) (withdrawal, error) {
+func (a api) readWithdrawal(ctx context.Context, subscription string, dropped Record) (withdrawal, error) {
 	w := withdrawal{
-		Proposal: Proposal{Subscription: subscription, Repository: l.Repository, Name: withdrawalName, Title: fmt.Sprintf("mitstack: remove the files subscription %s no longer lands", subscription)},
+		Proposal: Proposal{Subscription: subscription, Repository: a.repo, Name: withdrawalName, Title: fmt.Sprintf("mitstack: remove the files subscription %s no longer lands", subscription)},
 		standing: standing{branch: BranchPrefix(subscription) + withdrawalName},
 	}
-	if dropped := l.dropped(); len(dropped) > 0 {
-		st, err := readMain(ctx, a.c, Record{Repository: l.Repository, Files: dropped})
+	if len(dropped.Files) > 0 {
+		st, err := readMain(ctx, a.c, dropped)
 		if err != nil {
 			return withdrawal{}, w.unreadable(err)
 		}
 		if st.deleted {
 			return w, nil
 		}
-		w.head, w.Removes, w.removed, w.kept = st.head, st.unchanged, st.unchanged, st.kept(l.Repository)
+		w.head, w.Removes, w.removed, w.kept = st.head, st.unchanged, st.unchanged, st.kept(a.repo)
 	}
 	var err error
 	if w.current, err = a.branchCommit(ctx, w.branch); err != nil || w.current == "" || len(w.Removes) == 0 {
-		return w, err
+		return w, w.unreadable(err)
 	}
 	message, onHead, err := a.commitOn(ctx, w.current, w.head)
 	if onHead && message == w.message() {
 		w.built = w.current
 	}
-	return w, err
+	return w, w.unreadable(err)
 }

@@ -2973,22 +2973,35 @@ a workflow another repository now runs. `landing.Withdraw` takes that file off
 the app's main, whether the block commits its files with `Land` or offers them
 with `Offer`.
 
-Call it with the same `landing.Landing`, before the `Land` or `Offer`, and only
-once whatever replaces the file is in place. In this example `prior` is the
-record the resource's identity holds:
+Call it with the same `landing.Landing`, and only once whatever replaces the
+file is in place. When the same landing brings the replacement, that means
+after its `Land`: a required check that runs from the replacement never reports
+on a pull request that came before it. In this example `prior` is the record
+the resource's identity holds, and `logger` is a `*slog.Logger`:
 
 ```go
-l := landing.Landing{Repository: "acme/shop", Files: files, Prior: prior}
+l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+record, err := landing.Land(ctx, client, l)
+if err != nil {
+	return err
+}
 withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
 if err != nil {
 	return err
 }
-record, err := landing.Offer(ctx, client, l)
+for _, k := range withdrawn.Kept {
+	logger.InfoContext(ctx, "the app changed a file this version no longer lands, so it stays", "path", k.Path)
+}
 ```
 
-`Withdraw` looks only at the files `Prior` records as `created` and `Files`
-lacks. When there is none, it reads whether its own branch still stands and
-sends nothing else.
+A block with several landings in one repository passes all of them in one call,
+because the subscription has one withdrawal branch there. A call that leaves a
+landing out closes the pull request that landing's files wait in. `Withdraw`
+also leaves alone a file that moved from one of those landings to another.
+
+`Withdraw` looks only at the files a landing's `Prior` records as `created` and
+no landing's `Files` lists. When there is none, it reads whether its own branch
+still stands and sends nothing else.
 
 | What main holds at a dropped path | What `Withdraw` does |
 |---|---|
@@ -3015,7 +3028,8 @@ its branch. The record forgets the file once main lacks it.
 After an Update that waits, the engine checks the subscription through the
 block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
 arguments as `Withdraw` and tells the observer what a `Withdraw` would find, in
-the `ProposalState` that `ReadProposal` returns. An observer that skips this
+the `ProposalState` that `ReadProposal` returns. A pull request or branch left
+to clear counts as a change still to make. An observer that skips this
 read answers the resource present, and the Update then ends with the pull
 request still open. Use the state as this observer does, whose `client`, `d`
 and `l` are the ones from the example above:
