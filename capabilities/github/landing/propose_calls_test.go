@@ -33,26 +33,33 @@ func TestPropose_MakesTheSameRequestsInTheSameOrderThroughAProposalsLife(t *test
 		openPulls = "GET " + r + "/pulls?head=" + url.QueryEscape("acme:"+branch) + "&state=open"
 		standing  = []string{"GET " + r + "/git/ref/heads/main", readFile, "GET " + r + "/git/ref/heads/" + branch, "GET " + r + "/git/commits/{sha}"}
 		checks    = []string{"GET " + r + "/branches/main", "GET " + r + "/rules/branches/main", "GET " + r + "/commits/{sha}/check-runs?per_page=100"}
+		running   = slices.Concat(checks, []string{"GET " + r + "/commits/{sha}/status"})
+		rebuild   = []string{"GET " + r + "/git/commits/{sha}", "POST " + r + "/git/trees", "POST " + r + "/git/commits", "PATCH " + r + "/git/refs/heads/" + branch, openPulls}
 	)
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.RequireCheck("managed-ci")
+	runs := func() { f.RunCheck("managed-ci", "in_progress") }
 
 	for _, step := range []struct {
-		name   string
-		before func()
-		want   []string
+		name    string
+		before  func()
+		content string
+		want    []string
 	}{
-		{"a first proposal opens its pull request and waits on the check", func() {},
-			slices.Concat(standing, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "POST " + r + "/git/refs", openPulls, "POST " + r + "/pulls"},
-				checks, []string{"GET " + r + "/commits/{sha}/status"})},
-		{"a second call while the check runs only reads", func() { f.RunCheck("managed-ci", "in_progress") },
-			slices.Concat(standing, []string{readFile, openPulls}, checks, []string{"GET " + r + "/commits/{sha}/status"})},
-		{"the check passed, so the call merges", func() { f.ReportCheck("managed-ci", "success") },
+		{"a first proposal opens its pull request and waits on the check", func() {}, "COMMIT=1\n",
+			slices.Concat(standing, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "POST " + r + "/git/refs", openPulls, "POST " + r + "/pulls"}, running)},
+		{"a second call while the check runs only reads", runs, "COMMIT=1\n",
+			slices.Concat(standing, []string{readFile, openPulls}, running)},
+		{"the check passed, so the call merges", func() { f.ReportCheck("managed-ci", "success") }, "COMMIT=1\n",
 			slices.Concat(standing, []string{readFile, openPulls}, checks, []string{"PUT " + r + "/pulls/1/merge"})},
+		{"newer files after the merge open a pull request with its description, which no call writes again", runs, "COMMIT=2\n",
+			slices.Concat(standing, rebuild, []string{"POST " + r + "/pulls"}, running)},
+		{"newer files while that pull request is open write its description again", runs, "COMMIT=3\n",
+			slices.Concat(standing, []string{readFile}, rebuild, []string{"PATCH " + r + "/pulls/2"}, running)},
 	} {
 		step.before()
-		if got := calls(f, "COMMIT=1\n"); !slices.Equal(got, step.want) {
+		if got := calls(f, step.content); !slices.Equal(got, step.want) {
 			t.Errorf("%s: requests =\n%q\nwant\n%q", step.name, got, step.want)
 		}
 	}
