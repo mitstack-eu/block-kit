@@ -2966,7 +2966,7 @@ When the handler observes it after an unsubscribe's delete, where
 repository proven deleted reads absent either way, and an unreadable one reads
 unknown.
 
-## Withdrawing a file an Update drops
+## Withdrawing a file an upgrade drops
 
 A block's new version may stop landing a file its old version landed, such as
 a workflow another repository now runs. `landing.Withdraw` takes that file off
@@ -2977,27 +2977,31 @@ Call it with the same `landing.Landing`, and only once whatever replaces the
 file is in place. When the same landing brings the replacement, that means
 after its `Land`: a required check that runs from the replacement never reports
 on a pull request that came before it. In this example `prior` is the record
-the resource's identity holds, and `logger` is a `*slog.Logger`:
+the resource's identity holds, and `logger` is a `*slog.Logger`. The example
+returns the new identity, which the block records on the resource, so the next
+call reads its `Prior` from it:
 
 ```go
 l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
 record, err := landing.Land(ctx, client, l)
 if err != nil {
-	return err
+	return nil, err
 }
 withdrawn, err := landing.Withdraw(ctx, client, d.SubscriptionID, l)
 if err != nil {
-	return err
+	return nil, err
 }
 for _, k := range withdrawn.Kept {
 	logger.InfoContext(ctx, "the app changed a file this version no longer lands, so it stays", "path", k.Path)
 }
+return record.Identity()
 ```
 
 A block with several landings in one repository passes all of them in one call,
-because the subscription has one withdrawal branch there. A call that leaves a
-landing out closes the pull request that landing's files wait in. `Withdraw`
-also leaves alone a file that moved from one of those landings to another.
+as `landing.Withdraw(ctx, client, d.SubscriptionID, first, second)`, because
+the subscription has one withdrawal branch there. A call that leaves a landing
+out closes the pull request that landing's files wait in. `Withdraw` also
+leaves alone a file that moved from one of those landings to another.
 
 `Withdraw` looks only at the files a landing's `Prior` records as `created` and
 no landing's `Files` lists. When there is none, it reads whether its own branch
@@ -3016,23 +3020,31 @@ pull request waits, the next call rebuilds the pull request without that file.
 `Withdraw` merges the pull request on the first call that finds main's required
 checks passed on it, and then deletes that one branch. Until then it returns a
 `*handler.Waiting` naming the pull request and the check, as `Propose` does.
-That wait never reads as an unsubscribe, and the merge builds and deploys the
-app like any other. When the app edits the file while the pull request waits,
-the next call closes the pull request and keeps the edit.
+That wait is never the one `handler.WaitOnRemoval` returns, which tells the
+engine an unsubscribe is under way. The merge builds and deploys the app like
+any other. When the app edits the file while the pull request waits, the next
+call closes the pull request and keeps the edit.
 
 `Land` and `Offer` keep a dropped file in the record they return while main
 still holds it. An unsubscribe that comes before the withdrawal has merged
 therefore removes the file with the rest, and closes the withdrawal by deleting
 its branch. The record forgets the file once main lacks it.
 
-After an Update that waits, the engine checks the subscription through the
+After an upgrade that waits, the engine checks the subscription through the
 block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
 arguments as `Withdraw` and tells the observer what a `Withdraw` would find, in
-the `ProposalState` that `ReadProposal` returns. A pull request or branch left
-to clear counts as a change still to make. An observer that skips this
-read answers the resource present, and the Update then ends with the pull
-request still open. Use the state as this observer does, whose `client`, `d`
-and `l` are the ones from the example above:
+a `ProposalState`:
+
+- `Carried` is true once main holds no file left to delete, and no pull request
+  or branch of the withdrawal is left to clear.
+- `Changes()` is true when a `Withdraw` would write now, such as to merge the
+  pull request once its checks passed.
+- `WaitsOn` names what holds the withdrawal, such as the check that has not
+  passed.
+
+An observer that skips this read answers the resource present, and the upgrade
+then ends with the pull request still open. Use the state as this observer
+does, whose `client`, `d` and `l` are the ones from the example above:
 
 ```go
 state, err := landing.ReadWithdrawal(ctx, client, d.SubscriptionID, l)
@@ -3045,10 +3057,10 @@ case !state.Carried:
 ```
 
 A required check on the withdrawal pull request may itself need an output of
-the version being installed. Then report the wait from the observer alone, and
-not from the function that ensures the whole block. The kit observes no
-resource after that function returns a wait, so no output of the new version
-reaches the platform.
+the version being installed. Then return the wait from the observer alone, and
+not from `EnsureResources`. The kit observes no resource once `EnsureResources`
+has returned a wait, so the new version's outputs never reach the platform and
+the check can never pass.
 
 ## Testing a block that lands files
 
