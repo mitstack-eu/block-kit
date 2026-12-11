@@ -135,12 +135,9 @@ func TestServe_EachCallLogLineNamesItsRequestsSubscriptionResourceAndCheck(t *te
 
 			status, resp := newHarness(t, &kittest.FakeResource{}, observing(oneCall)).answer(tc.fields)
 
-			if status != http.StatusOK || resp.Error != "" {
-				t.Fatalf("answered %d (%s), want 200", status, resp.Error)
-			}
 			lines := callLogNames.FindAllStringSubmatch(logs.String(), -1)
-			if len(lines) == 0 || slices.ContainsFunc(lines, func(l []string) bool { return l[1] != tc.want }) {
-				t.Errorf("logs = %q; want a call-log line, and each one to name %q", logs, tc.want)
+			if status != http.StatusOK || resp.Error != "" || len(lines) == 0 || slices.ContainsFunc(lines, func(l []string) bool { return l[1] != tc.want }) {
+				t.Errorf("answered %d (%s) and logged %q; want 200 and a call-log line, each one naming %q", status, resp.Error, logs, tc.want)
 			}
 		})
 	}
@@ -251,11 +248,7 @@ func TestValidate_ServesNoSubscriptionFromAnotherWhenTwoValidateAtOnce(t *testin
 
 	var wg sync.WaitGroup
 	for _, sub := range []string{"sub-1", "sub-2"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			x.post(map[string]any{"operation": "validate", "subscriptionId": sub})
-		}()
+		wg.Go(func() { x.post(map[string]any{"operation": "validate", "subscriptionId": sub}) })
 	}
 	wg.Wait()
 
