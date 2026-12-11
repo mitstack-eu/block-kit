@@ -102,8 +102,10 @@ from the same commit. The build sees no `.git` folder, so `COPY . .` ships no
 history, and it sees no file another step left behind. A Dockerfile that reads
 `.git` fails. A Go binary built inside the image carries no version stamp, the
 commit and time that `go version -m` prints, so hand it the commit through
-`build-args` if your program shows it. To keep a committed file out of the
-image, list it in a `.dockerignore` file.
+`build-args` if your program shows it. A file kept in Git LFS, Git's store for
+large files, arrives as the small pointer file Git holds in its place. To keep
+a committed file out of the image, list it in a `.dockerignore` file. An entry
+whose `dockerfile` or `context` holds `..` is refused.
 
 The writable-folder check starts the image offline, as its own user and for
 its own platform, and runs `test -d <path> -a -w <path>` for each folder. The
@@ -181,14 +183,15 @@ it should read, since such a pass would prove nothing. A repository that holds
 no file zizmor reads passes the zizmor scan.
 
 zizmor reads the workflows in `.github/workflows`, `.github/dependabot.yml`,
-the pre-commit files at your repository's root, and every `action.yml` in any
-folder. It reads such a file even when your `.gitignore` lists it.
+`.pre-commit-config.yaml` and `.pre-commit-hooks.yaml` at your repository's
+root, and every `action.yml` in any folder. It reads such a file even when your `.gitignore` lists it.
 
 A file zizmor cannot load stops the run, and the job log names the file and the
 reason. Only such a file does: a key zizmor does not know, in a workflow it can
-otherwise load, stops nothing. If GitHub accepts a workflow the pinned zizmor
-cannot load, your run stays stopped until you change the file or the kit takes
-a newer zizmor.
+otherwise load, stops nothing. The kit pins zizmor's version in
+`security/tools.pin`. If GitHub accepts a workflow that version cannot load,
+your run stays stopped until you change the file or the kit takes a newer
+zizmor.
 
 Semgrep keeps its own default of leaving test code out. It reads no file
 ending in `_test.go` and nothing under a folder named `test` or `tests`. Keep
