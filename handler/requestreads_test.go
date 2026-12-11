@@ -145,8 +145,7 @@ func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlo
 func TestValidate_KeepsNeitherTheHeadNorAFailedReadNorABranchName(t *testing.T) {
 	repo, github, revision := serveGitHub(t, 1)
 	var heads []string
-	var failures []error
-	var branchReads []error
+	var failures, branchReads []error
 	validateWith(t, func(ctx context.Context) error {
 		for range 3 {
 			head, _ := repo.Head(ctx)
