@@ -90,6 +90,18 @@ func (g *gateRun) answer(name, report string, exit string) {
 	writeFile(g.t, filepath.Join(g.log, name+".exit"), exit)
 }
 
+// scannerStub stands in for one source scanner, which runs through docker or as a pinned binary, and returns its log's name.
+func scannerStub(t *testing.T, repo, stub, report, exit string) (g *gateRun, log string) {
+	t.Helper()
+	if stub == "docker" {
+		g, log = newGateRun(t, repo, nil, stub), "docker-run"
+	} else {
+		g, log = newGateRun(t, repo, []string{stub}), stub
+	}
+	g.answer(log, report, exit)
+	return g, log
+}
+
 func (g *gateRun) stub(name, script string) {
 	g.t.Helper()
 	writeFile(g.t, filepath.Join(g.cache, "block-kit", name+"-"+mustVersion(g.t, name), name), script)
@@ -294,33 +306,20 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		tool, stub, report string
 		want               []string
 	}{
-		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore"}},
+		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore", "--no-call-analysis=go"}},
 		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
-		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json"}},
-		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json"}},
+		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json", "--skip-dirs", "**/testdata", "**/tests"}},
+		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json", "/kit/security/semgrep/go", "/kit/security/semgrep/shell"}},
 	}
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
-			var g *gateRun
-			if c.stub == "docker" {
-				g = newGateRun(t, repo, nil, "docker")
-				g.answer("docker-run", c.report, "0")
-			} else {
-				g = newGateRun(t, repo, []string{c.stub})
-				g.answer(c.stub, c.report, "0")
-			}
+			g, log := scannerStub(t, repo, c.stub, c.report, "0")
 
 			text, exit := g.run(nil, "scan-source.sh", c.tool, repo, t.TempDir())
 
 			wantNaming(t, "scan-source.sh "+c.tool, text, exit, 0)
-			args := g.args(map[bool]string{true: "docker-run", false: c.stub}[c.stub == "docker"])
+			args := g.args(log)
 			for _, want := range c.want {
-				if !slices.Contains(args, want) {
-					t.Errorf("%s args %q lack %q", c.tool, args, want)
-				}
-			}
-			// osv-scanner leaves reachability to govulncheck, and the settings scan skips the folders fixtures live in.
-			for _, want := range map[string][]string{"osv-scanner": {"--no-call-analysis=go"}, "trivy-config": {"--skip-dirs", "**/testdata", "**/tests"}}[c.tool] {
 				if !slices.Contains(args, want) {
 					t.Errorf("%s args %q lack %q", c.tool, args, want)
 				}
@@ -337,25 +336,48 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 					}
 				}
 			}
-			if c.tool == "semgrep" {
-				for _, rules := range []string{"/kit/security/semgrep/go", "/kit/security/semgrep/shell"} {
-					if valueAfter(args, "--config") != rules && !slices.Contains(args, rules) {
-						t.Errorf("semgrep args %q do not load the kit's rules %s", args, rules)
-					}
-				}
-			}
 		})
 	}
 }
 
-func TestScanSource_FailsAScanThatReadNothingWhereFilesExist(t *testing.T) {
-	repo, _ := gitRepo(t, writes("main.go", "package main\n"))
-	g := newGateRun(t, repo, nil, "docker")
-	g.answer("docker-run", `{"results":[],"paths":{"scanned":[]},"errors":[]}`, "0")
+// The real zizmor runs here, since only it decides which files it reads.
+func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t *testing.T) {
+	const clean = "name: ci\non: push\npermissions: {}\njobs:\n  a:\n    name: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+	const action = "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-go@v5\n"
+	unpinned := strings.Replace(clean, "run: echo", "uses: actions/setup-go@v5", 1)
+	for _, c := range []struct {
+		name   string
+		repo   []change
+		exit   int
+		naming []string
+	}{
+		{"only Go code", []change{writes("main.go", "package main\n")}, 0, []string{"0 finding(s)"}},
+		{"a workflow template in a folder", []change{writes("new/.github/workflows/ci.yml", unpinned)}, 0, []string{"0 finding(s)"}},
+		{"a nested action", []change{writes("setup/action.yml", action)}, 1, []string{"unpinned-uses", "setup/action.yml"}},
+		{"a workflow .gitignore hides beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/hidden.yml", unpinned),
+			writes(".gitignore", "hidden.yml\n")}, 1, []string{"unpinned-uses", "hidden.yml"}},
+		{"a workflow it cannot read beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/odd.yml", "on: push\njobs: {a: {extra: 1}}\n")},
+			2, []string{"odd.yml", "'extra' was unexpected"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, c.repo...)
 
-	text, exit := g.run(nil, "scan-source.sh", "semgrep", repo, t.TempDir())
+			text, exit := runBash(t, nil, "scan-source.sh", "zizmor", repo, t.TempDir())
 
-	wantNaming(t, "scan-source.sh semgrep", text, exit, 2, "zero")
+			wantNaming(t, "scan-source.sh zizmor", text, exit, c.exit, c.naming...)
+		})
+	}
+}
+
+func TestScanSource_StopsWhenZizmorCollectedNothingThoughAFileItReadsIsTracked(t *testing.T) {
+	for _, path := range []string{".github/workflows/é.yaml", "setup/action.yaml", ".github/dependabot.yml", ".pre-commit-config.yaml", ".pre-commit-hooks.yaml"} {
+		repo, _ := gitRepo(t, writes(path, "on: push\n"))
+		g, _ := scannerStub(t, repo, "zizmor", "", "3")
+
+		text, exit := g.run(nil, "scan-source.sh", "zizmor", repo, t.TempDir())
+
+		wantNaming(t, "scan-source.sh zizmor over "+path, text, exit, 2, "exit 3")
+	}
 }
 
 // emptyFlag reports whether flag is passed with an empty value, which turns off a file Trivy would otherwise read from where it runs.
@@ -364,7 +386,7 @@ func emptyFlag(args []string, flag string) bool {
 	return i >= 0 && i+1 < len(args) && args[i+1] == ""
 }
 
-func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(t *testing.T) {
+func TestScanSource_JudgesAScannerByItsExitItsReportAndWhatItRead(t *testing.T) {
 	repo, _ := gitRepo(t, writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", "FROM scratch\n"))
 	const vulnerable = `{"results":[{"source":{"path":"go.mod"},"packages":[{"package":{"name":"golang.org/x/text","version":"0.2.0"},"vulnerabilities":[{"id":"GO-2026-7"}],"groups":[]}]}]}`
 	cases := []struct {
@@ -377,19 +399,12 @@ func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(
 		{"zizmor exiting 1", "zizmor", "zizmor", `[]`, "1", 2, []string{"zizmor", "exited 1"}},
 		{"trivy config exiting 1", "trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, "1", 2, []string{"trivy-config", "exited 1"}},
 		{"semgrep exiting 2", "semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go"]},"errors":[]}`, "2", 2, []string{"semgrep", "exited 2"}},
-		{"osv-scanner exiting 1 for the vulnerability it reports is judged by its report", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7"}},
-		{"osv-scanner's stop names the advisory and the vulnerable module", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7 on golang.org/x/text@0.2.0"}},
+		{"semgrep reading nothing where files exist", "semgrep", "docker", `{"results":[],"paths":{"scanned":[]},"errors":[]}`, "0", 2, []string{"zero"}},
+		{"osv-scanner exiting 1 is judged by its report, naming the advisory and module", "osv-scanner", "osv-scanner", vulnerable, "1", 1, []string{"osv:GO-2026-7 on golang.org/x/text@0.2.0"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			var g *gateRun
-			if c.stub == "docker" {
-				g = newGateRun(t, repo, nil, "docker")
-				g.answer("docker-run", c.report, c.exit)
-			} else {
-				g = newGateRun(t, repo, []string{c.stub})
-				g.answer(c.stub, c.report, c.exit)
-			}
+			g, _ := scannerStub(t, repo, c.stub, c.report, c.exit)
 
 			text, exit := g.run(nil, "scan-source.sh", c.tool, repo, t.TempDir())
 
@@ -401,12 +416,15 @@ func TestScanSource_FailsAScannerThatExitedWithAnErrorThoughItsReportReadsClean(
 func TestScanSource_FailsARepositoryGitCannotList(t *testing.T) {
 	notRepo := t.TempDir()
 	writeFile(t, filepath.Join(notRepo, "main.go"), "package main\n")
-	g := newGateRun(t, notRepo, nil, "docker")
+	g := newGateRun(t, notRepo, []string{"zizmor"}, "docker")
 	g.answer("docker-run", `{"results":[],"paths":{"scanned":[]},"errors":[]}`, "0")
+	g.answer("zizmor", "", "3")
 
-	text, exit := g.run(nil, "scan-source.sh", "semgrep", notRepo, t.TempDir())
+	for _, tool := range []string{"semgrep", "zizmor"} {
+		text, exit := g.run(nil, "scan-source.sh", tool, notRepo, t.TempDir())
 
-	wantNaming(t, "scan-source.sh semgrep", text, exit, 2, "cannot list")
+		wantNaming(t, "scan-source.sh "+tool, text, exit, 2, "cannot list")
+	}
 }
 
 func TestRefuseSilencers_FailsARepositoryGitCannotList(t *testing.T) {
