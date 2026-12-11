@@ -356,7 +356,7 @@ type Observation struct {
 	SecretOutputs map[string]string
 	StatusDetail  string
 	Identity      map[string]string
-	// Redrive, read beside State Unknown alone, reports from what the provider holds, never a clock, that the work the last Ensure left in flight has finished, so a validate asks the engine to re-drive subscribe.
+	// Redrive, read beside State Unknown alone, asks the engine to re-drive subscribe from what the provider holds, never a clock: the work the last Ensure left in flight has finished, or, on a type the catalogue marks followsUpstream, a newer version waits, which StatusDetail names.
 	Redrive         bool
 	Unhealthy       *Unhealthy
 	Removing        *Removing
