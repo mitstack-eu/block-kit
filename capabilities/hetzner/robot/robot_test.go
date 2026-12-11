@@ -28,14 +28,14 @@ import (
 )
 
 const (
-	number = int64(3041839)
+	number = int64(1234567)
 	name   = "mitstack-sub_0123456789ab"
 )
 
 func newFake(t *testing.T, edit ...func(*robottest.Server)) (*robottest.Fake, *robot.Client) {
 	t.Helper()
 	f := robottest.New(t)
-	s := robottest.Server{Number: number, IP: "65.108.234.220", DC: "HEL1-DC1"}
+	s := robottest.Server{Number: number, IP: "198.51.100.20", DC: "HEL1-DC1"}
 	for _, e := range edit {
 		e(&s)
 	}
@@ -223,7 +223,7 @@ func TestWriteFirewall_GivesUpOnAFirewallStuckInProcessOnceTheKitsBoundRunsOut(t
 
 			err := c.WriteFirewall(ctx, number, robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()})
 
-			want := "waiting for the firewall of server 3041839 to settle: the Robot API read it in process after 20ms"
+			want := "waiting for the firewall of server 1234567 to settle: the Robot API read it in process after 20ms"
 			if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("WriteFirewall = %v; want an error naming %q that matches context.DeadlineExceeded", err, want)
 			}
@@ -390,9 +390,9 @@ func TestFakeClientAt_ReachesTheFakeThroughAnotherAddressAndPollsWithoutWaiting(
 	c := f.ClientAt(proxy.URL)
 	_, err := c.GetServer(context.Background(), number)
 
-	if err != nil || forwarded.Load() != 1 || f.Calls(http.MethodGet, "/server/3041839") != 1 {
+	if err != nil || forwarded.Load() != 1 || f.Calls(http.MethodGet, "/server/1234567") != 1 {
 		t.Errorf("GetServer through the proxy = %v after %d forwarded requests and %d at the fake, want nil after 1 and 1",
-			err, forwarded.Load(), f.Calls(http.MethodGet, "/server/3041839"))
+			err, forwarded.Load(), f.Calls(http.MethodGet, "/server/1234567"))
 	}
 	if c.PollInterval != time.Millisecond || c.ReadWindow != 0 {
 		t.Errorf("the client polls every %s with a read window of %s, want 1ms and none", c.PollInterval, c.ReadWindow)
@@ -414,7 +414,7 @@ func TestOpenRescueWindow_AdmitsSSHOnlyFromTheInstallerAndRestoreBringsBackTheRu
 	}
 	open := f.Firewall(number)
 	ssh := slices.DeleteFunc(slices.Clone(open.Input), func(r robot.Rule) bool { return slices.Contains(worker.Input, r) })
-	if want := []robot.Rule{{Name: "rescue ssh", IPVersion: "ipv4", SrcIP: "203.0.113.9/32", DstIP: "65.108.234.220/32", Protocol: "tcp", DstPort: "22", Action: "accept"}}; !slices.Equal(ssh, want) {
+	if want := []robot.Rule{{Name: "rescue ssh", IPVersion: "ipv4", SrcIP: "203.0.113.9/32", DstIP: "198.51.100.20/32", Protocol: "tcp", DstPort: "22", Action: "accept"}}; !slices.Equal(ssh, want) {
 		t.Errorf("the window added %v, want only %v", ssh, want)
 	}
 	if err := restore(ctx); err != nil {
@@ -501,7 +501,7 @@ func TestGetServer_AnAnswerPastItsBoundFailsNamingTheCallAndTheBound(t *testing.
 
 	_, err := robot.NewAt(webservice.URL, robottest.User, robottest.Password).GetServer(context.Background(), number)
 
-	if want := "GET /server/3041839: the answer is longer than 1048576 bytes"; err == nil || !strings.Contains(err.Error(), want) {
+	if want := "GET /server/1234567: the answer is longer than 1048576 bytes"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("GetServer = %v; want an error naming %q", err, want)
 	}
 }
