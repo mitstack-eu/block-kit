@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
@@ -257,11 +258,33 @@ func withCallback(url, token string) context.Context {
 	return events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: "sub-1", Callback: &events.Callback{URL: url, Token: token}})
 }
 
-// clientOf serves handle over TLS, and returns a client of it and a context carrying its events callback.
 func clientOf(t *testing.T, handle http.HandlerFunc) (observe.NodeReportsClient, context.Context) {
 	platform := httptest.NewTLSServer(handle)
 	t.Cleanup(platform.Close)
 	return observe.NodeReportsClient{HTTPClient: platform.Client()}, withCallback(platform.URL+"/v1/webhooks/operator-events", callbackToken)
+}
+
+func TestNodeReportsClient_ReadsEachSubscriptionOnceUnderASnapshotAndOnEveryCallOtherwise(t *testing.T) {
+	var reads []string
+	client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
+		reads = append(reads, strings.Split(r.URL.Path, "/")[3])
+		_, _ = w.Write([]byte(`{"reports":[{"receivedAt":"2026-10-07T11:00:00Z","body":{}}],"enrolledAt":"2026-10-07T11:00:00Z"}`))
+	})
+	snapshot, polling := reqcache.Snapshot(ctx), reqcache.With(ctx)
+
+	for _, ctx := range []context.Context{snapshot, snapshot, polling, polling} {
+		for _, sub := range []string{"sub-a", "sub-b"} {
+			got, err := client.ClusterReports(ctx, contract.Desired{}, sub)
+			if err != nil || len(got.Reports) != 1 || got.Reports[0].Body == nil || got.Enrolment == nil || got.Enrolment.SpentAt.IsZero() {
+				t.Fatalf("ClusterReports(%s) = %+v, %v, want the report and the enrolment the platform serves, whatever an earlier caller did to its copy", sub, got, err)
+			}
+			got.Reports[0].Body, got.Enrolment.SpentAt = nil, time.Time{}
+		}
+	}
+
+	if want := []string{"sub-a", "sub-b", "sub-a", "sub-b", "sub-a", "sub-b"}; !reflect.DeepEqual(reads, want) {
+		t.Errorf("reading sub-a and sub-b twice under a snapshot, as a validate does, then twice outside one, as a wait polls, read %q, want %q", reads, want)
+	}
 }
 
 func TestNodeReportsClient_ReadsTheReportsAndTheirVerdictsWithTheCallbacksToken(t *testing.T) {
