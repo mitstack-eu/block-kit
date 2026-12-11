@@ -56,7 +56,13 @@ func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalSta
 		return ProposalState{WaitsOn: wait}, err
 	case s.carried:
 		return ProposalState{Carried: true}, nil
-	case s.built == "":
+	}
+	return a.standingState(ctx, s)
+}
+
+// standingState is what the files main does not carry yet wait on, with no write.
+func (a api) standingState(ctx context.Context, s standing) (ProposalState, error) {
+	if s.built == "" {
 		return ProposalState{}, nil
 	}
 	pr, open, err := a.openPullRequest(ctx, s.branch)
@@ -90,13 +96,12 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	case s.carried:
 		return nil
 	}
-	return a.propose(ctx, s, p, proposalBody(p.Files, s.removed))
+	return a.propose(ctx, s, p, p.Title+"\n\n"+observe.GitHubSubscriptionTrailer(p.Subscription), proposalBody(p.Files, s.removed))
 }
 
 // propose finds or opens the pull request only once the branch is written, so a run overlapping this one finds the pull request it opened instead of opening a second.
-func (a api) propose(ctx context.Context, s standing, p Proposal, body string) error {
-	trailer := observe.GitHubSubscriptionTrailer(p.Subscription)
-	commit, err := a.proposalCommit(ctx, s, p.Title+"\n\n"+trailer, p)
+func (a api) propose(ctx context.Context, s standing, p Proposal, message, body string) error {
+	commit, err := a.proposalCommit(ctx, s, message, p)
 	if err != nil {
 		return err
 	}
@@ -112,7 +117,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, body string) e
 	case wait != "":
 		return handler.Wait("%s", wait)
 	}
-	return a.merge(ctx, pr, p.Title, trailer)
+	return a.merge(ctx, pr, p.Title, observe.GitHubSubscriptionTrailer(p.Subscription))
 }
 
 // standing is what main and the proposal's branch hold, the one judgement Propose acts on and ReadProposal reports.

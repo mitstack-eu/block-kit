@@ -2987,13 +2987,18 @@ record, err := landing.Offer(ctx, client, l)
 ```
 
 `Withdraw` looks only at the files `Prior` records as `created` and `Files`
-lacks. When there is none, it sends no request.
+lacks. When there is none, it reads whether its own branch still stands and
+sends nothing else.
 
 | What main holds at a dropped path | What `Withdraw` does |
 |---|---|
 | The content `Prior` recorded | Deletes it through one pull request from the branch `mitstack/<subscription>/withdrawal` |
 | Any other content, which the app wrote | Keeps it, and lists it in the result's `Kept` with the reason `changed` |
-| Nothing | Closes a withdrawal pull request an earlier call left open, when there is no other file to withdraw |
+| Nothing | Leaves it out of the pull request |
+
+A call that finds no file left to delete closes the pull request an earlier
+call opened. When the block starts landing one of the files again while the
+pull request waits, the next call rebuilds the pull request without that file.
 
 `Withdraw` merges the pull request on the first call that finds main's required
 checks passed on it, and then deletes that one branch. Until then it returns a
@@ -3006,6 +3011,30 @@ the next call closes the pull request and keeps the edit.
 still holds it. An unsubscribe that comes before the withdrawal has merged
 therefore removes the file with the rest, and closes the withdrawal by deleting
 its branch. The record forgets the file once main lacks it.
+
+After an Update that waits, the engine checks the subscription through the
+block's `validate`, which writes nothing. `ReadWithdrawal` takes the same
+arguments as `Withdraw` and tells the observer what a `Withdraw` would find, in
+the `ProposalState` that `ReadProposal` returns. An observer that skips this
+read answers the resource present, and the Update then ends with the pull
+request still open. Use the state as this observer does, whose `client`, `d`
+and `l` are the ones from the example above:
+
+```go
+state, err := landing.ReadWithdrawal(ctx, client, d.SubscriptionID, l)
+switch {
+case err != nil:
+	return contract.Observation{}, err
+case !state.Carried:
+	return contract.Observation{State: contract.Unknown, Redrive: state.Changes(), StatusDetail: state.WaitsOn}, nil
+}
+```
+
+A required check on the withdrawal pull request may itself need an output of
+the version being installed. Then report the wait from the observer alone, and
+not from the function that ensures the whole block. The kit observes no
+resource after that function returns a wait, so no output of the new version
+reaches the platform.
 
 ## Testing a block that lands files
 

@@ -518,7 +518,7 @@ func (f *Fake) readCommit(sha string) (int, any) {
 		parents = append(parents, map[string]any{"sha": c.parent})
 	}
 	return http.StatusOK, map[string]any{"sha": sha, "tree": map[string]any{"sha": f.treeID(c.tree)}, "parents": parents,
-		"committer": map[string]any{"date": c.at.Format(time.RFC3339)}}
+		"message": f.messages[sha], "committer": map[string]any{"date": c.at.Format(time.RFC3339)}}
 }
 
 // listTree lists a tree's every file, as GitHub's recursive listing does, holding no directory entry.
