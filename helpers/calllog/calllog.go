@@ -38,17 +38,15 @@ const (
 	checkIDKey
 )
 
-// WithSubscription returns ctx carrying the subscription each call made under it names.
+// WithSubscription, like WithResource and WithCheckID, returns ctx carrying a value the line of each call made under it names.
 func WithSubscription(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, subscriptionKey, id)
 }
 
-// WithResource returns ctx carrying the resource each call made under it names.
 func WithResource(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, resourceKey, name)
 }
 
-// WithCheckID returns ctx carrying the check id each call made under it names.
 func WithCheckID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, checkIDKey, id)
 }

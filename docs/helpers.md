@@ -127,8 +127,8 @@ line carries that figure too. It never holds the query, a body or any other
 header value.
 
 ```text
-calllog: subscription=sub_681cd5ccfbb0 resource=- check=- method=GET host=api.scaleway.com route=/cockpit/v1/regions/fr-par/data-sources answer=200 ms=212
-calllog: subscription=sub_681cd5ccfbb0 resource=server check=chk_5d1e88a0 method=GET host=api.hetzner.cloud route=/v1/primary_ips answer=200 ms=95 RateLimit-Remaining=3597
+calllog: subscription=sub_0123456789ab resource=- check=- method=GET host=api.scaleway.com route=/cockpit/v1/regions/fr-par/data-sources answer=200 ms=212
+calllog: subscription=sub_0123456789ab resource=server check=chk_5d1e88a0 method=GET host=api.hetzner.cloud route=/v1/primary_ips answer=200 ms=95 RateLimit-Remaining=3597
 ```
 
 The kit's own clients already write this line. They are
@@ -194,7 +194,7 @@ many calls went to each host, so you can see which subscription spends a token's
 budget. The verb is the lifecycle call's name, such as `validate`:
 
 ```text
-calls: subscription=sub_681cd5ccfbb0 verb=validate api.hetzner.cloud=4
+calls: subscription=sub_0123456789ab verb=validate api.hetzner.cloud=4
 ```
 
 Only a call made under the request's context is counted. A call your block
@@ -226,7 +226,7 @@ of the calls the validate was waiting on come before this line, each marked
 `canceled`, or `timeout` when a deadline ended the request.
 
 ```text
-validate: subscription sub_681cd5ccfbb0: the request ended after 5s at resource "scaleway.cockpit" resource=scaleway.cockpit check=chk_5d1e88a0
+validate: subscription sub_0123456789ab: the request ended after 5s at resource "scaleway.cockpit" resource=scaleway.cockpit check=chk_5d1e88a0
 ```
 
 ## Reporting progress and reading the platform
@@ -3861,7 +3861,7 @@ client makes](#logging-each-call-a-client-makes) describes, naming the
 subscription the call serves:
 
 ```text
-calllog: subscription=sub_681cd5ccfbb0 resource=- check=- method=GET host=s3.fr-par.scw.cloud route=/backups answer=200 ms=84
+calllog: subscription=sub_0123456789ab resource=- check=- method=GET host=s3.fr-par.scw.cloud route=/backups answer=200 ms=84
 ```
 
 When the store refuses a listing, the error is an `*s3store.Error` holding the
