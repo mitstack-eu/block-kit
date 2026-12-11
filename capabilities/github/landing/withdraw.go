@@ -16,7 +16,7 @@ import (
 const withdrawalName = "withdrawal"
 
 // Withdraw takes every file a landing's Prior created and no landing's Files lists off main while main still carries it at its recorded blob, through one pull request merged once main's required checks pass, and returns each one the app changed as kept.
-// Pass every landing the subscription has in the repository in one call, since its one branch there carries them all; while a check or a read holds it, it returns a handler.Waiting that is no removal wait.
+// Pass every landing the subscription has in the repository in one call, since one branch there carries them all. While a check or a read holds it, it returns a handler.Waiting that no one reads as an unsubscribe.
 func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (Result, error) {
 	rec, err := droppedBy(subscription, landings)
 	if err != nil {
@@ -44,7 +44,7 @@ func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, landing
 	return Result{Kept: w.kept}, a.deleteBranch(ctx, w.branch)
 }
 
-// ReadWithdrawal reads what a Withdraw of the same landings would find, its pull request or branch left to clear included, making no write and, while they drop no file, no request.
+// ReadWithdrawal reads what a Withdraw of the same landings would still change or wait on, a pull request or branch left to clear included, with no write and, while they drop no file, no request.
 func ReadWithdrawal(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (ProposalState, error) {
 	rec, err := droppedBy(subscription, landings)
 	if err != nil || len(rec.Files) == 0 {
