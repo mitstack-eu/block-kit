@@ -157,11 +157,80 @@ func TestWithdraw_LeavesOnMainAFileTheLandingListsAgainWhileItsWithdrawalWaits(t
 			}
 			wantMain(t, f, tc.again)
 			wantBranches(t, f, standingProposal)
-			if f.Pulls()[0].Open {
-				t.Error("pull request #1 is open, want it merged or closed")
+			if p := f.Pulls()[0]; p.Open || p.Merged && strings.Contains(p.Body, "index.html") {
+				t.Errorf("pull request = %+v, want it merged or closed, and naming no file the landing lists again", p)
 			}
 		})
 	}
+}
+
+func TestWithdraw_JudgesEveryLandingOfTheRepositoryTogether(t *testing.T) {
+	onlyIndex := map[string]string{"index.html": threeFiles["index.html"]}
+	for _, tc := range []struct {
+		name      string
+		other     map[string]string
+		wantMain  map[string]string
+		wantPulls int
+	}{
+		{"another landing drops nothing", onlyIndex, keptFiles, 1},
+		{"another landing lists the dropped file", threeFiles, threeFiles, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			first := land(t, f, map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"], "Dockerfile": threeFiles["Dockerfile"]}, landing.Record{})
+			second := land(t, f, onlyIndex, landing.Record{})
+			f.RequireCheck(requiredCheck)
+			both := func() error {
+				_, err := landing.Withdraw(context.Background(), client(f), subscription,
+					landing.Landing{Repository: repo, Files: map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"]}, Prior: first},
+					landing.Landing{Repository: repo, Files: tc.other, Prior: second})
+				return err
+			}
+
+			for range tc.wantPulls {
+				withdrawalWaits(t, both(), requiredCheck)
+			}
+			f.ReportCheck(requiredCheck, "success")
+			err := both()
+
+			if err != nil || len(f.Pulls()) != tc.wantPulls {
+				t.Errorf("Withdraw = %v after %d pull requests, want no error after %d", err, len(f.Pulls()), tc.wantPulls)
+			}
+			wantMain(t, f, tc.wantMain)
+		})
+	}
+}
+
+func TestWithdraw_RefusesAnythingButTheLandingsOfOneRepository(t *testing.T) {
+	f := landingtest.New(t, repo)
+	for name, landings := range map[string][]landing.Landing{
+		"no landing":       nil,
+		"two repositories": {{Repository: repo}, {Repository: "acme/shop"}},
+	} {
+		_, withdrawn := landing.Withdraw(context.Background(), client(f), subscription, landings...)
+		_, read := landing.ReadWithdrawal(context.Background(), client(f), subscription, landings...)
+
+		if withdrawn == nil || read == nil || len(f.Requests()) != 0 {
+			t.Errorf("%s: Withdraw = %v and ReadWithdrawal = %v after %d requests, want each refused before any", name, withdrawn, read, len(f.Requests()))
+		}
+	}
+}
+
+func TestWithdraw_FollowsTheLandThatBringsTheReplacement(t *testing.T) {
+	f, rec := landedWithProposal(t)
+	f.RequireCheck(requiredCheck)
+	replaced := map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"], "index.html": threeFiles["index.html"], "Containerfile": "FROM nginx:1.27\n"}
+
+	again := land(t, f, replaced, rec)
+	_, err := withdraw(f, replaced, rec)
+	withdrawalWaits(t, err, requiredCheck)
+	f.ReportCheck(requiredCheck, "success")
+	_, err = withdraw(f, replaced, again)
+
+	if err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	wantMain(t, f, replaced)
 }
 
 func TestReadWithdrawal_SaysWhatAWithdrawWouldDoAndWithdrawThenDoesIt(t *testing.T) {
@@ -185,6 +254,10 @@ func TestReadWithdrawal_SaysWhatAWithdrawWouldDoAndWithdrawThenDoesIt(t *testing
 		}, false, true, ""},
 		{"the app deleted the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Remove("Dockerfile") }, true, false, ""},
 		{"the app edited the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Edit("Dockerfile", "FROM scratch\n") }, true, false, ""},
+		{"the file left main while the pull request is open", func(t *testing.T, f *landingtest.Fake, rec landing.Record) {
+			opened(t, f, rec)
+			f.Remove("Dockerfile")
+		}, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := landedWithProposal(t)
@@ -301,12 +374,15 @@ func TestWithdraw_WaitsWhileTheRepositoryCannotBeReadAndRefusesAReadOnlyContext(
 	readOnly := contract.WithReadOnly(context.Background())
 
 	_, refused := landing.Withdraw(readOnly, client(f), subscription, landing.Landing{Repository: repo, Files: keptFiles, Prior: rec})
+	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/mitstack/"+subscription+"/withdrawal", http.StatusBadGateway)
+	_, branchUnread := withdraw(f, threeFiles, rec)
 	f.Answer(http.MethodGet, "/repos/"+repo, http.StatusInternalServerError)
 	_, unread := withdraw(f, keptFiles, rec)
 
 	if !errors.Is(refused, contract.ErrReadOnly) {
 		t.Errorf("Withdraw for a read-only context = %v, want an error wrapping contract.ErrReadOnly", refused)
 	}
+	withdrawalWaits(t, branchUnread, repo, "cannot be read")
 	withdrawalWaits(t, unread, repo, "cannot be read")
 	if got := f.Writes()[mark:]; len(got) != 0 {
 		t.Errorf("writes = %+v, want none", got)
