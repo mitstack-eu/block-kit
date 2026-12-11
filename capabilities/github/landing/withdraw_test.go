@@ -218,10 +218,10 @@ func TestWithdraw_RefusesAnythingButTheLandingsOfOneRepository(t *testing.T) {
 
 func TestWithdraw_FollowsTheLandThatBringsTheReplacement(t *testing.T) {
 	f, rec := landedWithProposal(t)
-	f.RequireCheck(requiredCheck)
 	replaced := map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"], "index.html": threeFiles["index.html"], "Containerfile": "FROM nginx:1.27\n"}
 
 	again := land(t, f, replaced, rec)
+	f.RequireCheck(requiredCheck)
 	_, err := withdraw(f, replaced, rec)
 	withdrawalWaits(t, err, requiredCheck)
 	f.ReportCheck(requiredCheck, "success")
