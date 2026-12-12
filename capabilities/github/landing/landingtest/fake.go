@@ -1,4 +1,4 @@
-// Package landingtest is an in-memory fake of the GitHub REST routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests and checks.
+// Package landingtest is an in-memory fake of the GitHub REST routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests, checks and releases.
 package landingtest
 
 import (
@@ -79,6 +79,22 @@ type Fake struct {
 	limitedUntil time.Time
 	// onCommit holds the runs ReportCheckOn and RunCheckOn reported on one commit alone, by commit and check.
 	onCommit map[string]map[string]commitRun
+	// releases holds the published releases newest first, and assets each release file by its ID.
+	releases      []publishedRelease
+	assets        map[int64][]byte
+	actionsAccess string
+}
+
+// Release is a release as Publish publishes it, with each file attached to it by name.
+type Release struct {
+	Tag               string
+	Draft, Prerelease bool
+	Assets            map[string][]byte
+}
+
+type publishedRelease struct {
+	Release
+	ids map[string]int64
 }
 
 type commitRun struct {
@@ -100,6 +116,9 @@ func New(t testing.TB, repo string) *Fake {
 		selection: "all",
 		answers:   map[string]int{},
 		onCommit:  map[string]map[string]commitRun{},
+		assets:    map[int64][]byte{},
+		// GitHub lets no other repository call a private repository's workflows until its owner allows it.
+		actionsAccess: "none",
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -285,6 +304,34 @@ func (f *Fake) runOn(commit, name string, run commitRun) {
 	f.lastRun++
 	run.run = f.lastRun
 	f.onCommit[commit][name] = run
+}
+
+// Publish publishes rel as the newest release, tagging the commit main points at with rel.Tag.
+func (f *Fake) Publish(rel Release) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refs["tags/"+rel.Tag] = f.refs["heads/main"]
+	published := publishedRelease{Release: rel, ids: map[string]int64{}}
+	for _, name := range slices.Sorted(maps.Keys(rel.Assets)) {
+		id := int64(len(f.assets) + 1)
+		f.assets[id] = rel.Assets[name]
+		published.ids[name] = id
+	}
+	f.releases = slices.Insert(f.releases, 0, published)
+}
+
+// AllowActionsFrom sets which repositories outside this one may call its workflows and actions, as its owner does in the repository's settings.
+func (f *Fake) AllowActionsFrom(level string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actionsAccess = level
+}
+
+// ActionsAccess is the level AllowActionsFrom or a block's PUT last set.
+func (f *Fake) ActionsAccess() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.actionsAccess
 }
 
 // MakePrivate makes the repository answer that it is private.
@@ -486,8 +533,61 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 		return f.checkRuns(strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/status"):
 		return http.StatusOK, map[string]any{"state": "pending", "statuses": append([]any{}, f.statuses...)}
+	case method == http.MethodGet && strings.HasPrefix(rest, "/commits/") && !strings.Contains(strings.TrimPrefix(rest, "/commits/"), "/"):
+		return f.resolveCommit(strings.TrimPrefix(rest, "/commits/"))
+	case method == http.MethodGet && rest == "/releases":
+		return f.listReleases(r.URL.Query().Get("per_page"))
+	case method == http.MethodGet && strings.HasPrefix(rest, "/releases/assets/"):
+		return f.readAsset(strings.TrimPrefix(rest, "/releases/assets/"), r.Header.Get("Accept"))
+	case method == http.MethodGet && rest == "/actions/permissions/access":
+		return http.StatusOK, map[string]any{"access_level": f.actionsAccess}
+	case method == http.MethodPut && rest == "/actions/permissions/access":
+		f.actionsAccess = str(body["access_level"])
+		return http.StatusNoContent, nil
 	}
 	return http.StatusTeapot, map[string]any{"message": "landingtest serves no " + method + " " + rest}
+}
+
+// resolveCommit answers the commit a tag, a branch or a commit ID names, and 422 for a ref naming none, as GitHub does.
+func (f *Fake) resolveCommit(ref string) (int, any) {
+	sha := cmp.Or(f.refs["tags/"+ref], f.refs["heads/"+ref])
+	if _, known := f.commits[ref]; sha == "" && known {
+		sha = ref
+	}
+	if sha == "" {
+		return http.StatusUnprocessableEntity, map[string]any{"message": "No commit found for SHA: " + ref}
+	}
+	return http.StatusOK, map[string]any{"sha": sha}
+}
+
+// listReleases lists per_page releases newest first, 30 when the query names no number, as GitHub does.
+func (f *Fake) listReleases(perPage string) (int, any) {
+	n, err := strconv.Atoi(perPage)
+	if err != nil {
+		n = 30
+	}
+	out := []any{}
+	for _, rel := range f.releases[:min(n, len(f.releases))] {
+		files := []any{}
+		for _, name := range slices.Sorted(maps.Keys(rel.Assets)) {
+			files = append(files, map[string]any{"id": rel.ids[name], "name": name, "size": len(rel.Assets[name])})
+		}
+		out = append(out, map[string]any{"tag_name": rel.Tag, "draft": rel.Draft, "prerelease": rel.Prerelease, "assets": files})
+	}
+	return http.StatusOK, out
+}
+
+// readAsset answers a release file's bytes to an Accept of application/octet-stream and its description to any other, as GitHub does.
+func (f *Fake) readAsset(id, accept string) (int, any) {
+	n, _ := strconv.ParseInt(id, 10, 64)
+	data, ok := f.assets[n]
+	switch {
+	case !ok:
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	case accept == "application/octet-stream":
+		return http.StatusOK, data
+	}
+	return http.StatusOK, map[string]any{"id": n, "size": len(data)}
 }
 
 func (f *Fake) readRef(ref string) (int, any) {
@@ -864,6 +964,12 @@ func str(v any) string {
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
+	if raw, ok := body.([]byte); ok {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if body != nil {

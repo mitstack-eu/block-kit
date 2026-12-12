@@ -3167,6 +3167,12 @@ tested. A refused write is not listed by `Writes`. The hook runs once per
 request, in parallel when the client sends requests in parallel, so a hook
 that keeps state guards it.
 
+The fake also holds the repository's releases, for a block that reads them.
+`Publish` publishes a release of the commit main points at, tags that commit,
+and attaches each file it is given by name. `AllowActionsFrom` sets which
+other repositories may call the repository's workflows, and `ActionsAccess`
+reads the level that the owner or the block set last.
+
 
 ## Keeping a Hetzner Cloud server's public address
 
