@@ -2613,8 +2613,8 @@ methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 - `SetActionsAccess(ctx, repo, level)` sets that level, and refuses any other
   level before a request.
 
-In this example, `gh` is the block's `*ghapi.Client`, and the limit `32<<20`
-is 32 MiB.
+In this example, `gh` is the block's `*ghapi.Client`, `unpack` is the block's
+own reader of the file, and the limit `32<<20` is 32 MiB.
 
 ```go
 releases, err := gh.Releases(ctx, "acme/widget", 30)
@@ -2628,6 +2628,7 @@ archive, err := gh.ReadReleaseAsset(ctx, "acme/widget", releases[0].Assets[0].ID
 if err != nil {
 	return err
 }
+return unpack(archive)
 ```
 
 Every call reads GitHub's answer whole and refuses one longer than its bound,
@@ -3176,6 +3177,8 @@ request, in parallel when the client sends requests in parallel, so a hook
 that keeps state guards it.
 
 The fake also holds the repository's releases, for a block that reads them.
+In each call below, `f` is the fake a test makes with
+`landingtest.New(t, "acme/widget")`.
 
 - `Publish(landingtest.Release{Tag, Draft, Prerelease, Assets})` publishes a
   release of the commit main points at and tags that commit. `Assets` maps
@@ -3184,9 +3187,10 @@ The fake also holds the repository's releases, for a block that reads them.
   deleting a release on GitHub does.
 - `AllowActionsFrom(level)` sets which other repositories may call the
   repository's workflows, as the owner does in its settings, and
-  `ActionsAccess()` reads the level that the owner or the block set last.
+  `ActionsAccess()` reads the level that the owner or the block set last. The
+  level starts at `none`.
 - `AnswerNext(method, path, status)` answers the next request with that method
-  and path, the query left out, with `status`, and serves later ones as
+  and path with `status`, whatever its query, and serves later ones as
   before. For example, `f.AnswerNext(http.MethodGet, "/repos/acme/widget",
   http.StatusNotFound)` loses the repository for one read.
 
