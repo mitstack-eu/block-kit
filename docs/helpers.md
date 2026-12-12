@@ -2593,6 +2593,28 @@ Its `BuiltCommit` answer carries the commit and tree SHAs, and `Unchanged`
 reports that the changes left the parent's tree as it was, so no commit was
 made.
 
+A block that follows a repository's releases lists them with
+`Releases(ctx, repo, n)`, which returns the newest `n`, from 1 to 100, in
+GitHub's order, newest created first, drafts and prereleases among them. Each
+`Release` carries its tag and its attached files. `ReadReleaseAsset(ctx, repo,
+id, limit)` downloads one of those files by its `ID` and refuses one longer
+than `limit` bytes. It asks GitHub for the file's bytes, and Go's HTTP client
+drops the token when GitHub's redirect leads to the host that serves the file.
+
+`ActionsAccess(ctx, repo)` reads which repositories outside a private one may
+call its workflows and actions, as GitHub names the level: `none`, `user`,
+`organization` or `enterprise`. `SetActionsAccess(ctx, repo, level)` sets it,
+and refuses any other level before a request. The code is in
+`capabilities/github/ghapi/release.go`.
+
+```go
+releases, err := gh.Releases(ctx, "acme/widget", 30)
+if err != nil {
+	return err
+}
+archive, err := gh.ReadReleaseAsset(ctx, "acme/widget", releases[0].Assets[0].ID, 32<<20)
+```
+
 Every call reads GitHub's answer whole and refuses one longer than its bound,
 naming the call and the bound, so a cut-off copy never decodes into an empty
 SHA. An answer over 8 KiB is ordinary: a create-tree answer lists each root
