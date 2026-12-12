@@ -11,7 +11,6 @@ import (
 // maxReleasesBody bounds one page of 100 releases, whose notes GitHub sends whole at up to 125,000 characters each.
 const maxReleasesBody = 16 << 20
 
-// Release is one release of a repository and the files attached to it.
 type Release struct {
 	TagName    string         `json:"tag_name"`
 	Draft      bool           `json:"draft"`
@@ -19,7 +18,6 @@ type Release struct {
 	Assets     []ReleaseAsset `json:"assets"`
 }
 
-// ReleaseAsset is one file attached to a release, which ReadReleaseAsset downloads by its ID.
 type ReleaseAsset struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
@@ -55,10 +53,8 @@ func (c *Client) ReadReleaseAsset(ctx context.Context, repoFullName string, id, 
 	return c.readOK(ctx, "/repos/"+repo+"/releases/assets/"+strconv.FormatInt(id, 10), "application/octet-stream", limit, ErrAssetNotFound)
 }
 
-// actionsAccessLevels are the levels GitHub takes for which repositories outside one may call its workflows and actions.
 var actionsAccessLevels = map[string]bool{"none": true, "user": true, "organization": true, "enterprise": true}
 
-// ActionsAccess reads which repositories outside repoFullName may call its workflows and actions, as GitHub names the level.
 func (c *Client) ActionsAccess(ctx context.Context, repoFullName string) (string, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
