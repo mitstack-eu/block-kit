@@ -425,11 +425,19 @@ func (c *Client) gitCommit(ctx context.Context, repo, sha string) (gitCommit, er
 
 // get refuses a 2xx answer longer than limit, cuts a refusal's text to limit, and returns the body unscrubbed for the caller to pass through safe.LogSafe.
 func (c *Client) get(ctx context.Context, path string, limit int64) (int, []byte, http.Header, error) {
+	return c.getAccepting(ctx, path, "", limit)
+}
+
+// getAccepting is get asking for the media type accept in place of the client's own, when accept is set.
+func (c *Client) getAccepting(ctx context.Context, path, accept string, limit int64) (int, []byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
 		return 0, nil, nil, SendError(http.MethodGet, path, err)
