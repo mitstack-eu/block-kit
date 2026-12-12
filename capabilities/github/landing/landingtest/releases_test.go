@@ -109,3 +109,48 @@ func TestFake_HoldsTheActionsAccessLevelASetChanges(t *testing.T) {
 		t.Errorf("SetActionsAccess = %v, leaving %q after writes %v; want organization set by one PUT", err, f.ActionsAccess(), f.Writes())
 	}
 }
+
+func TestFake_UnpublishRemovesTheReleaseAndItsFilesButKeepsItsTag(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	tagged := f.Head()
+	f.Publish(landingtest.Release{Tag: "v1.0.0", Assets: map[string][]byte{"pkg.tgz": []byte("packed")}})
+	f.Publish(landingtest.Release{Tag: "v1.1.0"})
+	c := client(f)
+	listed, err := c.Releases(context.Background(), repo, 10)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("Releases = %+v, %v; want both releases", listed, err)
+	}
+
+	f.Unpublish("v1.0.0")
+
+	left, err := c.Releases(context.Background(), repo, 10)
+	if err != nil || len(left) != 1 || left[0].TagName != "v1.1.0" {
+		t.Errorf("Releases after Unpublish(v1.0.0) = %+v, %v; want v1.1.0 alone", left, err)
+	}
+	if _, err := c.ReadReleaseAsset(context.Background(), repo, listed[1].Assets[0].ID, 1<<10); !errors.Is(err, ghapi.ErrAssetNotFound) {
+		t.Errorf("ReadReleaseAsset of the removed release's file = %v; want ErrAssetNotFound", err)
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.ReadJSON(context.Background(), "/repos/"+repo+"/commits/v1.0.0", 1<<16, &commit); err != nil || commit.SHA != tagged {
+		t.Errorf("GET commits/v1.0.0 after Unpublish = %q, %v; want %q, since deleting a release leaves its tag", commit.SHA, err, tagged)
+	}
+}
+
+func TestFake_ListsTheDefaultPageForAPerPageBelowOne(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	f.Publish(landingtest.Release{Tag: "v1.0.0"})
+
+	for _, perPage := range []string{"0", "-1"} {
+		var listed []struct {
+			TagName string `json:"tag_name"`
+		}
+		err := client(f).ReadJSON(context.Background(), "/repos/"+repo+"/releases?per_page="+perPage, 1<<16, &listed)
+		if err != nil || len(listed) != 1 {
+			t.Errorf("GET releases?per_page=%s = %+v, %v; want v1.0.0 on the default page", perPage, listed, err)
+		}
+	}
+}
