@@ -2593,25 +2593,28 @@ Its `BuiltCommit` answer carries the commit and tree SHAs, and `Unchanged`
 reports that the changes left the parent's tree as it was, so no commit was
 made.
 
-A block that follows a repository's releases lists them with
-`Releases(ctx, repo, n)`, which returns the newest `n`, from 1 to 100, in
-GitHub's order, newest created first, drafts and prereleases among them. Each
-`Release` carries its tag and its attached files. `ReadReleaseAsset(ctx, repo,
-id, limit)` downloads one of those files by its `ID` and refuses one longer
-than `limit` bytes. A file GitHub answers 404 for fails with
-`ghapi.ErrAssetNotFound`, never `ghapi.ErrRepoNotFound`, so a block does not
-read a deleted file as a deleted repository. GitHub redirects the download to
-the host that serves the file, and Go's HTTP client drops the token on that
-redirect, so the token never leaves GitHub and the block needs no step of its
-own to keep it there.
+A block that follows a repository's releases reads them through four more
+methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 
-`ActionsAccess(ctx, repo)` reads which repositories outside a private one may
-call its workflows and actions, as GitHub names the level: `none`, `user`,
-`organization` or `enterprise`. `SetActionsAccess(ctx, repo, level)` sets it,
-and refuses any other level before a request. A read answering no level of
-those four fails rather than returning an empty level. The code is in
-`capabilities/github/ghapi/release.go`. In the example, `gh` is the block's
-`*ghapi.Client`.
+- `Releases(ctx, repo, n)` returns the newest `n` releases, from 1 to 100, in
+  GitHub's order, newest created first, drafts and prereleases among them.
+  Each `Release` carries its tag and its attached files.
+- `ReadReleaseAsset(ctx, repo, id, limit)` downloads one of those files by its
+  `ID` and refuses one longer than `limit` bytes. A file GitHub answers 404 for
+  fails with `ghapi.ErrAssetNotFound`, never `ghapi.ErrRepoNotFound`, so a block
+  does not read a deleted file as a deleted repository. GitHub redirects the
+  download to the host that serves the file. Go's HTTP client drops the
+  `Authorization` header on a redirect to another host, which the kit relies
+  on and does not test itself.
+- `ActionsAccess(ctx, repo)` reads which repositories outside a private one may
+  call its workflows and actions, as GitHub names the level: `none`, `user`,
+  `organization` or `enterprise`. A read answering no level of those four
+  fails rather than returning an empty level.
+- `SetActionsAccess(ctx, repo, level)` sets that level, and refuses any other
+  level before a request.
+
+In this example, `gh` is the block's `*ghapi.Client`, and the limit `32<<20`
+is 32 MiB.
 
 ```go
 releases, err := gh.Releases(ctx, "acme/widget", 30)
@@ -2619,14 +2622,16 @@ if err != nil {
 	return err
 }
 archive, err := gh.ReadReleaseAsset(ctx, "acme/widget", releases[0].Assets[0].ID, 32<<20)
+if err != nil {
+	return err
+}
 ```
 
 Every call reads GitHub's answer whole and refuses one longer than its bound,
 naming the call and the bound, so a cut-off copy never decodes into an empty
 SHA. An answer over 8 KiB is ordinary: a create-tree answer lists each root
-entry, and a commit answer carries the whole message. The bounds are the
-package's constants named `max` and the answer they bound, such as
-`maxCommitBody`.
+entry, and a commit answer carries the whole message. Each bound is a constant
+of package `ghapi` whose name starts with `max`, such as `maxCommitBody`.
 
 A GitHub answer that a retry cannot change fails the subscription at once.
 `ghapi.AnswerError(route, status, header, body, token)` turns a 422, or a 403
@@ -3168,14 +3173,26 @@ request, in parallel when the client sends requests in parallel, so a hook
 that keeps state guards it.
 
 The fake also holds the repository's releases, for a block that reads them.
-`Publish` publishes a release of the commit main points at, tags that commit,
-and attaches each file it is given by name. `AllowActionsFrom` sets which
-other repositories may call the repository's workflows, and `ActionsAccess`
-reads the level that the owner or the block set last. `AnswerNext` makes one
-request answer a status of your choice and leaves later requests served as
-before. A block that adopts a repository it never recreates uses it to lose
-that repository for a single read, which is what the kit's guards ask of a
-`kittest.Provider`.
+
+- `Publish(landingtest.Release{Tag, Draft, Prerelease, Assets})` publishes a
+  release of the commit main points at and tags that commit. `Assets` maps
+  each file's name to its bytes.
+- `Unpublish(tag)` deletes that release and its files and leaves the tag, as
+  deleting a release on GitHub does.
+- `AllowActionsFrom(level)` sets which other repositories may call the
+  repository's workflows, as the owner does in its settings, and
+  `ActionsAccess()` reads the level that the owner or the block set last.
+- `AnswerNext(method, path, status)` answers the next request with that method
+  and path, the query left out, with `status`, and serves later ones as
+  before. For example, `f.AnswerNext(http.MethodGet, "/repos/acme/widget",
+  http.StatusNotFound)` loses the repository for one read.
+
+`AnswerNext` serves a block that adopts a repository it never creates. The
+kit's guards in `kittest.AssertBlock` call the test's `kittest.Provider` to
+lose the resource, check that the block's observer no longer reads it present,
+and then upgrade the block again. Such a block cannot delete what it adopted,
+so its provider loses the repository for one read instead, and the upgrade
+finds it again.
 
 
 ## Keeping a Hetzner Cloud server's public address

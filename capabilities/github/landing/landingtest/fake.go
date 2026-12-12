@@ -79,9 +79,10 @@ type Fake struct {
 	limitedUntil time.Time
 	// onCommit holds the runs ReportCheckOn and RunCheckOn reported on one commit alone, by commit and check.
 	onCommit map[string]map[string]commitRun
-	// releases holds the published releases newest first, and assets each release file by its ID.
+	// releases holds the published releases newest first, and assets each release file by its ID, which lastAsset numbers so a removed file's ID is never reused.
 	releases      []publishedRelease
 	assets        map[int64][]byte
+	lastAsset     int64
 	actionsAccess string
 	// once holds the statuses AnswerNext set, each spent by the one request it answers.
 	once map[string]int
@@ -316,11 +317,26 @@ func (f *Fake) Publish(rel Release) {
 	f.refs["tags/"+rel.Tag] = f.refs["heads/main"]
 	published := publishedRelease{Release: rel, ids: map[string]int64{}}
 	for _, name := range slices.Sorted(maps.Keys(rel.Assets)) {
-		id := int64(len(f.assets) + 1)
-		f.assets[id] = rel.Assets[name]
-		published.ids[name] = id
+		f.lastAsset++
+		f.assets[f.lastAsset] = rel.Assets[name]
+		published.ids[name] = f.lastAsset
 	}
 	f.releases = slices.Insert(f.releases, 0, published)
+}
+
+// Unpublish deletes the release of tag and its files and leaves the tag, as deleting a release on GitHub does.
+func (f *Fake) Unpublish(tag string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releases = slices.DeleteFunc(f.releases, func(rel publishedRelease) bool {
+		if rel.Tag != tag {
+			return false
+		}
+		for _, id := range rel.ids {
+			delete(f.assets, id)
+		}
+		return true
+	})
 }
 
 // AllowActionsFrom sets which repositories outside this one may call its workflows and actions, as its owner does in the repository's settings.
@@ -578,7 +594,7 @@ func (f *Fake) resolveCommit(ref string) (int, any) {
 // listReleases lists per_page releases newest first, 30 when the query names no number, as GitHub does.
 func (f *Fake) listReleases(perPage string) (int, any) {
 	n, err := strconv.Atoi(perPage)
-	if err != nil {
+	if err != nil || n < 1 {
 		n = 30
 	}
 	out := []any{}
