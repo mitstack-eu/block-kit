@@ -83,6 +83,8 @@ type Fake struct {
 	releases      []publishedRelease
 	assets        map[int64][]byte
 	actionsAccess string
+	// once holds the statuses AnswerNext set, each spent by the one request it answers.
+	once map[string]int
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -115,6 +117,7 @@ func New(t testing.TB, repo string) *Fake {
 		pages:     "https://github.com",
 		selection: "all",
 		answers:   map[string]int{},
+		once:      map[string]int{},
 		onCommit:  map[string]map[string]commitRun{},
 		assets:    map[int64][]byte{},
 		// GitHub lets no other repository call a private repository's workflows until its owner allows it.
@@ -426,6 +429,13 @@ func (f *Fake) Answer(method, path string, status int) {
 	f.answers[method+" "+path] = status
 }
 
+// AnswerNext makes the next method request to path, its query left out, answer status with no body, and later ones as before, as a repository GitHub loses for one read does.
+func (f *Fake) AnswerNext(method, path string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.once[method+" "+path] = status
+}
+
 func (f *Fake) Requests() []Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -460,6 +470,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.limitedUntil.Unix(), 10))
 		reply(w, http.StatusForbidden, map[string]any{"message": "API rate limit exceeded for installation."})
+		return
+	}
+	if status, ok := f.once[r.Method+" "+r.URL.Path]; ok {
+		delete(f.once, r.Method+" "+r.URL.Path)
+		w.WriteHeader(status)
 		return
 	}
 	if status, ok := f.answers[r.Method+" "+r.URL.Path]; ok {

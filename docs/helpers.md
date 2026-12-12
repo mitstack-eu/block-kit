@@ -3171,7 +3171,11 @@ The fake also holds the repository's releases, for a block that reads them.
 `Publish` publishes a release of the commit main points at, tags that commit,
 and attaches each file it is given by name. `AllowActionsFrom` sets which
 other repositories may call the repository's workflows, and `ActionsAccess`
-reads the level that the owner or the block set last.
+reads the level that the owner or the block set last. `AnswerNext` makes one
+request answer a status of your choice and leaves later requests served as
+before. A block that adopts a repository it never recreates uses it to lose
+that repository for a single read, which is what the kit's guards ask of a
+`kittest.Provider`.
 
 
 ## Keeping a Hetzner Cloud server's public address
