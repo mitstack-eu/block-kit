@@ -5,6 +5,7 @@ package landingtest_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -75,6 +76,19 @@ func TestFake_ResolvesATagToTheCommitMainHeldWhenItWasPublished(t *testing.T) {
 	}
 	if err := c.ReadJSON(context.Background(), "/repos/"+repo+"/commits/v9.9.9", 1<<16, &commit); err == nil || errors.Is(err, ghapi.ErrRepoNotFound) {
 		t.Errorf("GET commits/v9.9.9 = %v; want the 422 GitHub answers for a ref naming no commit", err)
+	}
+}
+
+func TestFake_AnswerNextAnswersOneRequestAndThenServesAsBefore(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.AnswerNext(http.MethodGet, "/repos/"+repo, http.StatusNotFound)
+	c := client(f)
+
+	_, lost := c.ReadRepository(context.Background(), repo)
+	_, back := c.ReadRepository(context.Background(), repo)
+
+	if !errors.Is(lost, ghapi.ErrRepoNotFound) || back != nil {
+		t.Errorf("the two reads answered %v, then %v; want ErrRepoNotFound once, then the repository again", lost, back)
 	}
 }
 
