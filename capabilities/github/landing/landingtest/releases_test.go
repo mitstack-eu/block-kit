@@ -5,6 +5,7 @@ package landingtest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -98,9 +99,9 @@ func TestFake_HoldsTheActionsAccessLevelASetChanges(t *testing.T) {
 	if level, err := c.ActionsAccess(context.Background(), repo); err != nil || level != "none" {
 		t.Fatalf("ActionsAccess of a new repository = %q, %v; want none, GitHub's level for a private one", level, err)
 	}
-	f.AllowActionsFrom("enterprise")
-	if level, err := c.ActionsAccess(context.Background(), repo); err != nil || level != "enterprise" {
-		t.Fatalf("ActionsAccess after AllowActionsFrom(enterprise) = %q, %v", level, err)
+	f.AllowActionsFrom("user")
+	if level, err := c.ActionsAccess(context.Background(), repo); err != nil || level != "user" {
+		t.Fatalf("ActionsAccess after AllowActionsFrom(user) = %q, %v", level, err)
 	}
 
 	err := c.SetActionsAccess(context.Background(), repo, "organization")
@@ -136,6 +137,53 @@ func TestFake_UnpublishRemovesTheReleaseAndItsFilesButKeepsItsTag(t *testing.T) 
 	}
 	if err := c.ReadJSON(context.Background(), "/repos/"+repo+"/commits/v1.0.0", 1<<16, &commit); err != nil || commit.SHA != tagged {
 		t.Errorf("GET commits/v1.0.0 after Unpublish = %q, %v; want %q, since deleting a release leaves its tag", commit.SHA, err, tagged)
+	}
+}
+
+func TestFake_AnswersACommitWithItsParentAndTheFilesItTouched(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n", "old.txt": "gone soon\n"})
+	root := f.Head()
+	f.Seed(map[string]string{"README.md": "two\n", "new.txt": "added\n"})
+	f.Remove("old.txt")
+	c := client(f)
+
+	parent, paths, err := c.CommitParentAndPaths(context.Background(), repo, root)
+	if err != nil || parent != "" || !slices.Equal(paths, []string{"README.md", "old.txt"}) {
+		t.Errorf("CommitParentAndPaths(root) = %q, %v, %v; want no parent and every file the root added", parent, paths, err)
+	}
+	parent, paths, err = c.CommitParentAndPaths(context.Background(), repo, f.Head())
+	if err != nil || parent == "" || parent == root || !slices.Equal(paths, []string{"old.txt"}) {
+		t.Errorf("CommitParentAndPaths(head) = %q, %v, %v; want the commit before the removal and old.txt alone", parent, paths, err)
+	}
+}
+
+func TestFake_ListsAtMost100ReleasesInAPageAsGitHubDoes(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	for i := range 101 {
+		f.Publish(landingtest.Release{Tag: fmt.Sprintf("v0.0.%d", i)})
+	}
+
+	var page []ghapi.Release
+	err := client(f).ReadJSON(context.Background(), "/repos/"+repo+"/releases?per_page=150", 1<<20, &page)
+
+	if err != nil || len(page) != 100 {
+		t.Errorf("GET releases?per_page=150 = %d releases, %v; want 100, GitHub's largest page", len(page), err)
+	}
+}
+
+func TestFake_KeepsTheFilesAReleaseWasPublishedWith(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	files := map[string][]byte{"a.tgz": []byte("a")}
+	f.Publish(landingtest.Release{Tag: "v1.0.0", Assets: files})
+
+	files["b.tgz"] = []byte("b")
+
+	listed, err := client(f).Releases(context.Background(), repo, 1)
+	if err != nil || len(listed) != 1 || len(listed[0].Assets) != 1 || listed[0].Assets[0].Name != "a.tgz" {
+		t.Errorf("Releases after the caller's map changed = %+v, %v; want a.tgz alone, as published", listed, err)
 	}
 }
 

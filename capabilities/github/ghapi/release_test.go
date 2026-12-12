@@ -101,6 +101,8 @@ func TestActionsAccess(t *testing.T) {
 			call: set("organization"), want: nil, err: errAny, errHas: "returned 500", retryable: true, requests: []string{put(access)}},
 		{name: "SetActionsAccess refuses a level GitHub does not know, before any request",
 			call: set("everyone"), want: nil, err: errAny, errHas: `"everyone"`},
+		{name: "SetActionsAccess refuses enterprise, which GitHub's reference does not list, before any request",
+			call: set("enterprise"), want: nil, err: errAny, errHas: `"enterprise"`},
 	})
 }
 
