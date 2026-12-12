@@ -4,6 +4,7 @@ package ghapi_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -64,8 +65,8 @@ func TestReadReleaseAsset(t *testing.T) {
 		{name: "ReadReleaseAsset refuses a file longer than its bound, naming the bound",
 			routes: map[string][]reply{asset: {{body: strings.Repeat("x", 65)}}},
 			call:   read(64), want: "", err: errAny, errHas: "longer than 64 bytes", requests: []string{asset}},
-		{name: "ReadReleaseAsset names an asset GitHub does not show as not found",
-			call: read(1 << 20), want: "", err: ghapi.ErrRepoNotFound, requests: []string{asset}},
+		{name: "ReadReleaseAsset names an asset GitHub does not show as a missing asset, which a missing repository is not",
+			call: read(1 << 20), want: "", err: ghapi.ErrAssetNotFound, requests: []string{asset}},
 		{name: "ReadReleaseAsset leaves a server error retryable", routes: map[string][]reply{asset: {{http.StatusServiceUnavailable, `{"message":"unavailable for {auth}"}`}}},
 			call: read(1 << 20), want: "", err: errAny, errHas: "returned 503", retryable: true, requests: []string{asset}},
 	})
@@ -83,6 +84,9 @@ func TestActionsAccess(t *testing.T) {
 		{name: "ActionsAccess reads who outside the repository may call its workflows",
 			routes: map[string][]reply{get(access): {{body: `{"access_level":"none"}`}}},
 			call:   read, want: "none", requests: []string{get(access)}},
+		{name: "ActionsAccess fails on an answer naming no level GitHub takes, rather than reading it as a level",
+			routes: map[string][]reply{get(access): {{body: `{}`}}},
+			call:   read, want: "", err: errAny, errHas: `access level ""`, requests: []string{get(access)}},
 		{name: "ActionsAccess fails on a refused read", routes: map[string][]reply{get(access): {{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`}}},
 			call: read, want: "", err: errAny, errHas: "returned 403", requests: []string{get(access)}},
 		{name: "SetActionsAccess sends the level GitHub answers with no content",
@@ -98,4 +102,11 @@ func TestActionsAccess(t *testing.T) {
 		{name: "SetActionsAccess refuses a level GitHub does not know, before any request",
 			call: set("everyone"), want: nil, err: errAny, errHas: `"everyone"`},
 	})
+}
+
+func TestReadReleaseAsset_AMissingAssetIsNoMissingRepository(t *testing.T) {
+	_, err := serve(t, &fakeGitHub{}).ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20)
+	if !errors.Is(err, ghapi.ErrAssetNotFound) || errors.Is(err, ghapi.ErrRepoNotFound) {
+		t.Errorf("ReadReleaseAsset on a 404 = %v; want ErrAssetNotFound alone, so a caller never gives up on a repository that still exists", err)
+	}
 }
