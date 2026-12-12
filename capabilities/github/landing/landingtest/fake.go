@@ -315,6 +315,7 @@ func (f *Fake) Publish(rel Release) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs["tags/"+rel.Tag] = f.refs["heads/main"]
+	rel.Assets = maps.Clone(rel.Assets)
 	published := publishedRelease{Release: rel, ids: map[string]int64{}}
 	for _, name := range slices.Sorted(maps.Keys(rel.Assets)) {
 		f.lastAsset++
@@ -579,7 +580,7 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 	return http.StatusTeapot, map[string]any{"message": "landingtest serves no " + method + " " + rest}
 }
 
-// resolveCommit answers the commit a tag, a branch or a commit ID names, and 422 for a ref naming none, as GitHub does.
+// resolveCommit answers the commit a tag, a branch or a commit ID names, with its parent and the files it touched, and 422 for a ref naming none, as GitHub does.
 func (f *Fake) resolveCommit(ref string) (int, any) {
 	sha := cmp.Or(f.refs["tags/"+ref], f.refs["heads/"+ref])
 	if _, known := f.commits[ref]; sha == "" && known {
@@ -588,15 +589,32 @@ func (f *Fake) resolveCommit(ref string) (int, any) {
 	if sha == "" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "No commit found for SHA: " + ref}
 	}
-	return http.StatusOK, map[string]any{"sha": sha}
+	c := f.commits[sha]
+	before := f.commits[c.parent].tree
+	parents, files := []any{}, []any{}
+	if c.parent != "" {
+		parents = append(parents, map[string]any{"sha": c.parent})
+	}
+	for _, path := range slices.Sorted(maps.Keys(c.tree)) {
+		if was, ok := before[path]; !ok || was != c.tree[path] {
+			files = append(files, map[string]any{"filename": path})
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if _, ok := c.tree[path]; !ok {
+			files = append(files, map[string]any{"filename": path})
+		}
+	}
+	return http.StatusOK, map[string]any{"sha": sha, "parents": parents, "files": files}
 }
 
-// listReleases lists per_page releases newest first, 30 when the query names no number, as GitHub does.
+// listReleases lists per_page releases newest first, 30 when the query names no number and at most 100, as GitHub does.
 func (f *Fake) listReleases(perPage string) (int, any) {
 	n, err := strconv.Atoi(perPage)
 	if err != nil || n < 1 {
 		n = 30
 	}
+	n = min(n, 100)
 	out := []any{}
 	for _, rel := range f.releases[:min(n, len(f.releases))] {
 		files := []any{}

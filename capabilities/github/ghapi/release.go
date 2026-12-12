@@ -53,7 +53,7 @@ func (c *Client) ReadReleaseAsset(ctx context.Context, repoFullName string, id, 
 	return c.readOK(ctx, "/repos/"+repo+"/releases/assets/"+strconv.FormatInt(id, 10), "application/octet-stream", limit, ErrAssetNotFound)
 }
 
-var actionsAccessLevels = map[string]bool{"none": true, "user": true, "organization": true, "enterprise": true}
+var actionsAccessLevels = map[string]bool{"none": true, "user": true, "organization": true}
 
 func (c *Client) ActionsAccess(ctx context.Context, repoFullName string) (string, error) {
 	repo, err := SafeRepo(repoFullName)
@@ -67,7 +67,7 @@ func (c *Client) ActionsAccess(ctx context.Context, repoFullName string) (string
 		return "", err
 	}
 	if !actionsAccessLevels[access.Level] {
-		return "", fmt.Errorf("ghapi: GitHub answered actions access level %q for %s, none of none, user, organization or enterprise", access.Level, repo)
+		return "", fmt.Errorf("ghapi: GitHub answered actions access level %q for %s, none of none, user or organization", access.Level, repo)
 	}
 	return access.Level, nil
 }
@@ -79,7 +79,7 @@ func (c *Client) SetActionsAccess(ctx context.Context, repoFullName, level strin
 		return err
 	}
 	if !actionsAccessLevels[level] {
-		return fmt.Errorf("ghapi: actions access level %q is none of none, user, organization or enterprise", level)
+		return fmt.Errorf("ghapi: actions access level %q is none of none, user or organization", level)
 	}
 	path := "/repos/" + repo + "/actions/permissions/access"
 	status, header, raw, err := c.sendJSON(ctx, http.MethodPut, path, map[string]string{"access_level": level})

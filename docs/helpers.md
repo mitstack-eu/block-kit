@@ -2608,8 +2608,8 @@ methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
   on and does not test itself.
 - `ActionsAccess(ctx, repo)` reads which repositories outside a private one may
   call its workflows and actions, as GitHub names the level: `none`, `user`,
-  `organization` or `enterprise`. A read answering no level of those four
-  fails rather than returning an empty level.
+  or `organization`. A read answering no level of those three fails rather
+  than returning an empty level.
 - `SetActionsAccess(ctx, repo, level)` sets that level, and refuses any other
   level before a request.
 
@@ -2620,6 +2620,9 @@ is 32 MiB.
 releases, err := gh.Releases(ctx, "acme/widget", 30)
 if err != nil {
 	return err
+}
+if len(releases) == 0 || len(releases[0].Assets) == 0 {
+	return errors.New("acme/widget has no release with a file")
 }
 archive, err := gh.ReadReleaseAsset(ctx, "acme/widget", releases[0].Assets[0].ID, 32<<20)
 if err != nil {
