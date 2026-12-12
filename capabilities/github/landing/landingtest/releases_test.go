@@ -1,0 +1,97 @@
+package landingtest_test
+
+// The fake holds a repository's releases, their files and its Actions access the way GitHub answers them.
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
+)
+
+func TestFake_ListsReleasesNewestFirstWithTheirFiles(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	f.Publish(landingtest.Release{Tag: "v0.1.0", Assets: map[string][]byte{"b.tgz": []byte("bb"), "a.tgz": []byte("a")}})
+	f.Publish(landingtest.Release{Tag: "v0.2.0-rc.1", Prerelease: true})
+	f.Publish(landingtest.Release{Tag: "v0.2.0", Draft: true})
+
+	newest, err := client(f).Releases(context.Background(), repo, 1)
+	if err != nil || len(newest) != 1 || newest[0].TagName != "v0.2.0" || !newest[0].Draft {
+		t.Fatalf("Releases(1) = %+v, %v; want the draft v0.2.0 alone, the page per_page asks for", newest, err)
+	}
+	all, err := client(f).Releases(context.Background(), repo, 10)
+	tags := []string{}
+	for _, r := range all {
+		tags = append(tags, r.TagName)
+	}
+	if want := []string{"v0.2.0", "v0.2.0-rc.1", "v0.1.0"}; err != nil || !slices.Equal(tags, want) || !all[1].Prerelease {
+		t.Fatalf("Releases(10) = %v, %v; want %v, newest published first, with the prerelease marked", tags, err, want)
+	}
+	files := all[2].Assets
+	if len(files) != 2 || files[0].Name != "a.tgz" || files[0].Size != 1 || files[1].Name != "b.tgz" || files[1].Size != 2 || files[0].ID == files[1].ID {
+		t.Errorf("v0.1.0 lists files %+v; want a.tgz of 1 byte and b.tgz of 2, each with its own ID", files)
+	}
+}
+
+func TestFake_ServesAReleaseFilesBytesAndAnswers404ForAnUnknownOne(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "one\n"})
+	f.Publish(landingtest.Release{Tag: "v1.0.0", Assets: map[string][]byte{"pkg.tgz": []byte("packed")}})
+	listed, err := client(f).Releases(context.Background(), repo, 1)
+	if err != nil || len(listed) != 1 || len(listed[0].Assets) != 1 {
+		t.Fatalf("Releases = %+v, %v; want v1.0.0 with its one file", listed, err)
+	}
+
+	data, err := client(f).ReadReleaseAsset(context.Background(), repo, listed[0].Assets[0].ID, 1<<10)
+	if err != nil || string(data) != "packed" {
+		t.Errorf("ReadReleaseAsset = %q, %v; want the bytes uploaded", data, err)
+	}
+	if _, err := client(f).ReadReleaseAsset(context.Background(), repo, listed[0].Assets[0].ID+1000, 1<<10); !errors.Is(err, ghapi.ErrAssetNotFound) {
+		t.Errorf("ReadReleaseAsset of an unknown ID = %v; want ErrAssetNotFound", err)
+	}
+}
+
+func TestFake_ResolvesATagToTheCommitMainHeldWhenItWasPublished(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"check.yml": "at the tag\n"})
+	tagged := f.Head()
+	f.Publish(landingtest.Release{Tag: "v1.0.0"})
+	f.Seed(map[string]string{"check.yml": "after the tag\n"})
+	c := client(f)
+
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.ReadJSON(context.Background(), "/repos/"+repo+"/commits/v1.0.0", 1<<16, &commit); err != nil || commit.SHA != tagged {
+		t.Fatalf("GET commits/v1.0.0 = %q, %v; want %q, the commit main held at the release", commit.SHA, err, tagged)
+	}
+	content, found, err := c.ReadFileAt(context.Background(), repo, commit.SHA, "check.yml")
+	if err != nil || !found || string(content) != "at the tag\n" {
+		t.Errorf("ReadFileAt(the tag's commit) = %q, %v, %v; want the file as the tag holds it", content, found, err)
+	}
+	if err := c.ReadJSON(context.Background(), "/repos/"+repo+"/commits/v9.9.9", 1<<16, &commit); err == nil || errors.Is(err, ghapi.ErrRepoNotFound) {
+		t.Errorf("GET commits/v9.9.9 = %v; want the 422 GitHub answers for a ref naming no commit", err)
+	}
+}
+
+func TestFake_HoldsTheActionsAccessLevelASetChanges(t *testing.T) {
+	f := landingtest.New(t, repo)
+	c := client(f)
+	if level, err := c.ActionsAccess(context.Background(), repo); err != nil || level != "none" {
+		t.Fatalf("ActionsAccess of a new repository = %q, %v; want none, GitHub's level for a private one", level, err)
+	}
+	f.AllowActionsFrom("enterprise")
+	if level, err := c.ActionsAccess(context.Background(), repo); err != nil || level != "enterprise" {
+		t.Fatalf("ActionsAccess after AllowActionsFrom(enterprise) = %q, %v", level, err)
+	}
+
+	err := c.SetActionsAccess(context.Background(), repo, "organization")
+
+	if err != nil || f.ActionsAccess() != "organization" || len(f.Writes()) != 1 {
+		t.Errorf("SetActionsAccess = %v, leaving %q after writes %v; want organization set by one PUT", err, f.ActionsAccess(), f.Writes())
+	}
+}
