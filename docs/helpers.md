@@ -2598,14 +2598,20 @@ A block that follows a repository's releases lists them with
 GitHub's order, newest created first, drafts and prereleases among them. Each
 `Release` carries its tag and its attached files. `ReadReleaseAsset(ctx, repo,
 id, limit)` downloads one of those files by its `ID` and refuses one longer
-than `limit` bytes. It asks GitHub for the file's bytes, and Go's HTTP client
-drops the token when GitHub's redirect leads to the host that serves the file.
+than `limit` bytes. A file GitHub answers 404 for fails with
+`ghapi.ErrAssetNotFound`, never `ghapi.ErrRepoNotFound`, so a block does not
+read a deleted file as a deleted repository. GitHub redirects the download to
+the host that serves the file, and Go's HTTP client drops the token on that
+redirect, so the token never leaves GitHub and the block needs no step of its
+own to keep it there.
 
 `ActionsAccess(ctx, repo)` reads which repositories outside a private one may
 call its workflows and actions, as GitHub names the level: `none`, `user`,
 `organization` or `enterprise`. `SetActionsAccess(ctx, repo, level)` sets it,
-and refuses any other level before a request. The code is in
-`capabilities/github/ghapi/release.go`.
+and refuses any other level before a request. A read answering no level of
+those four fails rather than returning an empty level. The code is in
+`capabilities/github/ghapi/release.go`. In the example, `gh` is the block's
+`*ghapi.Client`.
 
 ```go
 releases, err := gh.Releases(ctx, "acme/widget", 30)
@@ -2618,8 +2624,9 @@ archive, err := gh.ReadReleaseAsset(ctx, "acme/widget", releases[0].Assets[0].ID
 Every call reads GitHub's answer whole and refuses one longer than its bound,
 naming the call and the bound, so a cut-off copy never decodes into an empty
 SHA. An answer over 8 KiB is ordinary: a create-tree answer lists each root
-entry, and a commit answer carries the whole message. The bounds sit in
-`revision.go`.
+entry, and a commit answer carries the whole message. The bounds are the
+package's constants named `max` and the answer they bound, such as
+`maxCommitBody`.
 
 A GitHub answer that a retry cannot change fails the subscription at once.
 `ghapi.AnswerError(route, status, header, body, token)` turns a 422, or a 403

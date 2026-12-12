@@ -2,15 +2,14 @@ package ghapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-
-	"github.com/mitstack-eu/block-kit/helpers/bounded"
 )
 
-// maxReleasesBody bounds one page of releases, whose notes GitHub sends whole.
-const maxReleasesBody = 4 << 20
+// maxReleasesBody bounds one page of 100 releases, whose notes GitHub sends whole at up to 125,000 characters each.
+const maxReleasesBody = 16 << 20
 
 // Release is one release of a repository and the files attached to it.
 type Release struct {
@@ -43,35 +42,17 @@ func (c *Client) Releases(ctx context.Context, repoFullName string, n int) ([]Re
 	return releases, nil
 }
 
+// ErrAssetNotFound is returned by ReadReleaseAsset when GitHub answers 404 for the file, as it does once its release is deleted or re-created.
+var ErrAssetNotFound = errors.New("ghapi: the release file answers 404, so it is gone or the token cannot see it")
+
 // ReadReleaseAsset downloads the release file id of repoFullName, refusing one longer than limit bytes.
 func (c *Client) ReadReleaseAsset(ctx context.Context, repoFullName string, id, limit int64) ([]byte, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
 		return nil, err
 	}
-	path := "/repos/" + repo + "/releases/assets/" + strconv.FormatInt(id, 10)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ghapi: build request: %w", err)
-	}
-	c.headers(req)
-	// GitHub answers this Accept with a redirect to the file, and the redirect drops the token on the other host.
-	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := c.HTTPClient().Do(req)
-	if err != nil {
-		return nil, SendError(http.MethodGet, path, err)
-	}
-	defer resp.Body.Close()
-	raw, err := bounded.Read(resp, "GET "+path, limit)
-	switch {
-	case err != nil:
-		return nil, fmt.Errorf("ghapi: %w", err)
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, fmt.Errorf("github GET %s answered 404: %w", path, ErrRepoNotFound)
-	case resp.StatusCode != http.StatusOK:
-		return nil, AnswerError("GET "+path, resp.StatusCode, resp.Header, raw[:min(len(raw), 4<<10)], c.Token)
-	}
-	return raw, nil
+	// This Accept makes GitHub redirect to the file's bytes, and Go's client drops the token when that redirect leaves GitHub's host.
+	return c.readOK(ctx, "/repos/"+repo+"/releases/assets/"+strconv.FormatInt(id, 10), "application/octet-stream", limit, ErrAssetNotFound)
 }
 
 // actionsAccessLevels are the levels GitHub takes for which repositories outside one may call its workflows and actions.
@@ -88,6 +69,9 @@ func (c *Client) ActionsAccess(ctx context.Context, repoFullName string) (string
 	}
 	if err := c.ReadJSON(ctx, "/repos/"+repo+"/actions/permissions/access", maxRepoBody, &access); err != nil {
 		return "", err
+	}
+	if !actionsAccessLevels[access.Level] {
+		return "", fmt.Errorf("ghapi: GitHub answered actions access level %q for %s, none of none, user, organization or enterprise", access.Level, repo)
 	}
 	return access.Level, nil
 }

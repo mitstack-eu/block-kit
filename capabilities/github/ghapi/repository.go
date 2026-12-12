@@ -82,17 +82,26 @@ func (c *Client) RecentCommits(ctx context.Context, repoFullName, branch string,
 
 // ReadJSON decodes the 200 answer to a GET of path, read up to limit bytes, into v, wrapping ErrRepoNotFound for a 404 and refusing any other answer with its token-scrubbed body.
 func (c *Client) ReadJSON(ctx context.Context, path string, limit int64, v any) error {
-	status, raw, header, err := c.get(ctx, path, limit)
-	switch {
-	case err != nil:
+	raw, err := c.readOK(ctx, path, "", limit, ErrRepoNotFound)
+	if err != nil {
 		return err
-	case status == http.StatusNotFound:
-		return fmt.Errorf("github GET %s answered 404: %w", path, ErrRepoNotFound)
-	case status != http.StatusOK:
-		return AnswerError("GET "+path, status, header, raw[:min(len(raw), 4<<10)], c.Token)
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		return fmt.Errorf("ghapi: decode the answer to GET %s: %w", path, err)
 	}
 	return nil
+}
+
+// readOK returns the body of a 200 answer to GET path, wrapping notFound on a 404 and passing any other answer through AnswerError.
+func (c *Client) readOK(ctx context.Context, path, accept string, limit int64, notFound error) ([]byte, error) {
+	status, raw, header, err := c.getAccepting(ctx, path, accept, limit)
+	switch {
+	case err != nil:
+		return nil, err
+	case status == http.StatusNotFound:
+		return nil, fmt.Errorf("github GET %s answered 404: %w", path, notFound)
+	case status != http.StatusOK:
+		return nil, AnswerError("GET "+path, status, header, raw[:min(len(raw), 4<<10)], c.Token)
+	}
+	return raw, nil
 }
