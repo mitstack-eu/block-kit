@@ -46,9 +46,10 @@ type reply struct {
 var notFound = reply{http.StatusNotFound, `{"message":"Not Found"}`}
 
 type call struct {
-	key  string
-	body map[string]any
-	auth string
+	key    string
+	body   map[string]any
+	auth   string
+	accept string
 }
 
 // fakeGitHub answers each "METHOD request-URI" from its routes, consuming replies in order with the last one repeating, and records every request.
@@ -66,7 +67,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.RequestURI()
 	var body map[string]any
 	decodeErr := json.NewDecoder(r.Body).Decode(&body)
-	f.calls = append(f.calls, call{key: key, body: body, auth: r.Header.Get("Authorization")})
+	f.calls = append(f.calls, call{key: key, body: body, auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept")})
 	if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
 		http.Error(w, "the fake GitHub could not decode the request body: "+decodeErr.Error(), http.StatusBadRequest)
 		return
@@ -97,6 +98,18 @@ func (f *fakeGitHub) keys() []string {
 		out = append(out, c.key)
 	}
 	return out
+}
+
+// accepts returns the Accept header of the first request to key.
+func (f *fakeGitHub) accepts(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c.key == key {
+			return c.accept
+		}
+	}
+	return ""
 }
 
 // bodies returns the decoded bodies of every request to key, in order.
