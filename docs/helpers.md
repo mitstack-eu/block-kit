@@ -3905,8 +3905,12 @@ itself off then whatever its script does. The platform issues the mailbox's
 upload token when `Begin` opens it, and `Begin` hands it to the helper in its
 start-up script. The token works for the mailbox's 15 minutes, and for one
 deposit only. The helper hands a refused deposit to curl's own retries,
-which wait longer after each refusal and stop half a minute before the
-mailbox expires. The helper then powers off.
+whose wait doubles after each refusal, from one second. curl starts no new
+wait once half a minute before the mailbox's expiry has passed, though the
+try after its last wait can land after the expiry and be refused. A
+refusal lasting about eight minutes can therefore lose the deposit. `Finish`
+then finds the mailbox expired empty, cleans up and returns an error, and the
+block can begin the step again. The helper powers off after its last try.
 
 It checks the rescue system's host key against the MD5 or SHA256
 fingerprints Robot named. When Robot named none, it accepts the first key

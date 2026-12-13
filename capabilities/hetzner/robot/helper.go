@@ -211,7 +211,7 @@ func readDeposit(content []byte) (string, error) {
 	return out, nil
 }
 
-// depositDeadline stops the helper's deposit retries shortly before the mailbox expires, since a later one is refused.
+// depositDeadline is when curl starts no new deposit retry, shortly before the mailbox expires and refuses one.
 func depositDeadline(box mailbox.Box) time.Time {
 	if box.ExpiresAt.IsZero() {
 		return time.Now().Add(14 * time.Minute)
