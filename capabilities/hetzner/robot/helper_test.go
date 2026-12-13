@@ -4,14 +4,18 @@ package robot_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -177,7 +181,9 @@ func TestHelper_FinishAnswersTheDepositAndLeavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead))
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
+		t.Fatal(err)
+	}
 
 	out, done, err := h.helper.Finish(ctx, h.target, pending)
 
@@ -197,7 +203,9 @@ func TestHelper_AFailedStepAnswersItsStatusAndOutputAndLeavesNothing(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.platform.Deposit(pending.Mailbox, []byte("exit 3\nrescue: no disk has serial X\n"))
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 3\nrescue: no disk has serial X\n")); err != nil {
+		t.Fatal(err)
+	}
 
 	_, done, err := h.helper.Finish(ctx, h.target, pending)
 
@@ -232,7 +240,9 @@ func TestHelper_AnUnreadableDepositFailsAndLeavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.platform.Deposit(pending.Mailbox, []byte("not a status line\n"))
+	if err := h.platform.Deposit(pending.Mailbox, []byte("not a status line\n")); err != nil {
+		t.Fatal(err)
+	}
 
 	_, done, err := h.helper.Finish(ctx, h.target, pending)
 
@@ -467,7 +477,7 @@ for a in "$@"; do case "$a" in UserKnownHostsFile=*) known=${a#UserKnownHostsFil
 last=${@: -1}
 if [ "$last" = true ]; then
   echo "198.51.100.20 ssh-ed25519 AAAAhostkey" > "$known"
-  for a in "$@"; do case "$a" in -i) ;; esac; done
+  printf '%s\n' "$@" > "$STUB_DIR/ssh-first-args"
   key=$(printf '%s\n' "$@" | grep -A1 -x -- -i | tail -1)
   cp "$key" "$STUB_DIR/key"
   exit 0
@@ -500,6 +510,9 @@ echo "$*" >> "$STUB_DIR/shutdown"
 `,
 		"sleep": `#!/bin/bash
 `,
+		"date": `#!/bin/bash
+if [ -n "${STUB_NOW:-}" ] && [ "$1" = +%s ]; then echo "$STUB_NOW"; else exec ` + realDate(t) + ` "$@"; fi
+`,
 	}
 	for name, body := range stubs {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
@@ -531,8 +544,9 @@ func TestHelper_TheUserDataRunsTheStepOnTheRescueSystemAndDepositsItsOutput(t *t
 	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
 
 	args := strings.Split(strings.TrimSpace(run.read(t, "ssh-args")), "\n")
-	if got := args[len(args)-7:]; !slices.Equal(got, []string{"root@" + serverIP, "bash", "-s", "--", "write", "4000", "10.0.1.2/24"}) && !slices.Equal(args[len(args)-8:], []string{"root@" + serverIP, "bash", "-s", "--", "write", "4000", "10.0.1.2/24", handOffPin}) {
-		t.Errorf("the rescue login ran %q, want root@%s bash -s -- write 4000 10.0.1.2/24 %s", args, serverIP, handOffPin)
+	want := []string{"root@" + serverIP, "bash", "-s", "--", "write", "4000", "10.0.1.2/24", handOffPin}
+	if len(args) < len(want) || !slices.Equal(args[len(args)-len(want):], want) {
+		t.Errorf("the rescue login ran %q, want it to end %q", args, want)
 	}
 	if !slices.Contains(args, "StrictHostKeyChecking=yes") {
 		t.Errorf("the step's login ran with %q, want StrictHostKeyChecking=yes against the key the first login recorded", args)
@@ -641,4 +655,113 @@ func TestParseHardware_ReadsTheRescueScriptsReadAndChoosesTheFirstSerial(t *test
 	if err != nil || !hw.EFI || hw.MAC.String() != "02:00:00:00:00:01" || hw.Disk != firstSerial {
 		t.Errorf("ParseHardware answered %+v, %v, want UEFI, card 02:00:00:00:00:01 and disk %s", hw, err, firstSerial)
 	}
+}
+
+func TestHelper_TheUserDataRunsTheStepWhenRobotNamesNoHostKey(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.robot.HostKeys = nil
+	_, userData := beginAndRender(t, h, "read")
+
+	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
+
+	if first := run.read(t, "ssh-first-args"); !strings.Contains(first, "StrictHostKeyChecking=accept-new") {
+		t.Errorf("the first login ran %q, want it to accept and record the key the rescue system presents", first)
+	}
+	if args := run.read(t, "ssh-args"); !strings.Contains(args, "StrictHostKeyChecking=yes") {
+		t.Errorf("the step's login ran %q, want it held to the key the first login recorded", args)
+	}
+	if got := run.read(t, "ssh-stdin"); got != rescueScriptText {
+		t.Errorf("the rescue login read %q, want the block's rescue script and nothing else", got)
+	}
+	if got := run.read(t, "deposit"); got != "exit 0\n"+hardwareRead {
+		t.Errorf("the helper deposited %q, want the step's output", got)
+	}
+}
+
+func TestHelper_TheUserDataGivesUpItsDepositAtTheDeadlineAndPowersOff(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	_, userData := beginAndRender(t, h, "read")
+	t.Setenv("STUB_CURL_FAILS", "1000")
+	t.Setenv("STUB_NOW", "99999999999")
+
+	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
+
+	if got := strings.TrimSpace(run.read(t, "curl-attempts")); got != "1" {
+		t.Errorf("curl ran %s times past the deadline, want 1", got)
+	}
+	if got := run.read(t, "shutdown"); !strings.Contains(got, "-P now") {
+		t.Errorf("shutdown ran %q, want the helper powered off once it gave up", got)
+	}
+}
+
+func TestHelper_TheUserDataDepositsAFailureWhenItsScriptCannotBeDecoded(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	_, userData := beginAndRender(t, h, "read")
+	encoded := base64.StdEncoding.EncodeToString([]byte(rescueScriptText))
+	if !strings.Contains(userData, encoded) {
+		t.Fatal("the user data does not carry the rescue script base64-encoded")
+	}
+	userData = strings.Replace(userData, encoded, "!!not base64!!", 1)
+
+	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
+
+	if args := run.read(t, "ssh-args"); args != "" {
+		t.Errorf("the helper ran a step it could not decode, with %q", args)
+	}
+	if got := run.read(t, "deposit"); !strings.HasPrefix(got, "exit 255\n") {
+		t.Errorf("the helper deposited %q, want status 255, since an empty script would answer a success", got)
+	}
+}
+
+func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fails func(r *http.Request) bool
+	}{
+		{"Robot answers the rescue boot with an error after making it", func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/boot/") && strings.HasSuffix(r.URL.Path, "/rescue")
+		}},
+		{"Robot answers the rescue window's firewall write with an error after making it", firewallWrite(2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			var failed atomic.Bool
+			proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
+				if !failed.Load() && tc.fails(resp.Request) {
+					failed.Store(true)
+					_ = resp.Body.Close()
+					resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
+					resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
+					resp.ContentLength = -1
+					resp.Header.Del("Content-Length")
+				}
+				return nil
+			})
+			h.helper.Robot = h.robot.ClientAt(proxy.URL)
+
+			_, err := h.helper.Begin(context.Background(), h.target, "read")
+
+			if err == nil || !failed.Load() {
+				t.Fatalf("Begin answered %v with the failure sent %v, want the failure", err, failed.Load())
+			}
+			assertNothingLeft(t, h, true)
+		})
+	}
+}
+
+// firewallWrite matches the nth firewall write.
+func firewallWrite(n int32) func(r *http.Request) bool {
+	var seen atomic.Int32
+	return func(r *http.Request) bool {
+		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/firewall/") && seen.Add(1) == n
+	}
+}
+
+func realDate(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("date")
+	if err != nil {
+		t.Skip("date is not installed")
+	}
+	return path
 }
