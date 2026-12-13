@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -404,8 +405,19 @@ func TestHelper_TheUserDataRetriesItsDepositUntilItLands(t *testing.T) {
 
 	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
 
+	if got := strings.TrimSpace(run.read(t, "curl-runs")); got != "1" {
+		t.Errorf("the helper ran curl %s times, want once, with curl's own retries and no wait loop of the helper's", got)
+	}
 	if got := strings.TrimSpace(run.read(t, "curl-attempts")); got != "4" {
-		t.Errorf("curl ran %s times, want 4: three refused deposits and the one that landed", got)
+		t.Errorf("curl tried %s times, want 4: three refused deposits and the one that landed", got)
+	}
+	args := strings.Split(strings.TrimSpace(run.read(t, "curl-args")), "\n")
+	left := -1
+	if i := slices.Index(args, "--retry-max-time"); i >= 0 && i+1 < len(args) {
+		left, _ = strconv.Atoi(args[i+1])
+	}
+	if left <= 0 || left > 15*60-30 {
+		t.Errorf("curl retried for %d seconds, want the time left before half a minute ahead of the mailbox's expiry", left)
 	}
 	if got := run.read(t, "deposit"); got != "exit 0\n"+hardwareRead {
 		t.Errorf("the helper deposited %q, want the step's status and output", got)
@@ -494,21 +506,29 @@ case "$*" in
 esac
 `,
 		"curl": `#!/bin/bash
-attempts=$(( $(cat "$STUB_DIR/curl-attempts" 2>/dev/null || echo 0) + 1 ))
-echo "$attempts" > "$STUB_DIR/curl-attempts"
-if [ "$attempts" -le "${STUB_CURL_FAILS:-0}" ]; then cat > /dev/null; exit 7; fi
+echo $(( $(cat "$STUB_DIR/curl-runs" 2>/dev/null || echo 0) + 1 )) > "$STUB_DIR/curl-runs"
 printf '%s\n' "$@" > "$STUB_DIR/curl-args"
-cat > "$STUB_DIR/curl-stdin"
-prev=
+retries=0 every=no prev= data=
 for a in "$@"; do
-  if [ "$prev" = --data-binary ]; then cp "${a#@}" "$STUB_DIR/deposit"; fi
+  case "$prev" in --retry) retries=$a ;; --data-binary) data=${a#@} ;; esac
+  if [ "$a" = --retry-all-errors ]; then every=yes; fi
   prev=$a
 done
+if [ "$every" = no ]; then retries=0; fi
+stdin=$(cat)
+for (( try = 0; try <= retries; try++ )); do
+  attempts=$(( $(cat "$STUB_DIR/curl-attempts" 2>/dev/null || echo 0) + 1 ))
+  echo "$attempts" > "$STUB_DIR/curl-attempts"
+  if [ "$attempts" -gt "${STUB_CURL_FAILS:-0}" ]; then
+    printf '%s\n' "$stdin" > "$STUB_DIR/curl-stdin"
+    cp "$data" "$STUB_DIR/deposit"
+    exit 0
+  fi
+done
+exit 7
 `,
 		"shutdown": `#!/bin/bash
 echo "$*" >> "$STUB_DIR/shutdown"
-`,
-		"sleep": `#!/bin/bash
 `,
 		"date": `#!/bin/bash
 if [ -n "${STUB_NOW:-}" ] && [ "$1" = +%s ]; then echo "$STUB_NOW"; else exec ` + realDate(t) + ` "$@"; fi
@@ -687,7 +707,10 @@ func TestHelper_TheUserDataGivesUpItsDepositAtTheDeadlineAndPowersOff(t *testing
 	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
 
 	if got := strings.TrimSpace(run.read(t, "curl-attempts")); got != "1" {
-		t.Errorf("curl ran %s times past the deadline, want 1", got)
+		t.Errorf("curl tried %s times past the deadline, want 1", got)
+	}
+	if got := strings.TrimSpace(run.read(t, "curl-runs")); got != "1" {
+		t.Errorf("the helper ran curl %s times past the deadline, want 1", got)
 	}
 	if got := run.read(t, "shutdown"); !strings.Contains(got, "-P now") {
 		t.Errorf("shutdown ran %q, want the helper powered off once it gave up", got)
