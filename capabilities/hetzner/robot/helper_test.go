@@ -417,7 +417,7 @@ func TestHelper_TheUserDataRetriesItsDepositUntilItLands(t *testing.T) {
 		left, _ = strconv.Atoi(args[i+1])
 	}
 	if left <= 0 || left > 15*60-30 {
-		t.Errorf("curl retried for %d seconds, want the time left before half a minute ahead of the mailbox's expiry", left)
+		t.Errorf("curl was given --retry-max-time %d, want the seconds left before the deposit deadline", left)
 	}
 	if got := run.read(t, "deposit"); got != "exit 0\n"+hardwareRead {
 		t.Errorf("the helper deposited %q, want the step's status and output", got)
