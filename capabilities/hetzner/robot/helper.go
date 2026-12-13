@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -78,8 +79,7 @@ func (e *StepFailed) Error() string {
 	return withOutput(fmt.Errorf("the rescue step exited %d", e.Status), strings.TrimSpace(e.Output)).Error()
 }
 
-// Begin adopts the server, boots its rescue system with a one-time key and starts a helper the rescue window alone
-// admits, which runs the script with args. A failure leaves no helper, mailbox, key or window behind.
+// Begin leaves no helper, mailbox, key or rescue window behind when it fails.
 func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, error) {
 	for _, a := range args {
 		if !stepArgRe.MatchString(a) {
@@ -105,11 +105,22 @@ func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, e
 	}
 	var p Pending
 	booted, err := h.begin(ctx, t, server, args, &p)
-	if err != nil {
-		return Pending{}, errors.Join(err, h.cleanUp(ctx, t, p, booted))
+	if err == nil {
+		return p, nil
 	}
-	return p, nil
+	if cleanErr := h.cleanUp(ctx, t, p, booted); cleanErr != nil {
+		// The caller needs p to finish the clean-up through Abandon.
+		return p, errors.Join(err, &CleanUpFailed{Err: cleanErr})
+	}
+	return Pending{}, err
 }
+
+// CleanUpFailed is a clean-up that left something of the step standing; Abandon with the same Pending tries again.
+type CleanUpFailed struct{ Err error }
+
+func (e *CleanUpFailed) Error() string { return "cleaning up the helper's step: " + e.Err.Error() }
+
+func (e *CleanUpFailed) Unwrap() error { return e.Err }
 
 func (h Helper) begin(ctx context.Context, t Target, server Server, args []string, p *Pending) (booted bool, err error) {
 	rescueIP, err := netip.ParseAddr(server.IP)
@@ -149,36 +160,42 @@ func (h Helper) begin(ctx context.Context, t Target, server Server, args []strin
 		return booted, err
 	}
 	id, public, err := h.Cloud.CreateHelper(ctx, HelperServer{Name: t.Name + "-helper", Location: server.Location(), UserData: userData, Outbound: outbound})
+	p.Helper = id
 	if err != nil {
 		return booted, fmt.Errorf("creating the helper of server %d: %w", t.Server, err)
 	}
-	p.Helper = id
 	if _, err := h.Robot.OpenRescueWindow(ctx, t.Server, public); err != nil {
 		return booted, err
 	}
 	return booted, nil
 }
 
-// Finish answers false while the helper has not deposited. Once it has, or once its mailbox is gone, it cleans up as
-// Abandon does and answers the step's output, a *StepFailed, or why the helper reported nothing.
+// Finish answers false while the helper has not deposited, and otherwise cleans up as Abandon does and answers the step's output or why there is none.
 func (h Helper) Finish(ctx context.Context, t Target, p Pending) (string, bool, error) {
 	content, filled, err := h.Mailboxes.Take(ctx, p.Mailbox)
 	switch {
 	case errors.Is(err, mailbox.ErrMissing):
-		return "", true, errors.Join(fmt.Errorf("the helper of server %d deposited nothing before its mailbox expired", t.Server), h.cleanUp(ctx, t, p, true))
+		return "", true, errors.Join(fmt.Errorf("the platform holds no deposit from the helper of server %d: its mailbox expired empty, or a lost answer already took it", t.Server),
+			cleanUpFailed(h.cleanUp(ctx, t, p, true)))
 	case err != nil:
 		return "", false, err
 	case !filled:
 		return "", false, nil
 	}
 	out, stepErr := readDeposit(content)
-	return out, true, errors.Join(stepErr, h.cleanUp(ctx, t, p, true))
+	return out, true, errors.Join(stepErr, cleanUpFailed(h.cleanUp(ctx, t, p, true)))
 }
 
-// Abandon deletes the helper and the mailbox p names, clears the rescue boot and its key, and restores the firewall.
-// It resets the server into its disk only once p names a helper or a mailbox, since only then had the rescue boot begun.
+func cleanUpFailed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &CleanUpFailed{Err: err}
+}
+
+// Abandon resets the server even for an empty p, since a step whose Pending was lost may have left it in rescue.
 func (h Helper) Abandon(ctx context.Context, t Target, p Pending) error {
-	return h.cleanUp(ctx, t, p, p != Pending{})
+	return h.cleanUp(ctx, t, p, true)
 }
 
 func (h Helper) cleanUp(ctx context.Context, t Target, p Pending, booted bool) error {
@@ -228,15 +245,22 @@ func readDeposit(content []byte) (string, error) {
 	return out, nil
 }
 
-// helperOutbound admits the rescue system's SSH and the platform's HTTPS on 443, the port the platform serves
-// mailboxes on, whatever port a stand-in's upload address names.
+// depositDeadline stops the helper's deposit retries shortly before the mailbox expires, since a later one is refused.
+func depositDeadline(box mailbox.Box) time.Time {
+	if box.ExpiresAt.IsZero() {
+		return time.Now().Add(14 * time.Minute)
+	}
+	return box.ExpiresAt.Add(-30 * time.Second)
+}
+
 func helperOutbound(rescue netip.Addr, box mailbox.Box) ([]netip.AddrPort, error) {
-	if _, err := uploadPort(box.UploadURL); err != nil {
+	port, err := uploadPort(box.UploadURL)
+	if err != nil {
 		return nil, err
 	}
 	outbound := []netip.AddrPort{netip.AddrPortFrom(rescue, 22)}
 	for _, a := range box.Addresses {
-		outbound = append(outbound, netip.AddrPortFrom(a, 443))
+		outbound = append(outbound, netip.AddrPortFrom(a, port))
 	}
 	return outbound, nil
 }
@@ -289,6 +313,7 @@ func helperUserData(key RescueKey, hostKeys []string, rescue netip.Addr, script 
 		"@RESOLVE@", resolve,
 		"@POWEROFF@", strconv.Itoa(helperPowerOffMinutes),
 		"@KEEP@", strconv.Itoa(depositOutputBytes),
+		"@DEADLINE@", strconv.FormatInt(depositDeadline(box).Unix(), 10),
 	)
 	return replacer.Replace(helperScript), nil
 }
@@ -321,7 +346,10 @@ if [ "$status" -eq 0 ]; then
   "${login[@]}" -o StrictHostKeyChecking=yes root@@RESCUE@ bash -s -- @ARGS@ < "$work/rescue.sh" > "$work/out" 2>&1 || status=$?
 fi
 { printf 'exit %d\n' "$status"; tail -c @KEEP@ "$work/out"; } > "$work/deposit"
-printf '%s' '@HEADER@' | base64 -d | curl --silent --show-error --fail --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 10 --max-time 30 @RESOLVE@ -X PUT -H @- --data-binary @"$work/deposit" '@URL@'
+until printf '%s' '@HEADER@' | base64 -d | curl --silent --show-error --fail --connect-timeout 10 --max-time 30 @RESOLVE@ -X PUT -H @- --data-binary @"$work/deposit" '@URL@'; do
+  [ "$(date +%s)" -lt @DEADLINE@ ] || break
+  sleep 10
+done
 rm -rf "$work"
 shutdown -P now
 `

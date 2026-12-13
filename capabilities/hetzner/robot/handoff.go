@@ -232,12 +232,13 @@ func ParseHardware(out string) (Hardware, error) {
 	var hw Hardware
 	var err error
 	var serials []string
+	firmware := false
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		switch {
 		case len(fields) == 2 && fields[0] == "efi":
-			hw.EFI = fields[1] == "yes"
+			hw.EFI, firmware = fields[1] == "yes", true
 		case len(fields) == 2 && fields[0] == "mac":
 			if hw.MAC, err = net.ParseMAC(fields[1]); err != nil {
 				return hw, fmt.Errorf("the rescue system named the MAC %q: %w", fields[1], err)
@@ -248,6 +249,10 @@ func ParseHardware(out string) (Hardware, error) {
 	}
 	slices.Sort(serials)
 	switch {
+	case scanner.Err() != nil:
+		return hw, fmt.Errorf("reading the rescue system's hardware read: %w", scanner.Err())
+	case !firmware:
+		return hw, errors.New("the rescue system's read names no firmware, so the install cannot tell a UEFI boot from a BIOS one")
 	case hw.MAC == nil:
 		return hw, errors.New("the rescue system named no MAC for the card its default route leaves by")
 	case len(serials) == 0:

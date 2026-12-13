@@ -59,7 +59,7 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("mailbox %s: the platform answered %d: %s", r.Call, r.Status, r.Message)
 }
 
-// Open opens a mailbox and names its upload host's IPv4 addresses, closing it again when the host has none.
+// Open opens a mailbox and names its upload host's IPv4 addresses, closing it again when it cannot name any.
 func (p Platform) Open(ctx context.Context) (Box, error) {
 	raw, err := p.call(ctx, "open", http.MethodPost, p.path(), http.StatusCreated)
 	if err != nil {
@@ -71,14 +71,31 @@ func (p Platform) Open(ctx context.Context) (Box, error) {
 		UploadToken string    `json:"uploadToken"`
 		ExpiresAt   time.Time `json:"expiresAt"`
 	}
-	if err := json.Unmarshal(raw, &answer); err != nil || answer.ID == "" || answer.UploadURL == "" || answer.UploadToken == "" {
-		return Box{}, errors.New("mailbox open: the platform's answer is not an opened mailbox")
+	jsonErr := json.Unmarshal(raw, &answer)
+	if jsonErr != nil || answer.ID == "" || answer.UploadURL == "" || answer.UploadToken == "" {
+		err := fmt.Errorf("mailbox open: the platform's answer is not an opened mailbox: %w", cmpErr(jsonErr, "it lacks the id, the upload address or the upload token"))
+		return Box{}, errors.Join(err, p.closeUnused(ctx, answer.ID))
 	}
 	box := Box{ID: answer.ID, UploadURL: answer.UploadURL, UploadToken: answer.UploadToken, ExpiresAt: answer.ExpiresAt}
 	if box.Addresses, err = p.addresses(ctx, box.UploadURL); err != nil {
-		return Box{}, errors.Join(err, p.Close(ctx, box.ID))
+		return Box{}, errors.Join(err, p.closeUnused(ctx, box.ID))
 	}
 	return box, nil
+}
+
+// closeUnused closes a mailbox Open cannot hand back, even once ctx has ended, so it holds none of the subscription's open slots.
+func (p Platform) closeUnused(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	return p.Close(context.WithoutCancel(ctx), id)
+}
+
+func cmpErr(err error, otherwise string) error {
+	if err != nil {
+		return err
+	}
+	return errors.New(otherwise)
 }
 
 // Take answers the deposit and true once the mailbox is filled, deleting it, and false while it waits.
@@ -137,7 +154,7 @@ func (p Platform) call(ctx context.Context, call, method, target string, want in
 	case resp.StatusCode == http.StatusNotFound && call != "open":
 		return nil, ErrMissing
 	case resp.StatusCode != want:
-		return nil, &Refusal{Status: resp.StatusCode, Call: call, Message: message(raw)}
+		return nil, errors.Join(&Refusal{Status: resp.StatusCode, Call: call, Message: message(raw)}, readErr)
 	}
 	return raw, readErr
 }

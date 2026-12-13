@@ -3797,7 +3797,8 @@ A step takes two calls, since a call ends long before a step does:
    before any write. It then adopts the server, couples its vSwitch, writes
    the target's firewall and boots the rescue system with a one-time key.
    Next it opens a mailbox and creates the helper, whose firewall admits the
-   rescue system's SSH and the platform's HTTPS on 443 and nothing else.
+   rescue system's SSH and the port the upload address names, 443 on the
+   platform, and nothing else.
    Last, it opens one rescue SSH rule from the helper's address alone. It
    returns a `robot.Pending` naming the helper and the mailbox, which the
    block records, for example in a label, before the call ends.
@@ -3805,20 +3806,27 @@ A step takes two calls, since a call ends long before a step does:
    changes nothing. Once the helper has deposited, it returns what the step
    printed, or a `*robot.StepFailed` with the step's exit status and output.
    Status 255 is the helper's own login failing, such as a host key Robot did
-   not name. When the mailbox expired first, it returns an error. In every
-   one of these cases it has already cleaned up.
+   not name. When the platform holds no deposit, because the mailbox expired
+   empty, it returns an error. In every one of these cases it has already
+   cleaned up.
 
 Cleaning up deletes the helper and the mailbox, clears the rescue boot and
 its key, restores the target's firewall and resets the server into its disk.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
-on, and is safe to call twice or with an empty `Pending`. A `Begin` that fails
-halfway cleans up before it returns, so nothing it made keeps running.
+on. It resets the server even with an empty `Pending`, and a repeat call
+returns nil and resets the server again. A `Begin` that fails halfway cleans
+up before it returns. When a clean-up fails, `Begin` and `Finish` return a
+`*robot.CleanUpFailed`, and `Begin` returns the `Pending` beside it, so the
+block can record it and call `Abandon` again. `Finish` then still returns
+what the step printed.
 
-The helper holds the one-time key and the mailbox's upload token for at most
-the mailbox's 15 minutes. It powers itself off after 20 minutes whatever its
-script does, and as soon as its deposit has succeeded or failed. It checks the rescue system's
-host key against the fingerprints Robot named, MD5 or SHA256, when Robot
-named any. It keeps the deposit within the mailbox's 4096 bytes, and sends
+The helper holds the one-time key for at most 20 minutes, since it powers
+itself off then whatever its script does. Its upload token works for the
+mailbox's 15 minutes. It retries a refused deposit every ten seconds until
+half a minute before the mailbox expires, and then powers off. It checks the
+rescue system's host key against the fingerprints Robot named, MD5 or
+SHA256. When Robot named none, it accepts the key the rescue system first
+presents, so a block sends such a session no secret. It keeps the deposit within the mailbox's 4096 bytes, and sends
 the upload token to curl on standard input, so the token never shows in the
 helper's process list. `robot.ParseHardware` reads a `read` step's output
 into a `robot.Hardware`.
