@@ -132,8 +132,7 @@ func prepare(ctx context.Context, c *Client, t Target) (Server, VSwitch, error) 
 
 func rescueKeyName(t Target) string { return t.Name + "-rescue" }
 
-// bootRescue boots the rescue system with a new one-time key, after deleting the key a job that died before its
-// clean-up left behind.
+// bootRescue first deletes any key a job that died before its clean-up left behind.
 func bootRescue(ctx context.Context, c *Client, t Target) (RescueKey, RescueSession, error) {
 	keyName := rescueKeyName(t)
 	if err := c.DeleteKeys(ctx, keyName); err != nil {
@@ -243,8 +242,7 @@ func readHardware(ctx context.Context, rescue RescueShell) (Hardware, error) {
 	return ParseHardware(out)
 }
 
-// ParseHardware reads the rescue script's read step: the firmware, the card its default route leaves by, and the
-// lowest disk serial, the disk an install chooses.
+// ParseHardware reads the rescue script's read output; the lowest disk serial is the disk an install chooses.
 func ParseHardware(out string) (Hardware, error) {
 	var hw Hardware
 	var err error

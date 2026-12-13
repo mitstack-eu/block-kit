@@ -40,8 +40,8 @@ package has [a page of its own](gitops.md).
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
-| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice, or runs a step on its rescue system from a short-lived helper server, as [Running a rescue step from a helper server](#running-a-rescue-step-from-a-helper-server) describes |
-| `helpers/mailbox` | Opens, reads and closes the platform's one-time mailboxes, through which a short-lived helper server hands the operator one result, as [Running a rescue step from a helper server](#running-a-rescue-step-from-a-helper-server) describes |
+| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice, or runs a step on its rescue system from a short-lived helper server, as [Running the rescue script from a helper server](#running-the-rescue-script-from-a-helper-server) describes |
+| `helpers/mailbox` | Opens, reads and closes the platform's one-time mailboxes, through which a short-lived helper server hands the operator one result, as [Running the rescue script from a helper server](#running-the-rescue-script-from-a-helper-server) describes |
 | `capabilities/s3store` | Lists the objects or folders an S3-compatible bucket holds, such as a backup's files |
 
 ## Keeping secrets out of logs and requests out of hosts
@@ -3811,7 +3811,7 @@ a proxy the test puts in front of the fake. `fake.Calls(method, path)` counts th
 `fake.SetRateLimited(true)` answers every request `403 RATE_LIMIT_EXCEEDED`
 until it is set false.
 
-### Running a rescue step from a helper server
+### Running the rescue script from a helper server
 
 A dedicated server's rescue system is the small Linux system Robot boots it
 into over the network, from which a block reads the hardware and writes a
