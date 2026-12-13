@@ -199,7 +199,9 @@ curl -fsS https://api.mitstack.dev/v1/resource-types/snapshots/latest -o type-sn
 ## Where CI runs it
 
 Your block's CI calls the kit's reusable workflow,
-`.github/workflows/publish-block.yml`, with `uses:` and the block's id:
+`.github/workflows/publish-block.yml`, with `uses:` and the block's id.
+`<commit>` stands for the commit SHA of the kit release you call, which the
+pinning paragraph below explains:
 
 ```yaml
 jobs:
@@ -232,15 +234,18 @@ block pushes to Amazon's registry instead and never uses that grant. GitHub
 still counts the permissions of a job the run skips, so the caller grants
 `packages: write` all the same.
 
-The template builds and tests a Go block with no login to ghcr.io. A `FROM`
-line in your `Dockerfile`, or a test, that pulls a private package of your
-repository's from there therefore fails. Name a public image, by digest,
+The template builds and tests a Go block with no login to ghcr.io, so a pull
+of a private ghcr.io package fails there. That covers a `FROM` line in your
+`Dockerfile` and a test that pulls an image. Name a public image, by digest,
 instead. An OpenTofu-only block's `opentofu-conformance` job logs in to
 ghcr.io with its own token before it builds the image, so its `Dockerfile` may
-name such a package.
+name a private package.
 
 The template installs the Go that your `go.mod` names on its `toolchain` line,
-or else its `go` line, so the workflow takes no Go version of its own.
+or else its `go` line, so the workflow takes no Go version of its own. GitHub
+refuses to start a call that passes an input the called workflow does not
+define, so drop a `go-version:` line from your call when you move to this
+release.
 
 `extra-images` is optional and names further images of a Go block, in the
 template's form, such as
@@ -323,28 +328,35 @@ module or another block's module, as [How a block's imports are
 judged](#how-a-blocks-imports-are-judged) explains.
 
 A red verdict stops the `publish` job, so no image ships without a pass. On a
-push to your default branch, the conformance job builds your image and hands
-it to `publish` with `manifest.yaml` and its verdict. The `publish` job scans
-that image and pushes it to the ECR repository you name. It then runs
-`blockprov`, which builds a provenance record naming your repository, commit
-and CI run, signs it with the run's GitHub Actions identity token and pushes
-it beside the image.
+push to your default branch, a Go block's image is pushed by the template's
+`push` job, tagged with the commit, once every gate and every block-only check
+passed, and the template's `sign` job signs it right after. That happens on
+every such push that passes, so each one leaves an image tagged with its
+commit in the ECR repository you name. The `publish` job gives that image the
+version tag once its signature verifies as the template's. An OpenTofu-only
+block's `opentofu-conformance` job builds the image, judges it with the
+template's image gates and hands it to `publish` with `manifest.yaml` and its
+verdict, and `publish` pushes it. Either way, `publish` then runs `blockprov`,
+which builds a provenance record naming your repository, commit and CI run,
+signs it with the run's GitHub Actions identity token and pushes it beside the
+image.
 
-The job that signs runs none of your block's code. GitHub issues an identity
-token only to a job that holds the `id-token` permission, and no job of
-`publish-block.yml` that checks out your repository or runs your image holds
-it. The `publish` job checks out nothing of yours and never builds or runs
+No job that holds an identity token runs your block's code. GitHub issues one
+only to a job that holds the `id-token` permission, and the jobs that hold it,
+in `publish-block.yml` and in the template, never build, test or run your
+code. The `publish` job checks out nothing of yours and never builds or runs
 the image. It reads the files the conformance job handed it as data, with the
 kit's own tools. A record's signature therefore says that the kit's steps
 wrote the record, and a test of yours that asks GitHub for a token gets none.
 
 Once the image and its record are pushed, the `publish` job cuts your block's
 release tag, `v` and the `spec.version` of `manifest.yaml`, such as `v1.2.0`,
-at the commit it built. A tag never moves. So before it pushes anything, the
-job fails when that tag already names another commit, and tells you to raise
-`spec.version`. A later push that keeps the version, such as a change to a
-README, finds the image and its record published, pushes nothing and cuts no
-tag.
+at the commit it built. A tag never moves. So before it gives the image a
+version tag or pushes a record, the job fails when that tag already names
+another commit, and tells you to raise `spec.version`. A later push that keeps
+the version, such as a change to a README, finds the image and its record
+published, adds no version tag and cuts no release tag. A Go block's run still
+pushes and signs its image under the commit tag.
 
 When a run pushes the image and then fails before its record is pushed,
 re-run only that run's failed jobs, within one day. The `publish` job

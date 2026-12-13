@@ -51,15 +51,19 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 
 ## How to call it
 
-Call the template from a job of your own workflow, at a release tag of the
-kit. Every job then runs the scripts and pins of that one commit. The tags
-page, https://github.com/mitstack-eu/block-kit/tags, lists every release
-tag, and `v1.2.3` below stands for one.
+Call the template from a job of your own workflow, at a release of the kit.
+Every job then runs the scripts and pins of that one commit. Pin `uses:` to
+the release's full commit SHA and name the tag in a comment, because the
+template's zizmor scan fails a workflow that calls another repository's
+workflow by tag or branch. The tags page,
+https://github.com/mitstack-eu/block-kit/tags, lists every release tag, and
+`git ls-remote https://github.com/mitstack-eu/block-kit refs/tags/v1.2.3`
+prints the commit of one. Below, `<commit> # v1.2.3` stands for a release.
 
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
@@ -108,8 +112,9 @@ Each entry of `images` may add four keys of its own.
 already on the runner, which it judges in place of a build. The template
 builds every image itself and fails an entry you pass it that names an
 `image`, since its push job signs each image as the commit's own build.
-`publish-block.yml` runs the script that way on the image of an OpenTofu-only
-block, which its own job builds.
+The kit's block workflow, `publish-block.yml`, runs the script that way on the
+image of a block written only in OpenTofu, which its own job builds.
+[block-checks.md](block-checks.md#where-ci-runs-it) describes that workflow.
 
 Each image is built from the files of the commit the run checked out and from
 nothing else, and the Dockerfile comes from the same commit. The build sees no
@@ -166,7 +171,7 @@ exchanges the run's identity for a token reading that one repository.
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       repository: example/app
@@ -291,7 +296,7 @@ It takes these inputs.
 ```yaml
 jobs:
   security:
-    uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/security.yml@<commit> # v1.2.3
     permissions: {contents: read}
 ```
 
@@ -311,7 +316,7 @@ file inside the artifact, which the image job calls after the image, such as
 ```yaml
 jobs:
   rescan:
-    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@<commit> # v1.2.3
     permissions: {contents: read, actions: read}
     with:
       sbom: app.cdx.json

@@ -133,20 +133,23 @@ Actions tab, which its `workflow_dispatch` trigger allows.
 ## The Go release the kit builds on
 
 The `toolchain` line of the kit's `go.mod` names the release the kit builds
-on. Every kit workflow job that installs Go for the kit's own tools reads that
-file with `go-version-file`, and a block's or app's jobs read their own
-`go.mod` the same way. A kit workflow step that names a release with
-`go-version` names this one. So do the `FROM docker.io/library/golang:` lines
-of the two Dockerfiles that compile Go, `helpers/tools/Dockerfile` and
-`examples/hetzner-firewall/Dockerfile`.
+on. The templates' jobs that install Go for the kit's own tools read that file
+with `go-version-file`, and a block's or app's jobs read their own `go.mod`
+the same way. A kit workflow step that still names a release with
+`go-version`, as the `test` job in `ci.yml` does, names this one. The
+`go-version` input of `scan-sbom.yml` is the one place left that takes a typed
+release from its caller. A Dockerfile cannot read `go.mod`, so the
+`FROM docker.io/library/golang:` lines of the two Dockerfiles that compile
+Go, `helpers/tools/Dockerfile` and `examples/hetzner-firewall/Dockerfile`,
+name the release as well.
 
 `scripts/go_release_agreement_test.go` reads the `toolchain` line and fails
 each place that names another release, the `test` job in `ci.yml` among them.
 It also fails while that line names a release older than `oldestCleanGo`, a
-constant in the same file. That constant names the oldest Go release whose standard library passes
-the image scan. The image scan is the Trivy scan that `scripts/image-gates.sh`
-runs in the `go / image gates` job, which `docs/ci-template.md` calls the
-image job. Run the suite with this command:
+constant in the same file. That constant names the oldest Go release whose
+standard library passes the image scan. The image scan is the Trivy scan that
+`scripts/image-gates.sh` runs in the `go / image gates` job, which
+`docs/ci-template.md` calls the image job. Run the suite with this command:
 
 ```sh
 go test ./scripts/ -run TestGoRelease_
@@ -155,10 +158,11 @@ go test ./scripts/ -run TestGoRelease_
 Each failure names one place by file and line, as in this one:
 
 ```text
-.github/workflows/ci.yml:29 names Go 1.26.11; publish-block.yml installs Go "1.27.5" by default
+.github/workflows/ci.yml:29 names Go 1.26.11; the kit's go.mod names toolchain go1.27.5
 ```
 
-To move the kit to a new release, such as 1.27.6, change the default, run the
+To move the kit to a new release, such as 1.27.6, change the `toolchain` line
+of `go.mod`, run the
 suite, and change each line it prints. For both Dockerfiles, run
 `docker buildx imagetools inspect golang:1.27.6-alpine` and copy the value of
 its `Digest:` line after the tag, as `golang:1.27.6-alpine@sha256:...`. Docker

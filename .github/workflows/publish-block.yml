@@ -77,14 +77,15 @@
 # A run that builds a version's image, or completes its record from the commit
 # that built it, cuts the release tag v<version> at that commit once both are
 # pushed, and then starts the block's publisher workflow at the tag where the
-# block holds one. Before it pushes anything, the run fails when the tag
-# already names another commit, so a tag never moves. A later push that keeps
-# spec.version, as a change to Markdown alone may, finds the image and its
-# record published, pushes nothing and cuts no tag.
+# block holds one. Before it adds a version tag or a record, the run fails when
+# the tag already names another commit, so a tag never moves. A later push
+# that keeps spec.version, as a change to Markdown alone may, finds the image
+# and its record published, adds neither and cuts no tag, though the Go
+# template still pushes and signs that commit's image under its commit tag.
 #
 # A version tag already in the registry is never pushed over. The probe asks
-# two questions, whether the tag is published and whether its provenance
-# record sits beside it. A rerun that finds the tag published but no
+# whether the tag is published, whether its provenance record sits beside it,
+# and whether this commit built the image. A rerun that finds the tag published but no
 # provenance record builds and pushes the record for the existing digest and
 # never pushes the image again. The record signs the run's commit, so only a
 # rerun of the run that built the image completes it; a later commit that
@@ -239,7 +240,6 @@ jobs:
         working-directory: block-kit
         run: go build -o ../commentcheck ./cmd/commentcheck
 
-      # The image builds from the block's tree, so the binary stays outside it.
       - name: Build checkpolls
         working-directory: block-kit
         run: go build -o "$RUNNER_TEMP/checkpolls" ./cmd/checkpolls
@@ -842,8 +842,9 @@ jobs:
           fi
           echo "The platform signed the attestation: $body"
 
-  # The one job that signs: it holds `id-token`, so it checks out no block
-  # tree, never builds or runs the image, and reads the block's files as data.
+  # The job that signs the provenance record: it holds `id-token`, so it checks
+  # out no block tree, never builds or runs the image, and reads the block's
+  # files as data.
   #
   # One of the two conformance jobs is always skipped, and GitHub skips a job
   # with a skipped need unless its if: calls a status function. So this if:
