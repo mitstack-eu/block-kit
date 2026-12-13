@@ -3770,6 +3770,63 @@ words your scrub looks for. `rescuesshtest.New(t, admit)` is a fake rescue
 system for a block's tests, which runs each command with bash and admits a
 client key while `admit` returns true for it.
 
+### Running a rescue step from a helper server
+
+`Installer` logs in to the rescue system from the block's own process, so the
+operator's cluster must reach every customer's server. `robot.Helper` runs the
+same script without that: a helper Cloud server in the server's location logs
+in, runs one step and deposits what the step printed in a one-time platform
+mailbox, which the operator takes on a later call. The operator never opens a
+connection to the server or to the helper.
+
+A `robot.Helper` holds four things:
+
+- `Robot` is the Robot client.
+- `Cloud` is a `robot.HelperCloud`, which creates and deletes the helper. It
+  gives the helper a firewall that admits nothing inbound and, outbound, TCP
+  to each `HelperServer.Outbound` address and port alone.
+- `Mailboxes` is a `mailbox.Platform` from `helpers/mailbox`, with the
+  platform's address, the subscription and the events-callback pass.
+- `Script` is the block's rescue script.
+
+A step takes two calls, since a call ends long before a step does:
+
+1. `Begin(ctx, target, args...)`, whose first argument names the step,
+   refuses a server outside
+   `robot.Locations` and any argument outside letters, digits and `._:/+=@-`
+   before any write. It then adopts the server, couples its vSwitch, writes
+   the target's firewall and boots the rescue system with a one-time key.
+   Next it opens a mailbox and creates the helper, whose firewall admits the
+   rescue system's SSH and the platform's HTTPS on 443 and nothing else.
+   Last, it opens one rescue SSH rule from the helper's address alone. It
+   returns a `robot.Pending` naming the helper and the mailbox, which the
+   block records, for example in a label, before the call ends.
+2. `Finish(ctx, target, pending)` returns false while the mailbox waits, and
+   changes nothing. Once the helper has deposited, it returns what the step
+   printed, or a `*robot.StepFailed` with the step's exit status and output.
+   Status 255 is the helper's own login failing, such as a host key Robot did
+   not name. When the mailbox expired first, it returns an error. In every
+   one of these cases it has already cleaned up.
+
+Cleaning up deletes the helper and the mailbox, clears the rescue boot and
+its key, restores the target's firewall and resets the server into its disk.
+`Abandon(ctx, target, pending)` does the same for a step the block gives up
+on, and is safe to call twice or with an empty `Pending`. A `Begin` that fails
+halfway cleans up before it returns, so nothing it made keeps running.
+
+The helper holds the one-time key and the mailbox's upload token for at most
+the mailbox's 15 minutes. It powers itself off after 20 minutes whatever its
+script does, and as soon as its deposit has succeeded or failed. It checks the rescue system's
+host key against the fingerprints Robot named, MD5 or SHA256, when Robot
+named any. It keeps the deposit within the mailbox's 4096 bytes, and sends
+the upload token to curl on standard input, so the token never shows in the
+helper's process list. `robot.ParseHardware` reads a `read` step's output
+into a `robot.Hardware`.
+
+`helpers/mailbox/mailboxtest` fakes the platform's mailbox routes. `New(t,
+subscription)` serves them on a test server, and `NewHandler` gives a handler
+a stand-in serves itself.
+
 Robot's documentation at
 [robot.hetzner.com/doc/webservice](https://robot.hetzner.com/doc/webservice/en.html)
 limits each call per hour. It allows `GET /server/{number}` 200 times an hour,

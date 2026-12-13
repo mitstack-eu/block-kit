@@ -223,7 +223,14 @@ func readHardware(ctx context.Context, rescue RescueShell) (Hardware, error) {
 	if err != nil {
 		return Hardware{}, withOutput(err, out)
 	}
+	return ParseHardware(out)
+}
+
+// ParseHardware reads the rescue script's read step: the firmware, the card its default route leaves by, and the
+// lowest disk serial, the disk an install chooses.
+func ParseHardware(out string) (Hardware, error) {
 	var hw Hardware
+	var err error
 	var serials []string
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
