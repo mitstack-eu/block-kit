@@ -40,7 +40,8 @@ package has [a page of its own](gitops.md).
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
-| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
+| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice, or runs a step on its rescue system from a short-lived helper server, as [Running the rescue script from a helper server](#running-the-rescue-script-from-a-helper-server) describes |
+| `helpers/mailbox` | Opens, reads and closes the platform's one-time mailboxes, through which a short-lived helper server hands the operator one result, as [Running the rescue script from a helper server](#running-the-rescue-script-from-a-helper-server) describes |
 | `capabilities/s3store` | Lists the objects or folders an S3-compatible bucket holds, such as a backup's files |
 
 ## Keeping secrets out of logs and requests out of hosts
@@ -3809,6 +3810,133 @@ fake, so a test that changes the fake reads the change at once.
 a proxy the test puts in front of the fake. `fake.Calls(method, path)` counts the requests sent, and
 `fake.SetRateLimited(true)` answers every request `403 RATE_LIMIT_EXCEEDED`
 until it is set false.
+
+### Running the rescue script from a helper server
+
+A dedicated server's rescue system is the small Linux system Robot boots it
+into over the network, from which a block reads the hardware and writes a
+disk. `Installer` logs in to it over SSH from the block's own process, so the
+operator must be able to reach every customer's server. `robot.Helper` runs
+the same kind of step without that. A helper, a small Cloud server in the
+customer's project and the server's location, logs in for the operator. It
+runs one step of the block's rescue script and deposits what the step printed
+in a mailbox on the platform, a slot that takes one upload and is read once.
+The operator takes the deposit on a later call. It never opens a connection
+to the server or to the helper.
+
+A `robot.Helper` holds four things:
+
+- `Robot` is the Robot client, as for `Installer`.
+- `Cloud` is the block's own implementation of `robot.HelperCloud`, which
+  creates and deletes helpers in the customer's project. Its `CreateHelper`
+  gets a `robot.HelperServer`: the helper's name, location and start-up
+  script, and in `Outbound` the exact IPv4 addresses and TCP ports the helper
+  may reach. It gives the helper a Cloud firewall that admits nothing inbound
+  and only those outbound, and returns the server's id and its public IPv4
+  address. When it fails after the server exists, it deletes the server
+  before it returns. Its `DeleteHelper` deletes the server by id, and returns
+  nil for one already gone.
+- `Mailboxes` is a `mailbox.Platform` from `helpers/mailbox`. Each request
+  the platform sends carries the platform's address and the operator's
+  short-lived callback token for this subscription, and
+  `events.PlatformFrom(ctx)` returns both as `base` and `token`.
+- `Script` is the block's rescue script, which the helper runs as
+  `bash -s -- <args>` on the rescue system. Whatever it prints to its
+  standard output and error is the step's output, and its exit status is the
+  step's status.
+
+```go
+base, token, err := events.PlatformFrom(ctx)
+if err != nil {
+    return err
+}
+h := robot.Helper{
+    Robot:     client,
+    Cloud:     helperCloud,
+    Mailboxes: mailbox.Platform{BaseURL: base, Subscription: subscriptionID, Token: token},
+    Script:    rescueScript,
+}
+```
+
+Here `client` is the block's Robot client, `helperCloud` its `HelperCloud`
+and `rescueScript` the bytes of its rescue script.
+
+A step spans two or more requests, since one request ends long before the
+step does:
+
+1. `Begin(ctx, target, args...)` starts the step and returns a
+   `robot.Pending`, the ids of the helper and the mailbox. `target` is a
+   `robot.Target`: the server's number in `Server`, the name Robot shows for
+   it in `Name`, the vSwitch it joins in `VSwitch`, its address on the
+   vSwitch subnet in `Address`, and in `Firewall` the Robot firewall it keeps
+   once the step ends. `args` go to the script, the first naming the step,
+   such as `read`. Before any write, `Begin` refuses a
+   server outside fsn1, nbg1 and hel1, the `robot.Locations`. It also refuses
+   an argument holding anything beyond letters, digits and `._:/+=@-`. It
+   then adopts the server, couples its vSwitch, writes the target's firewall
+   and boots the rescue system with a one-time key. Next it opens a mailbox
+   and creates the helper, whose outbound rules admit the rescue system's SSH
+   port and the port of the mailbox's upload address. Last, it admits SSH to
+   the server from the helper's address alone. The block keeps the `Pending`
+   somewhere a later request reads, such as a label on its own resources.
+2. `Finish(ctx, target, pending)` returns `(output string, done bool, err
+   error)`. While the mailbox waits, it returns `done` false and changes
+   nothing, and the block calls it again on a later request, such as after
+   returning `handler.Wait`. Once the helper has deposited, it returns `done` true and what
+   the step printed, or a `*robot.StepFailed` holding the exit status and
+   output. Status 255 means the helper itself failed, such as a login that
+   was refused, or a rescue system whose key differs from every one Robot
+   named. When the platform holds no deposit, because the mailbox expired
+   empty, it returns `done` true with an error. Whenever `done` is true it
+   has already cleaned up.
+
+Cleaning up deletes the helper and the mailbox, clears the rescue boot and
+its key, restores the target's firewall and resets the server into its disk.
+`Abandon(ctx, target, pending)` does the same for a step the block gives up
+on. It resets the server even with an empty `Pending`, and a repeat call
+returns nil and resets the server again. A `Begin` that fails halfway cleans
+up before it returns. When a clean-up fails, `Begin` and `Finish` return a
+`*robot.CleanUpFailed`. `Begin` then still returns the `Pending`, so the
+block can record it and call `Abandon` again, and `Finish` still returns
+what the step printed.
+
+The helper holds the one-time key for at most 20 minutes, since it powers
+itself off then whatever its script does. The platform issues the mailbox's
+upload token when `Begin` opens it, and `Begin` hands it to the helper in its
+start-up script. The token works for the mailbox's 15 minutes, and for one
+deposit only. The helper hands a refused deposit to curl's own retries,
+whose wait doubles after each refusal, from one second. curl starts no new
+wait once half a minute before the mailbox's expiry has passed, though the
+try after its last wait can land after the expiry and be refused. A
+refusal lasting about eight minutes can therefore lose the deposit. `Finish`
+then finds the mailbox expired empty, cleans up and returns an error, and the
+block can begin the step again. The helper powers off after its last try.
+
+It checks the rescue system's host key against the MD5 or SHA256
+fingerprints Robot named. When Robot named none, it accepts the first key
+the rescue system presents, so another machine could pose as it. A block
+therefore sends such a session no secret, and checks the deposit before it
+acts on it, as `robot.ParseHardware` refuses a `read` output that lacks a
+line it needs.
+
+A deposit keeps the end of the step's output, within the mailbox's 4096
+bytes. The helper passes the upload token to curl on standard input, so the
+token never shows in its process list. `robot.ParseHardware` reads a `read`
+step's output into a `robot.Hardware`.
+
+`helpers/mailbox` works on its own too, for any helper that hands its
+operator one result. `Platform.Open` returns a `mailbox.Box`: its `ID`, the
+`UploadURL` and `UploadToken` the helper deposits with, its `ExpiresAt`, and
+in `Addresses` the upload host's IPv4 addresses, which the helper's firewall
+admits. `Take` returns the deposit and whether one arrived, and deletes the
+mailbox once it has. `Close` deletes a mailbox early, so its upload token
+dies at once, and returns nil for one already gone. `Take` of a mailbox that
+has expired, was taken or was closed returns `mailbox.ErrMissing`.
+
+`helpers/mailbox/mailboxtest` fakes the platform's mailbox routes for tests.
+`New(t, subscription)` serves them on a test server. `NewHandler` returns
+them as an `http.Handler`, for a stand-in of the platform that serves other
+routes too.
 
 ## Listing what an S3-compatible bucket holds
 

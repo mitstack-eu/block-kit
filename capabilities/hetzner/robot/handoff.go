@@ -107,24 +107,49 @@ func (i Installer) Read(ctx context.Context, t Target) (Reading, error) {
 	return Reading{Hardware: j.hw, VLAN: j.vlan, Location: j.server.Location()}, nil
 }
 
-func (i Installer) install(ctx context.Context, t Target, handOff func(Hardware, int, string) (HandOff, error)) (job *install, err error) {
-	server, err := i.Robot.GetServer(ctx, t.Server)
+// prepare refuses a server outside Locations, then adopts it, couples it to its vSwitch and writes its firewall.
+func prepare(ctx context.Context, c *Client, t Target) (Server, VSwitch, error) {
+	server, err := c.GetServer(ctx, t.Server)
 	if err != nil && ErrorCode(err) != "SERVER_NOT_FOUND" {
-		return nil, fmt.Errorf("reading dedicated server %d: %w", t.Server, err)
+		return Server{}, VSwitch{}, fmt.Errorf("reading dedicated server %d: %w", t.Server, err)
 	}
 	if err == nil && !slices.Contains(Locations, server.Location()) {
-		return nil, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
+		return Server{}, VSwitch{}, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
 			t.Server, server.DC)
 	}
-	if server, err = i.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
-		return nil, err
+	if server, err = c.Adopt(ctx, t.Server, t.Name); err != nil {
+		return Server{}, VSwitch{}, err
 	}
-	vs, err := i.Robot.Couple(ctx, t.VSwitch, t.Server)
+	vs, err := c.Couple(ctx, t.VSwitch, t.Server)
 	if err != nil {
-		return nil, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
+		return Server{}, VSwitch{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
 	}
-	if err := i.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
-		return nil, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
+	if err := c.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
+		return Server{}, VSwitch{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
+	}
+	return server, vs, nil
+}
+
+func rescueKeyName(t Target) string { return t.Name + "-rescue" }
+
+// bootRescue first deletes any key a job that died before its clean-up left behind.
+func bootRescue(ctx context.Context, c *Client, t Target) (RescueKey, RescueSession, error) {
+	keyName := rescueKeyName(t)
+	if err := c.DeleteKeys(ctx, keyName); err != nil {
+		return RescueKey{}, RescueSession{}, err
+	}
+	key, err := NewRescueKey()
+	if err != nil {
+		return RescueKey{}, RescueSession{}, err
+	}
+	session, err := c.BootRescue(ctx, t.Server, keyName, key)
+	return key, session, err
+}
+
+func (i Installer) install(ctx context.Context, t Target, handOff func(Hardware, int, string) (HandOff, error)) (job *install, err error) {
+	server, vs, err := prepare(ctx, i.Robot, t)
+	if err != nil {
+		return nil, err
 	}
 	restore, err := i.Robot.OpenRescueWindow(ctx, t.Server, i.From)
 	if err != nil {
@@ -147,16 +172,7 @@ type install struct {
 }
 
 func (j *install) run(ctx context.Context) error {
-	keyName := j.target.Name + "-rescue"
-	// An install that died before its cleanup leaves its key behind.
-	if err := j.Robot.DeleteKeys(ctx, keyName); err != nil {
-		return err
-	}
-	key, err := NewRescueKey()
-	if err != nil {
-		return err
-	}
-	session, err := j.Robot.BootRescue(ctx, j.target.Server, keyName, key)
+	key, session, err := bootRescue(ctx, j.Robot, j.target)
 	if session.Fingerprint != "" {
 		j.session = &session
 	}
@@ -223,14 +239,21 @@ func readHardware(ctx context.Context, rescue RescueShell) (Hardware, error) {
 	if err != nil {
 		return Hardware{}, withOutput(err, out)
 	}
+	return ParseHardware(out)
+}
+
+// ParseHardware reads the rescue script's read output; the lowest disk serial is the disk an install chooses.
+func ParseHardware(out string) (Hardware, error) {
 	var hw Hardware
+	var err error
 	var serials []string
+	firmware := false
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		switch {
 		case len(fields) == 2 && fields[0] == "efi":
-			hw.EFI = fields[1] == "yes"
+			hw.EFI, firmware = fields[1] == "yes", true
 		case len(fields) == 2 && fields[0] == "mac":
 			if hw.MAC, err = net.ParseMAC(fields[1]); err != nil {
 				return hw, fmt.Errorf("the rescue system named the MAC %q: %w", fields[1], err)
@@ -241,6 +264,10 @@ func readHardware(ctx context.Context, rescue RescueShell) (Hardware, error) {
 	}
 	slices.Sort(serials)
 	switch {
+	case scanner.Err() != nil:
+		return hw, fmt.Errorf("reading the rescue system's hardware read: %w", scanner.Err())
+	case !firmware:
+		return hw, errors.New("the rescue system's read names no firmware, so the install cannot tell a UEFI boot from a BIOS one")
 	case hw.MAC == nil:
 		return hw, errors.New("the rescue system named no MAC for the card its default route leaves by")
 	case len(serials) == 0:
