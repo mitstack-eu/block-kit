@@ -148,7 +148,7 @@ func (p Platform) call(ctx context.Context, call, method, target string, want in
 	if err != nil {
 		return nil, fmt.Errorf("mailbox %s: %w", call, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, readErr := bounded.Read(resp, "mailbox "+call, maxAnswerBytes)
 	switch {
 	case resp.StatusCode == http.StatusNotFound && call != "open":

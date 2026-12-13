@@ -18,7 +18,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 )
 
@@ -69,7 +68,7 @@ type Pending struct {
 	Mailbox string
 }
 
-// StepFailed is a step whose rescue script, or the helper's login, exited non-zero; 255 is the login's own failure.
+// StepFailed is a step whose rescue script, or the helper's login, exited non-zero; 255 is the helper's or its login's own failure.
 type StepFailed struct {
 	Status int
 	Output string
@@ -86,22 +85,9 @@ func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, e
 			return Pending{}, fmt.Errorf("refusing to send the rescue system the argument %q, which matches no pattern", a)
 		}
 	}
-	server, err := h.Robot.GetServer(ctx, t.Server)
-	if err != nil && ErrorCode(err) != "SERVER_NOT_FOUND" {
-		return Pending{}, fmt.Errorf("reading dedicated server %d: %w", t.Server, err)
-	}
-	if err == nil && !isLocation(server.Location()) {
-		return Pending{}, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
-			t.Server, server.DC)
-	}
-	if server, err = h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
+	server, _, err := prepare(ctx, h.Robot, t)
+	if err != nil {
 		return Pending{}, err
-	}
-	if _, err := h.Robot.Couple(ctx, t.VSwitch, t.Server); err != nil {
-		return Pending{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
-	}
-	if err := h.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
-		return Pending{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
 	}
 	var p Pending
 	booted, err := h.begin(ctx, t, server, args, &p)
@@ -127,16 +113,7 @@ func (h Helper) begin(ctx context.Context, t Target, server Server, args []strin
 	if err != nil || !rescueIP.Is4() {
 		return false, fmt.Errorf("dedicated server %d names the address %q, which is no IPv4 address", t.Server, server.IP)
 	}
-	keyName := rescueKeyName(t)
-	// A step that died before its clean-up leaves its key behind.
-	if err := h.Robot.DeleteKeys(ctx, keyName); err != nil {
-		return false, err
-	}
-	key, err := NewRescueKey()
-	if err != nil {
-		return false, err
-	}
-	session, err := h.Robot.BootRescue(ctx, t.Server, keyName, key)
+	key, session, err := bootRescue(ctx, h.Robot, t)
 	booted = session.Fingerprint != ""
 	if err != nil {
 		return booted, err
@@ -219,17 +196,6 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending, booted bool) e
 		errs = append(errs, h.Robot.Reset(ctx, t.Server))
 	}
 	return errors.Join(errs...)
-}
-
-func rescueKeyName(t Target) string { return t.Name + "-rescue" }
-
-func isLocation(l string) bool {
-	for _, want := range Locations {
-		if l == want {
-			return true
-		}
-	}
-	return false
 }
 
 func readDeposit(content []byte) (string, error) {
@@ -323,13 +289,17 @@ const helperScript = `#!/bin/bash
 set -u
 shutdown -P +@POWEROFF@
 umask 077
-work=$(mktemp -d)
-printf '%s' '@KEY@' | base64 -d > "$work/key"
-printf '%s' '@SCRIPT@' | base64 -d > "$work/rescue.sh"
+work=$(mktemp -d) || { shutdown -P now; exit 1; }
 known=$work/known_hosts
 login=(ssh -i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile="$known" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o LogLevel=ERROR)
 status=0
-"${login[@]}" -o ConnectionAttempts=60 -o StrictHostKeyChecking=accept-new root@@RESCUE@ true > "$work/out" 2>&1 || status=$?
+if ! printf '%s' '@KEY@' | base64 -d > "$work/key" 2> "$work/out" || ! printf '%s' '@SCRIPT@' | base64 -d > "$work/rescue.sh" 2> "$work/out"; then
+  status=255
+  echo "helper: the key or the rescue script in the user data did not decode" > "$work/out"
+fi
+if [ "$status" -eq 0 ]; then
+  "${login[@]}" -o ConnectionAttempts=60 -o StrictHostKeyChecking=accept-new root@@RESCUE@ true > "$work/out" 2>&1 || status=$?
+fi
 named='@HOSTKEYS@'
 if [ "$status" -eq 0 ] && [ -n "$named" ]; then
   presented=$( (ssh-keygen -l -E md5 -f "$known" | awk '{sub(/^MD5:/, "", $2); print $2}'; ssh-keygen -l -E sha256 -f "$known" | awk '{print $2}') 2>&1)
