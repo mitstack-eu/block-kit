@@ -7,7 +7,8 @@
 # tree or running its code, so the conformance job that built and judged the
 # block hands it these: each <file> under its own name, the block's
 # .github/workflows/<publisher-workflow> where it holds one, and <image>
-# saved as image.tar. <dir> is emptied first, so it holds nothing else.
+# saved as image.tar. An empty <image> saves none, for a block whose image
+# the Go template pushed. <dir> is emptied first, so it holds nothing else.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
@@ -31,4 +32,6 @@ if [ -f "$publisher" ]; then
   mkdir -p "$dir/$(dirname "$publisher")"
   cp "$publisher" "$dir/$publisher"
 fi
-docker save --output "$dir/image.tar" "$image"
+if [ -n "$image" ]; then
+  docker save --output "$dir/image.tar" "$image"
+fi

@@ -4,17 +4,20 @@
 # write each folder the caller names, runs the caller's one extra check, and saves the image only when every
 # gate passed.
 #
-# Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..][,"build-args":{..}][,"writable-paths":[..]]}' <out dir>
+# Usage: image-gates.sh <repository> '{"name":..,"dockerfile":..,"context":..[,"platform":..][,"build-args":{..}][,"writable-paths":[..]][,"push":false]}' <out dir>
+#        image-gates.sh <repository> '{"name":..,"image":..[,"writable-paths":[..]][,"push":false]}' <out dir>
 #
+#   image           an image already in the local store, judged where it stands with no build
 #   build-args      an object of build arguments, each name a shell variable name
 #   writable-paths  folders, absolute or relative to the image's working directory, its user must be able to
 #                   write; the image must hold the test command the check runs
+#   push            false judges the image and saves no tarball, so a later push leaves it out
 #
 #   EXTRA_CHECK                a script in the repository run with the local image reference; non-zero fails
 #                              the gate
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #
-#   exit 0  every gate passed, and <out>/<name>.tar and <out>/<name>.cdx.json are written
+#   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
 #   exit 1  a gate failed, each named, and no tarball is written
 #   exit 2  the image description cannot be read, or names a build argument, file or folder it may not
 #
@@ -105,11 +108,24 @@ readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9
 
 main() {
   [ "$#" -eq 3 ] || { echo "Usage: image-gates.sh <repository> <image json> <out dir>" >&2; exit 2; }
-  local repo spec="$2" out="$3" name dockerfile context platform trivy ref status=0 key value path
+  local repo spec="$2" out="$3" name dockerfile="" context="" prebuilt="" push platform trivy ref status=0 key value path
   repo=$(cd "$1" && pwd) || exit 2
   mkdir -p "$out" && out=$(cd "$out" && pwd) || exit 2
-  if ! name=$(jq -er '.name | select(test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$spec") \
-     || ! dockerfile=$(jq -er '.dockerfile' <<<"$spec") || ! context=$(jq -er '.context' <<<"$spec"); then
+  if ! name=$(jq -er '.name | select(test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$spec"); then
+    echo "ERROR: $spec names no image with a lowercase name" >&2
+    exit 2
+  fi
+  if ! push=$(jq -er 'if has("push") then .push else true end | select(type == "boolean") | tostring' <<<"$spec"); then
+    echo "ERROR: $name: push must be true or false" >&2
+    exit 2
+  fi
+  if jq -e 'has("image")' <<<"$spec" >/dev/null 2>&1; then
+    # A reference starting with a dash would reach trivy and docker as an option.
+    if ! prebuilt=$(jq -er '.image | select(type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._/:@-]*$"))' <<<"$spec"); then
+      echo "ERROR: $name: the image $(jq -c '.image' <<<"$spec") is no image reference" >&2
+      exit 2
+    fi
+  elif ! dockerfile=$(jq -er '.dockerfile' <<<"$spec") || ! context=$(jq -er '.context' <<<"$spec"); then
     echo "ERROR: $spec names no image with a lowercase name, a dockerfile and a context" >&2
     exit 2
   fi
@@ -140,19 +156,25 @@ main() {
     fi
     writable+=("$path")
   done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
-  rm -f "$out/$name.metadata.json"
-  files=$(mktemp -d) || exit 1
-  trap 'rm -rf "$files"' EXIT
-  if ! commit_files "$repo" "$files"; then
-    echo "FAIL: $name: the commit's files cannot be read"
-    exit 1
+  rm -f "$out/$name.metadata.json" "$out/$name.tar"
+  if [ -n "$prebuilt" ]; then
+    ref=$prebuilt
+    # The job that built the image knows its base images; this gate saw no build to read them from.
+    echo "{\"$name\":[]}" > "$out/$name.base-images.json"
+  else
+    files=$(mktemp -d) || exit 1
+    trap 'rm -rf "$files"' EXIT
+    if ! commit_files "$repo" "$files"; then
+      echo "FAIL: $name: the commit's files cannot be read"
+      exit 1
+    fi
+    if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" "${build[@]}" "$files/tree/$context"; then
+      echo "FAIL: $name: the image did not build"
+      exit 1
+    fi
+    jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
+      || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
   fi
-  if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" "${build[@]}" "$files/tree/$context"; then
-    echo "FAIL: $name: the image did not build"
-    exit 1
-  fi
-  jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
-    || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
   trivy=$(template_tool trivy) || exit 1
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
   rm -f "$report" "$sbom"
@@ -184,8 +206,12 @@ main() {
     fi
   fi
   if [ "$status" -eq 0 ]; then
-    docker save -o "$out/$name.tar" "$ref" || { echo "FAIL: $name: the image could not be saved"; exit 1; }
+    if [ "$push" = true ]; then
+      docker save -o "$out/$name.tar" "$ref" || { echo "FAIL: $name: the image could not be saved"; exit 1; }
+    fi
     echo "ok: $name passed every image gate"
+  else
+    echo "FAIL: $name failed the image gates"
   fi
   exit "$status"
 }

@@ -71,9 +71,11 @@ the README in the same commit.
 a contract test fails when the committed file differs from what they generate.
 Regenerate it with `go run ./cmd/manifest-schema > contract/manifest.schema.json`.
 
-The publish job's image scan accepts the advisory GO-2026-5932 in an OpenTofu
-provider binary that holds no openpgp code, as
-[How the publish job scans the image](block-checks.md#how-the-publish-job-scans-the-image)
+`scripts/scan-image.sh` accepts the advisory GO-2026-5932 in an OpenTofu
+provider binary that holds no openpgp code, as the header of
+`scripts/go-2026-5932-exception.sh` describes. No block's workflow runs it,
+since a block's image passes the Go template's image gates, as
+[How the image gates judge the image](block-checks.md#how-the-image-gates-judge-the-image)
 describes. The tests of that exception, in
 `scripts/go_2026_5932_exception_test.go`, build stand-in provider binaries
 from `scripts/testdata/fixture-provider`. That fixture is a module of its own
@@ -130,19 +132,18 @@ Actions tab, which its `workflow_dispatch` trigger allows.
 
 ## The Go release the kit builds on
 
-The default of the `go-version` input in `.github/workflows/publish-block.yml`
-is the release the kit builds on. A block's CI installs that release when its
-`ci.yml` passes no `go-version` of its own. Every other kit workflow names the
-same release. That covers each `go-version` an `actions/setup-go` step passes
-and the `go-version` input defaults of `ci-go.yml`, `security.yml` and
-`scan-sbom.yml`. So do the `FROM docker.io/library/golang:` lines of the two
-Dockerfiles that compile Go, `helpers/tools/Dockerfile` and
+The `toolchain` line of the kit's `go.mod` names the release the kit builds
+on. Every kit workflow job that installs Go for the kit's own tools reads that
+file with `go-version-file`, and a block's or app's jobs read their own
+`go.mod` the same way. A kit workflow step that names a release with
+`go-version` names this one. So do the `FROM docker.io/library/golang:` lines
+of the two Dockerfiles that compile Go, `helpers/tools/Dockerfile` and
 `examples/hetzner-firewall/Dockerfile`.
 
-`scripts/go_release_agreement_test.go` reads the default and fails each place
-that names another release, the `test` job in `ci.yml` among them. It also
-fails while the default is older than `oldestCleanGo`, a constant in the same
-file. That constant names the oldest Go release whose standard library passes
+`scripts/go_release_agreement_test.go` reads the `toolchain` line and fails
+each place that names another release, the `test` job in `ci.yml` among them.
+It also fails while that line names a release older than `oldestCleanGo`, a
+constant in the same file. That constant names the oldest Go release whose standard library passes
 the image scan. The image scan is the Trivy scan that `scripts/image-gates.sh`
 runs in the `go / image gates` job, which `docs/ci-template.md` calls the
 image job. Run the suite with this command:

@@ -22,9 +22,6 @@ on:
         description: Write security-report.json from these scans; ci-go.yml writes one report for its whole run instead
         type: boolean
         default: true
-      go-version:
-        type: string
-        default: '1.27.5'
       ref:
         description: The commit, branch or tag to scan; empty scans the run's own commit
         type: string
@@ -89,7 +86,7 @@ jobs:
         run: mv block-kit-template "$RUNNER_TEMP/block-kit"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ runner.temp }}/block-kit/go.mod
           cache: false
       - name: Refuse a file that would silence a scan, and check every exception
         run: bash "$RUNNER_TEMP/block-kit/scripts/refuse-silencers.sh" .
@@ -131,7 +128,7 @@ jobs:
         run: mv block-kit-template "$RUNNER_TEMP/block-kit"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ runner.temp }}/block-kit/go.mod
           cache: false
       - name: Name the day the scanner's database is cached for
         id: day
@@ -195,7 +192,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: go.mod
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
