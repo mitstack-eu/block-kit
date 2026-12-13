@@ -3904,8 +3904,9 @@ The helper holds the one-time key for at most 20 minutes, since it powers
 itself off then whatever its script does. The platform issues the mailbox's
 upload token when `Begin` opens it, and `Begin` hands it to the helper in its
 start-up script. The token works for the mailbox's 15 minutes, and for one
-deposit only. It retries a refused deposit every ten seconds until
-half a minute before the mailbox expires, and then powers off.
+deposit only. The helper hands a refused deposit to curl's own retries,
+which wait longer after each refusal and stop half a minute before the
+mailbox expires. The helper then powers off.
 
 It checks the rescue system's host key against the MD5 or SHA256
 fingerprints Robot named. When Robot named none, it accepts the first key

@@ -316,10 +316,10 @@ if [ "$status" -eq 0 ]; then
   "${login[@]}" -o StrictHostKeyChecking=yes root@@RESCUE@ bash -s -- @ARGS@ < "$work/rescue.sh" > "$work/out" 2>&1 || status=$?
 fi
 { printf 'exit %d\n' "$status"; tail -c @KEEP@ "$work/out"; } > "$work/deposit"
-until printf '%s' '@HEADER@' | base64 -d | curl --silent --show-error --fail --connect-timeout 10 --max-time 30 @RESOLVE@ -X PUT -H @- --data-binary @"$work/deposit" '@URL@'; do
-  [ "$(date +%s)" -lt @DEADLINE@ ] || break
-  sleep 10
-done
+left=$(( @DEADLINE@ - $(date +%s) ))
+retry=(--retry 0)
+if [ "$left" -gt 0 ]; then retry=(--retry 1000 --retry-all-errors --retry-max-time "$left"); fi
+printf '%s' '@HEADER@' | base64 -d | curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "${retry[@]}" @RESOLVE@ -X PUT -H @- --data-binary @"$work/deposit" '@URL@'
 rm -rf "$work"
 shutdown -P now
 `
