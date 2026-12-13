@@ -35,6 +35,10 @@ type fakeHelperCloud struct {
 	deleted []int64
 	running map[int64]bool
 	fail    error
+	// failAfterCreate creates the helper and still answers an error, as a create whose action times out does.
+	failAfterCreate error
+	// failDeletes refuses that many deletes, leaving the helper standing.
+	failDeletes int
 }
 
 func (c *fakeHelperCloud) CreateHelper(_ context.Context, s robot.HelperServer) (int64, netip.Addr, error) {
@@ -47,10 +51,14 @@ func (c *fakeHelperCloud) CreateHelper(_ context.Context, s robot.HelperServer) 
 		c.running = map[int64]bool{}
 	}
 	c.running[id] = true
-	return id, helperAddress, nil
+	return id, helperAddress, c.failAfterCreate
 }
 
 func (c *fakeHelperCloud) DeleteHelper(_ context.Context, id int64) error {
+	if c.failDeletes > 0 {
+		c.failDeletes--
+		return errors.New("the Cloud API is unavailable")
+	}
 	c.deleted = append(c.deleted, id)
 	delete(c.running, id)
 	return nil
@@ -122,9 +130,10 @@ func TestHelper_BeginStartsAHelperTheRescueWindowAloneAdmitsInEachLocation(t *te
 			if len(h.cloud.created) != 1 || h.cloud.created[0].Location != tc.location {
 				t.Fatalf("the Cloud created %+v, want one helper in %s", h.cloud.created, tc.location)
 			}
-			want := []netip.AddrPort{netip.MustParseAddrPort(serverIP + ":22"), netip.MustParseAddrPort("127.0.0.1:443")}
+			platform := netip.MustParseAddrPort(strings.TrimPrefix(h.platform.URL, "http://"))
+			want := []netip.AddrPort{netip.MustParseAddrPort(serverIP + ":22"), platform}
 			if got := h.cloud.created[0].Outbound; !slices.Equal(got, want) {
-				t.Errorf("the helper may reach %v, want exactly %v: the rescue system's SSH and the platform's HTTPS", got, want)
+				t.Errorf("the helper may reach %v, want exactly %v: the rescue system's SSH and the port the upload address names", got, want)
 			}
 			var window []robot.Rule
 			for _, r := range h.robot.Firewall(number).Input {
@@ -314,6 +323,89 @@ func TestHelper_AbandonOfABeginThatRecordedNothingStillClearsTheServer(t *testin
 	if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
 		t.Errorf("the firewall holds %v, want the target's %v", got, want)
 	}
+	if st := h.robot.State(number); st.Booted != "disk" {
+		t.Errorf("the server booted %q, want it reset into its disk, since a lost Pending may hide a rescue boot", st.Booted)
+	}
+}
+
+func TestHelper_ABeginWhoseCleanUpFailsAnswersThePendingAbandonNeeds(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.cloud.failAfterCreate = errors.New("the create action timed out")
+	h.cloud.failDeletes = 1
+	ctx := context.Background()
+
+	pending, err := h.helper.Begin(ctx, h.target, "read")
+
+	if err == nil {
+		t.Fatal("Begin succeeded, want the failure")
+	}
+	if pending.Helper != 1 || pending.Mailbox == "" {
+		t.Fatalf("Begin answered %+v beside its failed clean-up, want helper 1 and its mailbox, so Abandon can finish the clean-up", pending)
+	}
+	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_AHelperCreatedBesideAnErrorIsDeleted(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.cloud.failAfterCreate = errors.New("the create action timed out")
+
+	pending, err := h.helper.Begin(context.Background(), h.target, "read")
+
+	if err == nil {
+		t.Fatal("Begin succeeded, want the failure")
+	}
+	if pending != (robot.Pending{}) {
+		t.Errorf("Begin answered %+v after a clean-up that succeeded, want an empty Pending", pending)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	ctx := context.Background()
+	pending, err := h.helper.Begin(ctx, h.target, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
+		t.Fatal(err)
+	}
+	h.cloud.failDeletes = 1
+
+	out, done, err := h.helper.Finish(ctx, h.target, pending)
+
+	var cleanUp *robot.CleanUpFailed
+	if !done || out != hardwareRead || !errors.As(err, &cleanUp) {
+		t.Fatalf("Finish answered %q done=%v, %v, want the step's output beside a *robot.CleanUpFailed", out, done, err)
+	}
+	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
+		t.Fatalf("Abandon after the failed clean-up: %v", err)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_TheUserDataRetriesItsDepositUntilItLands(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	_, userData := beginAndRender(t, h, "read")
+	t.Setenv("STUB_CURL_FAILS", "3")
+
+	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
+
+	if got := strings.TrimSpace(run.read(t, "curl-attempts")); got != "4" {
+		t.Errorf("curl ran %s times, want 4: three refused deposits and the one that landed", got)
+	}
+	if got := run.read(t, "deposit"); got != "exit 0\n"+hardwareRead {
+		t.Errorf("the helper deposited %q, want the step's status and output", got)
+	}
+}
+
+func TestParseHardware_RefusesAReadWithoutItsFirmwareLine(t *testing.T) {
+	if _, err := robot.ParseHardware("mac 02:00:00:00:00:01\ndisk nvme0n1 " + firstSerial + " 1\n"); err == nil {
+		t.Error("ParseHardware read no efi line and succeeded, want an error, since a missing line would install for BIOS")
+	}
 }
 
 func TestHelper_BeginRefusesAServerOutsideTheLocationsBeforeAnyWrite(t *testing.T) {
@@ -392,6 +484,9 @@ case "$*" in
 esac
 `,
 		"curl": `#!/bin/bash
+attempts=$(( $(cat "$STUB_DIR/curl-attempts" 2>/dev/null || echo 0) + 1 ))
+echo "$attempts" > "$STUB_DIR/curl-attempts"
+if [ "$attempts" -le "${STUB_CURL_FAILS:-0}" ]; then cat > /dev/null; exit 7; fi
 printf '%s\n' "$@" > "$STUB_DIR/curl-args"
 cat > "$STUB_DIR/curl-stdin"
 prev=
@@ -402,6 +497,8 @@ done
 `,
 		"shutdown": `#!/bin/bash
 echo "$*" >> "$STUB_DIR/shutdown"
+`,
+		"sleep": `#!/bin/bash
 `,
 	}
 	for name, body := range stubs {

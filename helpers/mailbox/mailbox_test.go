@@ -248,3 +248,29 @@ func TestMailbox_TheClientFollowsNoRedirect(t *testing.T) {
 		t.Errorf("an open answered by a redirect gave %v and followed=%v, want an error and no request to the redirect's host", err, followed)
 	}
 }
+
+func TestMailbox_AnOpenWhoseAnswerCannotBeUsedClosesTheMailboxItNamed(t *testing.T) {
+	id := "mbx_" + strings.Repeat("a", 40)
+	var closed string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			closed = r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + id + `","uploadUrl":"https://api.example.test/v1/mailboxes/` + id + `"}`))
+	}))
+	t.Cleanup(srv.Close)
+	p := mailbox.Platform{BaseURL: srv.URL, Subscription: subscription, Token: "token"}
+
+	_, err := p.Open(context.Background())
+
+	if err == nil {
+		t.Fatal("an open answering no upload token succeeded, want an error")
+	}
+	if want := "/v1/subscriptions/" + subscription + "/mailboxes/" + id; closed != want {
+		t.Errorf("the client closed %q, want %s, so the mailbox it cannot use holds no open slot", closed, want)
+	}
+}
