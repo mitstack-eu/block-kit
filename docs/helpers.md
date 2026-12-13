@@ -40,7 +40,8 @@ package has [a page of its own](gitops.md).
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
-| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice |
+| `capabilities/hetzner/robot` | Adopts a Hetzner dedicated server through Hetzner's Robot webservice, or runs a step on its rescue system from a short-lived helper server, as [Running a rescue step from a helper server](#running-a-rescue-step-from-a-helper-server) describes |
+| `helpers/mailbox` | Starts a short-lived helper server that must hand the operator one result through the platform, as [Running a rescue step from a helper server](#running-a-rescue-step-from-a-helper-server) describes |
 | `capabilities/s3store` | Lists the objects or folders an S3-compatible bucket holds, such as a backup's files |
 
 ## Keeping secrets out of logs and requests out of hosts
@@ -3786,15 +3787,19 @@ to the server or to the helper.
 A `robot.Helper` holds four things:
 
 - `Robot` is the Robot client, as for `Installer`.
-- `Cloud` is the block's `robot.HelperCloud`, which creates and deletes
-  helpers. Its `CreateHelper` gets a `robot.HelperServer`: the helper's name,
-  location and start-up script, and in `Outbound` the exact IPv4 addresses
-  and TCP ports the helper may reach. It gives the helper a Cloud firewall
-  that admits nothing inbound and only those outbound. When it fails after
-  the server exists, it deletes the server before it returns.
-- `Mailboxes` is a `mailbox.Platform` from `helpers/mailbox`. The platform
-  sends the operator its address and a short-lived pass with each request,
-  and `events.PlatformFrom(ctx)` reads both from the request.
+- `Cloud` is the block's own implementation of `robot.HelperCloud`, which
+  creates and deletes helpers in the customer's project. Its `CreateHelper`
+  gets a `robot.HelperServer`: the helper's name, location and start-up
+  script, and in `Outbound` the exact IPv4 addresses and TCP ports the helper
+  may reach. It gives the helper a Cloud firewall that admits nothing inbound
+  and only those outbound, and returns the server's id and its public IPv4
+  address. When it fails after the server exists, it deletes the server
+  before it returns. Its `DeleteHelper` deletes the server by id, and returns
+  nil for one already gone.
+- `Mailboxes` is a `mailbox.Platform` from `helpers/mailbox`. Each request
+  the platform sends carries the platform's address and the operator's
+  short-lived pass for this subscription, and `events.PlatformFrom(ctx)`
+  returns both as `base` and `pass`.
 - `Script` is the block's rescue script, which the helper runs as
   `bash -s -- <args>` on the rescue system. Whatever it prints to its
   standard output and error is the step's output, and its exit status is the
@@ -3812,6 +3817,9 @@ h := robot.Helper{
     Script:    rescueScript,
 }
 ```
+
+Here `client` is the block's Robot client, `helperCloud` its `HelperCloud`
+and `rescueScript` the bytes of its rescue script.
 
 A step spans two or more requests, since one request ends long before the
 step does:
@@ -3832,10 +3840,11 @@ step does:
    error)`. While the mailbox waits, it returns `done` false and changes
    nothing. Once the helper has deposited, it returns `done` true and what
    the step printed, or a `*robot.StepFailed` holding the exit status and
-   output. Status 255 means the helper itself failed, such as its login or
-   a host key Robot did not name. When the platform holds no deposit,
-   because the mailbox expired empty, it returns an error. Whenever `done`
-   is true it has already cleaned up.
+   output. Status 255 means the helper itself failed, such as a login that
+   was refused, or a rescue system whose key differs from every one Robot
+   named. When the platform holds no deposit, because the mailbox expired
+   empty, it returns `done` true with an error. Whenever `done` is true it
+   has already cleaned up.
 
 Cleaning up deletes the helper and the mailbox, clears the rescue boot and
 its key, restores the target's firewall and resets the server into its disk.
