@@ -1,6 +1,6 @@
 package scripts_test
 
-// The suite holds publish-block.yml's default Go at or above the oldest release the image scan finds clean, and names each kit workflow and Dockerfile left on another release.
+// The suite holds the kit's go.mod toolchain at or above the oldest release the image scan finds clean, and names each kit workflow and Dockerfile left on another release.
 
 import (
 	"go/version"
@@ -17,19 +17,16 @@ const oldestCleanGo = "1.27.5"
 var (
 	goReleaseFile = regexp.MustCompile(`(^|/)(\.github/workflows/[^/]+\.ya?ml|Dockerfile)$`)
 	goReleaseLine = regexp.MustCompile(`^\s*(?:go-version:\s*['"]?|FROM\s+(?:--\S+\s+)*(?:\S+/)?golang:)(\d+(?:\.\d+)*)`)
+	toolchainLine = regexp.MustCompile(`(?m)^toolchain go(\d+(?:\.\d+)*)\s*$`)
 )
 
-func TestGoRelease_PublishDefaultIsNoOlderThanTheOldestGoTheScanFindsClean(t *testing.T) {
-	got := strings.Trim(templateFields(t, "publish-block.yml")["on.workflow_call.inputs.go-version.default"], `"`)
-
-	if version.Compare("go"+got, "go"+oldestCleanGo) < 0 {
-		t.Errorf("publish-block.yml installs Go %q by default; want %s or newer, the oldest release whose standard library the image scan finds clean", got, oldestCleanGo)
+// setup-go installs the toolchain line of the kit's go.mod for every job reading that file, and the older release its go line names where it has none.
+func TestGoRelease_TheKitsToolchainIsCleanAndEveryWorkflowAndDockerfileNamesIt(t *testing.T) {
+	m := toolchainLine.FindStringSubmatch(readFile(t, "../go.mod"))
+	if m == nil || version.Compare("go"+m[1], "go"+oldestCleanGo) < 0 {
+		t.Fatalf("the kit's go.mod names toolchain %q; want go%s or newer, the oldest release whose standard library the image scan finds clean", m, oldestCleanGo)
 	}
-}
-
-func TestGoRelease_EveryWorkflowAndDockerfileNamesThePublishDefault(t *testing.T) {
-	want := strings.Trim(templateFields(t, "publish-block.yml")["on.workflow_call.inputs.go-version.default"], `"`)
-	workflows, images := 0, 0
+	want, workflows, images := m[1], 0, 0
 
 	// A fixture block under testdata stands for a builder's repository, which names its own Go.
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
@@ -56,7 +53,7 @@ func TestGoRelease_EveryWorkflowAndDockerfileNamesThePublishDefault(t *testing.T
 				workflows++
 			}
 			if m[1] != want {
-				t.Errorf("%s:%d names Go %s; publish-block.yml installs Go %q by default", strings.TrimPrefix(filepath.ToSlash(path), "../"), i+1, m[1], want)
+				t.Errorf("%s:%d names Go %s; the kit's go.mod names toolchain go%s", strings.TrimPrefix(filepath.ToSlash(path), "../"), i+1, m[1], want)
 			}
 		}
 		return nil

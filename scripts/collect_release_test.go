@@ -1,6 +1,6 @@
 package scripts_test
 
-// collect-release.sh empties a directory and fills it with the files a release signs, the block's publisher workflow where it holds one, and the image saved as image.tar, and fails naming a file that is missing.
+// collect-release.sh empties a directory and fills it with the files a release signs, the block's publisher workflow where it holds one, and the image saved as image.tar where one is named, and fails naming a file that is missing.
 
 import (
 	"io/fs"
@@ -23,16 +23,19 @@ func TestCollectRelease(t *testing.T) {
 	cases := []struct {
 		name     string
 		tree     map[string]string
+		image    string
 		files    []string
 		wantExit bool
 		wantOut  string
 		want     []string
 	}{
-		{"a block holding the publisher hands over each named file, that workflow alone and the image", withPublisher, named, true, "",
+		{"a block holding the publisher hands over each named file, that workflow alone and the image", withPublisher, "block:c0ffee", named, true, "",
 			[]string{".github/workflows/release-publisher.yml", "blockverify-report.json", "go.mod", "image.tar", "manifest.yaml"}},
-		{"a block holding no publisher hands over no workflow", goBlock, named, true, "", []string{"blockverify-report.json", "go.mod", "image.tar", "manifest.yaml"}},
-		{"a file named outside the tree lands under its own name", goBlock, []string{"manifest.yaml", "OUTSIDE/block-verify.txt"}, true, "", []string{"block-verify.txt", "image.tar", "manifest.yaml"}},
-		{"a named file that is missing fails naming it, and no image is saved", unjudged, named, false, "blockverify-report.json is missing", []string{"go.mod", "manifest.yaml"}},
+		{"a block holding no publisher hands over no workflow", goBlock, "block:c0ffee", named, true, "", []string{"blockverify-report.json", "go.mod", "image.tar", "manifest.yaml"}},
+		{"a file named outside the tree lands under its own name", goBlock, "block:c0ffee", []string{"manifest.yaml", "OUTSIDE/block-verify.txt"}, true, "", []string{"block-verify.txt", "image.tar", "manifest.yaml"}},
+		{"a named file that is missing fails naming it, and no image is saved", unjudged, "block:c0ffee", named, false, "blockverify-report.json is missing", []string{"go.mod", "manifest.yaml"}},
+		{"an empty image, for a block whose image the template pushed, hands over the files and saves no image", withPublisher, "", named, true, "",
+			[]string{".github/workflows/release-publisher.yml", "blockverify-report.json", "go.mod", "manifest.yaml"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,7 +51,7 @@ func TestCollectRelease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"-c", `cd "$1" && shift && bash "$@"`, "collect", tree, script, "block:c0ffee", dir, "release-publisher.yml"}
+			args := []string{"-c", `cd "$1" && shift && bash "$@"`, "collect", tree, script, tc.image, dir, "release-publisher.yml"}
 			for _, file := range tc.files {
 				args = append(args, strings.ReplaceAll(file, "OUTSIDE", outside))
 			}
@@ -70,7 +73,7 @@ func TestCollectRelease(t *testing.T) {
 				t.Errorf("the directory holds %q, want %q, and nothing planted there before", got, tc.want)
 			}
 			wantDocker, wantImage := "", ""
-			if tc.wantExit {
+			if tc.wantExit && tc.image != "" {
 				wantDocker, wantImage = "docker save --output "+filepath.Join(dir, "image.tar")+" block:c0ffee", "saved image\n"
 			}
 			if got := dockerCalls(t, log); got != wantDocker {

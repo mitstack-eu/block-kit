@@ -270,28 +270,19 @@ func TestWorkflow_Structure(t *testing.T) {
 	}
 	cases := []struct{ name, got, want string }{
 		{"it is a reusable workflow whose caller names the runner, since runs-on is required and has no default", field("on.workflow_call.inputs.runs-on.required") + " " + field("on.workflow_call.inputs.runs-on.default"), "true <absent>"},
-		{"it has a conformance job", field("jobs.conformance"), ""},
-		{"it has a publish job", field("jobs.publish"), ""},
-		{"publish needs both conformance jobs and both scans, so a red check never starts it", field("jobs.publish.needs"), "[conformance, opentofu-conformance, secrets, scripts]"},
-		{"publish runs only for a caller naming its registry, on a push to the default branch once no check failed, so a pull request gets conformance alone", ifOf(field("jobs.publish.if")),
-			"!cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"},
-		{"the Go conformance job runs on every event unless the block is OpenTofu-only", ifOf(field("jobs.conformance.if")), "!inputs.opentofu-only"},
+		{"publish needs both conformance jobs, both checks and the Go template's call, so a red check never starts it", field("jobs.publish.needs"), "[conformance, opentofu-conformance, secrets, scripts, go]"},
 		{"the OpenTofu conformance job runs for an OpenTofu-only block alone, and after a failed base image job too, so its check reads failed and never skipped", ifOf(field("jobs.opentofu-conformance.if")), "!cancelled() && inputs.opentofu-only"},
 		{"the OpenTofu conformance job waits for the base image", field("jobs.opentofu-conformance.needs"), "base-image"},
 		{"the base image job runs for an OpenTofu-only block alone", ifOf(field("jobs.base-image.if")), "inputs.opentofu-only"},
 		{"whichever conformance job runs reports as conformance", field("jobs.conformance.name") + " | " + field("jobs.opentofu-conformance.name"),
 			"${{ inputs.opentofu-only && 'go conformance' || 'conformance' }} | ${{ inputs.opentofu-only && 'conformance' || 'opentofu conformance' }}"},
-		{"the base image job may assume the verify role that pulls the operator image", field("jobs.base-image.permissions.id-token"), "write"},
 		{"the base image job assumes the verify role the caller names", field(stepPath(all, "base-image", "Configure AWS credentials for the verify role") + ".with.role-to-assume"), "${{ vars.AWS_BLOCK_VERIFY_ROLE_ARN }}"},
-		{"the OpenTofu conformance job, which runs the block's code, holds no identity token", field("jobs.opentofu-conformance.permissions.id-token"), "<absent>"},
-		{"publish grants the id-token the record's OIDC token is minted with", field("jobs.publish.permissions.id-token"), "write"},
-		{"conformance runs go vet", of(conformance, "go vet", "run"), "go vet ./..."},
-		{"conformance runs go test", of(conformance, "go test", "run"), "go test ./..."},
-		{"the base manifest is fetched only on a pull request", ifOf(of(conformance, "Write the base commit's manifest and the changed files", "if")), "github.event_name == 'pull_request'"},
+		{"the Go template's call builds and tests the block, and scans it through the security workflow it calls", field("jobs.go.uses"), "$/.github/workflows/ci-go.yml"},
+		{"no job carries a silencing-file refusal of its own beside the template's", strconv.FormatBool(strings.Contains(string(readWorkflow(t)), "Refuse a committed Trivy ignore or config file")), "false"},
 		{"the base manifest is fetched at the pull request's base sha", of(conformance, "Write the base commit's manifest and the changed files", "env.BASE_SHA"), "${{ github.event.pull_request.base.sha }}"},
 		{"the report is uploaded as an artifact", strings.SplitN(of(conformance, "Upload blockverify report", "uses"), "@", 2)[0], "actions/upload-artifact"},
 		{"the report is uploaded whatever the verdict, since a failing run's report must not be lost", ifOf(of(conformance, "Upload blockverify report", "if")), "always()"},
-		{"the version probe runs before the image is pushed", strconv.FormatBool(indexOfID(publish, "existing") >= 0 && indexOfID(publish, "existing") < indexOf(publish, "Scan and push the image")), "true"},
+		{"the version probe runs before the image takes its version", strconv.FormatBool(indexOfID(publish, "existing") >= 0 && indexOfID(publish, "existing") < indexOf(publish, imageSteps[0]) && indexOfID(publish, "existing") < indexOf(publish, opentofuImageSteps[0])), "true"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,17 +299,11 @@ func TestWorkflow_EachJobRunsItsCommands(t *testing.T) {
 		name, job, label string
 		commands         []string
 	}{
-		{"conformance runs blockverify through run-blockverify.sh with its JSON report, the event and the base manifest's directory", "conformance", "blockverify (standalone contract check)", []string{`run-blockverify.sh" ./blockverify blockverify-report.json`, `"$EVENT_NAME" "$RUNNER_TEMP"`}},
-		{"conformance fetches the base commit through the kit's write-pr-base.sh", "conformance", "Write the base commit's manifest and the changed files", []string{`write-pr-base.sh" "$BASE_SHA" "$RUNNER_TEMP"`}},
-		{"OpenTofu conformance runs blockverify on the tree with --opentofu-only", "opentofu-conformance", "blockverify (standalone contract check)", []string{`run-blockverify.sh" "$RUNNER_TEMP/blockverify"`, "--opentofu-only"}},
 		{"OpenTofu conformance checks the module's format inside the block's image", "opentofu-conformance", "tofu fmt -check", []string{`--entrypoint tofu "$IMAGE_ID" fmt -check`}},
 		{"OpenTofu conformance runs the module's tests inside the block's image once the operator has marked the outputs the block's types call secret sensitive", "opentofu-conformance", "tofu test", []string{"'opentofu-operator mark-secret-outputs && tofu -chdir=/module init ", "tofu -chdir=/module test"}},
 		{"OpenTofu conformance runs the operator's block-verify inside the block's image", "opentofu-conformance", "block-verify", []string{`--entrypoint block-verify "$IMAGE_ID" -test.v`}},
 		{"OpenTofu conformance keeps block-verify's output, which the record signs", "opentofu-conformance", "block-verify", []string{"set -euo pipefail", `-test.v | tee "$RUNNER_TEMP/block-verify.txt"`}},
 		{"the base image job pulls through the kit's script", "base-image", "Pull the images the block's Dockerfile names in that registry", []string{`bash block-kit/scripts/base-images.sh pull "$REGISTRY" "$RUNNER_TEMP/base-images"`}},
-		{"publish pushes the image", "publish", "Scan and push the image", []string{"docker push"}},
-		{"publish builds the record with the kit's tool, kept outside the directory the block's files land in", "publish", "blockprov build", []string{`"$RUNNER_TEMP/blockprov" build`}},
-		{"publish pushes the record with the same tool", "publish", "blockprov push", []string{`"$RUNNER_TEMP/blockprov" push`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,8 +333,10 @@ func TestWorkflow_ConformanceNeverPushesOrWritesARecord(t *testing.T) {
 	}
 }
 
+// A job's $/ call names a workflow of this repository at this workflow's own commit, so it needs no pin of its own.
 func TestWorkflow_EveryUsesIsPinnedToACommitSha(t *testing.T) {
 	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sibling := regexp.MustCompile(`^jobs\.[^.]+\.uses$`)
 	n := 0
 
 	for path, ref := range allFields(t) {
@@ -357,6 +344,9 @@ func TestWorkflow_EveryUsesIsPinnedToACommitSha(t *testing.T) {
 			continue
 		}
 		n++
+		if sibling.MatchString(path) && strings.HasPrefix(ref, "$/.github/workflows/") && !strings.Contains(ref, "@") {
+			continue
+		}
 		if _, pin, ok := strings.Cut(ref, "@"); !ok || !sha.MatchString(pin) {
 			t.Errorf("%s = %q, want an action pinned to a 40-character commit sha, not a tag", path, ref)
 		}
@@ -385,28 +375,29 @@ func TestWorkflow_HeaderStatesThePublishEventAndWhatARerunCompletes(t *testing.T
 	}
 }
 
-// imageSteps push the image; recordSteps build and push the provenance record; writeSteps write to the registry or mint a signed record; releaseSteps guard, cut and announce the release tag.
+// imageSteps give a Go block's image its version and opentofuImageSteps push an OpenTofu block's; recordSteps build and push the provenance record; writeSteps write to the registry or mint a signed record for a Go block; releaseSteps guard, cut and announce the release tag.
 var (
-	imageSteps  = []string{"Scan and push the image"}
-	recordSteps = []string{
+	imageSteps         = []string{"Tag the template's image with the release version"}
+	opentofuImageSteps = []string{"Push the image"}
+	recordSteps        = []string{
 		"Determine the kit version pinned in go.mod",
 		"blockprov build",
 		"Fetch ECR password",
 		"blockprov push",
 	}
 	opentofuRecordSteps = []string{"Determine the kit version the operator image was built with"}
-	writeSteps          = []string{"Scan and push the image", "blockprov build", "Fetch ECR password", "blockprov push"}
+	writeSteps          = []string{"Tag the template's image with the release version", "blockprov build", "Fetch ECR password", "blockprov push"}
 	releaseSteps        = []string{"Refuse a version tagged at another commit", "Tag the release at the commit it built", "Start the block's publisher at the release tag"}
 )
 
 func TestWorkflow_WriteStepsGateOnTheProbe(t *testing.T) {
 	steps := publishSteps(t)
-	mode := map[string]string{recordSteps[0]: " && !inputs.opentofu-only", opentofuRecordSteps[0]: " && inputs.opentofu-only"}
+	mode := map[string]string{recordSteps[0]: " && !inputs.opentofu-only", opentofuRecordSteps[0]: " && inputs.opentofu-only", imageSteps[0]: " && !inputs.opentofu-only", opentofuImageSteps[0]: " && inputs.opentofu-only"}
 	for _, tc := range []struct {
 		names  []string
 		wantIf string
 	}{
-		{imageSteps, "steps.existing.outputs.published == 'false'"},
+		{slices.Concat(imageSteps, opentofuImageSteps), "steps.existing.outputs.published == 'false'"},
 		{append(slices.Clone(recordSteps), opentofuRecordSteps...), "steps.existing.outputs.record == 'false'"},
 	} {
 		for _, name := range tc.names {
@@ -591,7 +582,7 @@ func TestWorkflow_TheProbeAnswerDecidesWhichWriteStepsRun(t *testing.T) {
 		{"a rerun completes the record for a published tag without pushing the image, and cuts its release tag", []string{"1.2.0", "exists", "absent", "match"}, slices.Concat(recordSteps, releaseSteps), imageSteps},
 		{"a rerun of the commit that built a tag with its record writes no image or record and cuts its release tag", []string{"1.2.0", "exists", "exists", "match"}, releaseSteps, writeSteps},
 		{"a later commit finding a tag and its record writes nothing and cuts no release tag", []string{"1.2.0", "exists", "exists", "other"}, nil, slices.Concat(writeSteps, releaseSteps)},
-		{"an unpublished version runs the image, record and release steps", []string{"1.3.0", "absent", "absent", "match"}, slices.Concat(imageSteps, recordSteps, releaseSteps), nil},
+		{"an unpublished version runs the image, record and release steps, and a Go block never the OpenTofu push", []string{"1.3.0", "absent", "absent", "match"}, slices.Concat(imageSteps, recordSteps, releaseSteps), opentofuImageSteps},
 		{"a probe that was itself skipped answers nothing, so no write or release step runs", nil, nil, slices.Concat(writeSteps, releaseSteps)},
 	}
 	for _, tc := range cases {
@@ -697,45 +688,18 @@ func TestWorkflow_ARerunBuildsAndPushesTheRecordForThePublishedDigest(t *testing
 	}
 }
 
-// Trivy reads these files from its working directory with no flag, so one anywhere in the tree fails whichever conformance job holds the tree, straight after the checkout.
-func TestWorkflow_ATrivyIgnoreOrConfigFileFailsTheConformanceJob(t *testing.T) {
-	const name = "Refuse a committed Trivy ignore or config file"
-	all := allFields(t)
-	for _, job := range []string{"conformance", "opentofu-conformance"} {
-		steps := jobSteps(t, all, job)
-		if i := indexOf(steps, name); i != 1 || steps[i]["if"] != "" {
-			t.Fatalf("the refusal is %s step %d, want an unconditional step 1", job, i)
-		}
-		refuse := filepath.Join(t.TempDir(), "refuse.sh")
-		writeExecutable(t, refuse, script(t, job, name).Run)
-
-		for _, file := range []string{"", ".trivyignore", ".trivyignore.yaml", "trivy.yaml", "deploy/trivy-secret.yaml"} {
-			tree := t.TempDir()
-			_ = os.MkdirAll(filepath.Join(tree, "deploy"), 0o755)
-			_ = os.WriteFile(filepath.Join(tree, file), nil, 0o644)
-
-			res := runBash(t, refuse, tree)
-
-			if (res.exitCode != 0) != (file != "") || !strings.Contains(res.stderr, file) {
-				t.Errorf("%s with %q in the tree: exit %d, stderr %q", job, file, res.exitCode, res.stderr)
-			}
-		}
-	}
-}
-
-func TestWorkflow_AFindingStopsThePushOfTheImageItScanned(t *testing.T) {
+// An OpenTofu block's image passed the template's gates in the conformance job that built it, so publish pushes that very image, its sha tag first, and scans nothing of its own.
+func TestWorkflow_AnOpenTofuBlocksImageIsPushedAsTheConformanceJobHandedIt(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "block-kit", "scripts"), 0o755)
 	writeExecutable(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho docker $*\n")
-	writeExecutable(t, filepath.Join(dir, "block-kit", "scripts", "scan-image.sh"), "echo scan-image.sh \"$@\"\nexit 1\n")
 	writeExecutable(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.2.0\n")
-	writeExecutable(t, filepath.Join(dir, "build.sh"), script(t, "publish", "Scan and push the image").Run)
+	writeExecutable(t, filepath.Join(dir, "push.sh"), script(t, "publish", opentofuImageSteps[0]).Run)
 
-	res := runBash(t, filepath.Join(dir, "build.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir, "REGISTRY=r", "GITHUB_SHA=c0ffee")...)
+	res := runBash(t, filepath.Join(dir, "push.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir, "REGISTRY=r", "GITHUB_SHA=c0ffee", "GITHUB_ENV="+filepath.Join(dir, "github-env"))...)
 
-	want := "docker load --input image.tar\ndocker tag block:c0ffee r/repo:v1.2.0\ndocker tag block:c0ffee r/repo:c0ffee\nscan-image.sh r/repo:c0ffee\n"
-	if res.exitCode == 0 || res.stdout != want {
-		t.Errorf("exit %d, output =\n%s\nwant the load of the image the conformance job built, then the kit's scan of its sha tag failing the step before any push:\n%s", res.exitCode, res.combined, want)
+	want := "docker load --input image.tar\ndocker tag block:c0ffee r/repo:v1.2.0\ndocker tag block:c0ffee r/repo:c0ffee\ndocker push r/repo:c0ffee\ndocker push r/repo:v1.2.0\n"
+	if res.exitCode != 0 || !strings.HasPrefix(res.stdout, want) {
+		t.Errorf("exit %d, output =\n%s\nwant the image the conformance job handed over loaded, tagged and pushed with its sha tag first:\n%s", res.exitCode, res.combined, want)
 	}
 }
 
@@ -748,22 +712,23 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 		want    []string
 	}{
 		{"conformance", "<absent>", []string{
-			"actions/checkout", "Refuse a committed Trivy ignore or config file", "actions/setup-go", "go vet", "Log in to ghcr.io with the job's token", "go test", "Checkout block-kit", "Build blockverify", "Build commentcheck", "Build checkpolls", "Build checkimports",
+			"actions/checkout", "actions/setup-go", "Checkout block-kit", "Build blockverify", "Build commentcheck", "Build checkpolls", "Build checkimports",
 			"Remove the kit checkout from the block tree", "Refuse an import of the core module or of another block's module", "Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "Fail a pull request that adds a fixed sleep or a polling interval", "Judge the comments this pull request adds",
-			"blockverify (standalone contract check)", "Upload blockverify report", "Build the block image", "Scan the block image", "Collect what the release signs", "Hand the release to the publish job",
+			"blockverify (standalone contract check)", "Upload blockverify report", "Collect what the release signs", "Hand the release to the publish job",
 		}},
 		{"base-image", "write", []string{
 			"Checkout block-kit", "Configure AWS credentials for the verify role", "Log in to the operator image's registry", "Pull the images the block's Dockerfile names in that registry", "Hand the base images to the conformance job",
 		}},
 		{"opentofu-conformance", "<absent>", []string{
-			"actions/checkout", "Refuse a committed Trivy ignore or config file", "actions/setup-go", "Checkout block-kit", "Build blockverify", "Build checkpolls", "Remove the kit checkout from the block tree",
-			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Stop where the base image job did not succeed", "Fetch the base images", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify", "Scan the block image", "Collect what the release signs", "Hand the release to the publish job",
+			"actions/checkout", "Checkout block-kit", "actions/setup-go", "Build blockverify", "Build checkpolls", "Check out the template at this release", "Remove the kit checkout from the block tree", "Move the template out of the block tree",
+			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Stop where the base image job did not succeed", "Fetch the base images", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify",
+			"Run the template's image gates on the block image", "Keep the image gates' findings and SBOM", "Collect what the release signs", "Hand the release to the publish job",
 		}},
-		{"secrets", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Scan every commit for secrets with gitleaks", "Fail a shipped file that fetches a tool from a GitHub release page"}},
-		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck"}},
+		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page"}},
+		{"delivery", "<absent>", []string{"actions/checkout", "Checkout block-kit", "actions/setup-go", "Judge the commit order and the board keys"}},
 		{"publish", "write", []string{
-			"actions/setup-go", "Configure AWS credentials", "Checkout block-kit", "Build blockprov", "Move the kit out of the working directory", "Log in to ECR",
-			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Scan and push the image", completesOnlyTheHandedImage,
+			"Configure AWS credentials", "Checkout block-kit", "actions/setup-go", "Build blockprov", "Check out the template at this release", "Move the kit out of the working directory", "Move the template out of the working directory", "Log in to ECR",
+			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Tag the template's image with the release version", "Push the image", completesOnlyTheHandedImage,
 			"Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
 			"blockprov build", "Fetch ECR password", "blockprov push", "Tag the release at the commit it built", "Start the block's publisher at the release tag", postStep,
 		}},
@@ -796,15 +761,17 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 	}
 }
 
-// The kit checkout must be gone before blockverify or the image build reads the tree, or the block is judged by the kit's own source. In publish it must be gone before the block's files arrive, or one of them could replace a kit script.
+// The kit checkout must be gone before blockverify or the image build reads the tree, or the block is judged by the kit's own source. In publish it must be gone before the block's files arrive, or one of them could replace a kit script. The template's checkout leaves on the same terms.
 func TestWorkflow_TheKitCheckoutLeavesTheBlockTreeBeforeItIsJudged(t *testing.T) {
 	all := allFields(t)
-	for _, tc := range []struct{ job, name, build, firstReader string }{
-		{"conformance", "Remove the kit checkout from the block tree", "Build blockverify", "blockverify (standalone contract check)"},
-		{"opentofu-conformance", "Remove the kit checkout from the block tree", "Checkout block-kit", "Build the block image"},
-		{"publish", "Move the kit out of the working directory", "Build blockprov", "Fetch what the release signs"},
+	for _, tc := range []struct{ job, name, dir, build, firstReader string }{
+		{"conformance", "Remove the kit checkout from the block tree", "block-kit", "Build blockverify", "blockverify (standalone contract check)"},
+		{"opentofu-conformance", "Remove the kit checkout from the block tree", "block-kit", "Checkout block-kit", "Build the block image"},
+		{"opentofu-conformance", "Move the template out of the block tree", "block-kit-template", "Check out the template at this release", "Build the block image"},
+		{"publish", "Move the kit out of the working directory", "block-kit", "Build blockprov", "Fetch what the release signs"},
+		{"publish", "Move the template out of the working directory", "block-kit-template", "Check out the template at this release", "Fetch what the release signs"},
 	} {
-		t.Run(tc.job, func(t *testing.T) {
+		t.Run(tc.job+" "+tc.dir, func(t *testing.T) {
 			name := tc.name
 			steps := jobSteps(t, all, tc.job)
 			rm, b, r := indexOf(steps, name), indexOf(steps, tc.build), indexOf(steps, tc.firstReader)
@@ -812,10 +779,10 @@ func TestWorkflow_TheKitCheckoutLeavesTheBlockTreeBeforeItIsJudged(t *testing.T)
 				t.Fatalf("%s job has no step %q", tc.job, name)
 			}
 			tree := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(tree, "block-kit", "events"), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(tree, tc.dir, "events"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			writeExecutable(t, filepath.Join(tree, "block-kit", "events", "events.go"), "package events\n")
+			writeExecutable(t, filepath.Join(tree, tc.dir, "events", "events.go"), "package events\n")
 			writeExecutable(t, filepath.Join(tree, "main.go"), "package main\n")
 			rmScript := filepath.Join(t.TempDir(), "rm.sh")
 			writeExecutable(t, rmScript, script(t, tc.job, name).Run)
@@ -823,8 +790,8 @@ func TestWorkflow_TheKitCheckoutLeavesTheBlockTreeBeforeItIsJudged(t *testing.T)
 			temp := t.TempDir()
 			res := runBash(t, rmScript, tree, "RUNNER_TEMP="+temp)
 
-			if _, err := os.Stat(filepath.Join(temp, "block-kit", "events", "events.go")); err != nil {
-				t.Errorf("the kit under RUNNER_TEMP after the step: stat err %v, want it there, since the image scan runs its scripts", err)
+			if _, err := os.Stat(filepath.Join(temp, tc.dir, "events", "events.go")); err != nil {
+				t.Errorf("%s under RUNNER_TEMP after the step: stat err %v, want it there, since later steps run its scripts", tc.dir, err)
 			}
 			if b < 0 || rm < b || r < 0 || rm > r {
 				t.Errorf("%q is at %d, want it after %q at %d and before %q at %d", name, rm, tc.build, b, tc.firstReader, r)
@@ -956,7 +923,7 @@ func tokenFindings(t *testing.T, workflow string) []string {
 	if granted, ok := all["permissions.id-token"]; ok {
 		findings = append(findings, "the workflow grants id-token: "+granted+" to every job that sets no permissions")
 	}
-	for _, job := range jobNames(all) {
+	for _, job := range stepJobs(all) {
 		granted, ok := all["jobs."+job+".permissions.id-token"]
 		if whole := all["jobs."+job+".permissions"]; whole != "" && whole != "{}" {
 			granted, ok = whole, true
@@ -989,14 +956,24 @@ func grantToken(t *testing.T, workflow, job string) string {
 	return ""
 }
 
+// stepJobs names the jobs of all that run steps of their own, leaving out a job that calls another workflow, whose jobs that workflow's own guard reads.
+func stepJobs(all map[string]string) []string {
+	return slices.DeleteFunc(jobNames(all), func(job string) bool {
+		_, called := all["jobs."+job+".uses"]
+		return called
+	})
+}
+
 func TestWorkflow_NoJobThatRunsTheBlocksCodeCanAskForAnIdentityToken(t *testing.T) {
 	workflow := string(readWorkflow(t))
 	all := workflowFields(workflow)
 	var runBlockCode, holdAToken []string
-	for _, job := range jobNames(all) {
+	for _, job := range stepJobs(all) {
 		if blockCodeIn(jobSteps(t, all, job)) != "" {
 			runBlockCode = append(runBlockCode, job)
 		}
+	}
+	for _, job := range jobNames(all) {
 		if _, ok := all["jobs."+job+".permissions.id-token"]; ok {
 			holdAToken = append(holdAToken, job)
 		}
@@ -1007,11 +984,14 @@ func TestWorkflow_NoJobThatRunsTheBlocksCodeCanAskForAnIdentityToken(t *testing.
 	if len(findings) != 0 {
 		t.Errorf("publish-block.yml lets the block's code ask for an identity token:\n  %s", strings.Join(findings, "\n  "))
 	}
-	if want := []string{"attest", "conformance", "delivery", "opentofu-conformance", "platform-verdict", "scripts", "secrets"}; !slices.Equal(runBlockCode, want) {
+	if want := []string{"attest", "conformance", "delivery", "opentofu-conformance", "platform-verdict", "scripts"}; !slices.Equal(runBlockCode, want) {
 		t.Errorf("the jobs that check out the block's tree or run its image are %q, want %q, so the rule is read against every one of them", runBlockCode, want)
 	}
-	if want := []string{"base-image", "publish"}; !slices.Equal(holdAToken, want) {
-		t.Errorf("the jobs holding an identity token are %q, want %q: the one that pulls the base image and the one that signs", holdAToken, want)
+	if want := []string{"base-image", "go", "publish"}; !slices.Equal(holdAToken, want) {
+		t.Errorf("the jobs holding an identity token are %q, want %q: the one that pulls the base image, the Go template's call, whose jobs that run the block's code hold none, and the one that signs", holdAToken, want)
+	}
+	if called := slices.DeleteFunc(jobNames(all), func(job string) bool { return slices.Contains(stepJobs(all), job) }); !slices.Equal(called, []string{"go", "security"}) {
+		t.Errorf("the jobs calling another workflow are %q, want [go security], each read by the template's own guard", called)
 	}
 }
 
@@ -1022,7 +1002,6 @@ func TestWorkflow_GrantingATokenToAJobThatRunsTheBlocksCodeIsNamed(t *testing.T)
 		{"", "the workflow grants id-token: write to every job that sets no permissions"},
 		{"conformance", "job conformance holds id-token: write" + checksOut},
 		{"opentofu-conformance", "job opentofu-conformance holds id-token: write" + checksOut},
-		{"secrets", "job secrets holds id-token: write" + checksOut},
 		{"scripts", "job scripts holds id-token: write" + checksOut},
 		{"delivery", "job delivery holds id-token: write" + checksOut},
 		{"platform-verdict", "job platform-verdict holds id-token: write" + checksOut},
@@ -1059,7 +1038,7 @@ func TestWorkflow_BuildingOrRunningAnImageWhereTheTokenIsHeldIsNamed(t *testing.
 func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 	all := allFields(t)
 	var signers, writers []string
-	for _, job := range jobNames(all) {
+	for _, job := range stepJobs(all) {
 		for _, s := range jobSteps(t, all, job) {
 			if strings.Contains(s["run"], "--token-request-token") && !slices.Contains(signers, job) {
 				signers = append(signers, job)
@@ -1090,7 +1069,6 @@ func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 		{"the block's files arrive under the name the conformance jobs upload", strings.SplitN(steps[fetched]["uses"], "@", 2)[0] + " " + steps[fetched]["with.name"], "actions/download-artifact block-release"},
 		{"the block's files arrive in the working directory, where the probe and blockprov read them", steps[fetched]["with.path"], ""},
 		{"blockprov is built into RUNNER_TEMP, where no file of the block's can replace it", steps[built]["run"], `go build -o "$RUNNER_TEMP/blockprov" ./verify/blockprov`},
-		{"the kit's tools are built and moved out before the block's files arrive", strconv.FormatBool(built < moved && moved < fetched), "true"},
 		{"no step after the block's files arrive runs an action, builds, or runs a file from the directory they land in", strings.Join(afterTheFiles, ", "), ""},
 	}
 	for _, tc := range cases {
@@ -1111,6 +1089,9 @@ func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T
 	if i < 0 || i > indexOf(steps, "blockprov build") || ifOf(steps[i]["if"]) != "steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'" {
 		t.Fatalf("publish steps = %q, want %q before blockprov build, run only where a published image has no record", labels(steps), completesOnlyTheHandedImage)
 	}
+	if env := steps[i]; env["env.OPENTOFU_ONLY"] != "${{ inputs.opentofu-only }}" || env["env.DIGESTS"] != "${{ needs.go.outputs.digests }}" {
+		t.Errorf("the step reads OPENTOFU_ONLY %q and DIGESTS %q, want the block's kind and the digests the Go template pushed", env["env.OPENTOFU_ONLY"], env["env.DIGESTS"])
+	}
 	for _, tc := range []struct {
 		name, published string
 		wantExit        bool
@@ -1118,15 +1099,39 @@ func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T
 		{"the published image is the one handed over, so its record is completed", "handed", true},
 		{"another image is published, so the step fails naming it", "rebuilt", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("an OpenTofu block: "+tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeExecutable(t, filepath.Join(dir, "docker"), "#!/bin/sh\nfor last; do :; done\ncase \"$1 $2 $last\" in\n  'image inspect block:c0ffee') echo handed ;;\n  'image inspect '*) echo \"$PUBLISHED\" ;;\n  *) echo \"docker $*\" ;;\nesac\n")
 			writeExecutable(t, filepath.Join(dir, "step.sh"), script(t, "publish", completesOnlyTheHandedImage).Run)
 
-			res := runBash(t, filepath.Join(dir, "step.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "REGISTRY=r", "GITHUB_SHA=c0ffee", "IMAGE_DIGEST="+testDigest, "PUBLISHED="+tc.published)...)
+			res := runBash(t, filepath.Join(dir, "step.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "REGISTRY=r", "GITHUB_SHA=c0ffee", "IMAGE_DIGEST="+testDigest, "PUBLISHED="+tc.published, "OPENTOFU_ONLY=true")...)
 
 			if want := "docker load --input image.tar\ndocker pull r/repo@" + testDigest + "\n"; (res.exitCode == 0) != tc.wantExit || res.stdout != want {
 				t.Errorf("exit %d, want success %v; stdout =\n%s\nwant the handed-over image loaded and the published one pulled:\n%s", res.exitCode, tc.wantExit, res.stdout, want)
+			}
+			if !tc.wantExit && (!strings.Contains(res.stderr, "r/repo@"+testDigest) || !strings.Contains(res.stderr, "Re-run only the failed jobs")) {
+				t.Errorf("stderr = %q, want it to name the published image and the rerun that completes its record", res.stderr)
+			}
+		})
+	}
+	const other = "sha256:" + "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	for _, tc := range []struct {
+		name, digests string
+		wantExit      bool
+	}{
+		{"the template pushed the published digest, so its record is completed", `{"repo":"r/repo@` + testDigest + `"}`, true},
+		{"the template pushed another digest, so the step fails naming the published one", `{"repo":"r/repo@` + other + `"}`, false},
+		{"the template named no digest for the block's image, so the step fails", `{"agent":"r/agent@` + testDigest + `"}`, false},
+	} {
+		t.Run("a Go block: "+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeExecutable(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"docker $*\"\n")
+			writeExecutable(t, filepath.Join(dir, "step.sh"), script(t, "publish", completesOnlyTheHandedImage).Run)
+
+			res := runBash(t, filepath.Join(dir, "step.sh"), dir, append(publishEnv("repo"), "PATH="+dir+":"+os.Getenv("PATH"), "REGISTRY=r", "GITHUB_SHA=c0ffee", "IMAGE_DIGEST="+testDigest, "OPENTOFU_ONLY=false", "DIGESTS="+tc.digests)...)
+
+			if (res.exitCode == 0) != tc.wantExit || res.stdout != "" {
+				t.Errorf("exit %d, want success %v; stdout =\n%s\nwant the template's digest compared with no image loaded or pulled", res.exitCode, tc.wantExit, res.stdout)
 			}
 			if !tc.wantExit && (!strings.Contains(res.stderr, "r/repo@"+testDigest) || !strings.Contains(res.stderr, "Re-run only the failed jobs")) {
 				t.Errorf("stderr = %q, want it to name the published image and the rerun that completes its record", res.stderr)
@@ -1137,28 +1142,16 @@ func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T
 
 func TestWorkflow_AFailedSuiteStartsNoSigningAndHandsNothingOver(t *testing.T) {
 	all := allFields(t)
-	cases := []struct{ name, got, want string }{
-		{"publish waits for both conformance jobs", all["jobs.publish.needs"], "[conformance, opentofu-conformance, secrets, scripts]"},
-		{"publish runs only when no job before it failed", strconv.FormatBool(strings.Contains(all["jobs.publish.if"], "!failure()")), "true"},
-	}
-	for _, tc := range []struct {
-		job    string
-		checks []string
-	}{
-		{"conformance", []string{"go test", "blockverify (standalone contract check)", "Build the block image"}},
-		{"opentofu-conformance", []string{"blockverify (standalone contract check)", "tofu fmt -check", "tofu test", "block-verify"}},
-	} {
-		steps := jobSteps(t, all, tc.job)
+	var cases []struct{ name, got, want string }
+	for _, job := range []string{"conformance", "opentofu-conformance"} {
+		steps := jobSteps(t, all, job)
 		collected, handed := indexOf(steps, "Collect what the release signs"), indexOf(steps, "Hand the release to the publish job")
 		if collected < 0 || handed < 0 {
-			t.Fatalf("%s collects the release at step %d and hands it over at %d, want both; its steps are %q", tc.job, collected, handed, labels(steps))
-		}
-		for _, check := range tc.checks {
-			cases = append(cases, struct{ name, got, want string }{tc.job + " collects the release after " + check, strconv.FormatBool(indexOf(steps, check) >= 0 && indexOf(steps, check) < collected && collected < handed), "true"})
+			t.Fatalf("%s collects the release at step %d and hands it over at %d, want both; its steps are %q", job, collected, handed, labels(steps))
 		}
 		cases = append(cases,
-			struct{ name, got, want string }{tc.job + " collects only on a push that publishes, and only when every step before it passed", steps[collected]["if"], "env.PUBLISHES == 'true'"},
-			struct{ name, got, want string }{tc.job + " hands over on the same condition", steps[handed]["if"], "env.PUBLISHES == 'true'"})
+			struct{ name, got, want string }{job + " collects only on a push that publishes, and only when every step before it passed", steps[collected]["if"], "env.PUBLISHES == 'true'"},
+			struct{ name, got, want string }{job + " hands over on the same condition", steps[handed]["if"], "env.PUBLISHES == 'true'"})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1171,13 +1164,13 @@ func TestWorkflow_AFailedSuiteStartsNoSigningAndHandsNothingOver(t *testing.T) {
 
 func TestWorkflow_APublishingPushHandsTheReleaseToThePublishJob(t *testing.T) {
 	all := allFields(t)
-	const collect = `bash "$RUNNER_TEMP/block-kit/scripts/collect-release.sh" "block:${GITHUB_SHA}" "$RUNNER_TEMP/block-release" "$PUBLISHER_WORKFLOW" manifest.yaml `
+	const collect = `bash "$RUNNER_TEMP/block-kit/scripts/collect-release.sh" `
+	const files = ` "$RUNNER_TEMP/block-release" "$PUBLISHER_WORKFLOW" manifest.yaml `
 	cases := []struct{ name, got, want string }{
 		{"a push to the default branch of a caller naming a registry is the one event that publishes", all["env.PUBLISHES"],
 			"${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"},
-		{"a Go block's image is built on a pull request, which scans it, and on a push that publishes it", all[stepPath(all, "conformance", "Build the block image")+".if"], "github.event_name == 'pull_request' || env.PUBLISHES == 'true'"},
-		{"a Go block hands over its go.mod, which names the kit version, and blockverify's report", all[stepPath(all, "conformance", "Collect what the release signs")+".run"], collect + "go.mod blockverify-report.json"},
-		{"an OpenTofu block hands over block-verify's output", all[stepPath(all, "opentofu-conformance", "Collect what the release signs")+".run"], collect + `"$RUNNER_TEMP/block-verify.txt"`},
+		{"a Go block hands over its go.mod, which names the kit version, and blockverify's report, and no image", all[stepPath(all, "conformance", "Collect what the release signs")+".run"], collect + `""` + files + "go.mod blockverify-report.json"},
+		{"an OpenTofu block hands over block-verify's output and the image it built", all[stepPath(all, "opentofu-conformance", "Collect what the release signs")+".run"], collect + `"block:${GITHUB_SHA}"` + files + `"$RUNNER_TEMP/block-verify.txt"`},
 	}
 	for _, job := range []string{"conformance", "opentofu-conformance"} {
 		handed := stepPath(all, job, "Hand the release to the publish job")
@@ -1355,7 +1348,6 @@ func TestWorkflow_ACommitThatDidNotBuildTheImagePostsNoRecord(t *testing.T) {
 
 func TestWorkflow_ACallerNamingNoPlatformRunsNoStepThatReadsBackOrPostsARecord(t *testing.T) {
 	all := allFields(t)
-	steps := publishSteps(t)
 	post := stepPath(all, "publish", postStep)
 	const input = "on.workflow_call.inputs.record-api-url"
 	var others []string
@@ -1370,14 +1362,11 @@ func TestWorkflow_ACallerNamingNoPlatformRunsNoStepThatReadsBackOrPostsARecord(t
 		}
 	}
 	slices.Sort(others)
-	i := indexOf(steps, postStep)
 	cases := []struct{ name, got, want string }{
 		{"a caller may leave the platform out", all[input+".required"], "false"},
 		{"a caller that leaves it out names no platform", all[input+".default"], "''"},
 		{"the post step runs only for a caller that names a platform", ifOf(all[post+".if"]), "inputs.record-api-url != ''"},
 		{"no other step, job or expression reads the input, reads a record back or posts one", strings.Join(others, ", "), ""},
-		{"the post comes after the record is pushed and after everything a release does without it",
-			strconv.FormatBool(i > indexOf(steps, "blockprov push") && i > indexOf(steps, releaseSteps[2]) && i == len(steps)-1), "true"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

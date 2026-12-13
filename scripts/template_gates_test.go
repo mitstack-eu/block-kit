@@ -179,6 +179,9 @@ func writePin(t *testing.T, line string) string {
 	return path
 }
 
+// The directive is split so the kit's own source holds none for its silencer check to refuse.
+const nolint = "/" + "/nolint"
+
 func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -198,6 +201,11 @@ func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t 
 			naming: []string{"deploy/pod.yaml", "trivy:ignore"}},
 		{name: "an inline tfsec ignore in a Terraform file fails, since trivy honours it too", repo: []change{writes("infra/main.tf", "#tfsec:ignore:AVD-AWS-0086\nresource \"x\" \"y\" {}\n")}, exit: 1,
 			naming: []string{"infra/main.tf", "tfsec:ignore"}},
+		{name: "a nolint directive in Go code fails, naming the file, since golangci-lint drops the finding it marks", repo: []change{
+			writes("handler/run.go", "package handler\n\nfunc run() { close() } "+nolint+":errcheck\n"), writes("cmd/main.go", "package main\n\n// "+nolint[2:]+"\nfunc main() {}\n")},
+			exit: 1, naming: []string{"handler/run.go", "cmd/main.go", "nolint"}},
+		{name: "the word nolint in prose passes", repo: []change{writes("main.go", "package main\n\n// The template refuses each nolint directive.\nfunc main() {}\n"),
+			writes("README.md", "Never write "+nolint+".\n")}},
 		{name: "an expired exception fails, naming it", repo: []change{writes("security/exceptions.yaml",
 			"exceptions:\n  - rule: trivy:CVE-2026-1\n    object: stdlib@v1.26.0\n    reason: r\n    proof: https://example.com/1\n    expires: 2026-01-01\n")},
 			exit: 1, naming: []string{"trivy:CVE-2026-1", "expired"}},
@@ -570,19 +578,26 @@ func TestSignImages_FailsADigestListHoldingAnImageNotNamedByDigest(t *testing.T)
 
 const fixableImage = `{"Results":[{"Target":"app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}]}]}`
 
-func TestImageGates_BuildsLocallyScansOncePassesTheExtraCheckAndSavesOnlyAPassingImage(t *testing.T) {
+func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnlyAPassingImageToPush(t *testing.T) {
+	const app, prebuilt, clean, sbom = `{"name":"app","dockerfile":"Dockerfile","context":"."}`, `{"name":"app","image":"app:c0ffee"}`, `{"Results":[]}`, `{"bomFormat":"CycloneDX","components":[]}`
 	cases := []struct {
-		name, report, sbom, check string
-		exit                      int
-		naming                    []string
-		saved                     bool
+		name, spec, report, sbom, check, scanned string
+		exit                                     int
+		naming                                   []string
+		saved                                    bool
 	}{
-		{name: "a clean image with a passing extra check is saved with its SBOM", report: `{"Results":[]}`, sbom: `{"bomFormat":"CycloneDX","components":[]}`,
-			check: "#!/bin/sh\necho checked \"$1\"\n", exit: 0, naming: []string{"checked block-kit-ci/app:"}, saved: true},
-		{name: "a fixable vulnerability fails the image gate", report: fixableImage, sbom: `{"bomFormat":"CycloneDX"}`, exit: 1, naming: []string{"CVE-2026-1"}},
-		{name: "an extra check exiting non-zero fails the gate", report: `{"Results":[]}`, sbom: `{"bomFormat":"CycloneDX"}`,
-			check: "#!/bin/sh\necho pods refuse it\nexit 4\n", exit: 1, naming: []string{"extra check", "pods refuse it"}},
-		{name: "an empty SBOM fails the gate", report: `{"Results":[]}`, sbom: "", exit: 1, naming: []string{"SBOM"}},
+		{name: "a clean image with a passing extra check is saved with its SBOM", spec: app, report: clean, sbom: sbom,
+			check: "#!/bin/sh\necho checked \"$1\"\n", naming: []string{"checked block-kit-ci/app:"}, saved: true, scanned: "block-kit-ci/app:"},
+		{name: "a fixable vulnerability fails the image gate, naming the image", spec: app, report: fixableImage, sbom: `{"bomFormat":"CycloneDX"}`, exit: 1,
+			naming: []string{"CVE-2026-1", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
+		{name: "an extra check exiting non-zero fails the gate", spec: app, report: clean, sbom: `{"bomFormat":"CycloneDX"}`,
+			check: "#!/bin/sh\necho pods refuse it\nexit 4\n", exit: 1, naming: []string{"extra check", "pods refuse it", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
+		{name: "an empty SBOM fails the gate", spec: app, report: clean, exit: 1, naming: []string{"SBOM", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
+		{name: "a prebuilt clean image is scanned where it stands and saved", spec: prebuilt, report: clean, sbom: sbom, naming: []string{"ok: app passed every image gate"}, saved: true, scanned: "app:c0ffee"},
+		{name: "a clean image marked push false passes its gates and is not saved", spec: strings.Replace(app, "}", `,"push":false}`, 1), report: clean, sbom: sbom,
+			naming: []string{"ok: app passed every image gate"}, scanned: "block-kit-ci/app:"},
+		{name: "a push key that is no boolean is refused before any build", spec: `{"name":"app","image":"app:c0ffee","push":"no"}`, exit: 2, naming: []string{"push"}},
+		{name: "a prebuilt image reference starting with a dash is refused before any scan", spec: `{"name":"app","image":"-v"}`, exit: 2, naming: []string{"-v"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -600,22 +615,22 @@ func TestImageGates_BuildsLocallyScansOncePassesTheExtraCheckAndSavesOnlyAPassin
 				env = append(env, "EXTRA_CHECK=ci/check.sh")
 			}
 
-			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, out)
+			text, exit := g.run(env, "image-gates.sh", repo, c.spec, out)
 
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
 			build := g.args("docker-build")
-			if !slices.Contains(build, "--load") || slices.Contains(build, "--push") {
-				t.Errorf("docker build args = %q; want --load and no --push", build)
+			if wantBuild := strings.HasPrefix(c.scanned, "block-kit-ci/"); slices.Contains(build, "--load") != wantBuild || slices.Contains(build, "--push") {
+				t.Errorf("docker build args = %q; want --load and no --push where the description names a Dockerfile, and no build otherwise", build)
 			}
-			if trivyCalls := strings.Count(g.calls(), "image "); trivyCalls != 1 {
-				t.Errorf("trivy image ran %d times; want one pass\n%s", trivyCalls, g.calls())
+			scans := slices.DeleteFunc(strings.Split(g.calls(), "\n"), func(l string) bool { return !strings.HasPrefix(l, "image --config") })
+			if strings.Count(g.calls(), "image ") != len(scans) || c.scanned == "" && len(scans) != 0 || c.scanned != "" && (len(scans) != 1 || !strings.HasPrefix(scans[0][strings.LastIndex(scans[0], " ")+1:], c.scanned)) {
+				t.Errorf("trivy image calls = %q; want one pass over %q, or none for a refused description", scans, c.scanned)
 			}
-			if scanners := valueAfter(g.args("trivy"), "--scanners"); c.report != "" && !strings.Contains(g.calls(), "--scanners vuln,license,secret") {
-				t.Errorf("trivy --scanners = %q; want vuln,license,secret in one pass", scanners)
+			if c.report != "" && !strings.Contains(g.calls(), "--scanners vuln,license,secret") {
+				t.Errorf("trivy calls:\n%s\nwant --scanners vuln,license,secret in one pass", g.calls())
 			}
-			_, err := os.Stat(filepath.Join(out, "app.tar"))
-			if saved := err == nil; saved != c.saved {
-				t.Errorf("image tarball saved = %v; want %v", saved, c.saved)
+			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != c.saved {
+				t.Errorf("image tarball saved = %v; want %v", err == nil, c.saved)
 			}
 		})
 	}
