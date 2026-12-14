@@ -335,27 +335,32 @@ talos-cluster-kit's release job calls the same workflow for its own tags.
 For a release such as v0.104.0, the script takes these steps in each
 repository the kit bump App is installed on:
 
-1. It reads the repository's `go.mod`. A repository that requires no
-   `github.com/mitstack-eu/block-kit`, or already requires v0.104.0 or later,
-   gets nothing.
+1. It reads the `go.mod` at the repository's root. A repository that requires
+   no `github.com/mitstack-eu/block-kit` there, or already requires v0.104.0
+   or later, gets nothing. A pseudo-version, the version Go gives an untagged
+   commit, counts as older than the release it leads up to. A module in a
+   subfolder is not read, so it keeps the release it requires.
 2. It refuses a repository whose `main` requires no status check, or whose
    auto-merge is off, and names it in the run's summary. Auto-merge on a
    branch with no required check would merge an untested change.
 3. It clones the repository and commits on the branch
    `kit-bump/block-kit-v0.104.0`. The commit runs `go get` and `go mod tidy`,
-   raises the patch level of `spec.version` in `manifest.yaml`, sets
-   `releaseClass` to `correctness-fix`, and writes a release note naming the
-   kit release. It also moves each workflow call into block-kit, and the
-   `kit-ref` beside it, to v0.104.0.
+   and moves each workflow call into block-kit, and the `kit-ref` beside it,
+   to v0.104.0. In a block, a repository with a root `manifest.yaml`, it also
+   raises the patch level of `spec.version`, sets `releaseClass` to
+   `correctness-fix`, and writes a release note naming the kit release.
 4. It opens the pull request and arms auto-merge, so it merges once every
    check the repository requires passes. A red check keeps it open, and the
    red check is the signal a person reads.
 5. It closes any open bump for an older block-kit release in that
    repository, naming the pull request that replaces it.
 
-A run of the same release again finds the bump it opened earlier and leaves
-it alone. The run fails when a repository cannot be read or bumped, after it
-has judged every other repository.
+A run of the same release again finds the bump it opened earlier, arms
+auto-merge on it and closes older bumps, in case the earlier run stopped
+before it did. The run fails when a repository cannot be read or bumped,
+after it has judged every other repository. The `bump` job runs once the
+kit tag is pushed, even when a later step of the `release` job fails, since a
+rerun of that job finds the tag already cut and plans nothing.
 
 The job mints a token of the kit bump App, a GitHub App the owner installs
 on the kit and block repositories only. The token lives one hour and holds

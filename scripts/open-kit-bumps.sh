@@ -20,15 +20,16 @@
 # git commits with the GIT_AUTHOR_* and GIT_COMMITTER_* identity the caller
 # exports.
 #
-# In each candidate whose go.mod requires --module below --version, the bump
-# raises the requirement and each sibling it requires, raises the patch level
-# of manifest.yaml's spec.version with a release note naming the kit release,
-# and moves each workflow call into the kit's repository, and its kit-ref,
-# from the old release to the new one. A repository whose default branch
-# requires no status check, or whose auto-merge is off, is named as refused
-# and gets nothing, since auto-merge there would merge an unchecked change.
-# An open bump for an older release of the same module is closed in favour
-# of the new one.
+# In each candidate whose root go.mod requires --module below --version, the
+# bump raises the requirement and each sibling it requires, and moves each
+# workflow call into the kit's repository, and its kit-ref, from the old
+# release to the new one. In a block, one with a root manifest.yaml, it also
+# raises the patch level of spec.version with a release note naming the kit
+# release. A go.mod in a subfolder is not read. A repository whose default
+# branch requires no status check, or whose auto-merge is off, is named as
+# refused and gets nothing, since auto-merge there would merge an unchecked
+# change. An open bump for an older release of the same module is closed in
+# favour of the new one, and a rerun of the same release reuses its open bump.
 #
 #   exit 0  every candidate was bumped, is up to date, or was named as refused
 #   exit 1  a candidate could not be read or bumped, each named on stderr
@@ -45,6 +46,8 @@ readonly REPO_SHAPE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 readonly BRANCH_SHAPE='^[A-Za-z0-9._/-]+$'
 readonly BUMP_PREFIX=kit-bump
 readonly RELEASE_CLASS=correctness-fix
+# gh lists 30 pull requests unless told otherwise, and a busy repository holds more open ones.
+readonly PR_LIST_LIMIT=1000
 
 MODULE=""
 VERSION=""
@@ -83,17 +86,35 @@ kit_repository() { local rest=${MODULE#*/}; echo "${rest%%/*}/$(cut -d/ -f2 <<<"
 kit_label() { echo "${MODULE#*/*/}"; }
 bump_branch() { echo "$BUMP_PREFIX/$(kit_label | tr / -)-$VERSION"; }
 
-# version_below <a> <b> succeeds when release a sorts before release b.
+# lower_of <a> <b> prints whichever of two dotted numbers sorts first.
+lower_of() { printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1; }
+
+# version_below <a> <b> succeeds when version a precedes version b, a pre-release or pseudo-version preceding the release of its own base.
 version_below() {
-  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" = "${1#v}" ]
+  local a=${1#v} b=${2#v} a_base b_base a_pre="" b_pre=""
+  a=${a%%+*} b=${b%%+*}
+  [ "$a" != "$b" ] || return 1
+  a_base=${a%%-*} b_base=${b%%-*}
+  [ "$a_base" = "$a" ] || a_pre=${a#*-}
+  [ "$b_base" = "$b" ] || b_pre=${b#*-}
+  if [ "$a_base" != "$b_base" ]; then
+    [ "$(lower_of "$a_base" "$b_base")" = "$a_base" ]
+    return
+  fi
+  [ -n "$a_pre" ] || return 1
+  [ -n "$b_pre" ] || return 0
+  [ "$(lower_of "$a_pre" "$b_pre")" = "$a_pre" ]
 }
 
-# required_version <module> reads go.mod on stdin and prints the version it requires of module, or nothing.
+# required_version <module> <go.mod> prints the version go.mod's require directives name for module, or nothing.
 required_version() {
-  awk -v m="$1" '
-    $1 == "require" && $2 == m { print $3; exit }
-    $1 == m && $2 != "=>" && NF >= 2 { print $2; exit }
-  '
+  local dir status
+  dir=$(mktemp -d)
+  printf '%s\n' "$2" >"$dir/go.mod"
+  go mod edit -json "$dir/go.mod" | jq -r --arg m "$1" '(.Require // [])[] | select(.Path == $m) | .Version'
+  status=$?
+  rm -rf "$dir"
+  return $status
 }
 
 list_candidates() {
@@ -150,31 +171,44 @@ refusal() {
 }
 
 # raise_manifest <file> raises spec.version's patch level, names the release a correctness fix and rewrites its note, printing the new version.
+# The awk prelude shared by the manifest reads and the rewrite: in_spec is set inside spec:, and a key is spec's own when it sits at spec's first child indent.
+# shellcheck disable=SC2016 # $0 and $1 are awk fields.
+readonly SPEC_AWK='
+  function indent_of(line) { match(line, /[^ ]/); return RSTART - 1 }
+  /^spec:/ { in_spec = 1; child = -1 }
+  in_spec && /^[^ ]/ && !/^spec:/ { in_spec = 0 }
+  in_spec && !/^spec:/ && /[^ ]/ && child < 0 { child = indent_of($0) }
+  function own(key) { return in_spec && indent_of($0) == child && $1 == key }
+'
+
+# spec_value <file> <key> prints the value of spec's own key, unquoted, or nothing.
+spec_value() {
+  awk -v key="$2:" "$SPEC_AWK"' own(key) { v = $2; gsub(/["'\'']/, "", v); print v; exit }' "$1"
+}
+
 raise_manifest() {
   local file=$1 old new major minor patch note has_class has_note
-  old=$(awk '/^spec:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "version:" { gsub(/["'\'']/, "", $2); print $2; exit }' "$file")
+  old=$(spec_value "$file" version)
   [[ "$old" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "manifest.yaml's spec.version '$old' is not MAJOR.MINOR.PATCH" >&2; return 1; }
   IFS=. read -r major minor patch <<<"$old"
   new="$major.$minor.$((patch + 1))"
   note="$new: the block builds on $(kit_label) $VERSION, and its own code is unchanged."
-  has_class=$(awk '/^spec:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "releaseClass:" { print 1; exit }' "$file")
-  has_note=$(awk '/^spec:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "releaseNote:" { print 1; exit }' "$file")
-  awk -v new="$new" -v class="$RELEASE_CLASS" -v note="$note" -v has_class="$has_class" -v has_note="$has_note" '
-    function indent_of(line) { match(line, /[^ ]/); return RSTART - 1 }
+  has_class=$(spec_value "$file" releaseClass)
+  has_note=$(spec_value "$file" releaseNote)
+  awk -v new="$new" -v class="$RELEASE_CLASS" -v note="$note" -v has_class="$has_class" -v has_note="$has_note" "$SPEC_AWK"'
     function pad(n,   s) { s = ""; while (n-- > 0) s = s " "; return s }
-    /^spec:/ { in_spec = 1; print; next }
-    in_spec && /^[^ ]/ { in_spec = 0 }
+    /^spec:/ { print; next }
     skipping && ($0 ~ /^[ ]*$/ || indent_of($0) > key_indent) { next }
     { skipping = 0 }
-    in_spec && $1 == "version:" {
+    own("version:") {
       key_indent = indent_of($0)
       print pad(key_indent) "version: " new
       if (!has_class) print pad(key_indent) "releaseClass: " class
       if (!has_note) { print pad(key_indent) "releaseNote: >-"; print pad(key_indent + 2) note }
       next
     }
-    in_spec && $1 == "releaseClass:" { print pad(indent_of($0)) "releaseClass: " class; next }
-    in_spec && $1 == "releaseNote:" {
+    own("releaseClass:") { print pad(indent_of($0)) "releaseClass: " class; next }
+    own("releaseNote:") {
       key_indent = indent_of($0)
       print pad(key_indent) "releaseNote: >-"
       print pad(key_indent + 2) note
@@ -195,7 +229,7 @@ raise_workflow_refs() {
     grep -qF "$repo/.github/workflows/" "$workflow" || continue
     sed -i -E \
       -e "s#(uses:[[:space:]]*${repo}/\.github/workflows/[^@[:space:]]+)@${old}([[:space:]]|\$)#\1@${VERSION}\2#" \
-      -e "s#^([[:space:]]*kit-ref:[[:space:]]*)${old}([[:space:]]*(\#.*)?)\$#\1${VERSION}\2#" \
+      -e "s#^([[:space:]]*kit-ref:[[:space:]]*[\"']?)${old}([\"']?[[:space:]]*(\#.*)?)\$#\1${VERSION}\2#" \
       "$workflow" || return 1
   done
 }
@@ -205,16 +239,17 @@ modules_to_raise() {
   local go_mod=$1 sibling
   echo "$MODULE@$VERSION"
   for sibling in "${SIBLINGS[@]}"; do
-    [ -n "$(required_version "$sibling" <<<"$go_mod")" ] && echo "$sibling@$VERSION"
+    [ -n "$(required_version "$sibling" "$go_mod")" ] && echo "$sibling@$VERSION"
   done
 }
 
 # open_bump <repo> <base> <old> <go.mod> clones repo, commits the bump on its branch, pushes it, and opens the pull request, printing its url.
 open_bump() {
-  local repo=$1 base=$2 old=$3 go_mod=$4 dir branch new url
+  local repo=$1 base=$2 old=$3 go_mod=$4 dir branch title url
   local -a targets
   branch=$(bump_branch)
   dir=$(mktemp -d)
+  title="${repo#*/} takes $(kit_label) $VERSION"
   mapfile -t targets < <(modules_to_raise "$go_mod")
   {
     git clone -q --depth 1 --branch "$base" "https://github.com/$repo" "$dir/repo" &&
@@ -223,15 +258,12 @@ open_bump() {
       go get "${targets[@]}" &&
       go mod tidy &&
       raise_workflow_refs . "$old" &&
-      [ -f manifest.yaml ] &&
-      new=$(raise_manifest manifest.yaml) &&
+      { [ ! -f manifest.yaml ] || title="${repo#*/} $(raise_manifest manifest.yaml) takes $(kit_label) $VERSION"; } &&
       git add -A &&
-      git commit -q -m "${repo#*/} $new takes $(kit_label) $VERSION" &&
+      git commit -q -m "$title" &&
       git push -q --force origin "HEAD:refs/heads/$branch" &&
-      url=$(gh pr create --repo "$repo" --base "$base" --head "$branch" \
-        --title "${repo#*/} $new takes $(kit_label) $VERSION" \
-        --body "$(kit_label) released $VERSION. This raises the requirement in go.mod, the block's patch version and its release note, and moves any call into the kit's workflows to the same release. Auto-merge merges it once every check this repository requires passes; a red check keeps it open. The kit's release job opened it." ) &&
-      gh pr merge "$url" --auto --squash >&2 &&
+      url=$(gh pr create --repo "$repo" --base "$base" --head "$branch" --title "$title" \
+        --body "$(kit_label) released $VERSION. This raises the requirement in go.mod, and moves any call into the kit's workflows to the same release. In a block it also raises the patch version and rewrites the release note. Auto-merge merges it once every check this repository requires passes; a red check keeps it open. The kit's release job opened it." ) &&
       echo "$url"
   }
   local status=$?
@@ -241,22 +273,29 @@ open_bump() {
 
 # close_older_bumps <repo> <url> closes each open bump of this module for an older release, naming the one replacing it.
 close_older_bumps() {
-  local repo=$1 url=$2 prefix number head release
+  local repo=$1 url=$2 prefix bumps number head release
   prefix="$BUMP_PREFIX/$(kit_label | tr / -)-"
+  bumps=$(gh pr list --repo "$repo" --state open --limit "$PR_LIST_LIMIT" --json number,headRefName \
+    --jq ".[] | select(.headRefName | startswith(\"$prefix\")) | \"\(.number) \(.headRefName)\"") || return 1
   while read -r number head; do
     [ -n "$number" ] || continue
     release=${head#"$prefix"}
     version_below "$release" "$VERSION" || continue
     gh pr close "$number" --repo "$repo" --delete-branch \
       --comment "Replaced by $url, which takes $(kit_label) $VERSION." || return 1
-  done < <(gh pr list --repo "$repo" --state open --json number,headRefName \
-    --jq ".[] | select(.headRefName | startswith(\"$prefix\")) | \"\(.number) \(.headRefName)\"")
+  done <<<"$bumps"
 }
 
 # open_bump_url <repo> prints the url of an open bump to this release, left by an earlier run of the same release.
 open_bump_url() {
-  gh pr list --repo "$1" --state open --json headRefName,url \
+  gh pr list --repo "$1" --state open --head "$(bump_branch)" --json headRefName,url \
     --jq ".[] | select(.headRefName == \"$(bump_branch)\") | .url"
+}
+
+# finish_bump <repo> <url> arms auto-merge on the bump and closes older ones, which a rerun repeats when an earlier run stopped between them.
+finish_bump() {
+  gh pr merge "$2" --auto --squash >&2 || { fail_repo "$1" "auto-merge could not be armed on $2"; return; }
+  close_older_bumps "$1" "$2" || fail_repo "$1" "an older bump could not be closed"
 }
 
 fail_repo() {
@@ -269,7 +308,8 @@ bump_repository() {
   local repo=$1 base=$2 go_mod old why url
   [[ "$repo" =~ $REPO_SHAPE && "$base" =~ $BRANCH_SHAPE ]] || { fail_repo "$repo" "the installation listed it with an unexpected name or branch"; return; }
   go_mod=$(read_go_mod "$repo" "$base") || { fail_repo "$repo" "its go.mod could not be read"; return; }
-  old=$(required_version "$MODULE" <<<"$go_mod")
+  [ -n "$go_mod" ] || return 0
+  old=$(required_version "$MODULE" "$go_mod") || { fail_repo "$repo" "its go.mod could not be parsed"; return; }
   [ -n "$old" ] || return 0
   if ! version_below "$old" "$VERSION"; then
     echo "up to date: $repo requires $MODULE $old"
@@ -286,12 +326,12 @@ bump_repository() {
   if [ -n "$url" ]; then
     echo "already open: $url"
     current=$((current + 1))
-    return
+  else
+    url=$(open_bump "$repo" "$base" "$old" "$go_mod") || { fail_repo "$repo" "the bump from $old to $VERSION could not be opened"; return; }
+    echo "opened $url"
+    opened=$((opened + 1))
   fi
-  url=$(open_bump "$repo" "$base" "$old" "$go_mod") || { fail_repo "$repo" "the bump from $old to $VERSION could not be opened"; return; }
-  echo "opened $url"
-  opened=$((opened + 1))
-  close_older_bumps "$repo" "$url" || fail_repo "$repo" "an older bump could not be closed"
+  finish_bump "$repo" "$url"
 }
 
 main() {

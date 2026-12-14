@@ -214,9 +214,9 @@ jobs:
     concurrency:
       group: kit-release
       cancel-in-progress: false
-    # Empty when the push cut no kit tag.
+    # The kit tag this run pushed, set as soon as the push lands and empty when it cut none.
     outputs:
-      released: ${{ steps.plan.outputs.planned }}
+      released: ${{ steps.cut.outputs.tag }}
     env:
       TOOLS_PACKAGE: ghcr.io/mitstack-eu/block-kit-tools
     steps:
@@ -279,6 +279,7 @@ jobs:
         run: go test -tags toolsimage -count=1 -run '^TestToolsImage_' ./helpers/tools
 
       - name: Cut the kit tag on a commit that pins the tools image
+        id: cut
         if: steps.plan.outputs.planned != ''
         shell: bash
         env:
@@ -307,9 +308,11 @@ jobs:
 
   # A kit tag reaches a block only once the block requires it, so each
   # release opens that pull request in every repository requiring an older one.
+  # It runs when a later release step fails too, since a rerun finds the tag
+  # already cut and plans nothing.
   bump:
     needs: [release]
-    if: needs.release.outputs.released != ''
+    if: ${{ !cancelled() && needs.release.outputs.released != '' }}
     uses: ./.github/workflows/open-kit-bumps.yml
     permissions:
       contents: read
