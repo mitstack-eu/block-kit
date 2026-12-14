@@ -153,8 +153,15 @@ func TestIsReachHost_AdmitsAnExactNameOnAPortOtherThan22(t *testing.T) {
 		{"API.example.com", 443, false},
 		{"api.example.com.", 443, false},
 		{"api.example.123", 443, false},
+		{"example.1a", 443, false},
 		{strings.Repeat("abcdefghi.", 24) + "example.com", 443, true},
 		{strings.Repeat("abcdefghi.", 25) + "example.com", 443, false},
+		{"*", 443, false},
+		{".example.com", 443, false},
+		{"*example.com", 443, false},
+		{"api.*.com", 443, false},
+		{"api.example.*", 443, false},
+		{"api.example.com.*", 443, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.host, func(t *testing.T) {
