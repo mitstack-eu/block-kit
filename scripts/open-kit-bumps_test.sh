@@ -281,6 +281,8 @@ new_block holds-older-bump github.com/mitstack-eu/block-kit@v0.101.0
 echo '[{"number":7,"headRefName":"kit-bump/block-kit-v0.101.5"},{"number":8,"headRefName":"feature/MIT-1-unrelated"},{"number":9,"headRefName":"kit-bump/block-kit-0x-v0.1.0"}]' >"$API/holds-older-bump/prs.json"
 new_block talos-block github.com/mitstack-eu/block-kit@v0.102.0 github.com/mitstack-eu/talos-cluster-kit@v0.238.0 github.com/mitstack-eu/talos-cluster-kit/operator@v0.238.0
 new_block no-go-mod-requirement
+new_block archived-block github.com/mitstack-eu/block-kit@v0.101.0
+printf '{"full_name":"mitstack-eu/archived-block","default_branch":"main","allow_auto_merge":true,"archived":true}\n' >"$API/archived-block/repo.json"
 
 # A kit-ref written in quotes moves like a bare one.
 sed -i 's/^      kit-ref: v0.101.0$/      kit-ref: "v0.101.0"/' "$WORK/holds-older-bump/.github/workflows/ci.yml"
@@ -308,10 +310,12 @@ printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge"
 printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' talos-cluster-kit >"$API/talos-cluster-kit/repo.json"
 
 {
-  printf '{"total_count":14,"repositories":['
+  printf '{"total_count":15,"repositories":['
   sep=""
-  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check ruleset-check ruleset-without-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version; do
-    printf '%s{"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":false}' "$sep" "$name" "$name"
+  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check ruleset-check ruleset-without-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version archived-block; do
+    archived=false
+    [ "$name" != archived-block ] || archived=true
+    printf '%s{"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":%s}' "$sep" "$name" "$name" "$archived"
     sep=","
   done
   printf ']}\n'
@@ -378,6 +382,12 @@ assert_gh_called "the search for older bumps reads past the first page of open p
 assert_branch_file_has "a repository with no manifest has its kit requirement raised" no-manifest "$BUMP" go.mod "require github.com/mitstack-eu/block-kit v0.102.0"
 assert_gh_called "a repository with no manifest gets its pull request" "pr create" "mitstack-eu/no-manifest" "--head $BUMP"
 if branch_file no-manifest "$BUMP" manifest.yaml >/dev/null; then bad "a repository with no manifest gets no manifest.yaml"; else ok; fi
+
+# An archived repository gets nothing, and the run names it as skipped.
+assert_no_bump_branch "an archived repository gets no branch" archived-block
+assert_gh_not_called "an archived repository gets no pull request" "pr create" "mitstack-eu/archived-block"
+assert_out_contains "the run names the archived repository as skipped" "skipped (archived): mitstack-eu/archived-block"
+assert_out_contains "the run's closing line counts the archived repository as skipped" "1 skipped"
 
 # A repository already on the release and a repository requiring no kit get nothing.
 assert_gh_not_called "the talos block, already on v0.102.0, gets no block-kit bump" "pr create" "mitstack-eu/talos-block"
@@ -453,6 +463,14 @@ OUT="$(bash "$SCRIPT" --module 'github.com/mitstack-eu/block-kit;rm' --version v
 check "a module path outside the module path shape is refused" 2 $?
 
 # --- the repositories the App's token may reach ---
+# token_list <list> runs --token-repositories on list, leaving the printed list in LIST, both streams in OUT and the exit status in STATUS.
+token_list() {
+  local err="$ROOT/token-list.err"
+  LIST="$(MITSTACK_KIT_BUMP_REPOSITORIES="$1" bash "$SCRIPT" --token-repositories 2>"$err")"
+  STATUS=$?
+  OUT="$LIST"$'\n'"$(cat "$err")"
+}
+
 OUT="$(env -u MITSTACK_KIT_BUMP_REPOSITORIES bash "$SCRIPT" --token-repositories 2>&1)"
 check "an unset list of repositories is refused" 2 $?
 assert_out_contains "the refusal of an unset list says it names no repository" "MITSTACK_KIT_BUMP_REPOSITORIES names no repository"
@@ -474,6 +492,28 @@ check "a list in mixed separators is accepted" 0 $?
 if [ "$OUT" = "first-block,second-block,third_block,fourth.block" ]; then ok; else
   bad "a list in mixed separators is printed comma-joined: got '$OUT'"
 fi
+
+# A name bash's echo reads as an option would print nothing and hand the token action an empty list.
+for entry in -n -e -E -ne; do
+  token_list "$entry"
+  check "a list of only $entry is refused" 2 "$STATUS"
+  assert_out_contains "the refusal names $entry as no bare repository name" "'$entry' is not a bare repository name"
+  if [ -z "$LIST" ]; then ok; else bad "a list of only $entry prints no list: got '$LIST'"; fi
+done
+
+token_list -block
+check "a name starting with a hyphen is refused" 2 "$STATUS"
+assert_out_contains "the refusal names the name starting with a hyphen" "'-block' is not a bare repository name"
+
+for entry in . ..; do
+  token_list "$entry"
+  check "the name $entry is refused" 2 "$STATUS"
+  assert_out_contains "the refusal names $entry as no bare repository name" "'$entry' is not a bare repository name"
+done
+
+token_list .github
+check "a name starting with a dot, such as .github, is accepted" 0 "$STATUS"
+if [ "$LIST" = .github ]; then ok; else bad "the list .github is printed as it is: got '$LIST'"; fi
 
 echo "open-kit-bumps_test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
