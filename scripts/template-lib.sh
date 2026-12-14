@@ -99,11 +99,20 @@ go_modules() {
     case "$path" in
       go.mod | */go.mod)
         content=$(git -C "$1" show "$2:$path") || return 1
-        module=$(sed -n 's/^module[[:space:]]\{1,\}"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*$/\1/p' <<<"$content")
-        if [ -z "$module" ]; then
-          echo "$path at $2 declares no module this script can read" >&2
-          return 1
-        fi
+        # A module path may be quoted, a raw string or the one line of a module ( ) block.
+        module=$(awk '
+          $1 ~ /^\/\// { next }
+          block && $1 == ")" { exit }
+          block && NF { print $1; exit }
+          ($1 == "module" && $2 == "(") || $1 == "module(" { block = 1; next }
+          $1 == "module" { print $2; exit }
+        ' <<<"$content" | tr -d '"`')
+        case "$module" in
+          "" | *[\(\)]*)
+            echo "$path at $2 declares no module this script can read" >&2
+            return 1
+            ;;
+        esac
         printf '%s\n' "$module"
         ;;
     esac

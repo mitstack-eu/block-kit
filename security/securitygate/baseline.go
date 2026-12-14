@@ -13,8 +13,8 @@ import (
 // osPackages is the artifact every operating-system package finding names, since a release changes the target's name.
 const osPackages = "os-pkgs"
 
-// baselineTools are the scanners whose findings name an artifact a base commit's scan can be matched against.
-var baselineTools = []string{"trivy-image", "trivy-sbom", "trivy-config"}
+// baselineTools are the scanners a gate judges against a base commit's scan.
+var baselineTools = []string{"trivy-image", "trivy-config"}
 
 // baseline is what a scan of the base commit found, and which of the head's artifacts the repository writes itself.
 type baseline struct {
@@ -33,6 +33,9 @@ func loadBaseline(tool, path, thirdPartyPath string, ownModules []string) (*base
 	}
 	if len(ownModules) > 0 && tool == "trivy-config" {
 		return nil, fmt.Errorf("-own-module names Go modules, which trivy-config reads none of")
+	}
+	if len(ownModules) == 0 && tool == "trivy-image" {
+		return nil, fmt.Errorf("-baseline for trivy-image needs each -own-module the repository builds, or every Go binary would read as another project's")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

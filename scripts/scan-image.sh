@@ -21,7 +21,9 @@
 # Why this exists. publish-block.yml's publish job runs it on the image it
 # was handed before any push, and a pull-request job can run the same scan.
 # A repository installing another project's image cannot fix that image, so
-# a change stops only on a version worse than the one it replaces.
+# a change stops only on a finding its base images did not carry. This keeps
+# its own carry rule rather than call securitygate, which a caller of this
+# script alone has not built.
 set -euo pipefail
 
 # No name here starts with TRIVY_, since every TRIVY_ variable is unset before

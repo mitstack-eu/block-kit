@@ -265,6 +265,7 @@ func reachOrder(reach string) int {
 type trivyReport struct {
 	Results []struct {
 		Target, Class   string
+		Type            string
 		Packages        []struct{ Name, Relationship string }
 		Vulnerabilities []struct {
 			VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Severity string
@@ -293,8 +294,9 @@ func judgeTrivyImage(raw []byte) (Result, error) {
 		if r.Class == "os-pkgs" {
 			artifact = osPackages
 		}
+		// Only a go.mod lists the repository's own modules, so another language's root never reads as another project's.
 		for _, p := range r.Packages {
-			if p.Relationship == "root" {
+			if p.Relationship == "root" && (r.Type == "gobinary" || r.Type == "gomod") {
 				module = p.Name
 			}
 		}
