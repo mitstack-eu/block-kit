@@ -139,13 +139,13 @@ scan_trivy_config() {
 config_baseline() {
   local repo="$1" base status=0
   BASELINE=()
+  [ -n "${THIRD_PARTY_FILES:-}" ] || return 0
   base=$(base_commit "$repo")
   [ -n "$base" ] || return 0
-  if [ -z "${THIRD_PARTY_FILES:-}" ]; then
-    echo "no command names the settings files the repository takes from another project, so every finding is judged as new"
+  if ! BASE_WORK=$(mktemp -d); then
+    echo "no folder for the base commit's files, so every finding is judged as new"
     return 0
   fi
-  BASE_WORK=$(mktemp -d) || return 0
   trap 'rm -rf "$BASE_WORK"' EXIT
   if ! commit_files "$repo" "$BASE_WORK" "$base"; then
     echo "the base commit's files cannot be read, so every finding is judged as new"

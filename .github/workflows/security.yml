@@ -152,6 +152,8 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
           QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
           BEFORE: ${{ github.event.before }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/scan-range.sh"
       # A fetched repository's default branch is the clone's origin/HEAD, not the caller's.
       - name: Run ${{ matrix.tool }} and judge its findings

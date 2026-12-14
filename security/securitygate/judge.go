@@ -291,7 +291,7 @@ func judgeTrivyImage(raw []byte) (Result, error) {
 		// The operating system's release changes its target's name, while it stays the one artifact a raise replaces.
 		artifact, module := r.Target, ""
 		if r.Class == "os-pkgs" {
-			artifact = "os-pkgs"
+			artifact = osPackages
 		}
 		for _, p := range r.Packages {
 			if p.Relationship == "root" {
@@ -513,7 +513,7 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	}
 	carried := 0
 	if base != nil {
-		carried = base.carry(findings)
+		carried = base.carry(findings, refusedFindings, stdout)
 	}
 	file := findingsFile{Tool: *tool, Findings: findings, Exceptions: applied}
 	if res.Counted {

@@ -18,7 +18,8 @@
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #   JUDGE_AGAINST_BASE         true, with SCAN_RANGE as <base>..<head>, builds and scans the image from the
 #                              base commit too; a finding a third-party binary or the operating system held
-#                              there is recorded without stopping, while the repository's own Go binaries
+#                              there is recorded without stopping, while the repository's own Go binaries,
+#                              a binary of no known module, a prebuilt image and an image taking build-args
 #                              stay strict
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
@@ -107,7 +108,10 @@ against_base() {
   shift 7
   local ref="block-kit-ci/$name:base"
   BASELINE=()
-  mkdir -p "$work" || return 0
+  if ! mkdir -p "$work"; then
+    echo "$name: no folder for the base commit's files, so every finding is judged as new"
+    return 0
+  fi
   if ! commit_files "$repo" "$work" "$base"; then
     echo "$name: the base commit's files cannot be read, so every finding is judged as new"
     return 0
@@ -117,6 +121,7 @@ against_base() {
     return 0
   fi
   if ! docker build --load -f "$work/tree/$dockerfile" -t "$ref" "$@" "$work/tree/$context" > "$work/build.log" 2>&1; then
+    tail -n 40 "$work/build.log"
     echo "$name: the image did not build from the base commit, so every finding is judged as new"
     return 0
   fi
@@ -136,7 +141,7 @@ against_base() {
   while IFS= read -r module; do
     [ -z "$module" ] || BASELINE+=(-own-module "$module")
   done <<<"$modules"
-  echo "$name: a finding a third-party binary or the operating system held in the image built from the base commit $base is recorded without stopping"
+  echo "$name: a finding a third-party binary or the operating system held in the image built from the base commit $base is recorded without stopping; the binaries of the $(((${#BASELINE[@]} - 2) / 2)) Go module(s) the repository declares stay strict"
 }
 
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
@@ -199,6 +204,7 @@ main() {
     ref=$prebuilt
     # The job that built the image knows its base images; this gate saw no build to read them from.
     echo "{\"$name\":[]}" > "$out/$name.base-images.json"
+    [ "${JUDGE_AGAINST_BASE:-false}" != true ] || echo "$name: a prebuilt image has no base commit build to judge against, so every finding is judged as new"
   else
     files=$(mktemp -d) || exit 1
     trap 'rm -rf "$files"' EXIT
@@ -214,7 +220,14 @@ main() {
     jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
       || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
     base=""
-    [ "${JUDGE_AGAINST_BASE:-false}" != true ] || base=$(base_commit "$repo")
+    if [ "${JUDGE_AGAINST_BASE:-false}" = true ]; then
+      # The arguments come from the caller's workflow at the head, so the base would build what the head builds.
+      if jq -e '.["build-args"] // {} | length > 0' <<<"$spec" > /dev/null; then
+        echo "$name: the image takes build-args, which the base commit's build would take from this change too, so every finding is judged as new"
+      else
+        base=$(base_commit "$repo")
+      fi
+    fi
     [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0

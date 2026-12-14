@@ -6,10 +6,13 @@
 #
 # Usage: scripts/scan-image.sh <image> [<base image>...]
 #
-#   base image  the image the base commit ran where this one runs now; the
-#               image itself when it is unchanged. A vulnerability any base
-#               image carried is recorded without stopping, while a new
-#               finding ID stops. A base Trivy cannot scan carries nothing.
+#   base image  a local image the base commit ran where this one runs now;
+#               the image itself when it is unchanged. A vulnerability any
+#               base image carried with the same ID, in the same package of
+#               the same binary or of the operating system, is recorded
+#               without stopping, while any other stops. A base Trivy cannot
+#               scan carries nothing. Name base images only for an image
+#               from another project, since its own binaries would carry too.
 #
 #   exit 0  Trivy found nothing with a fixed version, or only findings the
 #           exception accepts or a base image carried
@@ -48,8 +51,13 @@ scan() {
   return "$status"
 }
 
-# carried_ids prints, as a JSON list, every vulnerability ID a base image
-# carried; an image named as its own base carries every ID it holds.
+# The artifact a vulnerability sits in, with the operating system's packages as one
+# artifact, since a release changes that result's target name.
+readonly ARTIFACT='(if .Class == "os-pkgs" then "os-pkgs" else .Target end)'
+
+# carried_ids prints, as a JSON list of [artifact, ID, package], every
+# vulnerability a base image carried; an image named as its own base carries
+# every one it holds.
 carried_ids() {
   local trivy="$1" image="$2" base i=0 status reports=()
   shift 2
@@ -71,7 +79,7 @@ carried_ids() {
     echo '[]'
     return 0
   fi
-  jq -cs '[.[].Results[]?.Vulnerabilities[]?.VulnerabilityID] | unique' "${reports[@]}"
+  jq -cs "[.[].Results[]? | $ARTIFACT as \$a | .Vulnerabilities[]? | [\$a, .VulnerabilityID, .PkgName]] | unique" "${reports[@]}"
 }
 
 main() {
@@ -100,11 +108,14 @@ main() {
   esac
   if [ "$#" -gt 0 ]; then
     ids=$(carried_ids "$trivy" "$image" "$@")
-    carried=$(jq --argjson ids "$ids" '[.Results[]?.Vulnerabilities[]? | select(.VulnerabilityID as $id | $ids | index($id))] | length' "$work/report.json")
-    jq --argjson ids "$ids" '.Results |= map(if .Vulnerabilities then .Vulnerabilities |= map(select(.VulnerabilityID as $id | $ids | index($id) | not)) else . end)' \
-      "$work/report.json" > "$work/new.json"
+    carried=$(jq -r --argjson ids "$ids" ".Results[]? | $ARTIFACT as \$a | .Vulnerabilities[]?
+      | select([\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k)) | \"scan-image: carried \(.VulnerabilityID) on \(.PkgName) in \(\$a)\"" \
+      "$work/report.json")
+    jq --argjson ids "$ids" ".Results |= map($ARTIFACT as \$a | if .Vulnerabilities then .Vulnerabilities |= map(select(
+      [\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k) | not)) else . end)" "$work/report.json" > "$work/new.json"
     mv "$work/new.json" "$work/report.json"
-    echo "scan-image: $carried finding(s) $* carried as well are recorded without stopping"
+    [ -z "$carried" ] || printf '%s\n' "$carried"
+    echo "scan-image: $(grep -c . <<<"$carried") finding(s) $* carried as well in the same package of the same artifact are recorded without stopping"
     if [ "$(jq '[.Results[]? | ((.Vulnerabilities // []) + (.Secrets // []))[]] | length' "$work/report.json")" -eq 0 ]; then
       echo "scan-image: no finding in $image is new"
       return 0
