@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -198,14 +199,22 @@ func (v *vendor) carriedIn(t *testing.T) int {
 	}
 }
 
+// syncBuffer is a log many goroutines write, and wrote holds a mark after each write so a waiting test wakes.
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	wrote chan struct{}
 }
+
+func newSyncBuffer() *syncBuffer { return &syncBuffer{wrote: make(chan struct{}, 1)} }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	select {
+	case b.wrote <- struct{}{}:
+	default:
+	}
 	return b.buf.Write(p)
 }
 
@@ -228,7 +237,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{log: &syncBuffer{}, vendors: map[string]*vendor{}}
+	r := &rig{log: newSyncBuffer(), vendors: map[string]*vendor{}}
 	for _, name := range []string{"api.example.com", "old.example.net", "other.example.org"} {
 		r.vendors[addresses[name]+":443"] = newVendor(t, name)
 	}
@@ -449,6 +458,67 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 				t.Fatalf("the vendor received %d bytes; want none before a hello naming api.example.com", n)
 			}
 		})
+	}
+}
+
+func TestGuard_LogsGoproxysWarningAboutAClosedTunnelAsJSONAndNothingOnTheErrorOutput(t *testing.T) {
+	stderr := captureStderr(t)
+	c, r := newCluster(t), newRig(t)
+	r.guard.Apply(twoBlocks(c))
+	token := c.token(t, subjectA, egressnames.GuardAudience, time.Now())
+	resp, conn := r.ask(t, http.MethodConnect, "api.example.com:443", bearer(token))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT api.example.com:443 answered %s; want the tunnel opened before the hello", resp.Status)
+	}
+	_ = conn.SetDeadline(time.Now().Add(waitLimit))
+
+	_ = tls.Client(conn, &tls.Config{ServerName: "other.example.org", MinVersion: tls.VersionTLS12}).Handshake()
+
+	logged, errorOutput := awaitEither(t, "Error copying to client", r.log, stderr)
+	if errorOutput != "" {
+		t.Fatalf("the error output holds %q; want every line in the guard's JSON log", errorOutput)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(logged), "\n") {
+		if !json.Valid([]byte(line)) || strings.Contains(line, token) {
+			t.Fatalf("the guard logged %q; want JSON lines holding no token", line)
+		}
+	}
+}
+
+// captureStderr points os.Stderr at a pipe for the test, since goproxy writes to whatever os.Stderr is when the guard is built.
+func captureStderr(t *testing.T) *syncBuffer {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, original, copied := newSyncBuffer(), os.Stderr, make(chan struct{})
+	os.Stderr = write
+	go func() { _, _ = io.Copy(captured, read); close(copied) }()
+	t.Cleanup(func() {
+		os.Stderr = original
+		_ = write.Close()
+		<-copied
+		_ = read.Close()
+	})
+	return captured
+}
+
+// awaitEither waits until the guard's log or the error output holds want, and returns what each holds then.
+func awaitEither(t *testing.T, want string, log, stderr *syncBuffer) (logged, errorOutput string) {
+	t.Helper()
+	deadline := time.After(waitLimit)
+	for {
+		logged, errorOutput = log.String(), stderr.String()
+		if strings.Contains(logged+errorOutput, want) {
+			return logged, errorOutput
+		}
+		select {
+		case <-log.wrote:
+		case <-stderr.wrote:
+		case <-deadline:
+			t.Fatalf("neither the guard's log %q nor the error output %q came to hold %q", logged, errorOutput, want)
+		}
 	}
 }
 
