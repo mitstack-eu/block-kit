@@ -1,4 +1,4 @@
-# Reusable workflow a kit's release job calls once its tag is pushed. It opens
+# Reusable workflow a kit's bump job calls once the release job pushed its tag. It opens
 # a pull request taking the release in every repository the kit bump App is
 # installed on whose go.mod requires an older one, and arms auto-merge on it.
 # scripts/open-kit-bumps.sh does the work, and docs/maintainers.md, "Release",
@@ -30,7 +30,7 @@ on:
         required: false
         type: string
         default: ''
-      # The block-kit ref the script is read from, the one the caller's uses: line names.
+      # The block-kit ref the script is read from.
       kit-ref:
         required: true
         type: string
@@ -42,6 +42,8 @@ jobs:
     name: open kit bumps
     if: vars.MITSTACK_KIT_BUMP_APP_ID != ''
     runs-on: ubuntu-latest
+    # A hung clone or fetch would otherwise hold the next release's bumps in the queue below for six hours.
+    timeout-minutes: 60
     environment: kit-bump
     permissions:
       contents: read

@@ -15,14 +15,16 @@
 #                     version, raised alongside wherever a bumped repository
 #                     requires it. Repeat for each.
 #
-# GH_TOKEN holds an installation token of the GitHub App the release job
-# mints, and the repositories that installation reaches are the candidates.
+# GH_TOKEN holds an installation token of the GitHub App that
+# open-kit-bumps.yml mints, and the repositories that installation reaches are
+# the candidates.
 # git commits with the GIT_AUTHOR_* and GIT_COMMITTER_* identity the caller
 # exports.
 #
 # Only a candidate's root go.mod is read. A repository whose default branch
-# requires no status check, or whose auto-merge is off, is named as refused,
-# since auto-merge there would merge an unchecked change.
+# requires no status check is named as refused, since auto-merge there would
+# merge an unchecked change, and so is one whose auto-merge is off, since its
+# bump would wait for a person.
 #
 #   exit 0  every candidate was bumped, is up to date, or was named as refused
 #   exit 1  a candidate could not be read or bumped, each named on stderr
@@ -74,12 +76,10 @@ parse_args() {
   [ -n "${GH_TOKEN:-}" ] || usage_error "GH_TOKEN must hold the App's installation token"
 }
 
-# The kit's repository is the module path's first two elements after the host, and the label is the path after the owner.
 kit_repository() { local rest=${MODULE#*/}; echo "${rest%%/*}/$(cut -d/ -f2 <<<"$rest")"; }
 kit_label() { echo "${MODULE#*/*/}"; }
 bump_branch() { echo "$BUMP_PREFIX/$(kit_label | tr / -)-$VERSION"; }
 
-# lower_of <a> <b> prints whichever of two dotted numbers sorts first.
 lower_of() { printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1; }
 
 # version_below <a> <b> succeeds when version a precedes version b, a pre-release or pseudo-version preceding the release of its own base.
@@ -138,7 +138,8 @@ required_check_count() {
   local protected ruled
   # shellcheck disable=SC2016 # $c is a jq variable.
   protected=$(gh api "repos/$1/branches/$2" --jq '
-    (.protection.required_status_checks // {}) as $c
+    if .protection == null then error("the branch read carries no protection") else . end
+    | (.protection.required_status_checks // {}) as $c
     | if ($c.enforcement_level // "off") == "off" then 0
       else [($c.contexts // [])[], ($c.checks // [])[].context] | unique | length end') || return 1
   ruled=$(gh api "repos/$1/rules/branches/$2" --jq '
@@ -163,7 +164,6 @@ refusal() {
   esac
 }
 
-# raise_manifest <file> raises spec.version's patch level, names the release a correctness fix and rewrites its note, printing the new version.
 # The awk prelude shared by the manifest reads and the rewrite: in_spec is set inside spec:, and a key is spec's own when it sits at spec's first child indent.
 # shellcheck disable=SC2016 # $0 and $1 are awk fields.
 readonly SPEC_AWK='
@@ -179,6 +179,7 @@ spec_value() {
   awk -v key="$2:" "$SPEC_AWK"' own(key) { v = $2; gsub(/["'\'']/, "", v); print v; exit }' "$1"
 }
 
+# raise_manifest <file> raises spec.version's patch level, names the release a correctness fix and rewrites its note, printing the new version.
 raise_manifest() {
   local file=$1 old new major minor patch note has_class has_note
   old=$(spec_value "$file" version)
@@ -229,21 +230,23 @@ raise_workflow_refs() {
 
 # modules_to_raise <go.mod> prints module@version for the released module and each sibling go.mod requires.
 modules_to_raise() {
-  local go_mod=$1 sibling
+  local go_mod=$1 sibling required
   echo "$MODULE@$VERSION"
   for sibling in "${SIBLINGS[@]}"; do
-    [ -n "$(required_version "$sibling" "$go_mod")" ] && echo "$sibling@$VERSION"
+    required=$(required_version "$sibling" "$go_mod") || return 1
+    [ -z "$required" ] || echo "$sibling@$VERSION"
   done
 }
 
 # open_bump <repo> <base> <old> <go.mod> clones repo, commits the bump on its branch, pushes it, and opens the pull request, printing its url.
 open_bump() {
-  local repo=$1 base=$2 old=$3 go_mod=$4 dir branch title url
+  local repo=$1 base=$2 old=$3 go_mod=$4 dir branch title new url raise
   local -a targets
+  raise=$(modules_to_raise "$go_mod") || return 1
+  mapfile -t targets <<<"$raise"
   branch=$(bump_branch)
   dir=$(mktemp -d)
   title="${repo#*/} takes $(kit_label) $VERSION"
-  mapfile -t targets < <(modules_to_raise "$go_mod")
   {
     git clone -q --depth 1 --branch "$base" "https://github.com/$repo" "$dir/repo" &&
       cd "$dir/repo" &&
@@ -251,7 +254,7 @@ open_bump() {
       go get "${targets[@]}" &&
       go mod tidy &&
       raise_workflow_refs . "$old" &&
-      { [ ! -f manifest.yaml ] || title="${repo#*/} $(raise_manifest manifest.yaml) takes $(kit_label) $VERSION"; } &&
+      { [ ! -f manifest.yaml ] || { new=$(raise_manifest manifest.yaml) && title="${repo#*/} $new takes $(kit_label) $VERSION"; }; } &&
       git add -A &&
       git commit -q -m "$title" &&
       git push -q --force origin "HEAD:refs/heads/$branch" &&
@@ -331,9 +334,11 @@ main() {
   parse_args "$@"
   local candidates repo base
   candidates=$(list_candidates) || { echo "open-kit-bumps: the installation's repositories could not be listed" >&2; exit 1; }
+  [ -n "${candidates//[[:space:]]/}" ] || { echo "open-kit-bumps: the installation reaches no repository" >&2; exit 1; }
   while read -r repo base; do
     [ -n "$repo" ] || continue
-    bump_repository "$repo" "$base"
+    # git, go and gh run inside, and none of them may read the candidate list.
+    bump_repository "$repo" "$base" </dev/null
   done <<<"$candidates"
   echo "open-kit-bumps: $(kit_label) $VERSION: $opened opened, $current up to date, $refused refused, $failed failed"
   [ "$failed" -eq 0 ]
