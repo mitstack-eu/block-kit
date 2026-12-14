@@ -333,3 +333,58 @@ func TestSignScript_RefusesAKeyThatIsNotEd25519(t *testing.T) {
 		}
 	}
 }
+
+const guardAudience = "egress-guard.example"
+
+func TestVerifySubject_ReturnsTheSubjectOfATenMinuteTokenSignedForTheAudience(t *testing.T) {
+	key := newKey(t)
+	now := time.Now()
+	token := signed(key, map[string]any{"alg": "EdDSA", "kid": hostKid}, map[string]any{"aud": []string{guardAudience},
+		"sub": "system:serviceaccount:copies:copy-one", "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(10 * time.Minute).Unix()})
+
+	subject, err := reportproof.VerifySubject(token, reportproof.KeySet(hostKid, key.Public().(ed25519.PublicKey)), guardAudience, now)
+
+	if err != nil || subject != "system:serviceaccount:copies:copy-one" {
+		t.Fatalf("VerifySubject = %q, %v; want the token's subject and no error", subject, err)
+	}
+}
+
+func TestVerifySubject_RefusesATokenThatIsNotSignedForTheAudienceNowOrNamesNoSubject(t *testing.T) {
+	key, other := newKey(t), newKey(t)
+	keySet := reportproof.KeySet(hostKid, key.Public().(ed25519.PublicKey))
+	now := time.Now()
+	eddsa := map[string]any{"alg": "EdDSA", "kid": hostKid}
+	claims := func(aud, sub string, exp time.Time) map[string]any {
+		return map[string]any{"aud": []string{aud}, "sub": sub, "nbf": now.Unix(), "exp": exp.Unix()}
+	}
+	cases := []struct{ name, token, want string }{
+		{"signed by a key outside the set", signed(other, eddsa, claims(guardAudience, "copy", now.Add(10*time.Minute))), "is not signed by a key in the recorded set"},
+		{"for another audience", signed(key, eddsa, claims(platform, "copy", now.Add(10*time.Minute))), "does not name the audience"},
+		{"expired", signed(key, eddsa, claims(guardAudience, "copy", now.Add(-time.Hour))), "has expired"},
+		{"expiring past its ten minutes", signed(key, eddsa, claims(guardAudience, "copy", now.Add(time.Hour))), "expires more than ten minutes from now"},
+		{"naming no subject", signed(key, eddsa, claims(guardAudience, "", now.Add(10*time.Minute))), "names no subject"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			subject, err := reportproof.VerifySubject(tc.token, keySet, guardAudience, now)
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) || subject != "" {
+				t.Fatalf("VerifySubject = %q, %v; want no subject and an error saying the token %s", subject, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckKeySet_NamesAKeySetNoSignatureCouldVerifyAgainst(t *testing.T) {
+	key := newKey(t).Public().(ed25519.PublicKey)
+	for keySet, want := range map[string]string{
+		string(reportproof.KeySet(hostKid, key)):           "",
+		`{"keys": []}`:                                     "holds no key",
+		`{"keys": [{"kty": "RSA", "kid": "no-exponent"}]}`: `["no-exponent"] cannot be used`,
+		`not json`: "cannot be read",
+	} {
+		if err := reportproof.CheckKeySet([]byte(keySet)); (err == nil) != (want == "") || !strings.Contains(fmt.Sprint(err), want) {
+			t.Errorf("CheckKeySet(%s) = %v; want an error holding %q, or none when that is empty", keySet, err, want)
+		}
+	}
+}

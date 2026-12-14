@@ -84,6 +84,14 @@ jobs:
           go -C capabilities/s3store test ./...
       - name: Scan the s3store module's dependencies for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C capabilities/s3store -scan package ./...
+      # The guard is a module of its own, so no block building on the kit
+      # takes Smokescreen in, and ./... leaves it out.
+      - name: Test the egress guard's module
+        run: |
+          go -C cmd/egress-guard vet ./...
+          go -C cmd/egress-guard test ./...
+      - name: Scan the egress guard's dependencies for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C cmd/egress-guard -scan package ./...
       - run: bash scripts/release-block-kit_test.sh
       - run: bash scripts/open-kit-bumps_test.sh
       # The release job runs only after a merge, so a line it would refuse has
@@ -163,21 +171,22 @@ jobs:
         run: go run ./cmd/commentcheck -base "$BASE_SHA" .
 
   # The kit runs its own Go template from this commit, as any Go repository
-  # runs it from a release. Every event builds the tools image, scans it and
-  # checks each file it holds against its pin, so a change that breaks it
-  # fails here, before a release would publish it. Only main pushes it.
+  # runs it from a release. Every event builds the tools image and the egress
+  # guard's image, scans each and checks it by its name, so a change that
+  # breaks one fails here, before a release would publish it. Only main
+  # pushes them.
   go:
     uses: $/.github/workflows/ci-go.yml
     permissions:
       contents: read
-      packages: write # the tools image
+      packages: write # the tools image and the egress guard's image
       id-token: write # the template's keyless signature
     with:
-      images: '[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}]'
+      images: '[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"},{"name":"egress-guard","dockerfile":"cmd/egress-guard/Dockerfile","context":".","platform":"linux/amd64"}]'
       registry: ghcr.io/mitstack-eu
       login: github-packages
       push: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
-      extra-check: scripts/check-tools-image.sh
+      extra-check: scripts/check-kit-image.sh
 
   # One context for every job the template runs, which main requires.
   security:
@@ -257,6 +266,14 @@ jobs:
           IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main
           REGISTRY_TOKEN: ${{ github.token }}
         run: bash scripts/tag-image.sh "$DIGESTS" block-kit-tools "$TAG" "$IDENTITY" github-packages
+      - name: Tag the egress guard's digest the template pushed with the planned version
+        if: steps.plan.outputs.planned != ''
+        env:
+          DIGESTS: ${{ needs.go.outputs.digests }}
+          TAG: ${{ steps.plan.outputs.planned }}
+          IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: bash scripts/tag-image.sh "$DIGESTS" egress-guard "$TAG" "$IDENTITY" github-packages
 
       # A k3s node and a Docker host copy their tools with no credential, so
       # a release needs a public package. GitHub makes a new package private,
