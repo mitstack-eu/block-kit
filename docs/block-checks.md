@@ -234,12 +234,15 @@ block pushes to Amazon's registry instead and never uses that grant. GitHub
 still counts the permissions of a job the run skips, so the caller grants
 `packages: write` all the same.
 
-The template builds and tests a Go block with no login to ghcr.io, so a pull
-of a private ghcr.io package fails there. That covers a `FROM` line in your
-`Dockerfile` and a test that pulls an image. Name a public image, by digest,
-instead. An OpenTofu-only block's `opentofu-conformance` job logs in to
-ghcr.io with its own token before it builds the image, so its `Dockerfile` may
-name a private package.
+The template's `build` and `image` jobs log in to ghcr.io before your code
+runs, and out after it, with the job's own token and `packages: read`, so
+they can only read. Your `Dockerfile` and your tests may therefore pull a
+private ghcr.io package, such as an image your own repository publishes. A
+package your own repository's workflow published can be read from the start,
+and any other must grant your repository read access, as
+[ci-template.md](ci-template.md#how-a-run-works) explains. The
+`opentofu-conformance` job, which an OpenTofu-only block runs in place of the
+Go template, logs in the same way before it builds the image.
 
 The template installs the Go that your `go.mod` names on its `toolchain` line,
 or else its `go` line, so the workflow takes no Go version of its own. GitHub
