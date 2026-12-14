@@ -379,15 +379,20 @@ fixable finding. These stay strict:
 
 - a binary whose Go module is declared in any `go.mod` your repository tracks,
   at the head or the base
-- a binary whose report names no Go module it was built from
+- a binary whose report names no Go module it was built from, which covers
+  every binary in another language, since only a `go.mod` tells the gate which
+  code your repository writes itself
 - an image with `build-args`, since those come from your workflow at the head
   and the base build would take them too
 - a prebuilt image, and every licence and secret
 
 With `third-party-files` set, the settings scan also scans the base commit's
 files. The command runs in the base commit's files, from their root, and
-prints paths relative to that root. A finding in a listed file is carried when
-that file held the same ID at the base. A file the command does not list stays
+prints paths relative to that root. A repository whose rendered charts each
+start with a fixed header line could list them with
+`grep -rlE '^# Rendered from the [a-z-]+ chart' charts`. A finding in a listed
+file is carried when that file held the same ID at the base, however many
+places in the file now break that rule. A file the command does not list stays
 strict. So does a listed file the change adds, since a settings finding is
 fixed by editing the file, not by waiting for a release.
 

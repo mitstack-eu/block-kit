@@ -76,10 +76,12 @@ provider binary that holds no openpgp code, as the header of
 `scripts/go-2026-5932-exception.sh` describes.
 
 A repository that installs another project's image, such as a kit listing the
-images a cluster pulls, runs `scripts/scan-image.sh <image>
-<predecessor>...`. A predecessor is an image the repository's base commit
-installed in that image's place, pulled locally before the scan, or the image
-itself when the change left it unchanged. Trivy, the vulnerability scanner the
+images a cluster pulls, runs this repository's `scripts/scan-image.sh <image>
+<predecessor>...`. The base commit is the commit the change starts from, such
+as a pull request's base. A predecessor is an image that commit installed in
+the new image's place, pulled locally before the scan. A change raising
+`traefik:v3.7.13` to `traefik:v3.7.22` runs `scan-image.sh traefik:v3.7.22
+traefik:v3.7.13`, and a change leaving the image alone names it twice. Trivy, the vulnerability scanner the
 script runs, then scans each predecessor too. A vulnerability with the same ID
 in the same package of the same binary, or of the operating system, in any
 predecessor is recorded on a `scan-image: carried` line and does not stop the
