@@ -375,7 +375,18 @@ contents, pull requests and workflows write, which a bump needs, since it
 edits `.github/workflows/ci.yml`. The App's ID comes from the repository
 variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
 `MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment, which
-only `main` may use. While the variable is unset, the `bump` job is skipped.
+only `main` may use.
+
+The token reaches only the repositories named in the repository variable
+`MITSTACK_KIT_BUMP_REPOSITORIES`, a comma-separated list of names such as
+`first-block,second-block`. Each kit sets its own list, which holds every
+repository its release should bump and every private module those
+repositories require, since `go get` fetches a private module with the same
+token. A repository the App can reach but the list leaves out gets no bump.
+The list is a repository variable rather than an environment one, because
+the job's condition is judged before the job enters its environment. While
+either variable is unset, the `bump` job is skipped, since the action would
+otherwise mint a token for every repository the App can reach.
 In each clone the job runs `go get` and `go mod tidy`, which fetch modules
 without building them, and it runs none of the block's own code or tests.
 
