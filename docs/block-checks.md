@@ -200,8 +200,8 @@ curl -fsS https://api.mitstack.dev/v1/resource-types/snapshots/latest -o type-sn
 
 Your block's CI calls the kit's reusable workflow,
 `.github/workflows/publish-block.yml`, with `uses:` and the block's id.
-`<commit>` stands for the commit SHA of the kit release you call, which the
-pinning paragraph below explains:
+`uses:` names the kit release you call by its tag, as the pinning paragraph
+below explains:
 
 ```yaml
 jobs:
@@ -211,11 +211,11 @@ jobs:
       actions: write
       id-token: write
       packages: write
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # v0.4.0
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@v0.101.0
     with:
       block-id: hetzner-firewall
       ecr-repository: mitstack-hetzner-firewall
-      kit-ref: v0.4.0
+      kit-ref: v0.101.0
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
 ```
 
@@ -260,13 +260,18 @@ block-kit tag the workflow builds blockverify and `blockprov` from. The scans
 and image gates come from the release your `uses:` line names, so name the
 same release in `uses:` and in `kit-ref`.
 
-Pin `uses:` to the full commit SHA of that release's tag, in place of
-`<commit>`, and keep the tag as a comment after it. The template's zizmor
-scan reads your repository's own workflows too, and it fails a call to
-another repository's workflow at a tag or a branch, since either can be moved
-to other code. `git ls-remote https://github.com/mitstack-eu/block-kit
-refs/tags/v0.4.0` prints the SHA. `kit-ref` names the tag itself. A mitstack
-maintainer creates that ECR repository and a publish role in the platform
+Pin `uses:` to that block-kit release's tag, from
+https://github.com/mitstack-eu/block-kit/tags, not to your block's own tag.
+The platform records a block's release
+only when publish-block.yml ran at a release tag, so a call pinned by commit
+SHA fails at its publish step. The template's zizmor scan checks every
+`uses:` line in your repository's workflows. It accepts a call to block-kit
+at a release tag of the form `v<major>.<minor>.<patch>`, because a rule on the
+kit's repository stops anyone moving or deleting one. It fails a call to
+block-kit at a branch or at a tag such as `v1.2.3-rc1`, and a call to any other
+repository at anything but a full commit SHA.
+
+A mitstack maintainer creates that ECR repository and a publish role in the platform
 repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `deploy/tofu/block_publish.tf`. The maintainer then sets the
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,
@@ -622,7 +627,7 @@ jobs:
       actions: write
       id-token: write
       packages: write
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
     with:
       block-id: opentofu-s3-bucket
       ecr-repository: mitstack-opentofu-s3-bucket
@@ -760,7 +765,7 @@ jobs:
       actions: write
       id-token: write
       packages: write
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
     with:
       block-id: "@acme/billing-db"
       ecr-repository: mitstack-billing-db
@@ -814,7 +819,7 @@ jobs:
       actions: write
       id-token: write
       packages: write
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
     with:
       block-id: billing-db
       ecr-repository: mitstack-billing-db

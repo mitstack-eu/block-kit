@@ -5,7 +5,7 @@ registry that logs a run in by the `openbao-jwt` method, such as a Harbor
 registry whose logins an OpenBao secret store hands out. It covers block-kit's
 `registry-login` action, what your job must grant it, and how the login ends
 with the run. block-kit is this repository, and each of its releases is a git
-tag whose commit SHA the repository's tags list shows.
+tag, such as `v1.2.3`, that the repository's tags list shows.
 
 ## Why the login lives in block-kit
 
@@ -71,7 +71,10 @@ does not answer fails the step at the bound and names the login address.
 ## Calling it from a workflow
 
 Your job needs `id-token: write`, since without it GitHub offers the job no
-identity token. Pin the action by the full commit SHA of a block-kit release.
+identity token. Pin the action at a block-kit release tag, listed at
+https://github.com/mitstack-eu/block-kit/tags. The CI template's zizmor scan,
+which checks every `uses:` line, accepts a tag for block-kit alone, because
+no one can move or delete one. Below, `v1.2.3` stands for that tag.
 
 The three registry values come from whoever runs the registry, which publishes
 them for the workflows that push to it. The example reads them from an earlier
@@ -96,7 +99,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: mitstack-eu/block-kit/scripts/registry-login@<full commit sha of a release>
+      - uses: mitstack-eu/block-kit/scripts/registry-login@v1.2.3
         with:
           mode: login
           method: ${{ steps.registry.outputs.loginMethod }}
@@ -104,7 +107,7 @@ jobs:
           registry: ${{ steps.registry.outputs.registryHost }}
       - run: docker push "$IMAGE"
       - if: always()
-        uses: mitstack-eu/block-kit/scripts/registry-login@<full commit sha of a release>
+        uses: mitstack-eu/block-kit/scripts/registry-login@v1.2.3
         with:
           mode: logout
           method: ${{ steps.registry.outputs.loginMethod }}

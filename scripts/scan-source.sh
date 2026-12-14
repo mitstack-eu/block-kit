@@ -27,6 +27,9 @@ set -uo pipefail
 # Test fixtures hold settings written to fail on purpose, so the settings scan reads no folder named for them.
 readonly FIXTURE_DIRS_GLOB='**/testdata' TEST_DIRS_GLOB='**/tests' FIXTURE_DIRS='(^|/)(testdata|tests)/'
 
+# A uses: value, as written, calling block-kit at a release tag; the release-tags ruleset keeps such a tag from moving.
+readonly KIT_RELEASE_CALL="^[\"']?mitstack-eu/block-kit(/[A-Za-z0-9._/-]+)?@v[0-9]+[.][0-9]+[.][0-9]+[\"']?\$"
+
 usage() {
   echo "Usage: scan-source.sh <gitleaks|osv-scanner|zizmor|trivy-config|semgrep> <repository> <out dir>" >&2
   exit 2
@@ -85,11 +88,38 @@ scan_osv() {
     --config "$TEMPLATE_KIT/security/osv-scanner-config.toml" --output-file "$report" "$repo"
 }
 
-scan_zizmor() {
-  local repo="$1" report="$2" bin
-  bin=$(template_tool zizmor) || return 2
+run_zizmor() {
+  local bin="$1" config="$2" repo="$3"
   # zizmor by default skips a file .gitignore hides and one it cannot parse, though GitHub may run both.
-  "$bin" --no-config --no-ignores --collect=all --strict-collection --offline --format json --no-exit-codes "$repo" > "$report"
+  "$bin" --config "$TEMPLATE_KIT/security/$config" --no-ignores --collect=all --strict-collection --offline --format json \
+    --no-exit-codes "$repo"
+}
+
+# zizmor's policies match no ref pattern, so its settings cannot tell a release tag from a branch.
+scan_zizmor() {
+  local repo="$1" report="$2" bin kit_calls status=0
+  bin=$(template_tool zizmor) || return 2
+  run_zizmor "$bin" zizmor-config.yml "$repo" > "$report" || return $?
+  kit_calls=$(mktemp) || return 2
+  run_zizmor "$bin" zizmor-kit-refs.yml "$repo" > "$kit_calls" || status=$?
+  # Only the first run's exit 3 may read as a repository holding nothing zizmor reads.
+  if [ "$status" -eq 3 ]; then
+    status=2
+  fi
+  if [ "$status" -eq 0 ]; then
+    add_untagged_kit_calls "$report" "$kit_calls" || status=$?
+  fi
+  rm -f "$kit_calls"
+  return "$status"
+}
+
+add_untagged_kit_calls() {
+  local report="$1" kit_calls="$2" joined
+  joined=$(jq -s --arg tagged "$KIT_RELEASE_CALL" 'if length != 2 then error("want one report from each zizmor run") else . end
+    | .[0] + [.[1][] | select(.ident == "unpinned-uses")
+    | select(any(.locations[]; .symbolic.kind == "Primary" and (.concrete.feature | test($tagged))) | not)]' \
+    "$report" "$kit_calls") || return 2
+  printf '%s\n' "$joined" > "$report"
 }
 
 scan_trivy_config() {

@@ -315,7 +315,7 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 		want               []string
 	}{
 		{"osv-scanner", "osv-scanner", `{"results":[{"source":{"path":"go.mod"},"packages":[]}]}`, []string{"--recursive", "--format", "json", "--all-packages", "--no-ignore", "--no-call-analysis=go"}},
-		{"zizmor", "zizmor", `[]`, []string{"--no-config", "--no-ignores", "--offline", "--format", "json", "--no-exit-codes"}},
+		{"zizmor", "zizmor", `[]`, []string{"--no-ignores", "--strict-collection", "--offline", "--format", "json", "--no-exit-codes"}},
 		{"trivy-config", "trivy", `{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[]}]}`, []string{"config", "--include-non-failures", "--format", "json", "--skip-dirs", "**/testdata", "**/tests"}},
 		{"semgrep", "docker", `{"results":[],"paths":{"scanned":["main.go","run.sh"]},"errors":[]}`, []string{"--disable-nosem", "--metrics=off", "--json", "/kit/security/semgrep/go", "/kit/security/semgrep/shell"}},
 	}
@@ -337,6 +337,9 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 					t.Errorf("osv-scanner --config = %q; want the kit's own, so no osv-scanner.toml in the repository applies", config)
 				}
 			}
+			if calls := g.calls(); c.tool == "zizmor" && (!strings.Contains(calls, "/security/zizmor-config.yml ") || strings.Contains(calls, "--no-config")) {
+				t.Errorf("zizmor calls:\n%s\nwant the kit's security/zizmor-config.yml, so no zizmor.yml in the repository applies", calls)
+			}
 			if c.tool == "trivy-config" {
 				for _, flag := range []string{"--config", "--ignorefile"} {
 					if !emptyFlag(args, flag) {
@@ -353,6 +356,10 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 	const clean = "name: ci\non: push\npermissions: {}\njobs:\n  a:\n    name: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
 	const action = "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-go@v5\n"
 	unpinned := strings.Replace(clean, "run: echo", "uses: actions/setup-go@v5", 1)
+	calling := func(ref string) change {
+		return writes(".github/workflows/call.yml", "name: call\non: push\npermissions: {}\njobs:\n  a:\n    uses: "+ref+"\n")
+	}
+	const publish = "mitstack-eu/block-kit/.github/workflows/publish-block.yml@"
 	for _, c := range []struct {
 		name   string
 		repo   []change
@@ -366,6 +373,15 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 			writes(".gitignore", "hidden.yml\n")}, 1, []string{"unpinned-uses", "hidden.yml"}},
 		{"a workflow it cannot read beside a clean one", []change{writes(".github/workflows/ci.yml", clean), writes(".github/workflows/odd.yml", "on: push\njobs: {a: {extra: 1}}\n")},
 			2, []string{"odd.yml", "'extra' was unexpected"}},
+		{"a call to block-kit at a release tag passes", []change{calling(publish + "v0.101.0")}, 0, []string{"0 finding(s)"}},
+		{"a call to block-kit at a commit passes", []change{calling(publish + "ba3203ddab5873043bc05b8dd4cd9bf5ed869780")}, 0, []string{"0 finding(s)"}},
+		{"a call to block-kit at a branch is refused", []change{calling(publish + "main")}, 1, []string{"unpinned-uses", "call.yml"}},
+		{"a call to block-kit at a tag-shaped ref with a suffix is refused", []change{calling(publish + "v0.101.0-next")}, 1, []string{"unpinned-uses", "call.yml"}},
+		{"a call to another mitstack-eu repository at a tag is refused", []change{calling("mitstack-eu/plain-delivery/.github/workflows/ci.yml@v0.2.2")}, 1, []string{"unpinned-uses", "call.yml"}},
+		{"another owner's action at a tag beside a block-kit tag is refused with its other findings", []change{calling(publish + "v0.101.0"),
+			writes(".github/workflows/ci.yml", strings.Replace(clean, "run: echo", "uses: actions/checkout@v4", 1))}, 1, []string{"unpinned-uses", "artipacked", "ci.yml"}},
+		{"a caller's own zizmor config turning the rule off is not read", []change{writes(".github/workflows/ci.yml", unpinned),
+			writes(".github/zizmor.yml", "rules:\n  unpinned-uses:\n    disable: true\n")}, 1, []string{"unpinned-uses", "ci.yml"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo, _ := gitRepo(t, c.repo...)
@@ -385,6 +401,23 @@ func TestScanSource_StopsWhenZizmorCollectedNothingThoughAFileItReadsIsTracked(t
 		text, exit := g.run(nil, "scan-source.sh", "zizmor", repo, t.TempDir())
 
 		wantNaming(t, "scan-source.sh zizmor over "+path, text, exit, 2, "exit 3")
+	}
+}
+
+func TestScanSource_StopsWhenZizmorsSecondRunCollectedNothingOrAReportHoldsTwoDocuments(t *testing.T) {
+	for _, c := range []struct{ name, first, second string }{
+		{"the second run collected nothing", "printf '[{\"ident\":\"unpinned-uses\"}]'", "exit 3"},
+		{"the first report holds two documents", "printf '[] []'", "printf '[]'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, writes("main.go", "package main\n"))
+			g := newGateRun(t, repo, []string{"zizmor"})
+			g.stub("zizmor", "#!/usr/bin/env bash\ncase \"$*\" in *zizmor-kit-refs.yml*) "+c.second+" ;; *) "+c.first+" ;; esac\n")
+
+			text, exit := g.run(nil, "scan-source.sh", "zizmor", repo, t.TempDir())
+
+			wantNaming(t, "scan-source.sh zizmor", text, exit, 2, "zizmor")
+		})
 	}
 }
 

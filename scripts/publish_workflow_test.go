@@ -747,7 +747,7 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	checkFields(t, "publish-block.yml", "", cases)
 }
 
-// GitHub refuses to start a called workflow whose jobs ask for more than its caller grants, and counts the Go template's push and sign jobs, which ask for packages: write, even where an ECR login skips them, so every caller the docs show grants packages: write; the template's zizmor scan reads the caller's own workflow, so each shown call pins a commit.
+// GitHub refuses to start a called workflow whose jobs ask for more than its caller grants, and counts the Go template's push and sign jobs, which ask for packages: write, even where an ECR login skips them, so every caller the docs show grants packages: write; the platform records a release only from publish-block.yml at a release tag, so each shown call pins one.
 func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesWrite(t *testing.T) {
 	callers := 0
 
@@ -762,8 +762,8 @@ func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesWrite(t *testing.T) {
 			if got := fieldOf(all, "jobs.block.with.go-version"); got != "<absent>" {
 				t.Errorf("the caller example using %s passes go-version %q, an input the workflow no longer takes", all["jobs.block.uses"], got)
 			}
-			if _, ref, _ := strings.Cut(all["jobs.block.uses"], "@"); !regexp.MustCompile(`^([0-9a-f]{40}|<commit>)$`).MatchString(ref) {
-				t.Errorf("the caller example pins publish-block.yml at %q, which the template's zizmor scan refuses as unpinned; pin a full commit SHA", ref)
+			if _, ref, _ := strings.Cut(all["jobs.block.uses"], "@"); !regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+|<tag>)$`).MatchString(ref) {
+				t.Errorf("the caller example pins publish-block.yml at %q, which the platform refuses to record a release from; pin a release tag", ref)
 			}
 		}
 	}

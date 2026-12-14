@@ -1,0 +1,7 @@
+# zizmor's settings for listing each call to block-kit not pinned by commit, which scan-source.sh refuses unless it names a release tag.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": any
+        "mitstack-eu/block-kit/*": hash-pin
