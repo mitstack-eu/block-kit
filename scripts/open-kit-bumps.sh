@@ -276,6 +276,8 @@ close_older_bumps() {
   while read -r number head; do
     [ -n "$number" ] || continue
     release=${head#"$prefix"}
+    # A nested module's bump branch shares the prefix, so only a remainder that is a release tag names a bump of this module.
+    [[ "$release" =~ $VERSION_SHAPE ]] || continue
     version_below "$release" "$VERSION" || continue
     gh pr close "$number" --repo "$repo" --delete-branch \
       --comment "Replaced by $url, which takes $(kit_label) $VERSION." || return 1
