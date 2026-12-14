@@ -17,10 +17,12 @@
 #                              the gate
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #   JUDGE_AGAINST_BASE         true, with SCAN_RANGE as <base>..<head>, builds and scans the image from the
-#                              base commit too; a finding a third-party binary or the operating system held
-#                              there is recorded without stopping, while the repository's own Go binaries,
-#                              a binary of no known module, a prebuilt image and an image taking build-args
+#                              base commit too; a finding a third-party binary, the operating system, or the
+#                              layers of a digest-pinned base image another project publishes held there is
+#                              recorded without stopping, while the repository's own Go binaries, any other
+#                              package of no shown origin, a prebuilt image and an image taking build-args
 #                              stay strict
+#   GITHUB_REPOSITORY_OWNER    the owner whose base images count as the repository's own
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
 #   exit 1  a gate failed, each named, and no tarball is written
@@ -100,13 +102,62 @@ record_base_images() {
   echo "$resolved"
 }
 
+# third_party_layers sets LAYERS to the layers the image <ref> starts with that come from a base image in the
+# record <list> another project publishes, pinned by its digest, the longest such when several do. Any base
+# image of the repository's owner, named by a tag alone, or whose layers cannot be read adds none.
+third_party_layers() {
+  local name="$1" ref="$2" list="$3" image layers reference digest repo first best='[]' from=""
+  local owner="${GITHUB_REPOSITORY_OWNER:-}"
+  owner="${owner,,}"
+  LAYERS=()
+  if [ -z "$owner" ]; then
+    echo "$name: GITHUB_REPOSITORY_OWNER is not set, so no base image counts as another project's"
+    return 0
+  fi
+  if ! image=$(docker image inspect "$ref" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null); then
+    echo "$name: the layers of $ref cannot be read, so no base image counts as another project's"
+    return 0
+  fi
+  while IFS=$'\t' read -r reference digest; do
+    [ -n "$reference" ] || continue
+    if [[ "$reference" != *@sha256:* ]]; then
+      echo "$name: $reference is not pinned by its digest, so its layers stay strict"
+      continue
+    fi
+    repo="${reference%%@*}"
+    [[ "${repo##*/}" == *:* ]] && repo="${repo%:*}"
+    first="${repo%%/*}"
+    # A first part holding a dot or a colon, or localhost, names a registry rather than an owner.
+    if [[ "$repo" == */* && ( "$first" == *.* || "$first" == *:* || "$first" == localhost ) ]]; then
+      first="${repo#*/}"
+      first="${first%%/*}"
+    fi
+    if [[ "$repo" == */* && "${first,,}" == "$owner" ]]; then
+      echo "$name: $reference is the repository owner's own, so its layers stay strict"
+      continue
+    fi
+    layers=$(docker image inspect "$repo@$digest" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null) || continue
+    if jq -en --argjson image "$image" --argjson base "$layers" --argjson best "$best" \
+      '$image[:($base | length)] == $base and ($base | length) > ($best | length)' > /dev/null 2>&1; then
+      best=$layers from=$reference
+    fi
+  done < <(jq -r '.[]? | [.reference, .digest] | @tsv' <<<"$list" 2>/dev/null)
+  if [ -z "$from" ]; then
+    echo "$name: no base image the build pulled starts this image and comes from another project, so a package of no other shown origin stays strict"
+    return 0
+  fi
+  mapfile -t LAYERS < <(jq -r '.[]' <<<"$best")
+  echo "$name: the image starts with the ${#LAYERS[@]} layer(s) of $from, which another project publishes"
+}
+
 # against_base builds the image again from the base commit's files and scans it the same way, filling BASELINE
-# with the judge flags that record a finding a third-party artifact already held there. Any failure leaves
-# BASELINE empty, so every finding is judged as new.
+# with the judge flags that record a finding a third-party artifact already held there. HEAD_LAYERS holds the
+# head image's layers from another project's base image. Any failure leaves BASELINE empty, so every finding
+# is judged as new.
 against_base() {
-  local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module rc=0
+  local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module layer rc=0
   shift 7
-  local ref="block-kit-ci/$name:base"
+  local ref="block-kit-ci/$name:base" base_layers=()
   BASELINE=()
   if ! mkdir -p "$work"; then
     echo "$name: no folder for the base commit's files, so every finding is judged as new"
@@ -120,10 +171,15 @@ against_base() {
     echo "$name: the base commit holds no $dockerfile, so the image is new and every finding is judged as new"
     return 0
   fi
-  if ! docker build --load -f "$work/tree/$dockerfile" -t "$ref" "$@" "$work/tree/$context" > "$work/build.log" 2>&1; then
+  if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$work/tree/$dockerfile" -t "$ref" --metadata-file "$work/metadata.json" \
+    "$@" "$work/tree/$context" > "$work/build.log" 2>&1; then
     tail -n 40 "$work/build.log"
     echo "$name: the image did not build from the base commit, so every finding is judged as new"
     return 0
+  fi
+  if [ "${#HEAD_LAYERS[@]}" -gt 0 ]; then
+    third_party_layers "$name at the base commit" "$ref" "$(record_base_images "$work/metadata.json")"
+    base_layers=("${LAYERS[@]}")
   fi
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
     --format json --output "$work/trivy.json" "$ref" || rc=$?
@@ -142,6 +198,13 @@ against_base() {
     [ -z "$module" ] || BASELINE+=(-own-module "$module")
   done <<<"$modules"
   echo "$name: a finding a third-party binary or the operating system held in the image built from the base commit $base is recorded without stopping; the binaries of the $(((${#BASELINE[@]} - 2) / 2)) Go module(s) the repository declares stay strict"
+  # A package of no other shown origin is carried only from another project's base image layers at both commits.
+  if [ "${#base_layers[@]}" -gt 0 ]; then
+    for layer in "${HEAD_LAYERS[@]}" "${base_layers[@]}"; do
+      BASELINE+=(-third-party-layer "$layer")
+    done
+    echo "$name: a finding the layers of another project's base image held at both commits is recorded without stopping"
+  fi
 }
 
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
@@ -227,6 +290,11 @@ main() {
       else
         base=$(base_commit "$repo")
       fi
+    fi
+    HEAD_LAYERS=()
+    if [ -n "$base" ]; then
+      third_party_layers "$name" "$ref" "$(jq -c --arg n "$name" '.[$n] // []' "$out/$name.base-images.json" 2>/dev/null)"
+      HEAD_LAYERS=("${LAYERS[@]}")
     fi
     [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi

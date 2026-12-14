@@ -15,7 +15,7 @@ import (
 )
 
 // Finding is one scanner result under the standard's stop rule for that scanner; Fixed names the versions that fix a vulnerability.
-// Artifact names the binary, operating system or settings file the finding sits in, kept across versions, and Carried marks a finding that artifact already held at the base commit.
+// Artifact names the binary, operating system or settings file the finding sits in, kept across versions, Layer the image layer that added it, and Carried marks a finding that artifact already held at the base commit.
 type Finding struct {
 	Tool     string `json:"tool"`
 	Rule     string `json:"rule"`
@@ -26,6 +26,7 @@ type Finding struct {
 	Fixed    string `json:"fixed,omitempty"`
 	Artifact string `json:"artifact,omitempty"`
 	Carried  bool   `json:"carried,omitempty"`
+	Layer    string `json:"layer,omitempty"`
 	module   string
 }
 
@@ -269,6 +270,7 @@ type trivyReport struct {
 		Packages        []struct{ Name, Relationship string }
 		Vulnerabilities []struct {
 			VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Severity string
+			Layer                                                              struct{ DiffID string }
 		}
 		Licenses []struct {
 			Severity, Category, PkgName, Name string
@@ -302,7 +304,7 @@ func judgeTrivyImage(raw []byte) (Result, error) {
 		}
 		for _, v := range r.Vulnerabilities {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:" + v.VulnerabilityID, Object: v.PkgName + "@" + v.InstalledVersion,
-				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != "", Fixed: v.FixedVersion, Artifact: artifact, module: module})
+				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != "", Fixed: v.FixedVersion, Artifact: artifact, Layer: v.Layer.DiffID, module: module})
 		}
 		for _, l := range r.Licenses {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:license:" + l.Name, Object: l.PkgName,
@@ -436,7 +438,14 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	refuseFixable := fs.Bool("refuse-fixable-exceptions", false, "refuse an exception for a vulnerability while a fixed version exists")
 	baselinePath := fs.String("baseline", "", "the findings file of the same scan of the base commit, whose artifacts' findings are recorded without stopping")
 	thirdParty := fs.String("third-party", "", "a file listing, one per line, the settings files the repository takes from another project, the only ones -baseline may carry")
-	var ownModules []string
+	var ownModules, layers []string
+	fs.Func("third-party-layer", "an image layer, by its sha256 diff ID, of a base image another project publishes, whose findings -baseline may carry; repeatable", func(l string) error {
+		if !thirdPartyLayer.MatchString(l) {
+			return fmt.Errorf("%q is no sha256 diff ID", l)
+		}
+		layers = append(layers, l)
+		return nil
+	})
 	fs.Func("own-module", "a Go module the repository builds, whose binaries -baseline never carries; repeatable", func(m string) error {
 		ownModules = append(ownModules, m)
 		return nil
@@ -455,12 +464,12 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	}
 	var base *baseline
 	if *baselinePath != "" {
-		if base, err = loadBaseline(*tool, *baselinePath, *thirdParty, ownModules); err != nil {
+		if base, err = loadBaseline(*tool, *baselinePath, *thirdParty, ownModules, layers); err != nil {
 			fmt.Fprintf(stderr, "ERROR: %s: %v\n", *tool, err)
 			return 2
 		}
-	} else if *thirdParty != "" || len(ownModules) > 0 {
-		fmt.Fprintf(stderr, "ERROR: %s: -third-party and -own-module only narrow -baseline, which is not given\n", *tool)
+	} else if *thirdParty != "" || len(ownModules) > 0 || len(layers) > 0 {
+		fmt.Fprintf(stderr, "ERROR: %s: -third-party, -third-party-layer and -own-module only narrow -baseline, which is not given\n", *tool)
 		return 2
 	}
 	raw, err := os.ReadFile(*reportPath)
