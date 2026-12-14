@@ -1941,12 +1941,13 @@ It fetches its host sets from the platform's reach route and holds the newest
 one. Until the first set lands, it refuses every call. It admits a tunnel when
 all of these hold:
 
-1. The request is a CONNECT, names no onward proxy, and asks for a port other
-   than 22.
+1. The request is a CONNECT and names no onward proxy.
 2. The token verifies against the cluster's key set, names
    `mitstack-egress-guard` as its audience and has not expired, and its
    subject is the account the set maps to one block.
-3. That block's hosts hold the exact host name and port asked for.
+3. That block's hosts hold the exact host name and port asked for. When the
+   guard applies a set, it drops and logs each entry for port 22 and each one
+   that is no exact host name, so no set it holds admits either.
 4. The name resolves to a public address. The guard refuses a private,
    loopback, link-local or carrier-grade NAT address, and any address in the
    ranges its `-deny` flag names, such as the cluster's own.
