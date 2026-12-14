@@ -121,11 +121,12 @@ or else its `go` line. When your repository holds several modules, such as
 `api/go.mod` and `worker/go.mod` with no `go.mod` at the root, the jobs
 install the newest Go any of them asks for, which builds the others too. A
 `go.mod` under a `testdata` or `vendor` folder is left out. A `go.mod` holding
-`go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5. The image, report and
-security jobs build no code of yours, only the kit's own tools, so they
-install the Go the kit itself asks for at the release tag you call.
+`go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5, since the `toolchain`
+line wins when both are present. The image, report and security jobs compile
+none of your Go code, only the kit's own tools, so they install the Go named
+in the kit's own `go.mod` at the release tag you call. The kit's
 `scripts/go-version-file.sh` picks the `go.mod` asking for the newest Go, and
-the build and govulncheck jobs set up Go from it.
+the build and govulncheck jobs install the Go that file asks for.
 
 Each entry of `images` may add four keys of its own.
 
@@ -207,14 +208,15 @@ command and before the Go build, with no input to set.
    in the embedded folder's parent, then in each folder further up, and stops
    at the root of the Go module holding the embedding file. The first
    `package.json` it finds marks that folder's frontend. Say your repository
-   has a module in `web/` whose `web/main.go` embeds `all:ui/dist`: the
-   frontend is `web/ui`.
-3. It sets up one Node version for every frontend, chosen from the frontend
-   the Go files name first, in the order git lists them. The first of these
-   that exists decides: that frontend's `.nvmrc` or `.node-version`, then an
-   `.nvmrc` or `.node-version` at your repository's root, then the
-   `volta.node`, `engines.node` or `devEngines.runtime` entry of its
-   `package.json`. With none of those it uses Node 24. Node keeps no package
+   has a module in `web/` whose `web/main.go` embeds `all:ui/dist`, and
+   `web/ui` holds a `package.json`: the frontend is `web/ui`.
+3. It sets up one Node version for every frontend. The job takes the
+   frontends in the order git lists the Go files that embed them, and reads
+   the Node version from the first. The first of these that exists decides:
+   that frontend's `.nvmrc` or `.node-version`, then an `.nvmrc` or
+   `.node-version` at your repository's root, then the Node version its
+   `package.json` declares for Volta, under `engines` or under `devEngines`.
+   With none of those it uses Node 24. Node keeps no package
    cache between runs, so each run downloads the frontend's packages afresh.
 4. In each frontend it runs `npm ci` when a `package-lock.json` or
    `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
@@ -230,8 +232,9 @@ folder holds no frontend to serve. An embedded folder your commit already
 holds is never rebuilt, and neither is one your `setup` command wrote.
 `scripts/embedded-frontends.sh` does the finding and the building. The
 frontend the build job builds never reaches your image, since the image job
-builds from your commit alone, so a `Dockerfile` that serves the frontend
-builds it in a stage of its own.
+builds from your commit alone. A `Dockerfile` that serves the frontend
+therefore builds it itself, usually in an earlier `FROM node` stage whose
+output a later stage copies.
 
 ## Building another repository
 
