@@ -176,6 +176,64 @@ func TestRun_JudgeRefusesABaselineForAScannerWithNoArtifactToMatch(t *testing.T)
 	}
 }
 
+func TestRun_JudgeCarriesAFindingInAnotherProjectsBaseImageLayersWhateverItsLanguage(t *testing.T) {
+	const upstream, own = "sha256:" + "a1", "sha256:" + "b2"
+	npm := func(layer string, ids ...string) string {
+		var v []string
+		for _, id := range ids {
+			v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"cross-spawn","InstalledVersion":"7.0.3","FixedVersion":"7.0.5","Severity":"HIGH","Layer":{"DiffID":"`+layer+`"}}`)
+		}
+		return `{"Target":"Node.js","Class":"lang-pkgs","Type":"node-pkg","Vulnerabilities":[` + strings.Join(v, ",") + `]}`
+	}
+	ownBinary := strings.Replace(goBinary("usr/local/bin/app", "example.com/app", "v1.26.0", "CVE-2026-20:1.26.1"), `"Severity":"HIGH"`, `"Severity":"HIGH","Layer":{"DiffID":"`+upstream+`"}`, 1)
+	cases := []struct {
+		name, base, head string
+		code             int
+		stops, carried   []string
+	}{
+		{name: "a package in the base image's layers carrying the ID its base carried passes",
+			base: imageReport(npm(upstream, "CVE-2026-70")), head: imageReport(npm(upstream, "CVE-2026-70")), carried: []string{"trivy:CVE-2026-70"}},
+		{name: "a package in the base image's layers stops on a finding ID its base did not carry",
+			base: imageReport(npm(upstream, "CVE-2026-70")), head: imageReport(npm(upstream, "CVE-2026-70", "CVE-2026-71")), code: 1,
+			stops: []string{"trivy:CVE-2026-71"}, carried: []string{"trivy:CVE-2026-70"}},
+		{name: "the same package in a layer the repository's Dockerfile adds stops on the ID its base carried",
+			base: imageReport(npm(own, "CVE-2026-70")), head: imageReport(npm(own, "CVE-2026-70")), code: 1, stops: []string{"trivy:CVE-2026-70"}},
+		{name: "a binary of the repository's own module stays strict in the base image's layers",
+			base: imageReport(ownBinary), head: imageReport(ownBinary), code: 1, stops: []string{"trivy:CVE-2026-20"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code, out, findings := judgeAgainst(t, "trivy-image", c.base, c.head, "-own-module", "example.com/app", "-third-party-layer", upstream)
+
+			if code != c.code {
+				t.Errorf("judge = %d; want %d\n%s", code, c.code, out)
+			}
+			var stops, carried []string
+			for _, f := range findings {
+				switch {
+				case f.Carried:
+					carried = append(carried, f.Rule)
+				case f.Stops && !f.Excepted:
+					stops = append(stops, f.Rule)
+				}
+			}
+			if strings.Join(stops, " ") != strings.Join(c.stops, " ") || strings.Join(carried, " ") != strings.Join(c.carried, " ") {
+				t.Errorf("stopping %q and carried %q; want stopping %q and carried %q", stops, carried, c.stops, c.carried)
+			}
+		})
+	}
+}
+
+func TestRun_JudgeRefusesALayerListOutsideAnImageBaseline(t *testing.T) {
+	report := imageReport()
+
+	code, out, _ := judgeAgainst(t, "trivy-config", report, report, "-third-party-layer", "sha256:a1")
+
+	if code != 2 || !strings.Contains(out, "-third-party-layer names image layers") {
+		t.Errorf("judge = %d; want 2 saying -third-party-layer names image layers\n%s", code, out)
+	}
+}
+
 func TestRun_JudgeRefusesABaselineForTheSBOMScanNoGateJudgesAgainstABaseCommit(t *testing.T) {
 	code, out, _ := judgeAgainst(t, "trivy-sbom", imageReport(), imageReport(), "-own-module", "example.com/app")
 

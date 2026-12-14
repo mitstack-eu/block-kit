@@ -103,6 +103,79 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	}
 }
 
+// layerDocker is recordDocker answering docker image inspect of an image the gate built from $STUB_LOG/image.json.
+const layerDocker = `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+prev=""
+case "$1" in
+  build)
+    for a; do
+      if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
+      prev=$a
+    done ;;
+  image)
+    [ "$2" = inspect ] || exit 0
+    case "${@: -1}" in block-kit-ci/*) cat "$STUB_LOG/image.json" ;; *) cat "$STUB_LOG/inspect.json" ;; esac ;;
+  save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
+esac
+exit 0
+`
+
+func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhateverItsLanguage(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("c", 64)
+	npm := func(layer string) string {
+		return `{"Results":[{"Target":"Node.js","Class":"lang-pkgs","Type":"node-pkg","Vulnerabilities":[` +
+			`{"VulnerabilityID":"CVE-2026-70","PkgName":"cross-spawn","InstalledVersion":"7.0.3","FixedVersion":"7.0.5","Severity":"HIGH","Layer":{"DiffID":"` + layer + `"}}]}]}`
+	}
+	metadata := func(name string, tagOnly bool) string {
+		pin := "digest=" + digest + "&"
+		if tagOnly {
+			pin = ""
+		}
+		return `{"buildx.build.provenance":{"materials":[{"uri":"pkg:docker/` + name + `@22?` + pin + `platform=linux%2Famd64","digest":{"sha256":"` + strings.Repeat("c", 64) + `"}}]}}`
+	}
+	cases := []struct {
+		name, layer, from, layers string
+		tagOnly                   bool
+		exit                      int
+		naming                    []string
+	}{
+		{name: "a package in the base image's layers carrying its base's finding ID passes", layer: "sha256:a1", from: "node", layers: `["sha256:a1"]`,
+			naming: []string{"1 carried", "1 layer(s) of node:22@" + digest}},
+		{name: "the same package in a layer the Dockerfile adds stops", layer: "sha256:b2", from: "node", layers: `["sha256:a1"]`, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70"}},
+		{name: "a base image of the repository's own owner is no other project's, so its layers stay strict", layer: "sha256:a1", from: "ghcr.io/example/base", layers: `["sha256:a1"]`, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "ghcr.io/example/base:22@" + digest + " is the repository owner's own"}},
+		{name: "a base image whose layers the image does not start with stays strict", layer: "sha256:a1", from: "node", layers: `["sha256:z9"]`, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "no base image the build pulled starts this image"}},
+		{name: "a base image named by its tag alone stays strict, since the base commit's build would pull whatever the tag names then", layer: "sha256:a1", from: "node", layers: `["sha256:a1"]`,
+			tagOnly: true, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "node:22 is not pinned by its digest"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			from := "FROM " + c.from + ":22@" + digest + "\n"
+			if c.tagOnly {
+				from = "FROM " + c.from + ":22\n"
+			}
+			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", from), writes("Dockerfile", from+"LABEL raised=true\n"))
+			g := newGateRun(t, repo, []string{"trivy"})
+			writeFile(t, filepath.Join(g.bin, "docker"), layerDocker)
+			g.stub("trivy", stubTrivyByTarget)
+			g.answer("trivy", npm(c.layer), "0")
+			writeFile(t, filepath.Join(g.log, "image.json"), `[{"RootFS":{"Layers":["sha256:a1","sha256:b2"]}}]`)
+			writeFile(t, filepath.Join(g.log, "trivy-base.report"), npm(c.layer))
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata(c.from, c.tagOnly))
+			writeFile(t, filepath.Join(g.log, "inspect.json"), `[{"RepoDigests":["`+c.from+`@`+digest+`"],"RootFS":{"Layers":`+c.layers+`}}]`)
+			env := []string{"STUB_BASE=*:base", "SCAN_RANGE=" + shas[1] + ".." + shas[2], "JUDGE_AGAINST_BASE=true", "GITHUB_REPOSITORY_OWNER=Example"}
+
+			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
+
+			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+		})
+	}
+}
+
 func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *testing.T) {
 	config := func(file string) string {
 		return `{"Results":[{"Target":"` + file + `","Class":"config","Misconfigurations":[{"ID":"KSV-0041","Status":"FAIL","Severity":"HIGH"}]}]}`
