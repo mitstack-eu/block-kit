@@ -260,7 +260,9 @@ block-kit tag the workflow builds blockverify and `blockprov` from. The scans
 and image gates come from the release your `uses:` line names, so name the
 same release in `uses:` and in `kit-ref`.
 
-Pin `uses:` to that release's tag. The platform records a block's release
+Pin `uses:` to that block-kit release's tag, from
+https://github.com/mitstack-eu/block-kit/tags, not to your block's own tag.
+The platform records a block's release
 only when publish-block.yml ran at a release tag, so a call pinned by commit
 SHA fails at its publish step. The template's zizmor scan reads your
 repository's own workflows too. It accepts a call to block-kit at a release

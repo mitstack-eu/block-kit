@@ -95,21 +95,28 @@ run_zizmor() {
     --no-exit-codes "$repo"
 }
 
-# zizmor's policies match no ref pattern, so the kit's config lets block-kit through at any ref, and a second run
-# lists every block-kit call not pinned by commit, whose findings join the report unless the call names a release tag.
+# zizmor's policies match no ref pattern, so its settings cannot tell a release tag from a branch.
 scan_zizmor() {
-  local repo="$1" report="$2" bin kit_calls
+  local repo="$1" report="$2" bin kit_calls status=0
   bin=$(template_tool zizmor) || return 2
   run_zizmor "$bin" zizmor-config.yml "$repo" > "$report" || return $?
   kit_calls=$(mktemp) || return 2
-  run_zizmor "$bin" zizmor-kit-refs.yml "$repo" > "$kit_calls" || return $?
-  add_untagged_kit_calls "$report" "$kit_calls" || return $?
+  run_zizmor "$bin" zizmor-kit-refs.yml "$repo" > "$kit_calls" || status=$?
+  # Only the first run's exit 3 may read as a repository holding nothing zizmor reads.
+  if [ "$status" -eq 3 ]; then
+    status=2
+  fi
+  if [ "$status" -eq 0 ]; then
+    add_untagged_kit_calls "$report" "$kit_calls" || status=$?
+  fi
   rm -f "$kit_calls"
+  return "$status"
 }
 
 add_untagged_kit_calls() {
   local report="$1" kit_calls="$2" joined
-  joined=$(jq -s --arg tagged "$KIT_RELEASE_CALL" '.[0] + [.[1][] | select(.ident == "unpinned-uses")
+  joined=$(jq -s --arg tagged "$KIT_RELEASE_CALL" 'if length != 2 then error("want one report from each zizmor run") else . end
+    | .[0] + [.[1][] | select(.ident == "unpinned-uses")
     | select(any(.locations[]; .symbolic.kind == "Primary" and (.concrete.feature | test($tagged))) | not)]' \
     "$report" "$kit_calls") || return 2
   printf '%s\n' "$joined" > "$report"

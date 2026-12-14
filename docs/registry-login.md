@@ -71,8 +71,10 @@ does not answer fails the step at the bound and names the login address.
 ## Calling it from a workflow
 
 Your job needs `id-token: write`, since without it GitHub offers the job no
-identity token. Pin the action at a block-kit release tag, which the kit's
-workflow scan accepts because no one can move or delete one.
+identity token. Pin the action at a block-kit release tag, listed at
+https://github.com/mitstack-eu/block-kit/tags. The CI template's zizmor scan,
+which checks every `uses:` line, accepts a tag for block-kit alone, because
+no one can move or delete one. Below, `v1.2.3` stands for that tag.
 
 The three registry values come from whoever runs the registry, which publishes
 them for the workflows that push to it. The example reads them from an earlier

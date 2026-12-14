@@ -53,8 +53,11 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 
 Call the template from a job of your own workflow, at a release of the kit.
 Every job then runs the scripts and pins of that one commit. Pin `uses:` to
-the release's tag, which the template's zizmor scan accepts for block-kit
-alone, as [What stops a run](#what-stops-a-run) explains. The tags page,
+the release's tag. A block's publish run needs one, since the platform records
+a block's release only when publish-block.yml ran at a release tag, and a call
+pinned by commit SHA passes the scan but fails that step. The template's
+zizmor scan accepts a tag for block-kit alone, as
+[What stops a run](#what-stops-a-run) explains. The tags page,
 https://github.com/mitstack-eu/block-kit/tags, lists every release tag. Below,
 `v1.2.3` stands for a release.
 
@@ -215,13 +218,16 @@ zizmor reads the workflows in `.github/workflows`, `.github/dependabot.yml`,
 root, and every `action.yml` in any folder. It reads such a file even when your
 `.gitignore` lists it.
 
-zizmor's settings are the kit's own, `security/zizmor-config.yml`, and they
-require every `uses:` line to name a full commit SHA. A call to block-kit may
-name a release tag such as `v1.2.3` instead, because a rule on the kit's
-repository stops anyone moving or deleting such a tag. A call to block-kit at
-a branch or any other ref still stops the run. `scripts/scan-source.sh` runs
-zizmor a second time with `security/zizmor-kit-refs.yml` to find those calls,
-since zizmor's own settings cannot tell a tag from a branch.
+A `uses:` line must name a full commit SHA, save a call to block-kit, which
+may name a release tag such as `v1.2.3` instead. A rule on the kit's
+repository stops anyone moving or deleting such a tag. zizmor's own settings
+cannot tell a tag from a branch, so `scripts/scan-source.sh` runs it twice.
+The first run, with the kit's `security/zizmor-config.yml`, accepts a call to
+block-kit at any ref and requires a full commit SHA everywhere else. The
+second, with `security/zizmor-kit-refs.yml`, lists each call to block-kit not
+pinned by commit, and the scan fails each one whose ref is not
+`v<major>.<minor>.<patch>`. Such a call stops the run with a line like
+`FAIL: zizmor zizmor:unpinned-uses on .github/workflows/ci.yml (high)`.
 
 A file zizmor cannot load stops the run, and the job log names the file and the
 reason. Only such a file does: a key zizmor does not know, in a workflow it can
