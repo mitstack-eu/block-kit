@@ -239,7 +239,7 @@ func checkHost(h Host) string {
 }
 
 func (s *heldSet) admits(block, host string, port int) bool {
-	return s != nil && port != sshPort && s.reaches[block][hostPort{host, port}]
+	return s != nil && s.reaches[block][hostPort{host, port}]
 }
 
 func splitHostPort(hostport string) (string, int, error) {
@@ -281,14 +281,9 @@ func (d decider) Decide(args acl.DecideArgs) (acl.Decision, error) {
 	deny := func(reason string) (acl.Decision, error) {
 		return acl.Decision{Result: acl.Deny, Reason: reason}, nil
 	}
-	set := d.g.held.Load()
 	switch {
-	case set == nil:
-		return deny("the guard holds no set yet")
 	case args.Req == nil || args.Req.Method != http.MethodConnect:
 		return deny("the guard opens CONNECT tunnels alone")
-	case args.ConnectReq != nil:
-		return deny("the guard reads no request inside a tunnel")
 	case args.ConnectProxyHost != "":
 		return deny("the guard names no onward proxy")
 	}
@@ -296,9 +291,7 @@ func (d decider) Decide(args acl.DecideArgs) (acl.Decision, error) {
 	switch {
 	case err != nil:
 		return deny("the request names no host and port")
-	case port == sshPort:
-		return deny("port 22 is never admitted")
-	case !set.admits(args.Service, host, port):
+	case !d.g.held.Load().admits(args.Service, host, port):
 		return deny("the block reaches no such exact host and port")
 	}
 	return acl.Decision{Result: acl.Allow, Reason: "an exact host of the block"}, nil

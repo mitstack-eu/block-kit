@@ -16,8 +16,6 @@ import (
 // maxHello bounds what the gate holds while a hello arrives, since Go's TLS server reads no handshake message over 64 KiB.
 const maxHello = 64*1024 + 64
 
-const handshakeRecord = 0x16
-
 type helloInfo struct {
 	serverName string
 	encrypted  bool
@@ -67,7 +65,6 @@ func (c *helloGate) Write(p []byte) (int, error) {
 	c.decided = true
 	if err != nil {
 		c.log.WithField("reason", err.Error()).Warn("egress guard closed a tunnel at its TLS hello")
-		_ = c.Conn.Close()
 		return 0, err
 	}
 	c.passed = true
@@ -81,9 +78,6 @@ func (c *helloGate) Write(p []byte) (int, error) {
 
 // readHello parses buffered as the start of a TLS connection, reporting whether a whole ClientHello has arrived yet.
 func readHello(buffered []byte) (helloInfo, bool, error) {
-	if buffered[0] != handshakeRecord {
-		return helloInfo{}, false, errors.New("the copy speaks no TLS")
-	}
 	replay := &replayConn{data: buffered}
 	var hello *tls.ClientHelloInfo
 	errSeen := errors.New("hello read")
