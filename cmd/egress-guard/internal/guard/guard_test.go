@@ -56,6 +56,9 @@ var addresses = map[string]string{
 
 const inCluster = "198.51.100.0/24"
 
+// noExactHost is the reason the guard logs for an entry the manifest rule would refuse.
+const noExactHost = "the manifest rule admits no such exact host and port"
+
 var clusterKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // cluster signs copies' tokens as a cluster's API server does, RS256 under one key its key set serves.
@@ -240,7 +243,7 @@ func newRig(t *testing.T, tune ...func(*guard.Options)) *rig {
 	for _, name := range []string{"api.example.com", "old.example.net", "other.example.org"} {
 		r.vendors[addresses[name]+":443"] = newVendor(t, name)
 	}
-	opts := guard.Options{DenyRanges: []string{inCluster}, LookupIP: lookup, Dial: r.dial, Log: r.log}
+	opts := guard.Options{DenyRanges: []string{inCluster}, LookupIP: lookup, Dial: r.dial, Log: r.log, MaxSetAge: time.Hour}
 	for _, change := range tune {
 		change(&opts)
 	}
@@ -479,13 +482,14 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	}
 	cases := []row{
 		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
-		{"port 0", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:0")},
-		{"port 65536", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:65536")},
-		{"port 22", "port 22", entry("first-block", subjectA, "api.example.com:22")},
-		{"a name over 253 characters", "longer than 253", entry("first-block", subjectA, strings.Repeat("a.", 127)+"com")},
-		{"a single label", "fewer than two labels", entry("first-block", subjectA, "localhost")},
-		{"a capital letter", "a label is not lowercase", entry("first-block", subjectA, "API.example.com")},
-		{"an address literal", "is an address", entry("first-block", subjectA, "203.0.113.10")},
+		{"port 0", noExactHost, entry("first-block", subjectA, "api.example.com:0")},
+		{"port 65536", noExactHost, entry("first-block", subjectA, "api.example.com:65536")},
+		{"port 22", noExactHost, entry("first-block", subjectA, "api.example.com:22")},
+		{"a name over 253 characters", noExactHost, entry("first-block", subjectA, strings.Repeat("a.", 127)+"com")},
+		{"a single label", noExactHost, entry("first-block", subjectA, "localhost")},
+		{"a capital letter", noExactHost, entry("first-block", subjectA, "API.example.com")},
+		{"an address literal", noExactHost, entry("first-block", subjectA, "203.0.113.10")},
+		{"a last label starting with a digit", noExactHost, entry("first-block", subjectA, "example.1a")},
 		{"a block id that is no DNS label", "is not a lowercase DNS label", entry("Second_Block", subjectB, "other.example.org")},
 		{"an account two blocks name", "named by more than one block", entry("second-block", subjectA, "other.example.org")},
 	}
@@ -505,6 +509,17 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApply_DropsAnEntryWhoseLastLabelStartsWithADigitAndAppliesTheRest(t *testing.T) {
+	c, r := newCluster(t), newRig(t)
+
+	r.guard.Apply(job(c, "one bad entry", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("example.1a", "api.example.com")}))
+
+	if logged := r.log.String(); !strings.Contains(logged, `"host":"example.1a:443"`) || !strings.Contains(logged, noExactHost) {
+		t.Fatalf("applying the set logged %q; want example.1a:443 dropped since %q", logged, noExactHost)
+	}
+	r.open(t, c, "api.example.com:443")
 }
 
 func TestNew_RefusesToStartWithAProxyInItsEnvironment(t *testing.T) {

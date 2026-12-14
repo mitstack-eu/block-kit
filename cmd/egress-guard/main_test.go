@@ -21,3 +21,13 @@ func TestStart_ExitsWithOneJSONLineNamingWhyItCannotStart(t *testing.T) {
 		})
 	}
 }
+
+func TestStart_RefusesAMaxSetAgeThatIsNotPositive(t *testing.T) {
+	var out strings.Builder
+
+	code := start([]string{"-origin", "https://platform.example", "-subscription", "example0123", "-token-file", "/token", "-max-set-age", "0s"}, &out)
+
+	if code != 1 || !strings.Contains(out.String(), "maximum age") {
+		t.Fatalf("start with -max-set-age 0s exited %d writing %q; want 1 and a refusal naming the maximum age", code, out.String())
+	}
+}

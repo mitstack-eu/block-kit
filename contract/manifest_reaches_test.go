@@ -29,6 +29,12 @@ func TestParseReachTemplate_ReadsEachLabelPlaceholderAndPort(t *testing.T) {
 		{"{app_host:name}:8443", contract.ReachTemplate{WholeName: "app_host", Port: 8443}},
 		{"xn--bcher-kva.example.com", contract.ReachTemplate{
 			Labels: []contract.ReachLabel{literal("xn--bcher-kva"), literal("example"), literal("com")}, Port: 443}},
+		{"{x}.example.com", contract.ReachTemplate{
+			Labels: []contract.ReachLabel{placeholder("x"), literal("example"), literal("com")}, Port: 443}},
+		{"{x}.example.co.uk", contract.ReachTemplate{
+			Labels: []contract.ReachLabel{placeholder("x"), literal("example"), literal("co"), literal("uk")}, Port: 443}},
+		{"{bucket}.s3.amazonaws.com", contract.ReachTemplate{
+			Labels: []contract.ReachLabel{placeholder("bucket"), literal("s3"), literal("amazonaws"), literal("com")}, Port: 443}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.entry, func(t *testing.T) {
@@ -79,10 +85,12 @@ func TestParseReachTemplate_RefusesAnEntryThatNamesNoExactHost(t *testing.T) {
 		{"a brace closing no placeholder", "a}.example.com", []string{"never opened"}},
 		{"a placeholder closed twice", "{a}}.example.com", []string{"never opened"}},
 		{"a placeholder inside a label", "api-{region}.example.com", []string{"whole label"}},
-		{"a placeholder in the second-level label", "api.{region}.com", []string{"two labels"}},
-		{"a placeholder in the top-level label", "api.example.{tld}", []string{"two labels"}},
-		{"placeholders alone", "{a}.{b}", []string{"two labels"}},
-		{"a placeholder before a top-level label alone", "{name}.com", []string{"two labels"}},
+		{"a placeholder in the second-level label", "api.{region}.com", []string{`"api.{region}.com"`, `"com"`, "public suffix"}},
+		{"a placeholder in the top-level label", "api.example.{tld}", []string{`"api.example.{tld}"`, "ends in a placeholder"}},
+		{"placeholders alone", "{a}.{b}", []string{"ends in a placeholder"}},
+		{"a placeholder before a top-level label alone", "{x}.com", []string{`"{x}.com"`, `"com"`, "public suffix", `"example.com"`}},
+		{"a placeholder before a public suffix of two labels", "{x}.co.uk", []string{`"{x}.co.uk"`, `"co.uk"`, "public suffix", `"example.co.uk"`}},
+		{"a placeholder before a top-level label no suffix rule lists", "{x}.internal", []string{`"internal"`, "public suffix"}},
 		{"a whole-name placeholder beside a label", "api.{zone:name}", []string{"whole-name placeholder", "alone"}},
 		{"a placeholder marker the kit does not know", "{zone:url}", []string{`"url"`, "name"}},
 		{"an empty placeholder", "{}.example.com", []string{"placeholder name"}},

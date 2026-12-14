@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,4 +208,46 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// clock is the settable time a guard measures its set's age by.
+type clock struct{ at atomic.Int64 }
+
+func newClock() *clock {
+	c := &clock{}
+	c.set(time.Now())
+	return c
+}
+
+func (c *clock) now() time.Time   { return time.Unix(0, c.at.Load()) }
+func (c *clock) set(at time.Time) { c.at.Store(at.UnixNano()) }
+
+func measuredBy(c *clock, maxAge time.Duration) func(*guard.Options) {
+	return func(o *guard.Options) { o.Now, o.MaxSetAge = c.now, maxAge }
+}
+
+func TestFollow_RefusesEveryTunnelOnceItsNewestAnswerIsOlderThanTheMaxAgeUntilAGoodFetch(t *testing.T) {
+	const maxAge = 2 * time.Minute
+	c, clk := newCluster(t), newClock()
+	answered := clk.now()
+	r, route := newRig(t, measuredBy(clk, maxAge)), newReachRoute(t)
+	route.replies <- reply{job: twoBlocks(c)}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	clk.set(answered.Add(maxAge - time.Second))
+	r.open(t, c, "api.example.com:443")
+
+	route.replies <- reply{status: http.StatusServiceUnavailable}
+	route.nextFetch(t)
+	clk.set(answered.Add(maxAge + time.Second))
+	stale, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
+	if logged := r.log.String(); stale.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(logged, "2m1s old") || !strings.Contains(logged, "maximum age of 2m0s") {
+		t.Fatalf("a set answered 2m1s ago answered CONNECT %s and logged %q; want 407 and a refusal naming its age 2m1s and the maximum age 2m0s", stale.Status, logged)
+	}
+
+	route.replies <- reply{job: twoBlocks(c)}
+	route.nextFetch(t)
+	r.open(t, c, "api.example.com:443")
 }
