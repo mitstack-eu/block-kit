@@ -129,16 +129,19 @@ func TestFollow_AppliesAChangedSetAndClosesEveryTunnelToAHostItRemoved(t *testin
 	}
 }
 
-func TestFollow_EndsOnATokenTheRouteRefusesSoARestartReadsItAfresh(t *testing.T) {
-	r, route := newRig(t), newReachRoute(t)
+func TestFollow_EndsOnARefusedTokenOrAGoneSubscriptionSoARestartReadsItsTokenAfresh(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone} {
+		r, route := newRig(t), newReachRoute(t)
+		route.replies <- reply{status: status}
 
-	select {
-	case err := <-follow(t, r, route, "a-revoked-token"):
-		if err == nil || !strings.Contains(err.Error(), "401") {
-			t.Fatalf("Follow returned %v; want an error naming the 401 the route answered", err)
+		select {
+		case err := <-follow(t, r, route, reachToken):
+			if err == nil || !strings.Contains(err.Error(), http.StatusText(status)) {
+				t.Fatalf("Follow returned %v; want an error naming the %d the route answered", err, status)
+			}
+		case <-time.After(waitLimit):
+			t.Fatalf("Follow kept retrying after a %d; want it to end so the guard restarts", status)
 		}
-	case <-time.After(waitLimit):
-		t.Fatal("Follow kept retrying a token the route refused; want it to end so the guard restarts")
 	}
 }
 
