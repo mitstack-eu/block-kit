@@ -23,6 +23,26 @@ func Name(subscriptionID string) string {
 
 // Adopt names a ready server name, refusing one that is cancelled, taken, absent or without a firewall before any write.
 func (c *Client) Adopt(ctx context.Context, number int64, name string) (Server, error) {
+	ctx = afresh(ctx)
+	server, err := c.Adoptable(ctx, number, name)
+	if err != nil || server.Name == name {
+		return server, err
+	}
+	if err := c.SetServerName(ctx, number, name); err != nil {
+		return server, fmt.Errorf("naming dedicated server %d %s: %w", number, name, err)
+	}
+	// Of two subscriptions naming one server at once only the last write's owner may go on.
+	if server, err = c.GetServer(ctx, number); err != nil {
+		return server, fmt.Errorf("reading dedicated server %d: %w", number, err)
+	}
+	if server.Name != name {
+		return server, handler.Refuse("server-taken", "dedicated server %d is named %s right after this subscription named it, so another subscription adopted it", number, server.Name)
+	}
+	return server, nil
+}
+
+// Adoptable reads the server and makes every refusal Adopt makes before its write, writing nothing.
+func (c *Client) Adoptable(ctx context.Context, number int64, name string) (Server, error) {
 	if !strings.HasPrefix(name, NamePrefix) {
 		return Server{}, fmt.Errorf("the name %q does not begin with %s", name, NamePrefix)
 	}
@@ -45,24 +65,10 @@ func (c *Client) Adopt(ctx context.Context, number int64, name string) (Server, 
 	} else if err != nil {
 		return server, fmt.Errorf("reading the firewall of dedicated server %d: %w", number, err)
 	}
-	if server.Name == name {
-		return server, nil
-	}
-	if err := c.SetServerName(ctx, number, name); err != nil {
-		return server, fmt.Errorf("naming dedicated server %d %s: %w", number, name, err)
-	}
-	// Of two subscriptions naming one server at once only the last write's owner may go on.
-	if server, err = c.GetServer(ctx, number); err != nil {
-		return server, fmt.Errorf("reading dedicated server %d: %w", number, err)
-	}
-	if server.Name != name {
-		return server, handler.Refuse("server-taken", "dedicated server %d is named %s right after this subscription named it, so another subscription adopted it", number, server.Name)
-	}
 	return server, nil
 }
 
-// Release clears the rescue, the keys named after name and the name, and admits all traffic, since Robot refuses to
-// disable a firewall that holds its internal rules; it leaves a server under any other name alone.
+// Release clears the rescue, keys and name, and opens a firewall Robot will not disable; it spares other names' servers.
 func (c *Client) Release(ctx context.Context, number int64, name string) error {
 	ctx = afresh(ctx)
 	server, err := c.GetServer(ctx, number)

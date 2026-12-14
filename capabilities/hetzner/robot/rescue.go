@@ -47,6 +47,18 @@ type RescueSession struct {
 
 // BootRescue registers key as keyName and resets the server into a rescue system that admits this key alone.
 func (c *Client) BootRescue(ctx context.Context, number int64, keyName string, key RescueKey) (RescueSession, error) {
+	session, err := c.ArmRescue(ctx, number, keyName, key)
+	if err != nil {
+		return session, err
+	}
+	if err := c.Reset(ctx, number); err != nil {
+		return session, fmt.Errorf("resetting server %d into the rescue system: %w", number, err)
+	}
+	return session, nil
+}
+
+// ArmRescue registers key as keyName and arms a rescue system admitting it alone, booted only at the next reset.
+func (c *Client) ArmRescue(ctx context.Context, number int64, keyName string, key RescueKey) (RescueSession, error) {
 	registered, err := c.CreateKey(ctx, keyName, key.AuthorizedKey())
 	if err != nil {
 		return RescueSession{}, fmt.Errorf("registering the rescue key %s: %w", keyName, err)
@@ -60,9 +72,6 @@ func (c *Client) BootRescue(ctx context.Context, number int64, keyName string, k
 		return session, fmt.Errorf("activating the rescue system of server %d: %w", number, err)
 	}
 	session.HostKeys = rescue.HostKeys
-	if err := c.Reset(ctx, number); err != nil {
-		return session, fmt.Errorf("resetting server %d into the rescue system: %w", number, err)
-	}
 	return session, nil
 }
 
