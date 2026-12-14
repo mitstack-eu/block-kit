@@ -16,6 +16,9 @@
 #   EXTRA_CHECK                a script in the repository run with the local image reference; non-zero fails
 #                              the gate
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
+#   SCAN_RANGE                 <base>..<head>; the image is built and scanned from the base commit too, and a
+#                              finding a third-party binary or the operating system held there is recorded
+#                              without stopping, while a binary of the repository's own Go modules stays strict
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
 #   exit 1  a gate failed, each named, and no tarball is written
@@ -95,12 +98,44 @@ record_base_images() {
   echo "$resolved"
 }
 
-# commit_files writes every file of the checked-out commit to <folder>/tree, where git archive would leave out a file
-# an export-ignore attribute names.
-commit_files() {
-  # This job holds no credential to download a Git LFS file, so it stays the pointer the commit holds.
-  GIT_INDEX_FILE="$2/index" git -C "$1" read-tree HEAD \
-    && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+# against_base builds the image again from the base commit's files and scans it the same way, filling BASELINE
+# with the judge flags that record a finding a third-party artifact already held there. Any failure leaves
+# BASELINE empty, so every finding is judged as new.
+against_base() {
+  local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module rc=0
+  shift 7
+  local ref="block-kit-ci/$name:base"
+  BASELINE=()
+  mkdir -p "$work" || return 0
+  if ! commit_files "$repo" "$work" "$base"; then
+    echo "$name: the base commit's files cannot be read, so every finding is judged as new"
+    return 0
+  fi
+  if [ ! -f "$work/tree/$dockerfile" ]; then
+    echo "$name: the base commit holds no $dockerfile, so the image is new and every finding is judged as new"
+    return 0
+  fi
+  if ! docker build --load -f "$work/tree/$dockerfile" -t "$ref" "$@" "$work/tree/$context" > "$work/build.log" 2>&1; then
+    echo "$name: the image did not build from the base commit, so every finding is judged as new"
+    return 0
+  fi
+  "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
+    --format json --output "$work/trivy.json" "$ref" || rc=$?
+  docker image rm "$ref" > /dev/null 2>&1 || echo "$name: the image built from the base commit could not be removed" >&2
+  if [ "$rc" -ne 0 ]; then
+    echo "$name: Trivy exited $rc on the image built from the base commit, so every finding is judged as new"
+    return 0
+  fi
+  judge_base trivy-image "$work/trivy.json" "$work/base.findings.json" || return 0
+  if ! modules=$(go_modules "$repo" HEAD && go_modules "$repo" "$base"); then
+    echo "$name: the Go modules the repository builds cannot be read, so every finding is judged as new"
+    return 0
+  fi
+  BASELINE=(-baseline "$work/base.findings.json")
+  while IFS= read -r module; do
+    [ -z "$module" ] || BASELINE+=(-own-module "$module")
+  done <<<"$modules"
+  echo "$name: a finding a third-party binary or the operating system held in the image built from the base commit $base is recorded without stopping"
 }
 
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
@@ -140,7 +175,7 @@ main() {
   fi
   platform=$(jq -r '.platform // ""' <<<"$spec")
   ref="block-kit-ci/$name:${GITHUB_SHA:-local}"
-  local build=(-t "$ref" --metadata-file "$out/$name.metadata.json") writable=() files
+  local build=() writable=() files base
   [ -z "$platform" ] || build+=(--platform "$platform")
   while IFS= read -r -d '' key && IFS= read -r -d '' value; do
     if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -157,6 +192,8 @@ main() {
     writable+=("$path")
   done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
   rm -f "$out/$name.metadata.json" "$out/$name.tar"
+  trivy=$(template_tool trivy) || exit 1
+  BASELINE=()
   if [ -n "$prebuilt" ]; then
     ref=$prebuilt
     # The job that built the image knows its base images; this gate saw no build to read them from.
@@ -168,19 +205,21 @@ main() {
       echo "FAIL: $name: the commit's files cannot be read"
       exit 1
     fi
-    if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" "${build[@]}" "$files/tree/$context"; then
+    if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$files/tree/$dockerfile" -t "$ref" --metadata-file "$out/$name.metadata.json" \
+      "${build[@]}" "$files/tree/$context"; then
       echo "FAIL: $name: the image did not build"
       exit 1
     fi
     jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
       || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
+    base=$(base_commit "$repo")
+    [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi
-  trivy=$(template_tool trivy) || exit 1
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
   rm -f "$report" "$sbom"
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
     --format json --output "$report" "$ref" || rc=$?
-  judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" || status=1
+  judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" "${BASELINE[@]}" || status=1
   [ ! -f "$out/trivy-image.findings.json" ] || mv "$out/trivy-image.findings.json" "$out/$name.trivy-image.findings.json"
   "$trivy" convert --config "" --ignorefile "" --format cyclonedx --output "$sbom" "$report"
   if ! jq -e '.bomFormat == "CycloneDX"' "$sbom" >/dev/null 2>&1; then

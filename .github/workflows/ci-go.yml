@@ -105,6 +105,10 @@ on:
         description: Refuse an exception for a vulnerability while a fixed version exists
         type: boolean
         default: false
+      third-party-files:
+        description: A command, run in the base commit, printing one per line the settings files the repository takes from another project; only these may carry a finding the base commit held
+        type: string
+        default: ''
     outputs:
       digests:
         description: 'Each pushed image by digest, as {"<name>": "<registry>/<name>@sha256:..."}'
@@ -326,6 +330,8 @@ jobs:
         if: inputs.repository == ''
         with:
           ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
+          # The base commit is built too, so each finding is judged against the one its artifact held there.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.repository != ''
@@ -344,6 +350,17 @@ jobs:
           persist-credentials: false
       - name: Move the kit out of the caller's tree
         run: mv block-kit-template "$RUNNER_TEMP/block-kit"
+      # A fetched repository or a named ref holds commits other than those the caller's event names.
+      - name: Name the commits this run brings
+        if: inputs.repository == '' && inputs.ref == ''
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          BEFORE: ${{ github.event.before }}
+        run: bash "$RUNNER_TEMP/block-kit/scripts/scan-range.sh"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: ${{ runner.temp }}/block-kit/go.mod
@@ -419,6 +436,7 @@ jobs:
       source-artifact: ${{ inputs.repository != '' && 'ci-go-source' || '' }}
       runs-on: ${{ inputs.runs-on }}
       refuse-fixable-exceptions: ${{ inputs.refuse-fixable-exceptions }}
+      third-party-files: ${{ inputs.third-party-files }}
 
   # A job runs only once each job it needs succeeded, so reaching this one means every gate passed.
   push:

@@ -46,7 +46,55 @@ judge_scan() {
   local strict=()
   [ "${REFUSE_FIXABLE_EXCEPTIONS:-false}" != true ] || strict=(-refuse-fixable-exceptions)
   securitygate judge -tool "$tool" -report "$report" -out "$out/$tool.findings.json" \
-    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" "${strict[@]}" 2>&1
+    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" "${strict[@]}" "${@:7}" 2>&1
+}
+
+# base_commit prints the start of SCAN_RANGE when the clone holds that commit, so a gate can judge each finding
+# against the same scan of the base; it prints nothing for a run that names no range.
+base_commit() {
+  local repo="$1" given="${SCAN_RANGE:-}"
+  [[ "$given" == *..* ]] || return 0
+  git -C "$repo" rev-parse --verify -q "${given%%..*}^{commit}" 2>/dev/null || {
+    echo "the clone does not hold the base commit ${given%%..*}, so every finding is judged as new" >&2
+    return 0
+  }
+}
+
+# judge_base judges a scan of the base commit with no exception into <findings file>, the baseline a head scan
+# is judged against, and fails when that scan cannot be read, so the head is judged as new.
+judge_base() {
+  local tool="$1" report="$2" findings="$3" status=0
+  rm -f "$findings"
+  if [ -s "$report" ]; then
+    securitygate judge -tool "$tool" -report "$report" -out "$findings" >/dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 2 ] || [ ! -s "$findings" ]; then
+    echo "the base commit's $tool scan could not be read, so every finding is judged as new"
+    return 1
+  fi
+}
+
+# commit_files writes every file of the commit at <ref>, by default the checked-out one, to <folder>/tree, where
+# git archive would leave out a file an export-ignore attribute names.
+commit_files() {
+  # This job holds no credential to download a Git LFS file, so it stays the pointer the commit holds.
+  GIT_INDEX_FILE="$2/index" git -C "$1" read-tree "${3:-HEAD}" \
+    && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+}
+
+# go_modules prints every module path a go.mod file of the commit at <ref> declares, the code a repository
+# builds itself.
+go_modules() {
+  local paths path content
+  paths=$(git -C "$1" ls-tree -r --name-only "$2") || return 1
+  while IFS= read -r path; do
+    case "$path" in
+      go.mod | */go.mod)
+        content=$(git -C "$1" show "$2:$path") || return 1
+        sed -n 's/^module[[:space:]]\{1,\}"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*$/\1/p' <<<"$content"
+        ;;
+    esac
+  done <<<"$paths"
 }
 
 # known_login refuses a login method the template does not list, since each listed one uses a short-lived
