@@ -371,7 +371,8 @@ rerun of that job finds the tag already cut and plans nothing.
 An archived repository gets no bump. The run names it in its summary as
 `skipped (archived): mitstack-eu/first-block`, as it names a refused one, and
 its closing line counts the repositories opened, up to date, refused, skipped
-and failed.
+and failed. When the App reaches only archived repositories, the run names
+each one as skipped and ends with exit 0, since nothing failed.
 
 The job mints a token of the kit bump App. Neither kit needs the App,
 since the job reads block-kit through a public checkout, and the platform
