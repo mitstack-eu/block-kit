@@ -1,0 +1,7 @@
+# zizmor's settings for the template: every action is pinned by commit, save block-kit's own, whose release tags a ruleset keeps from moving.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
+        "mitstack-eu/block-kit/*": ref-pin

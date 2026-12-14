@@ -53,17 +53,15 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 
 Call the template from a job of your own workflow, at a release of the kit.
 Every job then runs the scripts and pins of that one commit. Pin `uses:` to
-the release's full commit SHA and name the tag in a comment, because the
-template's zizmor scan fails a workflow that calls another repository's
-workflow by tag or branch. The tags page,
-https://github.com/mitstack-eu/block-kit/tags, lists every release tag, and
-`git ls-remote https://github.com/mitstack-eu/block-kit refs/tags/v1.2.3`
-prints the commit of one. Below, `<commit> # v1.2.3` stands for a release.
+the release's tag, which the template's zizmor scan accepts for block-kit
+alone, as [What stops a run](#what-stops-a-run) explains. The tags page,
+https://github.com/mitstack-eu/block-kit/tags, lists every release tag. Below,
+`v1.2.3` stands for a release.
 
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
@@ -171,7 +169,7 @@ exchanges the run's identity for a token reading that one repository.
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       repository: example/app
@@ -216,6 +214,14 @@ zizmor reads the workflows in `.github/workflows`, `.github/dependabot.yml`,
 `.pre-commit-config.yaml` and `.pre-commit-hooks.yaml` at your repository's
 root, and every `action.yml` in any folder. It reads such a file even when your
 `.gitignore` lists it.
+
+zizmor's settings are the kit's own, `security/zizmor-config.yml`, and they
+require every `uses:` line to name a full commit SHA. A call to block-kit may
+name a release tag such as `v1.2.3` instead, because a rule on the kit's
+repository stops anyone moving or deleting such a tag. A call to block-kit at
+a branch or any other ref still stops the run. `scripts/scan-source.sh` runs
+zizmor a second time with `security/zizmor-kit-refs.yml` to find those calls,
+since zizmor's own settings cannot tell a tag from a branch.
 
 A file zizmor cannot load stops the run, and the job log names the file and the
 reason. Only such a file does: a key zizmor does not know, in a workflow it can
@@ -296,7 +302,7 @@ It takes these inputs.
 ```yaml
 jobs:
   security:
-    uses: mitstack-eu/block-kit/.github/workflows/security.yml@<commit> # v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
     permissions: {contents: read}
 ```
 
@@ -316,7 +322,7 @@ file inside the artifact, which the image job calls after the image, such as
 ```yaml
 jobs:
   rescan:
-    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@<commit> # v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@v1.2.3
     permissions: {contents: read, actions: read}
     with:
       sbom: app.cdx.json
