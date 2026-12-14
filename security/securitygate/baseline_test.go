@@ -60,10 +60,14 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 		return goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", version, vulns...)
 	}
 	own := goBinary("usr/local/bin/app", "example.com/app", "v1.26.0", "CVE-2026-20:1.26.1")
-	osPackages := func(release string) string {
-		return `{"Target":"block-kit-ci/app:x (alpine ` + release + `)","Class":"os-pkgs","Type":"alpine","Vulnerabilities":[
-		  {"VulnerabilityID":"CVE-2026-30","PkgName":"busybox","InstalledVersion":"1.37.0-r1","FixedVersion":"1.37.0-r2","Severity":"HIGH"}]}`
+	osPackages := func(release string, packages ...string) string {
+		var v []string
+		for _, p := range append([]string{"busybox"}, packages...) {
+			v = append(v, `{"VulnerabilityID":"CVE-2026-30","PkgName":"`+p+`","InstalledVersion":"1.37.0-r1","FixedVersion":"1.37.0-r2","Severity":"HIGH"}`)
+		}
+		return `{"Target":"block-kit-ci/app:x (alpine ` + release + `)","Class":"os-pkgs","Type":"alpine","Vulnerabilities":[` + strings.Join(v, ",") + `]}`
 	}
+	unrooted := strings.Replace(goBinary("usr/local/bin/tool", "example.com/tool", "v1.26.0", "CVE-2026-50:1.26.1"), `{"Name":"example.com/tool","Relationship":"root"},`, "", 1)
 	licence := `{"Target":"OS Packages","Class":"license","Licenses":[{"Severity":"HIGH","Category":"forbidden","PkgName":"ghostscript","Name":"AGPL-3.0"}]}`
 	cases := []struct {
 		name, base, head string
@@ -88,6 +92,11 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 			code: 1, stops: []string{"trivy:CVE-2026-40"}},
 		{name: "a binary the base held with no finding stops on its first",
 			base: imageReport(kubectl("v1.35.0")), head: imageReport(kubectl("v1.35.2", "CVE-2026-12:1.35.3")), code: 1, stops: []string{"trivy:CVE-2026-12"}},
+		{name: "a binary whose report names no module it was built from stops on a finding its base carried too",
+			base: imageReport(unrooted), head: imageReport(unrooted), code: 1, stops: []string{"trivy:CVE-2026-50"}},
+		{name: "a package added beside one holding the same finding ID stops on it",
+			base: imageReport(osPackages("3.22.1")), head: imageReport(osPackages("3.22.1", "ssl_client")), code: 1,
+			stops: []string{"trivy:CVE-2026-30"}, carried: []string{"trivy:CVE-2026-30"}},
 		{name: "a forbidden licence is never carried",
 			base: imageReport(licence), head: imageReport(licence), code: 1, stops: []string{"trivy:license:AGPL-3.0"}},
 	}
@@ -160,6 +169,17 @@ func TestRun_JudgeRefusesABaselineForAScannerWithNoArtifactToMatch(t *testing.T)
 
 	if code != 2 || !strings.Contains(out, "baseline") {
 		t.Errorf("judge = %d, %q; want 2 naming the baseline", code, out)
+	}
+}
+
+func TestRun_JudgeCarriesNoFindingWhoseExceptionItRefuses(t *testing.T) {
+	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
+	exceptions := writeTemp(t, t.TempDir(), "exceptions.yaml", "exceptions:\n  - rule: trivy:CVE-2026-10\n    object: stdlib@v1.35.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 2026-12-31\n")
+
+	code, out, findings := judgeAgainst(t, "trivy-image", kubectl, kubectl, "-exceptions", exceptions, "-refuse-fixable-exceptions")
+
+	if code != 1 || len(findings) != 1 || findings[0].Carried || !strings.Contains(out, "is refused") {
+		t.Errorf("judge = %d, %+v; want 1 with the refused finding not carried\n%s", code, findings, out)
 	}
 }
 

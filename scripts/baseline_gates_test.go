@@ -36,25 +36,43 @@ cp "$report" "$out"
 func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBaseCommit(t *testing.T) {
 	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
 	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
+	const spec, goMod = `{"name":"app","dockerfile":"Dockerfile","context":"."}`, "module example.com/app\n\ngo 1.26\n"
 	cases := []struct {
-		name, base, head string
-		noRange, notAsked bool
-		exit              int
-		naming            []string
-		notNaming         string
+		name, base, head            string
+		noRange, notAsked, buildArg bool
+		modPath, mod                string
+		exit                        int
+		naming                      []string
+		notNaming                   string
 	}{
 		{name: "a raised binary carrying a new finding ID fails naming that ID alone", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10", "CVE-2026-11"),
 			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
 		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "ok: app passed every image gate"}},
 		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
-		{name: "with no base commit every finding is judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
-			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10"}},
+		{name: "with no base commit every finding is judged as new, saying so", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "no base commit is named for this run, so every finding is judged as new"}},
 		{name: "a caller that did not ask for the base commit's judgement has every finding judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), notAsked: true, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10"}},
+		{name: "an image built with the caller's build arguments has every finding judged as new, since the base would build with the head's",
+			base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), buildArg: true, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "build-args"}},
+		{name: "a binary of a module declared under a path git quotes stays strict", base: own, head: own, modPath: "dir/ä/go.mod", exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a go.mod declaring no module has every finding judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), mod: "go 1.26\n", exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "judged as new"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
+			modPath, mod, image := "go.mod", goMod, spec
+			if c.modPath != "" {
+				modPath = c.modPath
+			}
+			if c.mod != "" {
+				mod = c.mod
+			}
+			if c.buildArg {
+				image = `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"V":"1"}}`
+			}
+			repo, shas := gitRepo(t, writes(modPath, mod), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
 			g := newGateRun(t, repo, []string{"trivy"}, "docker")
 			g.stub("trivy", stubTrivyByTarget)
 			g.answer("trivy", c.head, "0")
@@ -68,13 +86,13 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 				env = append(env, "JUDGE_AGAINST_BASE=true")
 			}
 
-			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
+			text, exit := g.run(env, "image-gates.sh", repo, image, t.TempDir())
 
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
 			if c.notNaming != "" && strings.Contains(text, c.notNaming) {
 				t.Errorf("image-gates.sh stopped on a finding the base carried, %q:\n%s", c.notNaming, text)
 			}
-			if scansBase := strings.Contains(g.calls(), "block-kit-ci/app:base"); scansBase == (c.noRange || c.notAsked) {
+			if scansBase := strings.Contains(g.calls(), "block-kit-ci/app:base"); scansBase == (c.noRange || c.notAsked || c.buildArg) {
 				t.Errorf("trivy calls:\n%s\nwant the image built from the base commit scanned exactly when the caller asks and a base commit is named", g.calls())
 			}
 		})
@@ -136,6 +154,10 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 		{"the same raise with no new finding ID passes", []finding{carried}, []string{"block:old"}, 0, "1 finding(s) block:old carried", "block:test\nblock:old"},
 		{"an unchanged image with findings passes, scanned once", []finding{carried, added}, []string{"block:test"}, 0, "2 finding(s) block:test carried", "block:test"},
 		{"with no base image every finding is refused", []finding{carried}, nil, 1, "refused CVE-2026-1 in usr/bin/app", "block:test"},
+		{"the finding ID a base held in another binary is refused", []finding{{"vuln", "usr/bin/other", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}}, []string{"block:old"},
+			1, "refused CVE-2026-1 in usr/bin/other", "block:test\nblock:old"},
+		{"the finding ID a base held in another package of the same binary is refused", []finding{{"vuln", "usr/bin/app", "CVE-2026-1", "golang.org/x/net", "v0.1.0", "0.1.1"}},
+			[]string{"block:old"}, 1, "refused CVE-2026-1 in usr/bin/app", "block:test\nblock:old"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -159,18 +181,20 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 
 func TestScanRange_NamesTheCommitsOnlyAnEventWithAKnownBaseBrings(t *testing.T) {
 	const base, head = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	cases := []struct{ name, event, before, want string }{
-		{"a pull request names its base and head", "pull_request", "", "SCAN_RANGE=" + base + ".." + head},
-		{"a push names the commit it moved from", "push", base, "SCAN_RANGE=" + base + ".." + head},
-		{"a push creating the branch names none", "push", "0000000000000000000000000000000000000000", ""},
-		{"a manual run names none", "workflow_dispatch", base, ""},
+	cases := []struct{ name, event, before, ref, want string }{
+		{"a pull request names its base and head", "pull_request", "", "refs/pull/1/merge", "SCAN_RANGE=" + base + ".." + head},
+		{"a push to the default branch names the commit it moved from", "push", base, "refs/heads/main", "SCAN_RANGE=" + base + ".." + head},
+		{"a push to any other branch names none, since its author chose the commit it moved from", "push", base, "refs/heads/feature", ""},
+		{"a push creating the branch names none", "push", "0000000000000000000000000000000000000000", "refs/heads/main", ""},
+		{"a manual run names none", "workflow_dispatch", base, "refs/heads/main", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			env := filepath.Join(t.TempDir(), "env")
 			writeFile(t, env, "")
 
-			out, exit := runBash(t, []string{"EVENT=" + c.event, "PR_BASE=" + base, "PR_HEAD=" + head, "BEFORE=" + c.before, "GITHUB_SHA=" + head, "GITHUB_ENV=" + env}, "scan-range.sh")
+			out, exit := runBash(t, []string{"EVENT=" + c.event, "PR_BASE=" + base, "PR_HEAD=" + head, "BEFORE=" + c.before, "GITHUB_SHA=" + head,
+				"REF=" + c.ref, "DEFAULT_BRANCH=main", "GITHUB_ENV=" + env}, "scan-range.sh")
 
 			if got := strings.TrimSpace(readLog(t, env)); exit != 0 || got != c.want {
 				t.Errorf("scan-range.sh = %d, wrote %q; want 0, %q\n%s", exit, got, c.want, out)

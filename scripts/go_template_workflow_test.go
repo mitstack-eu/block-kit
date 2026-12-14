@@ -352,13 +352,13 @@ func TestGoTemplate_JudgesTheImagesAndSettingsAgainstTheBaseCommitOfTheCallersOw
 	ci, sec := templateFields(t, "ci-go.yml"), templateFields(t, "security.yml")
 	scanRange := func(all map[string]string, job string) string {
 		step := stepWhere(all, job, runs("scripts/scan-range.sh"))
-		return fmt.Sprint(step["if"], " ", step["env.EVENT"], " ", step["env.PR_BASE"], " ", step["env.QUEUE_BASE"], " ", step["env.BEFORE"])
+		return fmt.Sprint(step["if"], " ", step["env.EVENT"], " ", step["env.PR_BASE"], " ", step["env.QUEUE_BASE"], " ", step["env.BEFORE"], " ", step["env.REF"], " ", step["env.DEFAULT_BRANCH"])
 	}
 	steps := jobSteps(ci, "image")
 	ownCheckout := stepWhere(ci, "image", func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" })
 	at := slices.IndexFunc(steps, runs("scripts/scan-range.sh"))
 	order := at > slices.IndexFunc(steps, runs("mv block-kit-template")) && at < slices.IndexFunc(steps, runs("scripts/image-gates.sh"))
-	const event = " ${{ github.event_name }} ${{ github.event.pull_request.base.sha }} ${{ github.event.merge_group.base_sha }} ${{ github.event.before }}"
+	const event = " ${{ github.event_name }} ${{ github.event.pull_request.base.sha }} ${{ github.event.merge_group.base_sha }} ${{ github.event.before }} ${{ github.ref }} ${{ github.event.repository.default_branch }}"
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
 		{"third-party-files is a command naming the files the caller takes from another project", inputOf(ci, "third-party-files") + " " + inputOf(sec, "third-party-files"), "string '' string ''"},
 		{"security and its scan step are handed it", fieldOf(ci, "jobs.security.with.third-party-files") + " " + stepWhere(sec, "scan", runs("scripts/scan-source.sh"))["env.THIRD_PARTY_FILES"],
