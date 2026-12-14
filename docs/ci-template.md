@@ -226,7 +226,8 @@ The first run, with the kit's `security/zizmor-config.yml`, accepts a call to
 block-kit at any ref and requires a full commit SHA everywhere else. The
 second, with `security/zizmor-kit-refs.yml`, lists each call to block-kit not
 pinned by commit, and the scan fails each one whose ref is not
-`v<major>.<minor>.<patch>`. Such a call stops the run with a line like
+`v<major>.<minor>.<patch>`. A call to block-kit at any other ref, such as a
+branch or `v1.2.3-rc1`, stops the run with a line like
 `FAIL: zizmor zizmor:unpinned-uses on .github/workflows/ci.yml (high)`.
 
 A file zizmor cannot load stops the run, and the job log names the file and the

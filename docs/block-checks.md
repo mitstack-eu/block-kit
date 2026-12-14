@@ -264,10 +264,11 @@ Pin `uses:` to that block-kit release's tag, from
 https://github.com/mitstack-eu/block-kit/tags, not to your block's own tag.
 The platform records a block's release
 only when publish-block.yml ran at a release tag, so a call pinned by commit
-SHA fails at its publish step. The template's zizmor scan reads your
-repository's own workflows too. It accepts a call to block-kit at a release
-tag, because a rule on the kit's repository stops anyone moving or deleting
-one. It fails a call to block-kit at a branch, and a call to any other
+SHA fails at its publish step. The template's zizmor scan checks every
+`uses:` line in your repository's workflows. It accepts a call to block-kit
+at a release tag of the form `v<major>.<minor>.<patch>`, because a rule on the
+kit's repository stops anyone moving or deleting one. It fails a call to
+block-kit at a branch or at a tag such as `v1.2.3-rc1`, and a call to any other
 repository at anything but a full commit SHA.
 
 A mitstack maintainer creates that ECR repository and a publish role in the platform
