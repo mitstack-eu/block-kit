@@ -451,6 +451,21 @@ OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103
 check "a run whose installation reaches no repository exits 1" 1 $?
 assert_out_contains "the run says the installation reaches no repository" "the installation reaches no repository"
 
+# --- an installation reaching only archived repositories ---
+{
+  printf '{"total_count":2,"repositories":['
+  printf '{"full_name":"mitstack-eu/archived-block","name":"archived-block","default_branch":"main","archived":true},'
+  printf '{"full_name":"mitstack-eu/second-archived","name":"second-archived","default_branch":"main","archived":true}'
+  printf ']}\n'
+} >"$API/installation.json"
+: >"$LOG"
+OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
+check "a run whose installation reaches only archived repositories exits 0" 0 $?
+assert_out_contains "the run names the first archived repository as skipped" "skipped (archived): mitstack-eu/archived-block"
+assert_out_contains "the run names the second archived repository as skipped" "skipped (archived): mitstack-eu/second-archived"
+assert_out_contains "the closing line counts both as skipped and nothing else" "open-kit-bumps: block-kit v0.103.1: 0 opened, 0 up to date, 0 refused, 2 skipped, 0 failed"
+assert_gh_not_called "an archived repository's go.mod is never read" "contents/go.mod"
+
 # --- input refused where it enters ---
 OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version 0.102.0 2>&1)"
 check "a version without its v is refused" 2 $?

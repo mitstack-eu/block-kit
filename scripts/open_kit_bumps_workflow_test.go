@@ -1,7 +1,5 @@
 package scripts_test
 
-// open-kit-bumps.yml mints the bump App's token only for the repositories its caller lists, once a step has checked that list, and runs whenever the App is set.
-
 import (
 	"strconv"
 	"testing"
@@ -9,7 +7,6 @@ import (
 
 const createAppToken = "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510"
 
-// checkListRun is the check step's run text, each line as the workflow parser trims it.
 const checkListRun = `list=$(bash scripts/open-kit-bumps.sh --token-repositories)
 if [ -z "$list" ]; then
 echo "::error::The list of repositories the token may reach is empty, so no token is minted."
