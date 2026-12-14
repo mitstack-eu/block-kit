@@ -488,7 +488,8 @@ entry is `*.example.com` fails with
 | `api.example.com:22` | Port 22 is never admitted, since an operator opens no SSH connection |
 | `api.example.com:0443` or `api.example.com:+443` | The port is not written in plain digits without a leading zero |
 | `api-{region}.example.com` | A placeholder shares a label with text |
-| `{tenant}.com` or `api.{region}.com` | A placeholder sits in the last two labels, so the template would name hosts under any domain |
+| `{tenant}.com`, `api.{region}.com` or `{shop}.co.uk` | Only a public suffix follows the last placeholder, so the template would name hosts of many owners |
+| `api.example.{tld}` | It ends in a placeholder, so the template would name hosts under any domain |
 | `api.{zone:name}` | A whole-name placeholder shares the host with other labels |
 
 The parser also refuses a capital letter in a fixed label, a label over 63
@@ -499,12 +500,26 @@ JSON Schema, `contract/manifest.schema.json`, which an editor can check a
 manifest against, cannot state these rules. So an editor that checks the
 schema alone accepts entries the parser refuses.
 
-Two fixed labels after the last placeholder keep a template to one owner's
-name only when those labels are not a suffix many owners share. The kit holds
-no list of such suffixes, so write no template ending in one. `co.uk`, as in
-`{shop}.co.uk`, is one example of such a suffix. The parser
-accepts `{shop}.co.uk`, since it checks only that two fixed labels follow the
-last placeholder.
+The fixed labels after a template's last placeholder must hold a registered
+domain, so the template names hosts of one owner. A public suffix is a name
+under which anyone may register a domain, such as `com` or `co.uk`. The parser
+refuses a template whose fixed labels after its last placeholder are no longer
+than their public suffix. So it refuses `{shop}.co.uk` and accepts
+`{shop}.example.co.uk`, and its message names the suffix and a form it would
+accept:
+
+```text
+"{shop}.co.uk" keeps only "co.uk" after its last placeholder, a public suffix under which anyone may register a name, so it would name hosts of many owners; put a registered domain such as "example.co.uk" after the last placeholder
+```
+
+The parser reads the suffixes from the Public Suffix List, through the Go
+team's `golang.org/x/net/publicsuffix`. It counts only the suffixes ICANN
+manages, the body that runs top-level domains. A provider also lists its own
+tenant suffix there, such as `s3.amazonaws.com`, and the parser treats that
+suffix as the provider's registered domain. So `{bucket}.s3.amazonaws.com`
+passes, since each of its hosts is a name the provider serves. A top-level
+domain the list does not hold, such as `internal`, counts as a suffix of its
+own.
 
 The key is optional. A manifest without it parses as it always did, and
 `reaches: []` parses the same way.

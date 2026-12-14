@@ -3,12 +3,16 @@
 Module path: `github.com/mitstack-eu/block-kit`.
 
 The kit is stdlib-only by design. No third-party dependency is ever added,
-however convenient one looks for a single call site. There are three
+however convenient one looks for a single call site. There are four
 exceptions.
 
 - `golang.org/x/crypto`, which `helpers/age` seals with, and the
   `golang.org/x/sys` it builds on. Hand-written cryptography is a security
   risk, and this library is the Go team's own.
+- `golang.org/x/net`, whose `publicsuffix` package `contract` reads the Public
+  Suffix List from, so a reach template never names hosts of many owners. The
+  list changes as registries add suffixes, and this library is the Go team's
+  own copy of it.
 - The AWS SDK for Go, in the nested module `capabilities/s3store` alone. It is
   the S3-protocol client the kit uses for S3-compatible stores such as
   Scaleway, and it stays out of the main module.

@@ -12,13 +12,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
 	"github.com/sirupsen/logrus"
@@ -57,6 +57,10 @@ type Options struct {
 	Log        io.Writer
 	// HelloTimeout bounds how long a tunnel waits for the copy's TLS hello; zero takes helloLimit.
 	HelloTimeout time.Duration
+	// MaxSetAge is how long after the reach route last answered the guard still serves the set it holds.
+	MaxSetAge time.Duration
+	// Now reads the clock a set's age is measured by; nil takes the system clock.
+	Now func() time.Time
 }
 
 const helloLimit = 10 * time.Second
@@ -70,6 +74,8 @@ type Guard struct {
 	log          *logrus.Logger
 	dial         func(ctx context.Context, network, address string) (net.Conn, error)
 	helloTimeout time.Duration
+	maxSetAge    time.Duration
+	now          func() time.Time
 }
 
 type hostPort struct {
@@ -78,13 +84,12 @@ type hostPort struct {
 }
 
 type heldSet struct {
-	version string
-	keys    []byte
-	blockOf map[string]string
-	reaches map[string]map[hostPort]bool
+	version  string
+	keys     []byte
+	blockOf  map[string]string
+	reaches  map[string]map[hostPort]bool
+	answered time.Time
 }
-
-const sshPort = 22
 
 // New builds a guard that refuses every tunnel until its first Apply.
 func New(opts Options) (*Guard, error) {
@@ -93,14 +98,21 @@ func New(opts Options) (*Guard, error) {
 			return nil, fmt.Errorf("%s is set, and Smokescreen would send tunnels through it past the guard's checks; unset it for the guard", setting)
 		}
 	}
+	if opts.MaxSetAge <= fetchLimit {
+		return nil, fmt.Errorf("the set's maximum age is %s, and it must be longer than the %s a held fetch of the reach route may last, "+
+			"since the guard learns the set is unchanged only when that fetch ends", opts.MaxSetAge, fetchLimit)
+	}
 	logger := logrus.New()
 	logger.SetFormatter(&logrus.JSONFormatter{TimestampFormat: time.RFC3339Nano})
 	if opts.Log != nil {
 		logger.SetOutput(opts.Log)
 	}
-	g := &Guard{log: logger, dial: opts.Dial, helloTimeout: cmp.Or(opts.HelloTimeout, helloLimit)}
+	g := &Guard{log: logger, dial: opts.Dial, helloTimeout: cmp.Or(opts.HelloTimeout, helloLimit), maxSetAge: opts.MaxSetAge, now: opts.Now}
 	if g.dial == nil {
 		g.dial = (&net.Dialer{}).DialContext
+	}
+	if g.now == nil {
+		g.now = time.Now
 	}
 	lookupIP := opts.LookupIP
 	if lookupIP == nil {
@@ -169,8 +181,33 @@ func (g *Guard) Apply(job Job) {
 	g.log.WithFields(logrus.Fields{"version": next.version, "blocks": len(next.reaches), "tunnels_closed": closed}).Info("egress guard applied a set")
 }
 
+// confirm marks the held set as answered now, since the reach route repeated its version.
+func (g *Guard) confirm() {
+	g.applyMu.Lock()
+	defer g.applyMu.Unlock()
+	held := g.held.Load()
+	if held == nil {
+		return
+	}
+	next := *held
+	next.answered = g.now()
+	g.held.Store(&next)
+}
+
+// current returns the held set, or why no tunnel may use it once the route's newest answer is older than the maximum age.
+func (g *Guard) current() (*heldSet, error) {
+	set := g.held.Load()
+	if set == nil {
+		return nil, nil
+	}
+	if age := g.now().Sub(set.answered); age > g.maxSetAge {
+		return nil, fmt.Errorf("the guard's set is %s old, past its maximum age of %s, so it may hold a removed host or a rotated key", age, g.maxSetAge)
+	}
+	return set, nil
+}
+
 func (g *Guard) build(job Job) *heldSet {
-	set := &heldSet{version: job.Version, keys: job.Keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}}
+	set := &heldSet{version: job.Version, keys: job.Keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}, answered: g.now()}
 	if err := reportproof.CheckKeySet(job.Keys); err != nil {
 		g.drop(job.Version, "", "", err.Error())
 	}
@@ -186,8 +223,8 @@ func (g *Guard) build(job Job) *heldSet {
 			set.reaches[b.Block] = hosts
 		}
 		for _, h := range b.Hosts {
-			if reason := checkHost(h); reason != "" {
-				g.drop(job.Version, b.Block, fmt.Sprintf("%s:%d", h.Host, h.Port), reason)
+			if !contract.IsReachHost(h.Host, h.Port) {
+				g.drop(job.Version, b.Block, fmt.Sprintf("%s:%d", h.Host, h.Port), noExactHost)
 				continue
 			}
 			hosts[hostPort{h.Host, h.Port}] = true
@@ -211,32 +248,7 @@ func (g *Guard) drop(version, block, host, reason string) {
 	g.log.WithFields(logrus.Fields{"version": version, "block": block, "host": host, "reason": reason}).Warn("egress guard dropped an entry of the set")
 }
 
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// checkHost returns why h is no exact host the guard admits, or "" when it is one.
-func checkHost(h Host) string {
-	switch {
-	case h.Port < 1 || h.Port > 65535:
-		return "the port is outside 1 to 65535"
-	case h.Port == sshPort:
-		return "port 22 is never admitted"
-	case len(h.Host) > 253:
-		return "the name is longer than 253 characters"
-	}
-	labels := strings.Split(h.Host, ".")
-	if len(labels) < 2 {
-		return "the name has fewer than two labels"
-	}
-	for _, label := range labels {
-		if !dnsLabel.MatchString(label) {
-			return "a label is not lowercase letters, digits and inner dashes, so the name is no exact host"
-		}
-	}
-	if _, err := strconv.Atoi(labels[len(labels)-1]); err == nil {
-		return "the name is an address, not a host"
-	}
-	return ""
-}
+const noExactHost = "the manifest rule admits no such exact host and port"
 
 func (s *heldSet) admits(block, host string, port int) bool {
 	return s != nil && s.reaches[block][hostPort{host, port}]
@@ -288,10 +300,14 @@ func (d decider) Decide(args acl.DecideArgs) (acl.Decision, error) {
 		return deny("the guard names no onward proxy")
 	}
 	host, port, err := splitHostPort(args.Req.Host)
+	if err != nil {
+		return deny("the request names no host and port")
+	}
+	set, err := d.g.current()
 	switch {
 	case err != nil:
-		return deny("the request names no host and port")
-	case !d.g.held.Load().admits(args.Service, host, port):
+		return deny(err.Error())
+	case !set.admits(args.Service, host, port):
 		return deny("the block reaches no such exact host and port")
 	}
 	return acl.Decision{Result: acl.Allow, Reason: "an exact host of the block"}, nil
@@ -354,7 +370,12 @@ func (g *Guard) checkHello(block, host string, port int, hello helloInfo) error 
 		return errors.New("the hello carries an encrypted client hello, so its server name cannot be read")
 	case hello.serverName != host:
 		return fmt.Errorf("the hello names the server %q, not the tunnel's host", hello.serverName)
-	case !g.held.Load().admits(block, host, port):
+	}
+	set, err := g.current()
+	switch {
+	case err != nil:
+		return err
+	case !set.admits(block, host, port):
 		return errors.New("the set no longer admits the tunnel's host")
 	}
 	return nil

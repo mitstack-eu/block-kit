@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,9 @@ var addresses = map[string]string{
 }
 
 const inCluster = "198.51.100.0/24"
+
+// noExactHost is the reason the guard logs for an entry the manifest rule would refuse.
+const noExactHost = "the manifest rule admits no such exact host and port"
 
 var clusterKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
@@ -223,12 +227,13 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// rig is a guard serving on loopback, resolving through the stand-in DNS and dialling a vendor in place of each public address.
+// rig is a guard serving on loopback, resolving through the stand-in DNS, dialling a vendor in place of each public address and reading the time as elapsed after the Unix epoch.
 type rig struct {
 	guard   *guard.Guard
 	addr    string
 	log     *syncBuffer
 	vendors map[string]*vendor
+	elapsed atomic.Int64
 
 	mu      sync.Mutex
 	dialled []string
@@ -240,7 +245,8 @@ func newRig(t *testing.T, tune ...func(*guard.Options)) *rig {
 	for _, name := range []string{"api.example.com", "old.example.net", "other.example.org"} {
 		r.vendors[addresses[name]+":443"] = newVendor(t, name)
 	}
-	opts := guard.Options{DenyRanges: []string{inCluster}, LookupIP: lookup, Dial: r.dial, Log: r.log}
+	opts := guard.Options{DenyRanges: []string{inCluster}, LookupIP: lookup, Dial: r.dial, Log: r.log, MaxSetAge: time.Hour,
+		Now: func() time.Time { return time.Unix(0, r.elapsed.Load()) }}
 	for _, change := range tune {
 		change(&opts)
 	}
@@ -404,12 +410,14 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 	cases := map[string]struct {
 		helloTimeout time.Duration
 		dropOnDial   bool
+		ageOnDial    bool
 		speak        func(conn net.Conn, v *vendor)
 	}{
 		"no server name":      {speak: handshake("203.0.113.10")},
 		"another server name": {speak: handshake("other.example.org")},
-		"a host the set dropped while the tunnel was dialled": {dropOnDial: true, speak: handshake("api.example.com")},
-		"no hello within the hello timeout":                   {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
+		"a host the set dropped while the tunnel was dialled":            {dropOnDial: true, speak: handshake("api.example.com")},
+		"a set that passed its maximum age while the tunnel was dialled": {ageOnDial: true, speak: handshake("api.example.com")},
+		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
 		"an encrypted client hello whose outer name is the host": {speak: func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "api.example.com", RootCAs: v.roots, MinVersion: tls.VersionTLS13,
 				EncryptedClientHelloConfigList: ech}).Handshake()
@@ -434,6 +442,9 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 			r = newRig(t, func(o *guard.Options) { o.HelloTimeout = cmp.Or(tc.helloTimeout, time.Hour) }, onDial(func(conn net.Conn) net.Conn {
 				if tc.dropOnDial {
 					r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")}))
+				}
+				if tc.ageOnDial {
+					r.elapsed.Add(int64(2 * time.Hour))
 				}
 				return conn
 			}))
@@ -479,18 +490,10 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	}
 	cases := []row{
 		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
-		{"port 0", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:0")},
-		{"port 65536", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:65536")},
-		{"port 22", "port 22", entry("first-block", subjectA, "api.example.com:22")},
-		{"a name over 253 characters", "longer than 253", entry("first-block", subjectA, strings.Repeat("a.", 127)+"com")},
-		{"a single label", "fewer than two labels", entry("first-block", subjectA, "localhost")},
-		{"a capital letter", "a label is not lowercase", entry("first-block", subjectA, "API.example.com")},
-		{"an address literal", "is an address", entry("first-block", subjectA, "203.0.113.10")},
+		{"a last label starting with a digit", noExactHost, func(j *guard.Job) { j.Blocks[0].Hosts = append(hosts("example.1a"), j.Blocks[0].Hosts...) }},
+		{"the pattern *.example.com", noExactHost, entry("first-block", subjectA, "*.example.com")},
 		{"a block id that is no DNS label", "is not a lowercase DNS label", entry("Second_Block", subjectB, "other.example.org")},
 		{"an account two blocks name", "named by more than one block", entry("second-block", subjectA, "other.example.org")},
-	}
-	for _, shape := range []string{"*.example.com", "*", ".example.com", "*example.com", "api.*.com", "api.example.*", "api.example.com.*"} {
-		cases = append(cases, row{"the pattern " + shape, "dropped", entry("first-block", subjectA, shape)})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -502,6 +505,9 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 
 			if logged := r.log.String(); !strings.Contains(logged, "dropped an entry of the set") || !strings.Contains(logged, tc.want) {
 				t.Fatalf("applying the set logged %q; want an entry dropped since %q", logged, tc.want)
+			}
+			if tc.want == noExactHost {
+				r.open(t, c, "api.example.com:443")
 			}
 		})
 	}

@@ -208,3 +208,27 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestFollow_RefusesEveryTunnelOnceItsNewestAnswerIsOlderThanTheMaxAgeUntilAGoodFetch(t *testing.T) {
+	const maxAge = 2 * time.Minute
+	c, r, route := newCluster(t), newRig(t, func(o *guard.Options) { o.MaxSetAge = maxAge }), newReachRoute(t)
+	route.replies <- reply{job: twoBlocks(c)}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	r.elapsed.Store(int64(maxAge - time.Second))
+	r.open(t, c, "api.example.com:443")
+
+	route.replies <- reply{status: http.StatusServiceUnavailable}
+	route.nextFetch(t)
+	r.elapsed.Store(int64(maxAge + time.Second))
+	stale, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
+	if logged := r.log.String(); stale.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(logged, "2m1s old") || !strings.Contains(logged, "maximum age of 2m0s") {
+		t.Fatalf("a set answered 2m1s ago answered CONNECT %s and logged %q; want 407 and a refusal naming its age 2m1s and the maximum age 2m0s", stale.Status, logged)
+	}
+
+	route.replies <- reply{job: twoBlocks(c)}
+	route.nextFetch(t)
+	r.open(t, c, "api.example.com:443")
+}

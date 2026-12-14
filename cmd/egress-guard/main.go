@@ -21,6 +21,9 @@ import (
 
 const shutdownGrace = 10 * time.Second
 
+// defaultMaxSetAge is the ceiling of a caller token's life, so no token outlives the key set that last vouched for it.
+const defaultMaxSetAge = 10 * time.Minute
+
 func main() { os.Exit(start(os.Args[1:], os.Stdout)) }
 
 // start runs the guard and returns its exit code, writing why it stopped as one line of its JSON log.
@@ -43,6 +46,7 @@ func run(args []string, out io.Writer) error {
 	caller := flags.String("caller", "", "the name the guard gives the reach route, such as its pod's name")
 	listen := flags.String("listen", ":4750", "the address the proxy serves on")
 	deny := flags.String("deny", "", "comma-separated CIDR ranges no tunnel reaches, such as the cluster's pod and service ranges")
+	maxSetAge := flags.Duration("max-set-age", defaultMaxSetAge, "how long after the reach route last answered the guard still serves its set, refusing every tunnel past it")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -55,7 +59,7 @@ func run(args []string, out io.Writer) error {
 	if *deny != "" {
 		denyRanges = strings.Split(*deny, ",")
 	}
-	g, err := guard.New(guard.Options{DenyRanges: denyRanges, Log: out})
+	g, err := guard.New(guard.Options{DenyRanges: denyRanges, Log: out, MaxSetAge: *maxSetAge})
 	if err != nil {
 		return err
 	}
