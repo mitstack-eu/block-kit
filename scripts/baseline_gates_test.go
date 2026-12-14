@@ -1,0 +1,175 @@
+package scripts_test
+
+// The image gates, the settings scan and scan-image.sh judge a finding a third-party artifact carried at the base commit as recorded, and still stop on a new finding ID and on the repository's own code.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// gobinary is a Trivy report of one Go binary at target built from root, holding each fixable vulnerability id.
+func gobinary(target, root string, ids ...string) string {
+	var v []string
+	for _, id := range ids {
+		v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}`)
+	}
+	return `{"Results":[{"Target":"` + target + `","Class":"lang-pkgs","Type":"gobinary","Packages":[{"Name":"` + root + `","Relationship":"root"}],"Vulnerabilities":[` + strings.Join(v, ",") + `]}]}`
+}
+
+// stubTrivyByTarget answers a scan whose last argument matches base with trivy-base.report and any other with trivy.report.
+const stubTrivyByTarget = `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+out="" prev="" last=""
+for a; do
+  case "$prev" in --output) out=$a ;; esac
+  prev=$a last=$a
+done
+report="$STUB_LOG/trivy.report"
+if [ "$1" = convert ]; then report="$STUB_LOG/trivy.sbom"
+elif [[ "$last" == $STUB_BASE ]]; then report="$STUB_LOG/trivy-base.report"
+fi
+cp "$report" "$out"
+`
+
+func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBaseCommit(t *testing.T) {
+	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
+	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
+	cases := []struct {
+		name, base, head string
+		noRange          bool
+		exit             int
+		naming           []string
+		notNaming        string
+	}{
+		{name: "a raised binary carrying a new finding ID fails naming that ID alone", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10", "CVE-2026-11"),
+			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
+		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "ok: app passed every image gate"}},
+		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "with no base commit every finding is judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
+			g := newGateRun(t, repo, []string{"trivy"}, "docker")
+			g.stub("trivy", stubTrivyByTarget)
+			g.answer("trivy", c.head, "0")
+			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			env := []string{"STUB_BASE=*:base"}
+			if !c.noRange {
+				env = append(env, "SCAN_RANGE="+shas[1]+".."+shas[2])
+			}
+
+			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
+
+			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+			if c.notNaming != "" && strings.Contains(text, c.notNaming) {
+				t.Errorf("image-gates.sh stopped on a finding the base carried, %q:\n%s", c.notNaming, text)
+			}
+			if scansBase := strings.Contains(g.calls(), "block-kit-ci/app:base"); scansBase == c.noRange {
+				t.Errorf("trivy calls:\n%s\nwant the image built from the base commit scanned exactly when a base commit is named", g.calls())
+			}
+		})
+	}
+}
+
+func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *testing.T) {
+	config := func(file string) string {
+		return `{"Results":[{"Target":"` + file + `","Class":"config","Misconfigurations":[{"ID":"KSV-0041","Status":"FAIL","Severity":"HIGH"}]}]}`
+	}
+	cases := []struct {
+		name, file, thirdParty string
+		exit                   int
+	}{
+		{name: "a vendored chart carrying its base's finding passes", file: "charts/app.yaml", thirdParty: "printf 'charts/app.yaml\\n'"},
+		{name: "a file the repository writes stops on its base's finding", file: "deploy/pod.yaml", thirdParty: "printf 'charts/app.yaml\\n'", exit: 1},
+		{name: "with no third-party command every file stops on its base's finding", file: "charts/app.yaml", exit: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, shas := gitRepo(t, writes(c.file, "kind: Pod\n"), writes(c.file, "kind: Pod\nmetadata: {}\n"))
+			g := newGateRun(t, repo, []string{"trivy"})
+			g.stub("trivy", stubTrivyByTarget)
+			g.answer("trivy", config(c.file), "0")
+			writeFile(t, filepath.Join(g.log, "trivy-base.report"), config(c.file))
+			env := []string{"SCAN_RANGE=" + shas[0] + ".." + shas[1], "STUB_BASE=" + "!(" + repo + ")", "THIRD_PARTY_FILES=" + c.thirdParty}
+
+			text, exit := g.run(env, "scan-source.sh", "trivy-config", repo, t.TempDir())
+
+			wantNaming(t, "scan-source.sh trivy-config", text, exit, c.exit)
+			if c.exit == 1 && !strings.Contains(text, "KSV-0041 on "+c.file) {
+				t.Errorf("scan-source.sh does not name the stopping finding:\n%s", text)
+			}
+		})
+	}
+}
+
+// stubTrivyByImage answers a scan of the image under test with STUB_REPORT and any other image with STUB_BASE_REPORT.
+const stubTrivyByImage = `#!/usr/bin/env bash
+if [ "$1" = convert ]; then exit 0; fi
+printf '%s\n' "${@: -1}" >> "$STUB_LOG/trivy-images"
+while [ $# -gt 1 ]; do [ "$1" = --output ] && out=$2; shift; done
+if [ "$1" = block:test ]; then cp "$STUB_REPORT" "$out"; else cp "$STUB_BASE_REPORT" "$out"; fi
+exit 3
+`
+
+func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
+	carried := finding{"vuln", "usr/bin/app", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}
+	added := finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"}
+	cases := []struct {
+		name  string
+		head  []finding
+		bases []string
+		exit  int
+		want  string
+		scans string
+	}{
+		{"a raised image carrying a new finding ID is refused on it", []finding{carried, added}, []string{"block:old"}, 1, "refused CVE-2026-2 in usr/bin/app", "block:test\nblock:old"},
+		{"the same raise with no new finding ID passes", []finding{carried}, []string{"block:old"}, 0, "1 finding(s) block:old carried", "block:test\nblock:old"},
+		{"an unchanged image with findings passes, scanned once", []finding{carried, added}, []string{"block:test"}, 0, "2 finding(s) block:test carried", "block:test"},
+		{"with no base image every finding is refused", []finding{carried}, nil, 1, "refused CVE-2026-1 in usr/bin/app", "block:test"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cache, bin, log := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(cache, "block-kit", "trivy-0.76.0", "trivy"), stubTrivyByImage)
+			writeFile(t, filepath.Join(bin, "docker"), stubDocker)
+			writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\ncat >/dev/null\n")
+			writeFile(t, filepath.Join(bin, "uname"), "#!/usr/bin/env bash\necho Linux x86_64\n")
+			env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "STUB_LOG=" + log,
+				"STUB_REPORT=" + trivyReport(t, c.head...), "STUB_BASE_REPORT=" + trivyReport(t, carried), "STUB_IMAGE=" + t.TempDir()}
+
+			out, exit := runBash(t, env, append([]string{"scan-image.sh", scanned}, c.bases...)...)
+
+			wantOutput(t, out, exit, c.exit, []string{c.want}, "")
+			if got := strings.TrimSpace(readLog(t, filepath.Join(log, "trivy-images"))); got != c.scans {
+				t.Errorf("Trivy scanned %q; want %q", got, c.scans)
+			}
+		})
+	}
+}
+
+func TestScanRange_NamesTheCommitsOnlyAnEventWithAKnownBaseBrings(t *testing.T) {
+	const base, head = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	cases := []struct{ name, event, before, want string }{
+		{"a pull request names its base and head", "pull_request", "", "SCAN_RANGE=" + base + ".." + head},
+		{"a push names the commit it moved from", "push", base, "SCAN_RANGE=" + base + ".." + head},
+		{"a push creating the branch names none", "push", "0000000000000000000000000000000000000000", ""},
+		{"a manual run names none", "workflow_dispatch", base, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := filepath.Join(t.TempDir(), "env")
+			writeFile(t, env, "")
+
+			out, exit := runBash(t, []string{"EVENT=" + c.event, "PR_BASE=" + base, "PR_HEAD=" + head, "BEFORE=" + c.before, "GITHUB_SHA=" + head, "GITHUB_ENV=" + env}, "scan-range.sh")
+
+			if got := strings.TrimSpace(readLog(t, env)); exit != 0 || got != c.want {
+				t.Errorf("scan-range.sh = %d, wrote %q; want 0, %q\n%s", exit, got, c.want, out)
+			}
+		})
+	}
+}

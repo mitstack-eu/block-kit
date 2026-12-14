@@ -1,0 +1,181 @@
+package main
+
+// A finding a third-party artifact already carried at the base commit is recorded and does not stop, while a new finding ID, an added artifact's fixable finding and every finding in the repository's own code still stop.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// imageReport is a Trivy report holding the given results.
+func imageReport(results ...string) string {
+	return `{"Results":[` + strings.Join(results, ",") + `]}`
+}
+
+// goBinary is a Trivy result for a Go binary at target built from root, with each vulnerability "ID:fixed version".
+func goBinary(target, root, version string, vulns ...string) string {
+	var v []string
+	for _, vuln := range vulns {
+		id, fixed, _ := strings.Cut(vuln, ":")
+		v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"stdlib","InstalledVersion":"`+version+`","FixedVersion":"`+fixed+`","Severity":"HIGH"}`)
+	}
+	return `{"Target":"` + target + `","Class":"lang-pkgs","Type":"gobinary","Packages":[{"Name":"` + root + `","Relationship":"root"},{"Name":"stdlib"}],"Vulnerabilities":[` + strings.Join(v, ",") + `]}`
+}
+
+// judgedFinding is a finding as the findings file holds it.
+type judgedFinding struct {
+	Rule                     string
+	Stops, Excepted, Carried bool
+}
+
+// judgeAgainst judges base as the base commit's scan, then head against it with extra flags, and returns head's verdict and findings.
+func judgeAgainst(t *testing.T, tool, base, head string, extra ...string) (int, string, []judgedFinding) {
+	t.Helper()
+	dir := t.TempDir()
+	baseFindings := filepath.Join(dir, "base.findings.json")
+	if code, out := run(t, "judge", "-tool", tool, "-report", writeTemp(t, dir, "base.json", base), "-today", "2026-12-07", "-out", baseFindings); code == 2 {
+		t.Fatalf("judge of the base scan: %s", out)
+	}
+	headFindings := filepath.Join(dir, "head.findings.json")
+	code, out := run(t, append([]string{"judge", "-tool", tool, "-report", writeTemp(t, dir, "head.json", head), "-today", "2026-12-07",
+		"-out", headFindings, "-baseline", baseFindings}, extra...)...)
+	var file struct{ Findings []judgedFinding }
+	if code != 2 {
+		raw, err := os.ReadFile(headFindings)
+		if err != nil {
+			t.Fatalf("judge wrote no findings file (exit %d): %s", code, out)
+		}
+		if err := json.Unmarshal(raw, &file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return code, out, file.Findings
+}
+
+func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *testing.T) {
+	kubectl := func(version string, vulns ...string) string {
+		return goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", version, vulns...)
+	}
+	own := goBinary("usr/local/bin/app", "example.com/app", "v1.26.0", "CVE-2026-20:1.26.1")
+	osPackages := func(release string) string {
+		return `{"Target":"block-kit-ci/app:x (alpine ` + release + `)","Class":"os-pkgs","Type":"alpine","Vulnerabilities":[
+		  {"VulnerabilityID":"CVE-2026-30","PkgName":"busybox","InstalledVersion":"1.37.0-r1","FixedVersion":"1.37.0-r2","Severity":"HIGH"}]}`
+	}
+	licence := `{"Target":"OS Packages","Class":"license","Licenses":[{"Severity":"HIGH","Category":"forbidden","PkgName":"ghostscript","Name":"AGPL-3.0"}]}`
+	cases := []struct {
+		name, base, head string
+		code             int
+		stops, carried   []string
+	}{
+		{name: "a raised binary carrying a finding ID its predecessor did not stops on that ID alone",
+			base: imageReport(kubectl("v1.35.0", "CVE-2026-10:1.35.1")), head: imageReport(kubectl("v1.35.2", "CVE-2026-10:1.35.3", "CVE-2026-11:1.35.3")),
+			code: 1, stops: []string{"trivy:CVE-2026-11"}, carried: []string{"trivy:CVE-2026-10"}},
+		{name: "the same raise with no new finding ID passes",
+			base: imageReport(kubectl("v1.35.0", "CVE-2026-10:1.35.1")), head: imageReport(kubectl("v1.35.2", "CVE-2026-10:1.35.3")),
+			carried: []string{"trivy:CVE-2026-10"}},
+		{name: "an unchanged image with findings passes",
+			base: imageReport(kubectl("v1.35.0", "CVE-2026-10:1.35.1"), osPackages("3.22.1")), head: imageReport(kubectl("v1.35.0", "CVE-2026-10:1.35.1"), osPackages("3.22.1")),
+			carried: []string{"trivy:CVE-2026-10", "trivy:CVE-2026-30"}},
+		{name: "an operating system moved to a new release is the same artifact",
+			base: imageReport(osPackages("3.22.1")), head: imageReport(osPackages("3.22.2")), carried: []string{"trivy:CVE-2026-30"}},
+		{name: "a binary built from the repository's own module stops on a finding its base carried too",
+			base: imageReport(own), head: imageReport(own), code: 1, stops: []string{"trivy:CVE-2026-20"}},
+		{name: "an added binary stops on a fixable finding and records the rest",
+			base: imageReport(kubectl("v1.35.0")), head: imageReport(kubectl("v1.35.0"), goBinary("usr/local/bin/helm", "helm.sh/helm/v3", "v1.25.0", "CVE-2026-40:1.25.1", "CVE-2026-41:")),
+			code: 1, stops: []string{"trivy:CVE-2026-40"}},
+		{name: "a binary the base held with no finding stops on its first",
+			base: imageReport(kubectl("v1.35.0")), head: imageReport(kubectl("v1.35.2", "CVE-2026-12:1.35.3")), code: 1, stops: []string{"trivy:CVE-2026-12"}},
+		{name: "a forbidden licence is never carried",
+			base: imageReport(licence), head: imageReport(licence), code: 1, stops: []string{"trivy:license:AGPL-3.0"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code, out, findings := judgeAgainst(t, "trivy-image", c.base, c.head, "-own-module", "example.com/app")
+
+			if code != c.code {
+				t.Errorf("judge = %d; want %d\n%s", code, c.code, out)
+			}
+			var stops, carried []string
+			for _, f := range findings {
+				switch {
+				case f.Carried:
+					carried = append(carried, f.Rule)
+				case f.Stops && !f.Excepted:
+					stops = append(stops, f.Rule)
+					if !strings.Contains(out, "FAIL: trivy-image "+f.Rule) {
+						t.Errorf("judge output does not name the stopping %s:\n%s", f.Rule, out)
+					}
+				}
+			}
+			if strings.Join(stops, " ") != strings.Join(c.stops, " ") || strings.Join(carried, " ") != strings.Join(c.carried, " ") {
+				t.Errorf("stopping %q and carried %q; want stopping %q and carried %q", stops, carried, c.stops, c.carried)
+			}
+		})
+	}
+}
+
+func TestRun_JudgeCarriesASettingsFindingOnlyInAFileTheRepositoryTakesFromAnotherProject(t *testing.T) {
+	config := func(file string, ids ...string) string {
+		var m []string
+		for _, id := range ids {
+			m = append(m, `{"ID":"`+id+`","Status":"FAIL","Severity":"HIGH"}`)
+		}
+		return `{"Target":"` + file + `","Class":"config","Misconfigurations":[` + strings.Join(m, ",") + `]}`
+	}
+	cases := []struct {
+		name, base, head string
+		code             int
+		naming           string
+	}{
+		{name: "a vendored chart carrying the settings finding its base carried passes",
+			base: imageReport(config("charts/app.yaml", "KSV-0041")), head: imageReport(config("charts/app.yaml", "KSV-0041"))},
+		{name: "a file the repository writes stops on a finding its base carried too",
+			base: imageReport(config("deploy/pod.yaml", "KSV-0017")), head: imageReport(config("deploy/pod.yaml", "KSV-0017")), code: 1, naming: "KSV-0017 on deploy/pod.yaml"},
+		{name: "a vendored chart gaining a finding ID stops on it",
+			base: imageReport(config("charts/app.yaml", "KSV-0041")), head: imageReport(config("charts/app.yaml", "KSV-0041", "KSV-0056")), code: 1, naming: "KSV-0056 on charts/app.yaml"},
+		{name: "an added vendored chart stops at the gate's severity",
+			base: imageReport(), head: imageReport(config("charts/app.yaml", "KSV-0041")), code: 1, naming: "KSV-0041 on charts/app.yaml"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			list := writeTemp(t, t.TempDir(), "third-party", "charts/app.yaml\n")
+
+			code, out, _ := judgeAgainst(t, "trivy-config", c.base, c.head, "-third-party", list)
+
+			if code != c.code || !strings.Contains(out, c.naming) {
+				t.Errorf("judge = %d; want %d naming %q\n%s", code, c.code, c.naming, out)
+			}
+		})
+	}
+}
+
+func TestRun_JudgeRefusesABaselineForAScannerWithNoArtifactToMatch(t *testing.T) {
+	dir := t.TempDir()
+	report := writeTemp(t, dir, "report.json", `[]`)
+
+	code, out := run(t, "judge", "-tool", "gitleaks", "-report", report, "-out", filepath.Join(dir, "f.json"), "-baseline", report)
+
+	if code != 2 || !strings.Contains(out, "baseline") {
+		t.Errorf("judge = %d, %q; want 2 naming the baseline", code, out)
+	}
+}
+
+func TestRun_ReportCountsACarriedFindingWithoutStoppingTheRun(t *testing.T) {
+	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
+	findings := t.TempDir()
+	base := filepath.Join(t.TempDir(), "base.findings.json")
+	if code, out := run(t, "judge", "-tool", "trivy-image", "-report", writeTemp(t, t.TempDir(), "r.json", kubectl), "-out", base); code == 2 {
+		t.Fatal(out)
+	}
+	run(t, "judge", "-tool", "trivy-image", "-report", writeTemp(t, t.TempDir(), "r.json", kubectl), "-baseline", base,
+		"-out", filepath.Join(findings, "trivy-image", "trivy-image.findings.json"))
+
+	code, text, _ := report(t, findings, `{"image":"success"}`, `[]`, "trivy-image")
+
+	if code != 0 || !strings.Contains(text, "1 carried") {
+		t.Errorf("report = %d; want a pass counting the carried finding\n%s", code, text)
+	}
+}
