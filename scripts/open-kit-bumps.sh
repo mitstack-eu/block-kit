@@ -20,16 +20,9 @@
 # git commits with the GIT_AUTHOR_* and GIT_COMMITTER_* identity the caller
 # exports.
 #
-# In each candidate whose root go.mod requires --module below --version, the
-# bump raises the requirement and each sibling it requires, and moves each
-# workflow call into the kit's repository, and its kit-ref, from the old
-# release to the new one. In a block, one with a root manifest.yaml, it also
-# raises the patch level of spec.version with a release note naming the kit
-# release. A go.mod in a subfolder is not read. A repository whose default
-# branch requires no status check, or whose auto-merge is off, is named as
-# refused and gets nothing, since auto-merge there would merge an unchecked
-# change. An open bump for an older release of the same module is closed in
-# favour of the new one, and a rerun of the same release reuses its open bump.
+# Only a candidate's root go.mod is read. A repository whose default branch
+# requires no status check, or whose auto-merge is off, is named as refused,
+# since auto-merge there would merge an unchecked change.
 #
 #   exit 0  every candidate was bumped, is up to date, or was named as refused
 #   exit 1  a candidate could not be read or bumped, each named on stderr

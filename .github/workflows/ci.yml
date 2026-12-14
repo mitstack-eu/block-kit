@@ -214,7 +214,7 @@ jobs:
     concurrency:
       group: kit-release
       cancel-in-progress: false
-    # The kit tag this run pushed, set as soon as the push lands and empty when it cut none.
+    # The kit tag this run cut, set once the pushed tag is confirmed to contain the release commit, and empty otherwise.
     outputs:
       released: ${{ steps.cut.outputs.tag }}
     env:
