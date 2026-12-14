@@ -618,6 +618,62 @@ func TestParseManifest_V1BetaRefusesAStateEntryNamingWhatIsWrong(t *testing.T) {
 	}
 }
 
+func reachesOf(t *testing.T, entries string) []byte {
+	t.Helper()
+	return edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  reaches:\n"+entries)
+}
+
+func TestParseManifest_V1BetaReadsEachHostItsOperatorCallsUnderReaches(t *testing.T) {
+	cases := []struct {
+		label string
+		raw   []byte
+		want  []string
+	}{
+		{"a fixed host, a template and a whole-name placeholder with a port, in the order written",
+			reachesOf(t, "    - api.example.com\n    - \"{queue}.{tier}.queues.{region}.example.com\"\n    - \"{zone:name}:8443\"\n"),
+			[]string{"api.example.com", "{queue}.{tier}.queues.{region}.example.com", "{zone:name}:8443"}},
+		{"an empty list, which declares that the operator calls no outside host",
+			edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  reaches: []\n"), nil},
+		{"a manifest without the section, which parses as before the section existed", []byte(betaManifest), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			b := parseBeta(t, tc.raw)
+
+			wantField(t, "len(spec.reaches)", len(b.Spec.Reaches), len(tc.want))
+			for i, w := range tc.want {
+				wantField(t, fmt.Sprintf("spec.reaches[%d]", i), b.Spec.Reaches[i], w)
+			}
+		})
+	}
+}
+
+func TestParseManifest_V1BetaRefusesAReachesEntryNamingItsPath(t *testing.T) {
+	cases := []struct {
+		label string
+		raw   []byte
+		wants []string
+	}{
+		{"a wildcard after a valid entry", reachesOf(t, "    - api.example.com\n    - \"*.example.com\"\n"),
+			[]string{"spec.reaches[1]", "wildcard"}},
+		{"an IP address", reachesOf(t, "    - 10.0.0.1\n"), []string{"spec.reaches[0]", "IP address"}},
+		{"an IP range", reachesOf(t, "    - 10.0.0.0/8\n"), []string{"spec.reaches[0]", "IP range"}},
+		{"port 22", reachesOf(t, "    - git.example.com:22\n"), []string{"spec.reaches[0]", "port 22"}},
+		{"a scheme", reachesOf(t, "    - https://api.example.com\n"), []string{"spec.reaches[0]", "scheme"}},
+		{"an empty host", reachesOf(t, "    - \"\"\n"), []string{"spec.reaches[0]"}},
+		{"an entry written twice", reachesOf(t, "    - api.example.com\n    - api.example.com\n"),
+			[]string{"spec.reaches[1]", `"api.example.com"`, "spec.reaches[0]"}},
+		{"a section that is not a list", edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  reaches: api.example.com\n"),
+			[]string{"spec.reaches", "list"}},
+		{"an entry that is a mapping", reachesOf(t, "    - host: api.example.com\n"), []string{"spec.reaches[0]"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			requireRefusedNaming(t, tc.raw, tc.wants...)
+		})
+	}
+}
+
 func TestParseManifest_RefusesAManifestInTheOldVersion(t *testing.T) {
 	for label, raw := range map[string]string{
 		"kind: Block": v1alphaManifest,
