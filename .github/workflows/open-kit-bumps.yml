@@ -29,7 +29,8 @@ permissions: {}
 jobs:
   bump:
     name: open kit bumps
-    if: vars.MITSTACK_KIT_BUMP_APP_ID != ''
+    # The action mints a token for every repository of the installation when the list is empty, so an unset list skips the job.
+    if: vars.MITSTACK_KIT_BUMP_APP_ID != '' && vars.MITSTACK_KIT_BUMP_REPOSITORIES != ''
     runs-on: ubuntu-latest
     # A hung clone or fetch would otherwise hold the next release's bumps in the queue below for six hours.
     timeout-minutes: 60
@@ -59,6 +60,7 @@ jobs:
           app-id: ${{ vars.MITSTACK_KIT_BUMP_APP_ID }}
           private-key: ${{ secrets.MITSTACK_KIT_BUMP_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.MITSTACK_KIT_BUMP_REPOSITORIES }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
