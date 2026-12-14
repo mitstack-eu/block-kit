@@ -452,5 +452,28 @@ check "a run naming no module is refused" 2 $?
 OUT="$(bash "$SCRIPT" --module 'github.com/mitstack-eu/block-kit;rm' --version v0.102.0 2>&1)"
 check "a module path outside the module path shape is refused" 2 $?
 
+# --- the repositories the App's token may reach ---
+OUT="$(env -u MITSTACK_KIT_BUMP_REPOSITORIES bash "$SCRIPT" --token-repositories 2>&1)"
+check "an unset list of repositories is refused" 2 $?
+assert_out_contains "the refusal of an unset list says it names no repository" "MITSTACK_KIT_BUMP_REPOSITORIES names no repository"
+
+OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES=$' , ,\n ,' bash "$SCRIPT" --token-repositories 2>&1)"
+check "a list of only spaces and commas is refused" 2 $?
+assert_out_contains "the refusal of a blank list says it names no repository" "MITSTACK_KIT_BUMP_REPOSITORIES names no repository"
+
+OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES='first-block,*' bash "$SCRIPT" --token-repositories 2>&1)"
+check "a wildcard in the list is refused" 2 $?
+assert_out_contains "the refusal names the wildcard as no bare repository name" "'*' is not a bare repository name"
+
+OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES='mitstack-eu/first-block' bash "$SCRIPT" --token-repositories 2>&1)"
+check "a name carrying its owner is refused" 2 $?
+assert_out_contains "the refusal names the name with a slash" "'mitstack-eu/first-block' is not a bare repository name"
+
+OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES=$'first-block, second-block\nthird_block  fourth.block,' bash "$SCRIPT" --token-repositories 2>&1)"
+check "a list in mixed separators is accepted" 0 $?
+if [ "$OUT" = "first-block,second-block,third_block,fourth.block" ]; then ok; else
+  bad "a list in mixed separators is printed comma-joined: got '$OUT'"
+fi
+
 echo "open-kit-bumps_test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
