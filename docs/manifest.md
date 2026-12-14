@@ -67,6 +67,7 @@ without it, naming the key's path.
 | `spec.provides` | No | The names of the resources the block offers the rest of the app |
 | `spec.receivesAppSecrets` | No | `true` sends the block every secret the app holds, under `Desired.AppSecrets`, for a block that hands them to the app's own runtime |
 | `spec.continuity` | No | The state the block keeps, each entry with a `name`, a `kind`, a `stateful` flag and a `handover`, as [The state a block keeps](#the-state-a-block-keeps) explains |
+| `spec.reaches` | No | Every outside host the operator calls, each an exact host or a template, as [The hosts an operator calls](#the-hosts-an-operator-calls) explains |
 | `spec.observability` | No | Refused by the platform, which takes the metric series of each resource from its type |
 | `spec.lifecycle.endpoint` | Yes | The HTTPS address of the operator's `/hook` route |
 | `spec.lifecycle.operations` | Yes | The lifecycle calls the operator answers, usually all four, plus `logs` for a block that serves each subscription's own lines, as [Serving a subscription's logs](handler.md#serving-a-subscriptions-logs) explains, `log-values` beside `logs` for a block whose logs read takes the node and service filters, as [the handler guide](handler.md#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains, and `lease`, an operation the platform sends only to a block that lists it, for a block that mints a short-lived credential of a resource it provides, as [Leasing a short-lived credential](handler.md#leasing-a-short-lived-credential) explains, and `snapshot` with `restore`, the two operations of a block that keeps state it hands over by snapshot, as [Snapshotting and restoring state](handler.md#snapshotting-and-restoring-state) explains |
@@ -395,6 +396,62 @@ either operation when no entry hands over by snapshot. A block answers the two
 operations through `handler.Snapshotter`, as
 [Snapshotting and restoring state](handler.md#snapshotting-and-restoring-state)
 explains.
+
+## The hosts an operator calls
+
+A block lists under `spec.reaches` every outside host its operator calls, so
+the platform can let the operator reach those hosts and no others. This
+section is for a block writer whose operator calls a provider's API, a
+customer's own address or any other host outside the cluster. Each entry is
+one exact host, never a pattern, because the egress guard in front of every
+operator opens a connection only to a host on its list.
+
+An entry is a fixed host, such as `api.example.com`, or a template whose
+placeholders the platform fills for each subscription. A placeholder in curly
+braces names a param or an output of the subscription and fills exactly one
+label, the part of a name between two dots. A port follows a colon and is 443
+when the entry names none.
+
+```yaml
+spec:
+  reaches:
+    - api.example.com
+    - "{queue}.queues.{region}.example.com"
+    - "{bucket}.s3.example.com:8443"
+    - "{appHost:name}"
+```
+
+A placeholder marked `:name`, as `{appHost:name}`, is a whole-name
+placeholder. It stands alone as the host, and a setting a person types fills
+it with a full name. A list output, a JSON array of strings, yields one host
+for each item. The platform refuses a filled value that holds a dot, a `*` or
+an address, so a placeholder never widens a template into many hosts.
+
+The parser refuses each entry below, naming its path, as in
+`spec.reaches[1]: "*.example.com" holds a wildcard`.
+
+| Entry | Why the parser refuses it |
+|---|---|
+| `*.example.com` | It holds a wildcard |
+| `.example.com` or `api.example.com.` | It holds an empty label, so it names a suffix |
+| `api-[0-9].example.com` | A label holds a character no DNS label holds, so it is a pattern |
+| `10.0.0.1` or `2001:db8::1` | It is an IP address |
+| `10.0.0.0/8` | It is an IP range |
+| `https://api.example.com` | It carries a scheme |
+| `api.example.com/v1` | It carries a path |
+| an empty entry, or `:443` | It names no host |
+| `localhost` | It is a name of one label |
+| `api.example.com:22` | Port 22 is never admitted, since an operator opens no SSH connection |
+| `api-{region}.example.com` | A placeholder shares a label with text |
+| `{name}.com` or `api.{region}.com` | A placeholder sits in the last two labels, so the template would name hosts under any domain |
+| `api.{zone:name}` | A whole-name placeholder shares the host with other labels |
+
+The parser also refuses a capital letter, a label over 63 characters, a name
+over 253 characters, a port outside 1 to 65535 and an entry written twice.
+A manifest without the key parses as it always did, and `reaches: []` parses
+the same way. `contract.ParseReachTemplate` reads one entry into its labels,
+placeholders and port, and `contract.IsReachLabel` and `contract.IsReachHost`
+judge a filled value and a filled host by the same rules.
 
 ## The sections of a capability manifest
 

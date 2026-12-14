@@ -575,6 +575,12 @@
           ],
           "type": "object"
         },
+        "reaches": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "receivesAppSecrets": {
           "type": "boolean"
         },
