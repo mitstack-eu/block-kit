@@ -1018,9 +1018,8 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 	}
 }
 
-// firewallWrite matches the nth firewall write.
-// refuseOnce sends the helper's Robot calls through a proxy that answers the first request fails matches with a 409
-// after Robot made it, and reports whether it did.
+// refuseOnce sends the helper's Robot calls through a proxy that answers the first request that fails matches with a
+// 409 after Robot made it, and reports whether it did.
 func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) *atomic.Bool {
 	t.Helper()
 	var refused atomic.Bool
@@ -1039,6 +1038,7 @@ func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) 
 	return &refused
 }
 
+// firewallWrite matches the nth firewall write.
 func firewallWrite(n int32) func(r *http.Request) bool {
 	var seen atomic.Int32
 	return func(r *http.Request) bool {
