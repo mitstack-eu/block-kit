@@ -109,6 +109,10 @@ on:
         description: A command, run in the base commit, printing one per line the settings files the repository takes from another project; only these may carry a finding the base commit held
         type: string
         default: ''
+      judge-images-against-base:
+        description: Judge each image against the same image built from the base commit, recording without stopping a finding a third-party binary or the operating system already held there
+        type: boolean
+        default: false
     outputs:
       digests:
         description: 'Each pushed image by digest, as {"<name>": "<registry>/<name>@sha256:..."}'
@@ -331,7 +335,7 @@ jobs:
         with:
           ref: ${{ inputs.ref && needs.source.outputs.commit || '' }}
           # The base commit is built too, so each finding is judged against the one its artifact held there.
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.judge-images-against-base && '0' || '1' }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.repository != ''
@@ -352,7 +356,7 @@ jobs:
         run: mv block-kit-template "$RUNNER_TEMP/block-kit"
       # A fetched repository or a named ref holds commits other than those the caller's event names.
       - name: Name the commits this run brings
-        if: inputs.repository == '' && inputs.ref == ''
+        if: inputs.judge-images-against-base && inputs.repository == '' && inputs.ref == ''
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -385,6 +389,7 @@ jobs:
           IMAGES: ${{ inputs.images }}
           EXTRA_CHECK: ${{ inputs.extra-check }}
           REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
+          JUDGE_AGAINST_BASE: ${{ inputs.judge-images-against-base }}
         run: |
           set -uo pipefail
           specs=$(jq -c '.[]' <<<"$IMAGES") || { echo "FAIL: the images input is no JSON list"; exit 1; }

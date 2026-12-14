@@ -16,9 +16,10 @@
 #   EXTRA_CHECK                a script in the repository run with the local image reference; non-zero fails
 #                              the gate
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
-#   SCAN_RANGE                 <base>..<head>; the image is built and scanned from the base commit too, and a
-#                              finding a third-party binary or the operating system held there is recorded
-#                              without stopping, while a binary of the repository's own Go modules stays strict
+#   JUDGE_AGAINST_BASE         true, with SCAN_RANGE as <base>..<head>, builds and scans the image from the
+#                              base commit too; a finding a third-party binary or the operating system held
+#                              there is recorded without stopping, while the repository's own Go binaries
+#                              stay strict
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
 #   exit 1  a gate failed, each named, and no tarball is written
@@ -212,7 +213,8 @@ main() {
     fi
     jq -cn --arg n "$name" --argjson l "$(record_base_images "$out/$name.metadata.json")" '{($n): $l}' > "$out/$name.base-images.json" \
       || { echo "$name: the base-image record could not be written, so it lists none" >&2; echo "{\"$name\":[]}" > "$out/$name.base-images.json"; }
-    base=$(base_commit "$repo")
+    base=""
+    [ "${JUDGE_AGAINST_BASE:-false}" != true ] || base=$(base_commit "$repo")
     [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi
   local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
