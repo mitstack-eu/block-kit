@@ -610,6 +610,16 @@ func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFir
 	}
 }
 
+func TestHelper_AbandonOfAStepThatNeverAdoptedAServerTheAccountNoLongerHoldsSucceeds(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14", func(s *robottest.Server) { s.Number = 7 })
+
+	err := h.helper.Abandon(context.Background(), h.target, robot.Pending{})
+
+	if err != nil {
+		t.Errorf("Abandon answered %v, want nil, since a server the account no longer holds has nothing left to clean", err)
+	}
+}
+
 func TestHelper_TheUserDataRetriesItsDepositUntilItLands(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	_, userData := beginAndRender(t, h, "read")
