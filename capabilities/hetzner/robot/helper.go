@@ -100,7 +100,6 @@ func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, e
 		return p, nil
 	}
 	if left, cleanErr := h.cleanUp(ctx, t, p); cleanErr != nil {
-		// The caller needs what is left to finish the clean-up through Abandon.
 		return left, errors.Join(err, &CleanUpFailed{Err: cleanErr, Left: left})
 	}
 	return Pending{}, err
@@ -117,8 +116,7 @@ func (e *CleanUpFailed) Error() string { return "cleaning up the helper's step: 
 
 func (e *CleanUpFailed) Unwrap() error { return e.Err }
 
-// begin arms the rescue system before the helper, whose user data names its key and host keys, and resets the server
-// before the window opens, so the helper never reaches the system the reset ends.
+// begin arms the rescue before the helper, whose user data names its keys, and resets before the window opens.
 func (h Helper) begin(ctx context.Context, t Target, server Server, args []string, p *Pending) error {
 	rescueIP, err := netip.ParseAddr(server.IP)
 	if err != nil || !rescueIP.Is4() {
@@ -151,8 +149,7 @@ func (h Helper) begin(ctx context.Context, t Target, server Server, args []strin
 	if err != nil {
 		return fmt.Errorf("creating the helper of server %d: %w", t.Server, err)
 	}
-	// Inspect's refusals ran before the rescue was armed; Adopt repeats them, since another subscription may have named
-	// the server since.
+	// Adopt repeats inspect's refusals, since another subscription may have named the server since.
 	if _, err := h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
 		return err
 	}
@@ -194,13 +191,11 @@ func cleanUpFailed(left Pending, err error) error {
 	return &CleanUpFailed{Err: err, Left: left}
 }
 
-// Abandon resets the server only while p owes it a reset, so a caller that lost its Pending passes Prepared and Booted,
-// since the lost step may have left the server in rescue; a failure is a *CleanUpFailed whose Left the next try takes.
+// Abandon cleans up as p says, so a caller that lost its Pending sets Prepared and Booted; it fails with *CleanUpFailed.
 func (h Helper) Abandon(ctx context.Context, t Target, p Pending) error {
 	return cleanUpFailed(h.cleanUp(ctx, t, p))
 }
 
-// cleanUp answers p as it left it, owing no reset once its own reset landed, so a retry never resets the server twice.
 func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handOffCleanupTimeout)
 	defer cancel()

@@ -68,8 +68,7 @@ func (c *Client) Adoptable(ctx context.Context, number int64, name string) (Serv
 	return server, nil
 }
 
-// Release clears the rescue, the keys named after name and the name, and admits all traffic, since Robot refuses to
-// disable a firewall that holds its internal rules; it leaves a server under any other name alone.
+// Release clears the rescue, keys and name, and opens a firewall Robot will not disable; it spares other names' servers.
 func (c *Client) Release(ctx context.Context, number int64, name string) error {
 	ctx = afresh(ctx)
 	server, err := c.GetServer(ctx, number)

@@ -57,8 +57,7 @@ func (c *Client) BootRescue(ctx context.Context, number int64, keyName string, k
 	return session, nil
 }
 
-// ArmRescue registers key as keyName and activates a rescue system admitting it alone, which the server boots only at
-// its next reset.
+// ArmRescue registers key as keyName and arms a rescue system admitting it alone, booted only at the next reset.
 func (c *Client) ArmRescue(ctx context.Context, number int64, keyName string, key RescueKey) (RescueSession, error) {
 	registered, err := c.CreateKey(ctx, keyName, key.AuthorizedKey())
 	if err != nil {
