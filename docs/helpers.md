@@ -3908,8 +3908,9 @@ and for a `Booted` one it resets the server into its disk.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
 on, and a repeat call returns nil. A block that lost its `Pending` passes
 one with `Prepared` and `Booted` set, since the lost step may have left the
-server in rescue. It leaves `Helper` and `Mailbox` empty when it no longer
-knows them, and then removes a lost helper by its own labels. A `Begin`
+server in rescue. A `Pending` with no `Helper` or `Mailbox` deletes no
+helper and closes no mailbox, so the block deletes a helper it lost track of
+itself. A `Begin`
 that fails halfway cleans up before it returns.
 When a clean-up fails, `Begin`, `Finish` and `Abandon` return a
 `*robot.CleanUpFailed`, whose `Left` is the step as the clean-up left it.
