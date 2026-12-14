@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
@@ -142,13 +143,15 @@ func oneLine(s string) string {
 
 // relay copies both ways until one side ends, logging why it ended unless that side simply closed.
 func (f *forwarder) relay(target string, client net.Conn, fromClient io.Reader, guard net.Conn, fromGuard io.Reader) {
-	done := make(chan error, 2)
-	go func() { _, err := io.Copy(guard, fromClient); done <- err }()
-	go func() { _, err := io.Copy(client, fromGuard); done <- err }()
-	if err := <-done; err != nil {
+	ended := make(chan error, 2)
+	var copies sync.WaitGroup
+	copies.Go(func() { _, err := io.Copy(guard, fromClient); ended <- err })
+	copies.Go(func() { _, err := io.Copy(client, fromGuard); ended <- err })
+	if err := <-ended; err != nil {
 		f.logger.Printf("egress forwarder's tunnel to %s broke: %v", target, err)
 	}
 	_ = client.Close()
 	_ = guard.Close()
-	<-done
+	// The first copy to stop says why the tunnel ended; the other stops at the latest at the closes above, so its error is left unread.
+	copies.Wait()
 }

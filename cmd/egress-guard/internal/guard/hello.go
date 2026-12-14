@@ -41,7 +41,7 @@ func (c *helloGate) expire() {
 	if !c.decided {
 		c.decided = true
 		c.log.WithField("reason", "no TLS hello arrived in time").Warn("egress guard closed a tunnel at its TLS hello")
-		_ = c.Conn.Close()
+		_ = c.Close()
 	}
 }
 
