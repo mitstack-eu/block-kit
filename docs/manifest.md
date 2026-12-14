@@ -402,15 +402,18 @@ explains.
 A block lists under `spec.reaches` every outside host its operator calls, so
 the platform can let the operator reach those hosts and no others. This
 section is for a block writer whose operator calls a provider's API, a
-customer's own address or any other host outside the cluster. Each entry is
-one exact host, never a pattern, because the egress guard in front of every
-operator opens a connection only to a host on its list.
+customer's own address or any other host outside the cluster or Docker host
+its operator runs on. That cluster or host runs an egress guard, a proxy that
+stands in front of every operator copy there and opens a connection only to a
+host on the block's list. The list therefore holds exact hosts and never a
+pattern.
 
-An entry is a fixed host, such as `api.example.com`, or a template whose
-placeholders the platform fills for each subscription. A placeholder in curly
-braces names a param or an output of the subscription and fills exactly one
-label, the part of a name between two dots. A port follows a colon and is 443
-when the entry names none.
+An entry is a fixed host, such as `api.example.com`, or a template that the
+platform fills into exact hosts, one set for each subscription of the block.
+A placeholder in curly braces fills exactly one label, the part of a name
+between two dots. Its name is the name of one of the block's params or
+outputs: a letter, then up to 62 letters, digits, underscores and hyphens. A
+port follows a colon and is 443 when the entry names none.
 
 ```yaml
 spec:
@@ -422,10 +425,15 @@ spec:
 ```
 
 A placeholder marked `:name`, as `{appHost:name}`, is a whole-name
-placeholder. It stands alone as the host, and a setting a person types fills
-it with a full name. A list output, a JSON array of strings, yields one host
-for each item. The platform refuses a filled value that holds a dot, a `*` or
-an address, so a placeholder never widens a template into many hosts.
+placeholder. It stands alone as the host, and the one-label rule does not
+apply to it: a setting a person types fills it with a full name, which must
+itself be one exact host.
+
+The kit is released ahead of the platform. Once the platform reads the
+field, it fills each template as follows. A list output, a JSON array of
+strings, yields one host for each item. A filled value that holds a dot, a
+`*` or an address is refused, so a placeholder never widens a template into
+many hosts.
 
 The parser refuses each entry below, naming its path, as in
 `spec.reaches[1]: "*.example.com" holds a wildcard`.
@@ -436,22 +444,37 @@ The parser refuses each entry below, naming its path, as in
 | `.example.com` or `api.example.com.` | It holds an empty label, so it names a suffix |
 | `api-[0-9].example.com` | A label holds a character no DNS label holds, so it is a pattern |
 | `10.0.0.1` or `2001:db8::1` | It is an IP address |
+| `127.1` or `0x7f.1` | Its last label starts with a digit, so a resolver could read it as an IPv4 address |
 | `10.0.0.0/8` | It is an IP range |
 | `https://api.example.com` | It carries a scheme |
 | `api.example.com/v1` | It carries a path |
 | an empty entry, or `:443` | It names no host |
 | `localhost` | It is a name of one label |
 | `api.example.com:22` | Port 22 is never admitted, since an operator opens no SSH connection |
+| `api.example.com:0443` or `api.example.com:+443` | The port is not written in plain digits without a leading zero |
 | `api-{region}.example.com` | A placeholder shares a label with text |
-| `{name}.com` or `api.{region}.com` | A placeholder sits in the last two labels, so the template would name hosts under any domain |
+| `{tenant}.com` or `api.{region}.com` | A placeholder sits in the last two labels, so the template would name hosts under any domain |
 | `api.{zone:name}` | A whole-name placeholder shares the host with other labels |
 
-The parser also refuses a capital letter, a label over 63 characters, a name
-over 253 characters, a port outside 1 to 65535 and an entry written twice.
-A manifest without the key parses as it always did, and `reaches: []` parses
-the same way. `contract.ParseReachTemplate` reads one entry into its labels,
-placeholders and port, and `contract.IsReachLabel` and `contract.IsReachHost`
-judge a filled value and a filled host by the same rules.
+The parser also refuses a capital letter in a fixed label, a label over 63
+characters, a name over 253 characters and a port outside 1 to 65535. It
+refuses an entry naming the host and port of an earlier one, so
+`api.example.com` and `api.example.com:443` cannot both appear. These rules
+go further than `manifest.schema.json` can state, so an editor that checks the
+schema alone accepts entries the parser refuses.
+
+Two fixed labels after the last placeholder keep a template to one owner's
+name only when those labels are not a suffix many owners share. The kit holds
+no list of such suffixes, so write no template ending in one, such as
+`{shop}.co.uk`.
+
+The key is optional. A manifest without it parses as it always did, and
+`reaches: []` parses the same way.
+
+The platform calls `contract.ParseReachTemplate` to read one entry into its
+labels, placeholders and port. It calls `contract.IsReachLabel` and
+`contract.IsReachHost` to judge a filled value and a filled host by the same
+rules the parser holds.
 
 ## The sections of a capability manifest
 
