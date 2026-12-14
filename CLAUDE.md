@@ -3,7 +3,7 @@
 Module path: `github.com/mitstack-eu/block-kit`.
 
 The kit is stdlib-only by design. No third-party dependency is ever added,
-however convenient one looks for a single call site. There are two
+however convenient one looks for a single call site. There are three
 exceptions.
 
 - `golang.org/x/crypto`, which `helpers/age` seals with, and the
@@ -12,6 +12,9 @@ exceptions.
 - The AWS SDK for Go, in the nested module `capabilities/s3store` alone. It is
   the S3-protocol client the kit uses for S3-compatible stores such as
   Scaleway, and it stays out of the main module.
+- Stripe's Smokescreen and what it builds on, in the nested module
+  `cmd/egress-guard` alone. It is the proxy the egress guard is built on, and
+  it stays out of the main module, so no block takes it in.
 
 Test with `go vet ./... && go test ./...`.
 
