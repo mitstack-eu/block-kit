@@ -38,16 +38,18 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
 	cases := []struct {
 		name, base, head string
-		noRange          bool
-		exit             int
-		naming           []string
-		notNaming        string
+		noRange, notAsked bool
+		exit              int
+		naming            []string
+		notNaming         string
 	}{
 		{name: "a raised binary carrying a new finding ID fails naming that ID alone", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10", "CVE-2026-11"),
 			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
 		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "ok: app passed every image gate"}},
 		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
 		{name: "with no base commit every finding is judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10"}},
+		{name: "a caller that did not ask for the base commit's judgement has every finding judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), notAsked: true, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10"}},
 	}
 	for _, c := range cases {
@@ -62,6 +64,9 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			if !c.noRange {
 				env = append(env, "SCAN_RANGE="+shas[1]+".."+shas[2])
 			}
+			if !c.notAsked {
+				env = append(env, "JUDGE_AGAINST_BASE=true")
+			}
 
 			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
 
@@ -69,8 +74,8 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			if c.notNaming != "" && strings.Contains(text, c.notNaming) {
 				t.Errorf("image-gates.sh stopped on a finding the base carried, %q:\n%s", c.notNaming, text)
 			}
-			if scansBase := strings.Contains(g.calls(), "block-kit-ci/app:base"); scansBase == c.noRange {
-				t.Errorf("trivy calls:\n%s\nwant the image built from the base commit scanned exactly when a base commit is named", g.calls())
+			if scansBase := strings.Contains(g.calls(), "block-kit-ci/app:base"); scansBase == (c.noRange || c.notAsked) {
+				t.Errorf("trivy calls:\n%s\nwant the image built from the base commit scanned exactly when the caller asks and a base commit is named", g.calls())
 			}
 		})
 	}

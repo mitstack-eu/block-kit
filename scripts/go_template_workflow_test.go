@@ -288,7 +288,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	notInput := func(k string) bool { return strings.Count(k, ".") != 3 || !strings.Contains(k, ".inputs.") }
 	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
-		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
+		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images judge-images-against-base login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
 		{"repository, ref, checkout-token-url and checkout-token-audience name the code to build, by default the caller's own, and the route and audience that exchange the run's identity",
 			inputOf(ci, "repository") + " " + inputOf(ci, "ref") + " " + inputOf(ci, "checkout-token-url") + " " + inputOf(ci, "checkout-token-audience"), "string '' string '' string '' string ''"},
 		{"runs-on and credential-runs-on list the runner labels of every job holding no OIDC grant and of every job holding one", inputOf(ci, "runs-on") + " " + inputOf(ci, "credential-runs-on"), `string '["ubuntu-latest"]' string '["ubuntu-latest"]'`},
@@ -363,9 +363,11 @@ func TestGoTemplate_JudgesTheImagesAndSettingsAgainstTheBaseCommitOfTheCallersOw
 		{"third-party-files is a command naming the files the caller takes from another project", inputOf(ci, "third-party-files") + " " + inputOf(sec, "third-party-files"), "string '' string ''"},
 		{"security and its scan step are handed it", fieldOf(ci, "jobs.security.with.third-party-files") + " " + stepWhere(sec, "scan", runs("scripts/scan-source.sh"))["env.THIRD_PARTY_FILES"],
 			"${{ inputs.third-party-files }} ${{ inputs.third-party-files }}"},
-		{"image checks out the caller's whole history, so the base commit is there to build", ownCheckout["with.fetch-depth"], "0"},
-		{"image names the commits the caller's own event brings, after the kit is in place and before the gates", scanRange(ci, "image") + " " + fmt.Sprint(order),
-			"inputs.repository == '' && inputs.ref == ''" + event + " true"},
+		{"judge-images-against-base asks the image gates to judge each image against the same image built from the base commit", inputOf(ci, "judge-images-against-base"), "boolean false"},
+		{"image hands the gates the input", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["env.JUDGE_AGAINST_BASE"], "${{ inputs.judge-images-against-base }}"},
+		{"image checks out the caller's whole history only when asked, so the base commit is there to build", ownCheckout["with.fetch-depth"], "${{ inputs.judge-images-against-base && '0' || '1' }}"},
+		{"image names the commits the caller's own event brings only when asked, after the kit is in place and before the gates", scanRange(ci, "image") + " " + fmt.Sprint(order),
+			"inputs.judge-images-against-base && inputs.repository == '' && inputs.ref == ''" + event + " true"},
 		{"security.yml names them with the same script", scanRange(sec, "scan"), "inputs.source-artifact == '' && inputs.ref == ''" + event},
 	})
 }
