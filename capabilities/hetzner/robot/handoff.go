@@ -120,14 +120,47 @@ func prepare(ctx context.Context, c *Client, t Target) (Server, VSwitch, error) 
 	if server, err = c.Adopt(ctx, t.Server, t.Name); err != nil {
 		return Server{}, VSwitch{}, err
 	}
+	vs, err := join(ctx, c, t)
+	return server, vs, err
+}
+
+// join couples an adopted server to its vSwitch and writes its firewall.
+func join(ctx context.Context, c *Client, t Target) (VSwitch, error) {
 	vs, err := c.Couple(ctx, t.VSwitch, t.Server)
 	if err != nil {
-		return Server{}, VSwitch{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
+		return VSwitch{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
 	}
 	if err := c.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
-		return Server{}, VSwitch{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
+		return VSwitch{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
 	}
-	return server, vs, nil
+	return vs, nil
+}
+
+// inspect makes every refusal prepare makes, writing nothing.
+func inspect(ctx context.Context, c *Client, t Target) (Server, error) {
+	server, err := c.Adoptable(ctx, t.Server, t.Name)
+	if err != nil {
+		return Server{}, err
+	}
+	if !slices.Contains(Locations, server.Location()) {
+		return Server{}, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
+			t.Server, server.DC)
+	}
+	return server, nil
+}
+
+// armRescue first deletes any key a step that died before its clean-up left behind, and resets nothing.
+func armRescue(ctx context.Context, c *Client, t Target) (RescueKey, []string, error) {
+	keyName := rescueKeyName(t)
+	if err := c.DeleteKeys(ctx, keyName); err != nil {
+		return RescueKey{}, nil, err
+	}
+	key, err := NewRescueKey()
+	if err != nil {
+		return RescueKey{}, nil, err
+	}
+	session, err := c.ArmRescue(ctx, t.Server, keyName, key)
+	return key, session.HostKeys, err
 }
 
 func rescueKeyName(t Target) string { return t.Name + "-rescue" }

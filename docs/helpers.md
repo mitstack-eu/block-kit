@@ -3677,12 +3677,14 @@ recorded in the workspace note
 |---|---|
 | `Name(subscriptionID)` | Gives the name a block adopts a server under: `robot.NamePrefix` and the whole subscription id, lowered, with any character outside a-z and 0-9 written as a hyphen, such as `mitstack-sub-0123456789ab` |
 | `Adopt(ctx, number, name)` | Names a ready server, whose name begins with `robot.NamePrefix`, and refuses one that is cancelled, absent, without a firewall or named by another subscription, before any write |
+| `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes and writes nothing, so a caller can refuse a server before its first write of another kind |
 | `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name` |
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
 | `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | Takes the server off and waits until Robot stops listing it, which took 152 seconds, then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
 | `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found |
 | `NewRescueKey()` and `BootRescue(ctx, number, keyName, key)` | Mints a one-time ed25519 key, registers it and resets the server into a rescue system that admits that key alone |
+| `ArmRescue(ctx, number, keyName, key)` | Registers the key and activates the rescue system for it, as `BootRescue` does, but resets nothing, so the server boots that system only at its next reset |
 | `LeaveRescue(ctx, session)` | Clears any activation Robot still holds and deletes the key, so the next reset boots the disk |
 
 A rescue boot answers the host keys Robot names in `RescueSession.HostKeys`.
@@ -3871,14 +3873,24 @@ step does:
    vSwitch subnet in `Address`, and in `Firewall` the Robot firewall it keeps
    once the step ends. `args` go to the script, the first naming the step,
    such as `read`. Before any write, `Begin` refuses a
-   server outside fsn1, nbg1 and hel1, the `robot.Locations`. It also refuses
-   an argument holding anything beyond letters, digits and `._:/+=@-`. It
-   then adopts the server, couples its vSwitch, writes the target's firewall
-   and boots the rescue system with a one-time key. Next it opens a mailbox
+   server outside fsn1, nbg1 and hel1, the `robot.Locations`, and every
+   server `Adopt` refuses, such as one another subscription named. It also
+   refuses an argument holding anything beyond letters, digits and
+   `._:/+=@-`. It
+   then registers a one-time key and activates the rescue system for it,
+   which the server boots only at its next reset. Next it opens a mailbox
    and creates the helper, whose outbound rules admit the rescue system's SSH
-   port and the port of the mailbox's upload address. Last, it admits SSH to
-   the server from the helper's address alone. The block keeps the `Pending`
-   somewhere a later request reads, such as a label on its own resources.
+   port and the port of the mailbox's upload address. Only once the helper
+   stands does it adopt the server, couple its vSwitch, write the target's
+   firewall and reset the server into the rescue system. Last, it admits SSH
+   to the server from the helper's address alone. So a helper the Cloud
+   refuses, such as one past the project's server limit, leaves the server
+   as it stood, and the error `Begin` returns wraps the Cloud's own. The
+   block keeps the `Pending` somewhere a later request reads, such as a
+   label on its own resources. Its `Prepared` field says whether this
+   subscription adopted the server, so its clean-up restores the target's
+   firewall, and `Booted` whether the server still owes a reset back to its
+   disk.
 2. `Finish(ctx, target, pending)` returns `(output string, done bool, err
    error)`. While the mailbox waits, it returns `done` false and changes
    nothing, and the block calls it again on a later request, such as after
@@ -3890,15 +3902,20 @@ step does:
    empty, it returns `done` true with an error. Whenever `done` is true it
    has already cleaned up.
 
-Cleaning up deletes the helper and the mailbox, clears the rescue boot and
-its key, restores the target's firewall and resets the server into its disk.
+Cleaning up deletes the helper and the mailbox and clears the rescue boot
+and its key. For a `Prepared` step it also restores the target's firewall,
+and for a `Booted` one it resets the server into its disk.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
-on. It resets the server even with an empty `Pending`, and a repeat call
-returns nil and resets the server again. A `Begin` that fails halfway cleans
-up before it returns. When a clean-up fails, `Begin` and `Finish` return a
-`*robot.CleanUpFailed`. `Begin` then still returns the `Pending`, so the
-block can record it and call `Abandon` again, and `Finish` still returns
-what the step printed.
+on, and a repeat call returns nil. A block that lost its `Pending` passes
+one with `Prepared` and `Booted` set, since the lost step may have left the
+server in rescue. A `Begin` that fails halfway cleans up before it returns.
+When a clean-up fails, `Begin`, `Finish` and `Abandon` return a
+`*robot.CleanUpFailed`, whose `Left` is the step as the clean-up left it.
+The block records `Left` and calls `Abandon` with it again. `Left` owes no
+reset once the clean-up's own reset landed, so the retry never resets a
+server that already booted its disk, such as a worker just written. `Begin`
+also returns `Left` as its `Pending`, and `Finish` still returns what the
+step printed.
 
 The helper holds the one-time key for at most 20 minutes, since it powers
 itself off then whatever its script does. The platform issues the mailbox's

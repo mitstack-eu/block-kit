@@ -66,6 +66,10 @@ type Helper struct {
 type Pending struct {
 	Helper  int64
 	Mailbox string
+	// Prepared is whether this subscription adopted the server, so its clean-up may write the target's firewall.
+	Prepared bool
+	// Booted is whether the server was reset into its rescue system and owes a reset back to its disk.
+	Booted bool
 }
 
 // StepFailed is a step whose rescue script, or the helper's login, exited non-zero; 255 is the helper's or its login's own failure.
@@ -78,73 +82,93 @@ func (e *StepFailed) Error() string {
 	return withOutput(fmt.Errorf("the rescue step exited %d", e.Status), strings.TrimSpace(e.Output)).Error()
 }
 
-// Begin leaves no helper, mailbox, key or rescue window behind when it fails.
+// Begin leaves no helper, mailbox, key or rescue window behind when it fails, and touches the server only once its
+// helper stands, so a helper the Cloud refuses leaves the server as it stood.
 func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, error) {
 	for _, a := range args {
 		if !stepArgRe.MatchString(a) {
 			return Pending{}, fmt.Errorf("refusing to send the rescue system the argument %q, which matches no pattern", a)
 		}
 	}
-	server, _, err := prepare(ctx, h.Robot, t)
+	server, err := inspect(ctx, h.Robot, t)
 	if err != nil {
 		return Pending{}, err
 	}
 	var p Pending
-	booted, err := h.begin(ctx, t, server, args, &p)
+	err = h.begin(ctx, t, server, args, &p)
 	if err == nil {
 		return p, nil
 	}
-	if cleanErr := h.cleanUp(ctx, t, p, booted); cleanErr != nil {
-		// The caller needs p to finish the clean-up through Abandon.
-		return p, errors.Join(err, &CleanUpFailed{Err: cleanErr})
+	if left, cleanErr := h.cleanUp(ctx, t, p); cleanErr != nil {
+		// The caller needs what is left to finish the clean-up through Abandon.
+		return left, errors.Join(err, &CleanUpFailed{Err: cleanErr, Left: left})
 	}
 	return Pending{}, err
 }
 
-// CleanUpFailed is a clean-up that left something of the step standing; Abandon with the same Pending tries again.
-type CleanUpFailed struct{ Err error }
+// CleanUpFailed is a clean-up that left something of the step standing; Abandon with Left tries again.
+type CleanUpFailed struct {
+	Err error
+	// Left is the step as the clean-up left it, owing no reset once the clean-up's own reset landed.
+	Left Pending
+}
 
 func (e *CleanUpFailed) Error() string { return "cleaning up the helper's step: " + e.Err.Error() }
 
 func (e *CleanUpFailed) Unwrap() error { return e.Err }
 
-func (h Helper) begin(ctx context.Context, t Target, server Server, args []string, p *Pending) (booted bool, err error) {
+// begin arms the rescue system before the helper, whose user data names its key and host keys, and resets the server
+// before the window opens, so the helper never reaches the system the reset ends.
+func (h Helper) begin(ctx context.Context, t Target, server Server, args []string, p *Pending) error {
 	rescueIP, err := netip.ParseAddr(server.IP)
 	if err != nil || !rescueIP.Is4() {
-		return false, fmt.Errorf("dedicated server %d names the address %q, which is no IPv4 address", t.Server, server.IP)
+		return fmt.Errorf("dedicated server %d names the address %q, which is no IPv4 address", t.Server, server.IP)
 	}
-	key, session, err := bootRescue(ctx, h.Robot, t)
-	booted = session.Fingerprint != ""
+	key, hostKeys, err := armRescue(ctx, h.Robot, t)
 	if err != nil {
-		return booted, err
+		return err
 	}
-	for _, k := range session.HostKeys {
+	for _, k := range hostKeys {
 		if !hostKeyRe.MatchString(k) {
-			return booted, fmt.Errorf("robot named the rescue host key fingerprint %q, which matches no pattern", k)
+			return fmt.Errorf("robot named the rescue host key fingerprint %q, which matches no pattern", k)
 		}
 	}
 	box, err := h.Mailboxes.Open(ctx)
 	if err != nil {
-		return booted, fmt.Errorf("opening the mailbox of server %d's helper: %w", t.Server, err)
+		return fmt.Errorf("opening the mailbox of server %d's helper: %w", t.Server, err)
 	}
 	p.Mailbox = box.ID
 	outbound, err := helperOutbound(rescueIP, box)
 	if err != nil {
-		return booted, err
+		return err
 	}
-	userData, err := helperUserData(key, session.HostKeys, rescueIP, h.Script, args, box)
+	userData, err := helperUserData(key, hostKeys, rescueIP, h.Script, args, box)
 	if err != nil {
-		return booted, err
+		return err
 	}
 	id, public, err := h.Cloud.CreateHelper(ctx, HelperServer{Name: t.Name + "-helper", Location: server.Location(), UserData: userData, Outbound: outbound})
 	p.Helper = id
 	if err != nil {
-		return booted, fmt.Errorf("creating the helper of server %d: %w", t.Server, err)
+		return fmt.Errorf("creating the helper of server %d: %w", t.Server, err)
+	}
+	// Inspect's refusals ran before the rescue was armed; Adopt repeats them, since another subscription may have named
+	// the server since.
+	if _, err := h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
+		return err
+	}
+	p.Prepared = true
+	if _, err := join(ctx, h.Robot, t); err != nil {
+		return err
+	}
+	// A reset Robot answers with an error may still have landed, so the step owes a reset from here on.
+	p.Booted = true
+	if err := h.Robot.Reset(ctx, t.Server); err != nil {
+		return fmt.Errorf("resetting server %d into the rescue system: %w", t.Server, err)
 	}
 	if _, err := h.Robot.OpenRescueWindow(ctx, t.Server, public); err != nil {
-		return booted, err
+		return err
 	}
-	return booted, nil
+	return nil
 }
 
 // Finish answers false while the helper has not deposited, and otherwise cleans up as Abandon does and answers the step's output or why there is none.
@@ -153,29 +177,31 @@ func (h Helper) Finish(ctx context.Context, t Target, p Pending) (string, bool, 
 	switch {
 	case errors.Is(err, mailbox.ErrMissing):
 		return "", true, errors.Join(fmt.Errorf("the platform holds no deposit from the helper of server %d: its mailbox expired empty, or a lost answer already took it", t.Server),
-			cleanUpFailed(h.cleanUp(ctx, t, p, true)))
+			cleanUpFailed(h.cleanUp(ctx, t, p)))
 	case err != nil:
 		return "", false, err
 	case !filled:
 		return "", false, nil
 	}
 	out, stepErr := readDeposit(content)
-	return out, true, errors.Join(stepErr, cleanUpFailed(h.cleanUp(ctx, t, p, true)))
+	return out, true, errors.Join(stepErr, cleanUpFailed(h.cleanUp(ctx, t, p)))
 }
 
-func cleanUpFailed(err error) error {
+func cleanUpFailed(left Pending, err error) error {
 	if err == nil {
 		return nil
 	}
-	return &CleanUpFailed{Err: err}
+	return &CleanUpFailed{Err: err, Left: left}
 }
 
-// Abandon resets the server even for an empty p, since a step whose Pending was lost may have left it in rescue.
+// Abandon resets the server only while p owes it a reset, so a caller that lost its Pending passes Prepared and Booted,
+// since the lost step may have left the server in rescue; a failure is a *CleanUpFailed whose Left the next try takes.
 func (h Helper) Abandon(ctx context.Context, t Target, p Pending) error {
-	return h.cleanUp(ctx, t, p, true)
+	return cleanUpFailed(h.cleanUp(ctx, t, p))
 }
 
-func (h Helper) cleanUp(ctx context.Context, t Target, p Pending, booted bool) error {
+// cleanUp answers p as it left it, owing no reset once its own reset landed, so a retry never resets the server twice.
+func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handOffCleanupTimeout)
 	defer cancel()
 	var errs []error
@@ -189,13 +215,19 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending, booted bool) e
 		errs = append(errs, fmt.Errorf("clearing the rescue activation of server %d: %w", t.Server, err))
 	}
 	errs = append(errs, h.Robot.DeleteKeys(ctx, rescueKeyName(t)))
-	if err := h.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
-		errs = append(errs, fmt.Errorf("restoring the firewall of server %d: %w", t.Server, err))
+	if p.Prepared {
+		if err := h.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
+			errs = append(errs, fmt.Errorf("restoring the firewall of server %d: %w", t.Server, err))
+		}
 	}
-	if booted {
-		errs = append(errs, h.Robot.Reset(ctx, t.Server))
+	if p.Booted {
+		if err := h.Robot.Reset(ctx, t.Server); err != nil {
+			errs = append(errs, fmt.Errorf("resetting server %d into its disk: %w", t.Server, err))
+		} else {
+			p.Booted = false
+		}
 	}
-	return errors.Join(errs...)
+	return p, errors.Join(errs...)
 }
 
 func readDeposit(content []byte) (string, error) {
