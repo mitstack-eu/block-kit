@@ -235,6 +235,9 @@ kind: Block
 metadata:
   id: fixture-block
 spec:
+  dependencies:
+    - name: fixture-dependency
+      version: ">=1.0"
   version: 1.4.2
   releaseClass: feature
   releaseNote: >-
@@ -262,6 +265,13 @@ YAML
   echo '[]' >"$API/$name/prs.json"
 }
 
+# commit_fixture <name> <message> commits the working copy of a fixture repository and publishes it to its bare remote.
+commit_fixture() {
+  git -C "$WORK/$1" add -A
+  git -C "$WORK/$1" commit -q -m "$2"
+  git -C "$WORK/$1" push -q "$ORG/$1" --tags main
+}
+
 # no_required_check <name> leaves the repository's main with no status check required.
 no_required_check() {
   echo '{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}' >"$API/$1/branch.json"
@@ -283,14 +293,36 @@ new_block holds-older-bump github.com/mitstack-eu/block-kit@v0.101.0
 echo '[{"number":7,"headRefName":"kit-bump/block-kit-v0.101.5"},{"number":8,"headRefName":"feature/MIT-1-unrelated"}]' >"$API/holds-older-bump/prs.json"
 new_block talos-block github.com/mitstack-eu/block-kit@v0.102.0 github.com/mitstack-eu/talos-cluster-kit@v0.238.0 github.com/mitstack-eu/talos-cluster-kit/operator@v0.238.0
 new_block no-go-mod-requirement
+
+# A kit-ref written in quotes moves like a bare one.
+sed -i 's/^      kit-ref: v0.101.0$/      kit-ref: "v0.101.0"/' "$WORK/holds-older-bump/.github/workflows/ci.yml"
+commit_fixture holds-older-bump "quote kit-ref"
+
+# An exclude block above the requirement names an older kit release the repository does not require.
+sed -i 's/^go 1.21$/go 1.21\n\nexclude (\n\tgithub.com\/mitstack-eu\/block-kit v0.101.0\n)/' "$WORK/already-past/go.mod"
+commit_fixture already-past "exclude an old kit release"
+
+# A repository that requires the kit but is no block carries no manifest.yaml.
+new_block no-manifest github.com/mitstack-eu/block-kit@v0.101.0
+git -C "$WORK/no-manifest" rm -q manifest.yaml
+commit_fixture no-manifest "no manifest"
+
+# A block pinned to an untagged kit commit after v0.103.0 requires the pseudo-version Go gives it, which sorts below v0.103.1.
+git -C "$WORK/block-kit" commit -q --allow-empty -m "untagged"
+PSEUDO="v0.103.1-0.$(TZ=UTC git -C "$WORK/block-kit" log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S)-$(git -C "$WORK/block-kit" rev-parse --short=12 HEAD)"
+git -C "$WORK/block-kit" commit -q --allow-empty -m "v0.103.1"
+git -C "$WORK/block-kit" tag v0.103.1
+git -C "$WORK/block-kit" push -q "$ORG/block-kit" --tags main
+new_block on-pseudo-version "github.com/mitstack-eu/block-kit@$PSEUDO"
+
 mkdir -p "$API/block-kit" "$API/talos-cluster-kit"
 printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' block-kit >"$API/block-kit/repo.json"
 printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' talos-cluster-kit >"$API/talos-cluster-kit/repo.json"
 
 {
-  printf '{"total_count":10,"repositories":['
+  printf '{"total_count":12,"repositories":['
   sep=""
-  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement; do
+  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version; do
     printf '%s{"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":false}' "$sep" "$name" "$name"
     sep=","
   done
@@ -313,6 +345,7 @@ assert_branch_file_has "the bump names its release a correctness fix" requires-k
 assert_branch_file_contains "the release note opens with the new version and names the kit release" requires-kit "$BUMP" manifest.yaml "1.4.3: the block builds on block-kit v0.102.0"
 assert_branch_file_lacks "the old release note is replaced" requires-kit "$BUMP" manifest.yaml "on a second port"
 assert_branch_file_has "the key after the release note survives" requires-kit "$BUMP" manifest.yaml "  endpoint: https://fixture.example.invalid/hooks"
+assert_branch_file_has "a version key nested under spec stays as it was" requires-kit "$BUMP" manifest.yaml '      version: ">=1.0"'
 assert_branch_file_contains "the bump moves the kit workflow's ref" requires-kit "$BUMP" .github/workflows/ci.yml "uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@v0.102.0"
 assert_branch_file_has "the bump moves kit-ref with it" requires-kit "$BUMP" .github/workflows/ci.yml "      kit-ref: v0.102.0"
 assert_branch_file_lacks "no workflow line names the old kit release" requires-kit "$BUMP" .github/workflows/ci.yml "v0.101.0"
@@ -343,6 +376,14 @@ assert_out_contains "the run names the repository with auto-merge off as refused
 assert_gh_called "the older bump is closed" "pr close 7" "mitstack-eu/holds-older-bump"
 assert_gh_not_called "a pull request that is no bump stays open" "pr close 8"
 assert_gh_called "a bump for the newer release replaces it" "pr create" "mitstack-eu/holds-older-bump" "--head $BUMP"
+assert_branch_file_has "a quoted kit-ref moves to the new release" holds-older-bump "$BUMP" .github/workflows/ci.yml '      kit-ref: "v0.102.0"'
+assert_gh_called "the search for an earlier bump of this release asks for its branch alone" "pr list" "mitstack-eu/holds-older-bump" "--head $BUMP"
+assert_gh_called "the search for older bumps reads past the first page of open pull requests" "pr list" "mitstack-eu/holds-older-bump" "--limit"
+
+# A repository requiring the kit with no manifest.yaml gets its go.mod raised alone.
+assert_branch_file_has "a repository with no manifest has its kit requirement raised" no-manifest "$BUMP" go.mod "require github.com/mitstack-eu/block-kit v0.102.0"
+assert_gh_called "a repository with no manifest gets its pull request" "pr create" "mitstack-eu/no-manifest" "--head $BUMP"
+if branch_file no-manifest "$BUMP" manifest.yaml >/dev/null; then bad "a repository with no manifest gets no manifest.yaml"; else ok; fi
 
 # The kits themselves and a repository requiring no kit get nothing.
 assert_gh_not_called "the talos block, already on v0.102.0, gets no block-kit bump" "pr create" "mitstack-eu/talos-block"
@@ -370,8 +411,14 @@ OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.102
 check "a run where one repository cannot be read exits 1" 1 $?
 assert_out_contains "the run names the bump an earlier run of the release opened" "already open: https://github.com/mitstack-eu/requires-kit/pull/100"
 assert_gh_not_called "a repository holding this release's bump gets no second pull request" "pr create" "mitstack-eu/requires-kit"
+assert_gh_called "auto-merge is armed again on the bump an earlier run opened" "pr merge" "https://github.com/mitstack-eu/requires-kit/pull/100" "--auto"
 assert_out_contains "the run names the repository whose protection could not be read as failed" "failed: mitstack-eu/no-required-check"
 assert_out_contains "the repositories after the failure are still judged" "refused: mitstack-eu/auto-merge-off"
+
+# --- a release whose version an untagged commit's pseudo-version sorts below ---
+: >"$LOG"
+OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
+assert_branch_file_has "a block on a pseudo-version below the release is bumped" on-pseudo-version "kit-bump/block-kit-v0.103.1" go.mod "require github.com/mitstack-eu/block-kit v0.103.1"
 
 # --- input refused where it enters ---
 OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version 0.102.0 2>&1)"
