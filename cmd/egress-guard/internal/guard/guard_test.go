@@ -116,7 +116,6 @@ func hosts(names ...string) []guard.Host {
 	return held
 }
 
-// twoBlocks is a set for two blocks, each reaching hosts of its own.
 func twoBlocks(c cluster) guard.Job {
 	return job(c, "two-blocks",
 		guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com", "api.example.com:80", "old.example.net", "api.example.com:22",
@@ -289,7 +288,6 @@ type tunnel struct {
 
 func (c tunnel) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
-// ask sends one proxy request as a copy would and returns the guard's answer and, when it opened a tunnel, the tunnel.
 func (r *rig) ask(t *testing.T, method, target string, header http.Header) (*http.Response, tunnel) {
 	t.Helper()
 	conn, err := net.Dial("tcp", r.addr)
@@ -504,7 +502,6 @@ func captureStderr(t *testing.T) *syncBuffer {
 	return captured
 }
 
-// awaitEither waits until the guard's log or the error output holds want, and returns what each holds then.
 func awaitEither(t *testing.T, want string, log, stderr *syncBuffer) (logged, errorOutput string) {
 	t.Helper()
 	deadline := time.After(waitLimit)

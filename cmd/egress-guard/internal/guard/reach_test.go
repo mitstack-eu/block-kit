@@ -25,7 +25,7 @@ const (
 	reachToken   = "reach-token-example"
 )
 
-// reachRoute stands in for the platform's reach route: it answers each fetch with the next job, holding a fetch whose after already names the job it would send.
+// reachRoute stands in for the platform's reach route: it answers each fetch with the next job queued, and holds the fetch until one is.
 type reachRoute struct {
 	server  *httptest.Server
 	jobs    chan guard.Job

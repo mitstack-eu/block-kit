@@ -60,7 +60,6 @@ func (g *standIn) seen() (asked []string, logged string) {
 	return slices.Clone(g.asked), g.log.String()
 }
 
-// startCopy names the stand-in guard and a token file in the copy's settings, writes token there unless it is empty, and starts the forwarder.
 func startCopy(t *testing.T, guard *standIn, token string) (proxyAddr, tokenFile string) {
 	t.Helper()
 	server := httptest.NewServer(guard)
@@ -89,7 +88,6 @@ func writeToken(t *testing.T, file, token string) {
 	}
 }
 
-// tunnel sends a request line to the forwarder as a copy's client does and, once answered 200, sends ping through the tunnel and reads its echo.
 func tunnel(t *testing.T, proxyAddr, requestLine string) (status, echoed string) {
 	t.Helper()
 	conn, err := net.Dial("tcp", proxyAddr)
@@ -114,7 +112,7 @@ func tunnel(t *testing.T, proxyAddr, requestLine string) (status, echoed string)
 
 func TestStart_StartsNothingWithoutAGuardAndRefusesSettingsNoTunnelCouldUse(t *testing.T) {
 	cases := []struct{ name, guard, tokenFile, wantErr string }{
-		{"no guard named starts nothing, so the copy calls directly as on AWS today", "", "", ""},
+		{"no guard named starts nothing, so the copy calls directly as on a host with no guard", "", "", ""},
 		{"a guard named with no token file is refused", "127.0.0.1:1", "", egressnames.TokenFileSetting + " names no token file"},
 		{"a guard address that is no host:port is refused", "guard", "token", "no host:port"},
 	}
