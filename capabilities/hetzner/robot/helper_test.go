@@ -44,9 +44,13 @@ type fakeHelperCloud struct {
 	failAfterCreate error
 	// failDeletes refuses that many deletes, leaving the helper standing.
 	failDeletes int
+	onCreate    func()
 }
 
 func (c *fakeHelperCloud) CreateHelper(_ context.Context, s robot.HelperServer) (int64, netip.Addr, error) {
+	if c.onCreate != nil {
+		c.onCreate()
+	}
 	if c.fail != nil {
 		return 0, netip.Addr{}, c.fail
 	}
@@ -394,6 +398,124 @@ func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T)
 	}
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Fatalf("Abandon after the failed clean-up: %v", err)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_AHelperTheCloudRefusesLeavesTheDedicatedServerUntouched(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	limit := errors.New("the project holds its limit of servers")
+	h.cloud.fail = limit
+	before := h.robot.State(number)
+
+	_, err := h.helper.Begin(context.Background(), h.target, "read")
+
+	if !errors.Is(err, limit) {
+		t.Fatalf("Begin answered %v, want the Cloud's refusal kept, so the caller can name it", err)
+	}
+	for _, w := range h.robot.Writes() {
+		if !strings.HasPrefix(w.Path, "/key") && !strings.HasPrefix(w.Path, "/boot/") {
+			t.Errorf("Begin wrote %s %s to Robot, want only the rescue key and the rescue activation, each undone", w.Method, w.Path)
+		}
+	}
+	if resets := h.robot.FirewallsAtReset(number); len(resets) != 0 {
+		t.Errorf("the server was reset %d times, want none, since no helper stood to use its rescue system", len(resets))
+	}
+	if after := h.robot.State(number); after.Name != before.Name || after.Booted != before.Booted || after.RescueActive {
+		t.Errorf("the server stands %+v, want it as it stood, %+v", after, before)
+	}
+	if keys := h.robot.Keys(); len(keys) != 0 {
+		t.Errorf("Robot still holds the keys %v", keys)
+	}
+	if open := h.platform.Open(); open != 0 {
+		t.Errorf("the platform holds %d open mailboxes, want 0", open)
+	}
+}
+
+func TestHelper_BeginResetsTheServerOnlyOnceItsHelperStands(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	resetsAtCreate := -1
+	h.cloud.onCreate = func() { resetsAtCreate = len(h.robot.FirewallsAtReset(number)) }
+
+	pending, err := h.helper.Begin(context.Background(), h.target, "read")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resetsAtCreate != 0 {
+		t.Errorf("the server was reset %d times before its helper was created, want none", resetsAtCreate)
+	}
+	resets := h.robot.FirewallsAtReset(number)
+	if len(resets) != 1 || slices.Contains(ruleNames(resets[0].Input), "rescue ssh") {
+		t.Errorf("the firewalls at each reset were %+v, want one reset, before the rescue window opens, so the helper never reaches the system the reset ends", resets)
+	}
+	if !pending.Booted {
+		t.Errorf("Begin answered %+v, want Booted, since the server owes a reset back to its disk", pending)
+	}
+}
+
+func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	ctx := context.Background()
+	pending, err := h.helper.Begin(ctx, h.target, "write")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\nwritten\n")); err != nil {
+		t.Fatal(err)
+	}
+	h.cloud.failDeletes = 1
+
+	_, done, err := h.helper.Finish(ctx, h.target, pending)
+
+	var cleanUp *robot.CleanUpFailed
+	if !done || !errors.As(err, &cleanUp) {
+		t.Fatalf("Finish answered done=%v, %v, want a *robot.CleanUpFailed", done, err)
+	}
+	if cleanUp.Left.Booted || cleanUp.Left.Helper != pending.Helper {
+		t.Fatalf("the clean-up left %+v, want helper %d without a reset owed, since its reset landed", cleanUp.Left, pending.Helper)
+	}
+	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	if resets := h.robot.FirewallsAtReset(number); len(resets) != 2 {
+		t.Errorf("the server was reset %d times, want 2, into its rescue system and back, and none by the retried clean-up, which would restart the worker just written", len(resets))
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	ctx := context.Background()
+	pending, err := h.helper.Begin(ctx, h.target, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
+		t.Fatal(err)
+	}
+	var refused atomic.Bool
+	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
+		if !refused.Load() && resp.Request.Method == http.MethodPost && strings.HasPrefix(resp.Request.URL.Path, "/reset/") {
+			refused.Store(true)
+			_ = resp.Body.Close()
+			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
+			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
+			resp.ContentLength = -1
+			resp.Header.Del("Content-Length")
+		}
+		return nil
+	})
+	h.helper.Robot = h.robot.ClientAt(proxy.URL)
+
+	_, _, err = h.helper.Finish(ctx, h.target, pending)
+
+	var cleanUp *robot.CleanUpFailed
+	if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted {
+		t.Fatalf("Finish answered %v with the reset refused %v, want a clean-up that leaves the reset owed", err, refused.Load())
+	}
+	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
+		t.Fatalf("Abandon: %v", err)
 	}
 	assertNothingLeft(t, h, true)
 }
