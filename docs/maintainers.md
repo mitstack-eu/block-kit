@@ -330,7 +330,8 @@ A kit tag changes nothing in a block until the block's `go.mod` requires it.
 So once the `release` job cuts a kit tag, the `bump` job opens that change in
 every repository that needs it. It calls the reusable workflow
 `.github/workflows/open-kit-bumps.yml`, which runs `scripts/open-kit-bumps.sh`.
-talos-cluster-kit's release job calls the same workflow for its own tags.
+The workflow takes the released module and its tag as inputs, so another
+kit's release job can call it for that kit's own tags.
 
 For a release such as v0.104.0, the script takes these steps in each
 repository the kit bump App is installed on:
@@ -363,7 +364,9 @@ kit tag is pushed, even when a later step of the `release` job fails, since a
 rerun of that job finds the tag already cut and plans nothing.
 
 The job mints a token of the kit bump App, a GitHub App the owner installs
-on the kit and block repositories only. The token lives one hour and holds
+only on the block repositories a bump may open in. Neither kit needs it,
+since the job reads block-kit through a public checkout, and the platform
+repository never holds it. The token lives one hour and holds
 contents, pull requests and workflows write, which a bump needs, since it
 edits `.github/workflows/ci.yml`. The App's ID comes from the repository
 variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
