@@ -3889,8 +3889,8 @@ step does:
    block keeps the `Pending` somewhere a later request reads, such as a
    label on its own resources. Its `Prepared` field says whether this
    subscription adopted the server, so its clean-up restores the target's
-   firewall, and `Booted` whether the server still owes a reset back to its
-   disk.
+   firewall. Its `Booted` field says whether the server was reset into the
+   rescue system and so still needs a reset back into its disk.
 2. `Finish(ctx, target, pending)` returns `(output string, done bool, err
    error)`. While the mailbox waits, it returns `done` false and changes
    nothing, and the block calls it again on a later request, such as after
@@ -3908,7 +3908,9 @@ and for a `Booted` one it resets the server into its disk.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
 on, and a repeat call returns nil. A block that lost its `Pending` passes
 one with `Prepared` and `Booted` set, since the lost step may have left the
-server in rescue. A `Begin` that fails halfway cleans up before it returns.
+server in rescue. It leaves `Helper` and `Mailbox` empty when it no longer
+knows them, and then removes a lost helper by its own labels. A `Begin`
+that fails halfway cleans up before it returns.
 When a clean-up fails, `Begin`, `Finish` and `Abandon` return a
 `*robot.CleanUpFailed`, whose `Left` is the step as the clean-up left it.
 The block records `Left` and calls `Abandon` with it again. `Left` owes no
@@ -3916,10 +3918,12 @@ reset once the clean-up's own reset landed, so the retry never resets a
 server that already booted its disk, such as one whose new system was just
 written. A clean-up that cannot clear the rescue boot resets nothing, since
 the reset would boot the rescue system again, and `Left` still owes it. A
-step that never adopted its server leaves the boot and firewall of a server
-another subscription named since alone, and deletes only its own key. `Begin`
-also returns `Left` as its `Pending`, and `Finish` still returns what the
-step printed.
+step that never adopted its server first reads the server's name straight
+from Robot. When another subscription has named the server in the meantime,
+the clean-up deletes only its own key and leaves that server's boot and
+firewall alone. When the account no longer holds the server, nothing is left
+to clean there. A `Begin` whose clean-up failed returns `Left` as its
+`Pending`, and `Finish` still returns what the step printed.
 
 The helper holds the one-time key for at most 20 minutes, since it powers
 itself off then whatever its script does. The platform issues the mailbox's

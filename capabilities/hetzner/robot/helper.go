@@ -214,7 +214,7 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 	errs = append(errs, h.Robot.DeleteKeys(ctx, rescueKeyName(t)))
 	if !p.Prepared {
 		// A server another subscription named between Begin's refusals and its Adopt is that subscription's to boot.
-		server, err := h.Robot.GetServer(ctx, t.Server)
+		server, err := h.Robot.GetServer(afresh(ctx), t.Server)
 		switch {
 		case ErrorCode(err) == "SERVER_NOT_FOUND":
 			return p, errors.Join(errs...)
