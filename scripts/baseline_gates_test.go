@@ -47,7 +47,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	}{
 		{name: "a raised binary carrying a new finding ID fails naming that ID alone", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10", "CVE-2026-11"),
 			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
-		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "ok: app passed every image gate"}},
+		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "the binaries of the 1 Go module(s)", "ok: app passed every image gate"}},
 		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
 		{name: "with no base commit every finding is judged as new, saying so", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "no base commit is named for this run, so every finding is judged as new"}},
@@ -63,6 +63,10 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
 		{name: "a binary of a module declared in a block stays strict", base: own, head: own, mod: "module (\n\texample.com/app\n)\n\ngo 1.26\n", exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a binary of a module declared in a go.mod with Windows line endings stays strict", base: own, head: own, mod: "module example.com/app\r\n\r\ngo 1.26\r\n", exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a repository declaring no Go module has every finding judged as new, saying so", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"),
+			modPath: "README.md", mod: "# app\n", exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "the repository declares no Go module, so every finding is judged as new"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -150,6 +154,10 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "no base image the build pulled starts this image"}},
 		{name: "a base image named by its tag alone stays strict, since the base commit's build would pull whatever the tag names then", layer: "sha256:a1", from: "node", layers: `["sha256:a1"]`,
 			tagOnly: true, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "node:22 is not pinned by its digest"}},
+		{name: "a base image of the repository's owner served under another registry's path stays strict", layer: "sha256:a1", from: "harbor.example.net/proxy/ghcr.io/example/base",
+			layers: `["sha256:a1"]`, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "harbor.example.net/proxy/ghcr.io/example/base:22@" + digest + " is the repository owner's own"}},
+		{name: "a base image whose layers cannot be read stays strict, saying which", layer: "sha256:a1", from: "node", layers: `null`, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70", "the layers of node:22@" + digest + " cannot be read"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

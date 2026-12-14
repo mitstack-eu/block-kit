@@ -252,6 +252,16 @@ func TestRun_JudgeRefusesAnImageBaselineNamingNoModuleTheRepositoryBuilds(t *tes
 	}
 }
 
+func TestRun_JudgeRefusesAnEmptyOwnModule(t *testing.T) {
+	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
+
+	code, out, _ := judgeAgainst(t, "trivy-image", kubectl, kubectl, "-own-module", "")
+
+	if code != 2 || !strings.Contains(out, "-own-module") {
+		t.Errorf("judge -own-module \"\" = %d; want 2 naming -own-module, since an empty name matches no binary\n%s", code, out)
+	}
+}
+
 func TestRun_JudgeCarriesNoFindingWhoseExceptionItRefuses(t *testing.T) {
 	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
 	exceptions := writeTemp(t, t.TempDir(), "exceptions.yaml", "exceptions:\n  - rule: trivy:CVE-2026-10\n    object: stdlib@v1.35.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 2026-12-31\n")
