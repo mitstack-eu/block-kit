@@ -439,15 +439,25 @@ func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJo
 			cases = append(cases, field{job + " runs no docker login", strconv.FormatBool(slices.ContainsFunc(jobSteps(all, job), runs("docker login"))), "false"})
 		}
 	}
+	// The caller's setup command may pull an image too, so the build job logs in before it.
+	callerCode := map[string][]string{"build": {`"$SETUP"`, builders["build"]}, "image": {builders["image"]}}
 	for _, job := range slices.Sorted(maps.Keys(builders)) {
 		steps := jobSteps(all, job)
-		at, build := slices.IndexFunc(steps, runs("docker login ghcr.io")), slices.IndexFunc(steps, runs(builders[job]))
+		at, out := slices.IndexFunc(steps, runs("docker login ghcr.io")), slices.IndexFunc(steps, runs("docker logout ghcr.io"))
+		first, last := len(steps), -1
+		for _, script := range callerCode[job] {
+			i := slices.IndexFunc(steps, runs(script))
+			first, last = min(first, i), max(last, i)
+		}
 		step := stepWhere(all, job, runs("docker login ghcr.io"))
 		cases = append(cases,
 			field{job + " logs in with the token on standard input", step["run"], login},
 			field{job + " logs in with the job's own token and actor", step["env.GHCR_TOKEN"] + " " + step["env.GHCR_USER"], "${{ github.token }} ${{ github.actor }}"},
 			field{job + " logs in only for the caller's own code", step["if"], "inputs.repository == ''"},
-			field{job + " logs in before its build", strconv.FormatBool(at >= 0 && at < build), "true"},
+			field{job + " logs in before any of the caller's code runs", strconv.FormatBool(at >= 0 && first >= 0 && at < first), "true"},
+			// A self-hosted runner keeps its home folder, where docker stores the login, between runs.
+			field{job + " logs out after the caller's code, however it ended", strconv.FormatBool(out > last), "true"},
+			field{job + " logs out whenever it logged in", stepWhere(all, job, runs("docker logout ghcr.io"))["if"], "always() && inputs.repository == ''"},
 		)
 	}
 
