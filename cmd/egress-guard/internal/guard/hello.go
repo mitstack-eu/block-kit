@@ -26,12 +26,25 @@ type helloInfo struct {
 // helloGate holds every byte the copy writes until a whole ClientHello has arrived and passed check, so a refused host receives none.
 type helloGate struct {
 	net.Conn
-	check func(helloInfo) error
-	log   *logrus.Entry
+	check  func(helloInfo) error
+	log    *logrus.Entry
+	expiry *time.Timer
 
 	mu      sync.Mutex
+	decided bool
 	passed  bool
 	pending []byte
+}
+
+// expire closes the tunnel when no hello has been judged in time, so a copy that never speaks holds no connection to its host open.
+func (c *helloGate) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.decided {
+		c.decided = true
+		c.log.WithField("reason", "no TLS hello arrived in time").Warn("egress guard closed a tunnel at its TLS hello")
+		_ = c.Conn.Close()
+	}
 }
 
 func (c *helloGate) Write(p []byte) (int, error) {
@@ -50,6 +63,8 @@ func (c *helloGate) Write(p []byte) (int, error) {
 	case err == nil:
 		err = c.check(hello)
 	}
+	c.expiry.Stop()
+	c.decided = true
 	if err != nil {
 		c.log.WithField("reason", err.Error()).Warn("egress guard closed a tunnel at its TLS hello")
 		_ = c.Conn.Close()

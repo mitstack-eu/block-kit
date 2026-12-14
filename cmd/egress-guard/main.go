@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -19,15 +21,22 @@ import (
 
 const shutdownGrace = 10 * time.Second
 
-func main() {
-	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "egress-guard:", err)
-		os.Exit(1)
+func main() { os.Exit(start(os.Args[1:], os.Stdout)) }
+
+// start runs the guard and returns its exit code, writing why it stopped as one line of its JSON log.
+func start(args []string, out io.Writer) int {
+	err := run(args, out)
+	if err == nil {
+		return 0
 	}
+	line, _ := json.Marshal(map[string]string{"level": "error", "msg": "egress guard stopped", "error": err.Error()})
+	_, _ = fmt.Fprintf(out, "%s\n", line)
+	return 1
 }
 
-func run(args []string) error {
+func run(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("egress-guard", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	origin := flags.String("origin", "", "the https origin of the platform's reach route")
 	subscription := flags.String("subscription", "", "the subscription whose reach set the guard follows")
 	tokenFile := flags.String("token-file", "", "the file holding the guard's bearer token for the reach route")
@@ -46,7 +55,7 @@ func run(args []string) error {
 	if *deny != "" {
 		denyRanges = strings.Split(*deny, ",")
 	}
-	g, err := guard.New(guard.Options{DenyRanges: denyRanges, Log: os.Stdout})
+	g, err := guard.New(guard.Options{DenyRanges: denyRanges, Log: out})
 	if err != nil {
 		return err
 	}
@@ -56,7 +65,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", *listen, err)
 	}
-	server := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: g.ErrorLog("http")}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	followed := make(chan error, 1)

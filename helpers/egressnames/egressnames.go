@@ -4,7 +4,11 @@ package egressnames
 import (
 	"fmt"
 	"regexp"
+	"time"
 )
+
+// ReachHoldLimit is the longest the platform's reach route holds a fetch whose after already names the current set.
+const ReachHoldLimit = 50 * time.Second
 
 const (
 	CopyBlockLabel          = "mitstack.dev/copy-of-block"

@@ -1889,7 +1889,8 @@ into the copy's pod:
 | `MITSTACK_EGRESS_TOKEN_FILE`, the constant `egressnames.TokenFileSetting` | The path of the copy's token for the guard, such as `/var/run/secrets/mitstack-egress/token` |
 
 When the first setting is empty, as on a host with no guard, `Start` starts
-nothing and returns an empty string, and every call goes out directly. When it
+nothing, logs that it found no guard and returns an empty string, and every
+call goes out directly. When it
 names a guard, `Start` serves a small forwarder on a loopback address and
 points `HTTPS_PROXY` at it. Go's standard HTTP client reads `HTTPS_PROXY` once,
 at its first call through a proxy, which is why `Start` comes first. `Start`
@@ -1904,7 +1905,9 @@ the same tunnel, carrying the token in the `Proxy-Authorization` header. When
 the guard refuses, the client gets a 502 whose reason names the host and the
 guard's answer. Neither that answer nor the forwarder's log line holds the
 token. A missing or empty token file fails the call with an error naming
-`MITSTACK_EGRESS_TOKEN_FILE`.
+`MITSTACK_EGRESS_TOKEN_FILE` and the file. A guard that cannot be reached, or
+gives no answer within ten seconds, fails the call with an error saying so,
+and the forwarder logs a tunnel that breaks with the cause.
 
 `Start` sets `HTTPS_PROXY` alone, so the forwarder carries HTTPS calls and a
 plain HTTP call never reaches it. An HTTPS call to a service inside the
@@ -1950,7 +1953,27 @@ all of these hold:
 5. The copy's TLS hello names that same host as its server name and carries
    no encrypted hello. The host receives no byte before this check passes.
 
-When a new set drops a host, the guard closes every open tunnel to it.
+When a new set drops a host, the guard closes every open tunnel to it. A
+tunnel whose copy sends no TLS hello within ten seconds is closed as well.
+
+### How the guard follows its reach route
+
+The route holds a fetch for at most `egressnames.ReachHoldLimit` while the
+set has not changed. The guard gives up a fetch that takes longer than that
+limit plus a short margin, and asks again. When an answer repeats the version
+the guard already holds and comes back within a second, the guard waits out
+the rest of that second before it asks again.
+
+When the route answers 401, 403, 404 or 410, the token or the subscription
+will not work again. The guard then stops, and its restart reads the token
+file afresh and refuses every call until its first set lands. Any other
+failure, such as a 5xx answer, a network error or an answer it cannot read,
+may pass. The guard logs it, keeps the set it holds, and asks again after a
+wait that doubles from one second up to thirty. A `Retry-After` header on the
+answer sets that wait, capped at thirty seconds.
+
+The guard writes every line as JSON on its standard output, including why it
+could not start.
 
 ## Signing a node report
 

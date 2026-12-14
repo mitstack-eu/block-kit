@@ -2,6 +2,7 @@
 package guard
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,16 +55,21 @@ type Options struct {
 	LookupIP   func(ctx context.Context, host string) ([]net.IP, error)
 	Dial       func(ctx context.Context, network, address string) (net.Conn, error)
 	Log        io.Writer
+	// HelloTimeout bounds how long a tunnel waits for the copy's TLS hello; zero takes helloLimit.
+	HelloTimeout time.Duration
 }
+
+const helloLimit = 10 * time.Second
 
 // Guard holds the set it last applied and the Smokescreen proxy that enforces it.
 type Guard struct {
-	held    atomic.Pointer[heldSet]
-	applyMu sync.Mutex
-	tracker *conntrack.Tracker
-	proxy   http.Handler
-	log     *logrus.Logger
-	dial    func(ctx context.Context, network, address string) (net.Conn, error)
+	held         atomic.Pointer[heldSet]
+	applyMu      sync.Mutex
+	tracker      *conntrack.Tracker
+	proxy        http.Handler
+	log          *logrus.Logger
+	dial         func(ctx context.Context, network, address string) (net.Conn, error)
+	helloTimeout time.Duration
 }
 
 type hostPort struct {
@@ -92,7 +98,7 @@ func New(opts Options) (*Guard, error) {
 	if opts.Log != nil {
 		logger.SetOutput(opts.Log)
 	}
-	g := &Guard{log: logger, dial: opts.Dial}
+	g := &Guard{log: logger, dial: opts.Dial, helloTimeout: cmp.Or(opts.HelloTimeout, helloLimit)}
 	if g.dial == nil {
 		g.dial = (&net.Dialer{}).DialContext
 	}
@@ -118,16 +124,21 @@ func New(opts Options) (*Guard, error) {
 		return nil, err
 	}
 	proxy := smokescreen.BuildProxy(config)
-	proxy.Logger = log.New(goproxyLog{logger}, "", 0)
+	proxy.Logger = g.ErrorLog("goproxy")
 	g.proxy = proxy
 	return g, nil
 }
 
-// goproxyLog keeps goproxy's lines in the guard's JSON log, since goproxy writes to the error output by default.
-type goproxyLog struct{ log *logrus.Logger }
+// ErrorLog writes each line a library logs into the guard's JSON log under source, since such a library writes to the error output by default.
+func (g *Guard) ErrorLog(source string) *log.Logger { return log.New(logLines{g.log, source}, "", 0) }
 
-func (w goproxyLog) Write(p []byte) (int, error) {
-	w.log.WithField("source", "goproxy").Warn(strings.TrimSpace(string(p)))
+type logLines struct {
+	log    *logrus.Logger
+	source string
+}
+
+func (w logLines) Write(p []byte) (int, error) {
+	w.log.WithField("source", w.source).Warn(strings.TrimSpace(string(p)))
 	return len(p), nil
 }
 
@@ -147,7 +158,10 @@ func (g *Guard) Apply(job Job) {
 		}
 		host, port, err := splitHostPort(ic.OutboundHost)
 		if err != nil || !next.admits(ic.Role, host, port) {
-			_ = ic.Close()
+			if err := ic.Close(); err != nil {
+				g.log.WithFields(logrus.Fields{"version": next.version, "role": ic.Role, "host": ic.OutboundHost, "error": err.Error()}).Error("egress guard could not close a tunnel the set no longer admits")
+				return true
+			}
 			closed++
 		}
 		return true
@@ -157,6 +171,9 @@ func (g *Guard) Apply(job Job) {
 
 func (g *Guard) build(job Job) *heldSet {
 	set := &heldSet{version: job.Version, keys: job.Keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}}
+	if err := reportproof.CheckKeySet(job.Keys); err != nil {
+		g.drop(job.Version, "", "", err.Error())
+	}
 	shared := map[string]bool{}
 	for _, b := range job.Blocks {
 		if err := egressnames.CheckBlockID(b.Block); err != nil {
@@ -329,9 +346,11 @@ func (g *Guard) dialGated(ctx context.Context, network, address string, timeout 
 	if err != nil {
 		return nil, err
 	}
-	return &helloGate{Conn: conn, check: func(hello helloInfo) error {
+	gate := &helloGate{Conn: conn, check: func(hello helloInfo) error {
 		return g.checkHello(sctx.Decision.Role, host, port, hello)
-	}, log: g.log.WithFields(logrus.Fields{"role": sctx.Decision.Role, "host": host, "port": port})}, nil
+	}, log: g.log.WithFields(logrus.Fields{"role": sctx.Decision.Role, "host": host, "port": port})}
+	gate.expiry = time.AfterFunc(g.helloTimeout, gate.expire)
+	return gate, nil
 }
 
 const encryptedClientHello = 0xfe0d

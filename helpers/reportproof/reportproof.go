@@ -133,7 +133,7 @@ func verifiedPayload(what, jws string, keySet []byte) ([]byte, error) {
 	if len(parts) != 3 || decodeSegment(parts[0], &header) != nil {
 		return nil, fmt.Errorf("the %s is not a compact JWS", what)
 	}
-	keys, err := publicKeys(keySet)
+	keys, _, err := publicKeys(keySet)
 	if err != nil {
 		return nil, errors.New("the recorded key set cannot be read")
 	}
@@ -160,18 +160,34 @@ func verifies(alg string, key crypto.PublicKey, input, signature []byte) bool {
 	return false
 }
 
-func publicKeys(keySet []byte) (map[string]crypto.PublicKey, error) {
+// CheckKeySet returns why keySet holds no key or a key no signature could verify against, or nil when every key in it is usable.
+func CheckKeySet(keySet []byte) error {
+	keys, unusable, err := publicKeys(keySet)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the key set cannot be read: %w", err)
+	case len(unusable) > 0:
+		return fmt.Errorf("the key set's keys %q cannot be used", unusable)
+	case len(keys) == 0:
+		return errors.New("the key set holds no key")
+	}
+	return nil
+}
+
+// publicKeys returns each usable key of keySet by its kid, and the kids of the keys it cannot use.
+func publicKeys(keySet []byte) (map[string]crypto.PublicKey, []string, error) {
 	var set struct {
 		Keys []struct{ Kty, Crv, Kid, N, E, X string } `json:"keys"`
 	}
 	if err := json.Unmarshal(keySet, &set); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys := map[string]crypto.PublicKey{}
 	kids := map[string]bool{}
+	var unusable []string
 	for _, k := range set.Keys {
 		if k.Kid == "" || kids[k.Kid] {
-			return nil, errors.New("a kid is empty or repeated")
+			return nil, nil, errors.New("a kid is empty or repeated")
 		}
 		kids[k.Kid] = true
 		n, errN := base64.RawURLEncoding.DecodeString(k.N)
@@ -182,9 +198,11 @@ func publicKeys(keySet []byte) (map[string]crypto.PublicKey, error) {
 			keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
 		case k.Kty == "OKP" && k.Crv == "Ed25519" && errX == nil && len(x) == ed25519.PublicKeySize:
 			keys[k.Kid] = ed25519.PublicKey(x)
+		default:
+			unusable = append(unusable, k.Kid)
 		}
 	}
-	return keys, nil
+	return keys, unusable, nil
 }
 
 type audience []string

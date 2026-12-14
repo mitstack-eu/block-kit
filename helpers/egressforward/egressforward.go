@@ -18,12 +18,14 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
-const dialTimeout = 10 * time.Second
+// dialTimeout bounds reaching the guard and reading its answer to a tunnel request.
+var dialTimeout = 10 * time.Second
 
 // Start points HTTPS_PROXY at a loopback forwarder when the copy's settings name a guard, and a copy calls it before any call out, since Go's standard client reads HTTPS_PROXY once.
 func Start(ctx context.Context, logger *log.Logger) (string, error) {
 	guard := os.Getenv(egressnames.GuardAddressSetting)
 	if guard == "" {
+		logger.Printf("%s names no egress guard, so the copy calls out directly", egressnames.GuardAddressSetting)
 		return "", nil
 	}
 	if _, _, err := net.SplitHostPort(guard); err != nil {
@@ -77,8 +79,9 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	guard, guardReader, err := f.open(r.Context(), r.Host)
 	if err != nil {
-		f.logger.Printf("egress forwarder refused the tunnel to %s: %v", r.Host, err)
-		answer(client, http.StatusBadGateway, err.Error())
+		reason := oneLine(err.Error())
+		f.logger.Printf("egress forwarder refused the tunnel to %s: %s", r.Host, reason)
+		_, _ = fmt.Fprintf(client, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", http.StatusBadGateway, reason)
 		return
 	}
 	defer guard.Close()
@@ -86,58 +89,67 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.logger.Printf("egress forwarder could not answer the tunnel to %s: %v", r.Host, err)
 		return
 	}
-	relay(client, buffered.Reader, guard, guardReader)
+	f.relay(r.Host, client, buffered.Reader, guard, guardReader)
 }
 
 // open reads the token afresh, since the kubelet renews the file in place, and asks the guard for a tunnel to target with it.
 func (f *forwarder) open(ctx context.Context, target string) (net.Conn, *bufio.Reader, error) {
 	raw, err := os.ReadFile(f.tokenFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the token file %s that %s names cannot be read: %w", f.tokenFile, egressnames.TokenFileSetting, err)
+	}
 	token := strings.TrimSpace(string(raw))
-	if err != nil || token == "" {
-		return nil, nil, fmt.Errorf("the token file %s names holds no token", egressnames.TokenFileSetting)
+	if token == "" {
+		return nil, nil, fmt.Errorf("the token file %s that %s names holds no token", f.tokenFile, egressnames.TokenFileSetting)
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", f.guard)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the egress guard at %s cannot be reached", f.guard)
+		return nil, nil, fmt.Errorf("the egress guard at %s cannot be reached: %w", f.guard, err)
 	}
-	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
+	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
 	connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target,
 		Header: http.Header{"Proxy-Authorization": {"Bearer " + token}}}
 	reader := bufio.NewReader(conn)
-	if err := connect.Write(conn); err != nil {
-		_ = conn.Close()
-		return nil, nil, fmt.Errorf("the egress guard at %s could not be asked for %s", f.guard, target)
+	resp, err := asked(connect, conn, reader)
+	if !stop() && err == nil {
+		err = errors.New("the answer came after the dial timeout")
 	}
-	resp, err := http.ReadResponse(reader, connect)
 	if err != nil {
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("the egress guard at %s gave no answer for %s", f.guard, target)
+		return nil, nil, fmt.Errorf("the egress guard at %s gave no answer for %s: %w", f.guard, target, err)
 	}
-	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("the egress guard refused %s with %s %s", target, resp.Status, oneLine(resp.Header.Get("X-Smokescreen-Error")))
+		return nil, nil, fmt.Errorf("the egress guard refused %s with %s %s", target, resp.Status, resp.Header.Get("X-Smokescreen-Error"))
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return conn, reader, nil
 }
 
-// answer writes the status line itself, since Go's client reports a refused CONNECT by its reason phrase alone.
-func answer(client net.Conn, status int, reason string) {
-	_, _ = fmt.Fprintf(client, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, oneLine(reason))
+func asked(connect *http.Request, conn net.Conn, reader *bufio.Reader) (*http.Response, error) {
+	if err := connect.Write(conn); err != nil {
+		return nil, err
+	}
+	resp, err := http.ReadResponse(reader, connect)
+	if err != nil {
+		return nil, err
+	}
+	return resp, resp.Body.Close()
 }
 
 func oneLine(s string) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
 }
 
-func relay(client net.Conn, fromClient io.Reader, guard net.Conn, fromGuard io.Reader) {
-	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(guard, fromClient); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(client, fromGuard); done <- struct{}{} }()
-	<-done
+// relay copies both ways until one side ends, logging why it ended unless that side simply closed.
+func (f *forwarder) relay(target string, client net.Conn, fromClient io.Reader, guard net.Conn, fromGuard io.Reader) {
+	done := make(chan error, 2)
+	go func() { _, err := io.Copy(guard, fromClient); done <- err }()
+	go func() { _, err := io.Copy(client, fromGuard); done <- err }()
+	if err := <-done; err != nil {
+		f.logger.Printf("egress forwarder's tunnel to %s broke: %v", target, err)
+	}
 	_ = client.Close()
 	_ = guard.Close()
 	<-done
