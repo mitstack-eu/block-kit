@@ -180,7 +180,7 @@ func TestGoTemplate_EveryGoSetupReadsItsGoFromAGoMod(t *testing.T) {
 	}
 }
 
-// A tree whose modules all sit in subfolders has no go.mod at its root, so each job building or scanning the caller's code names the go.mod to read once its tree is in place.
+// A tree whose modules all sit in subfolders has no go.mod at its root, so the build and govulncheck jobs name the go.mod to read once the tree is in place.
 func TestGoTemplate_NamesTheCallersGoModOnceItsTreeIsInPlaceAndBeforeGoIsSetUp(t *testing.T) {
 	all := templateFields(t, "ci-go.yml")
 	for _, job := range []string{"build", "govulncheck"} {

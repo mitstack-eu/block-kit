@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// npmStub logs each call with the folder it ran in, and runs a package.json script the way npm run does.
 const npmStub = `#!/usr/bin/env bash
 printf '%s %s\n' "${PWD#"$REPO"/}" "$*" >> "$STUB_LOG/npm.calls"
 case "$1" in
@@ -22,12 +21,10 @@ case "$1" in
 esac
 `
 
-// builtFrontend is a package.json whose build writes the folder the Go code embeds, as vite build writes dist.
 const builtFrontend = `{"scripts":{"build":"mkdir -p dist && echo '<html></html>' > dist/index.html"}}`
 
 const rootModule = "module example.com/app\n\ngo 1.26\n"
 
-// embeddingPackage is a Go file of package m embedding the folders patterns names.
 func embeddingPackage(path, patterns string) change {
 	return writes(path, "package m\n\nimport \"embed\"\n\n//go:embed "+patterns+"\nvar UI embed.FS\n")
 }
@@ -54,7 +51,6 @@ func (f *frontendRun) run(args ...string) (string, int) {
 	return runBash(f.t, f.env, append([]string{"embedded-frontends.sh"}, args...)...)
 }
 
-// output returns the value the script wrote to GITHUB_OUTPUT under name, or <unset>.
 func (f *frontendRun) output(name string) string {
 	f.t.Helper()
 	for _, line := range strings.Split(readLog(f.t, f.out), "\n") {
@@ -96,6 +92,12 @@ func TestEmbeddedFrontends_ListsEachFrontendWhoseBuiltFolderAGoPackageEmbedsAndT
 			[]change{writes("svc/go.mod", "module example.com/svc\n\ngo 1.26\n"), embeddingPackage("svc/ui.go", "dist"), writes("package.json", builtFrontend)}, ""},
 		{"a Go file under testdata or vendor is left out",
 			[]change{writes("go.mod", rootModule), writes("m.go", "package m\n"), embeddingPackage("testdata/fixture/ui.go", "dist"), writes("testdata/fixture/package.json", builtFrontend), embeddingPackage("vendor/example.com/v/ui.go", "dist"), writes("vendor/example.com/v/package.json", builtFrontend)}, ""},
+		{"a folder the commit holds only as a placeholder dotfile, which go:embed leaves out, lists its frontend",
+			[]change{writes("go.mod", rootModule), embeddingPackage("ui.go", "ui/dist"), writes("ui/package.json", builtFrontend), writes("ui/dist/.gitkeep", "")}, "ui"},
+		{"a module under a folder whose name holds a quote lists its frontend",
+			[]change{writes("o'brien/go.mod", "module example.com/obrien\n\ngo 1.26\n"), embeddingPackage("o'brien/ui.go", "all:ui/dist"), writes("o'brien/ui/package.json", builtFrontend)}, "o'brien/ui"},
+		{"a module under a folder whose name is not ASCII lists its frontend",
+			[]change{writes("café/go.mod", "module example.com/cafe\n\ngo 1.26\n"), embeddingPackage("café/ui.go", "all:ui/dist"), writes("café/ui/package.json", builtFrontend)}, "café/ui"},
 		{"a tree embedding nothing lists nothing",
 			goModule("", "example.com/m"), ""},
 	}
@@ -170,6 +172,8 @@ func TestEmbeddedFrontends_InstallsWithoutALockfileAndFailsAFrontendThatDoesNotB
 		{"a package.json with no build script fails, naming it and the folder the Go code embeds", `{"scripts":{"test":"true"}}`, 1, []string{"ui/package.json", "build script", "ui/dist"}, ""},
 		{"a failing build fails, naming the frontend", `{"scripts":{"build":"echo vite failed >&2; exit 1"}}`, 1, []string{"vite failed", "ui"}, "ui install\nui run build\n"},
 		{"a build that writes another folder fails, naming the folder still missing and the Go file embedding it", `{"scripts":{"build":"mkdir -p out"}}`, 1, []string{"ui/dist", "ui.go"}, "ui install\nui run build\n"},
+		{"a build that writes only a dotfile into the folder fails, since go:embed leaves the dotfile out", `{"scripts":{"build":"mkdir -p dist && touch dist/.keep"}}`, 1, []string{"ui/dist", "ui.go"}, "ui install\nui run build\n"},
+		{"a package.json that is not JSON fails, naming it as unreadable rather than as lacking a build script", `{"scripts":{"build":"vite build",}}`, 1, []string{"ui/package.json", "not valid JSON"}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -182,6 +186,25 @@ func TestEmbeddedFrontends_InstallsWithoutALockfileAndFailsAFrontendThatDoesNotB
 				t.Errorf("npm calls = %q; want %q", calls, c.calls)
 			}
 		})
+	}
+}
+
+func TestEmbeddedFrontends_ListFailsAFrontendWhosePackageJSONIsNotJSON(t *testing.T) {
+	f := newFrontendRun(t, writes("go.mod", rootModule), embeddingPackage("ui.go", "all:ui/dist"), writes("ui/package.json", `{"engines":{"node":">=22"},}`))
+
+	text, exit := f.run("list", f.repo)
+
+	wantNaming(t, "embedded-frontends.sh list", text, exit, 1, "ui/package.json", "not valid JSON")
+}
+
+func TestEmbeddedFrontends_LogsAPatternWithNoLiteralFolderAsMatchingNoFrontend(t *testing.T) {
+	f := newFrontendRun(t, writes("go.mod", rootModule), embeddingPackage("ui.go", "*.html"), writes("package.json", builtFrontend))
+
+	text, exit := f.run("list", f.repo)
+
+	wantNaming(t, "embedded-frontends.sh list", text, exit, 0, "ui.go", "*.html")
+	if f.output("found") != "false" {
+		t.Errorf("found output = %q; want false", f.output("found"))
 	}
 }
 
@@ -204,6 +227,7 @@ func TestGoVersionFile_NamesTheGoModNamingTheNewestGoWhereverTheModulesSit(t *te
 		{"a root module alone", []change{writes("go.mod", rootModule)}, "go.mod"},
 		{"modules only in subfolders name the one with the newest go line", []change{writes("api/go.mod", "module example.com/api\n\ngo 1.27.5\n"), writes("worker/go.mod", "module example.com/worker\n\ngo 1.26.1\n")}, "api/go.mod"},
 		{"a toolchain line counts over the go line, as setup-go reads it", []change{writes("go.mod", "module example.com/app\n\ngo 1.26\n\ntoolchain go1.27.5\n"), writes("nested/go.mod", "module example.com/nested\n\ngo 1.27.1\n")}, "go.mod"},
+		{"a module under a folder whose name is not ASCII counts", []change{writes("go.mod", rootModule), writes("café/go.mod", "module example.com/cafe\n\ngo 1.27.5\n")}, "café/go.mod"},
 		{"a newer module under testdata or vendor is left out", []change{writes("go.mod", rootModule), writes("testdata/x/go.mod", "module x\n\ngo 1.99\n"), writes("vendor/y/go.mod", "module y\n\ngo 1.99\n")}, "go.mod"},
 	}
 	for _, c := range cases {
@@ -216,6 +240,20 @@ func TestGoVersionFile_NamesTheGoModNamingTheNewestGoWhereverTheModulesSit(t *te
 				t.Errorf("go-version-file.sh file output = %q, exit %d; want %q, exit 0\n%s", f.output("file"), exit, c.want, text)
 			}
 		})
+	}
+}
+
+func TestGoVersionFile_FailsAGoModTheCommitTracksButTheTreeLacks(t *testing.T) {
+	f := newFrontendRun(t, writes("go.mod", rootModule), writes("api/go.mod", "module example.com/api\n\ngo 1.27.5\n"))
+	if err := os.Remove(filepath.Join(f.repo, "api", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+
+	text, exit := runBash(t, f.env, "go-version-file.sh", f.repo)
+
+	wantNaming(t, "go-version-file.sh", text, exit, 1, "api/go.mod")
+	if f.output("file") != "<unset>" {
+		t.Errorf("file output = %q; want none written", f.output("file"))
 	}
 }
 
