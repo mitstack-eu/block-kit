@@ -416,3 +416,40 @@ func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
 		}
 	}
 }
+
+// The build and image jobs build the caller's images, so each reads packages and logs in to ghcr.io with the job's own token before its build, and only for the caller's own code, since a named repository's code must never run beside the token.
+func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJobsOwnToken(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	builders := map[string]string{"build": "scripts/build-go.sh", "image": "scripts/image-gates.sh"}
+	writers := []string{"push", "sign"}
+	const login = `printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin`
+	type field = struct{ name, got, want string }
+
+	var cases []field
+	for _, job := range jobsOf(all) {
+		want := "<absent>"
+		switch {
+		case builders[job] != "":
+			want = "read"
+		case slices.Contains(writers, job):
+			want = "write"
+		}
+		cases = append(cases, field{job + " reads packages only to build the caller's images, and writes them only to push and sign", fieldOf(all, "jobs."+job+".permissions.packages"), want})
+		if builders[job] == "" {
+			cases = append(cases, field{job + " runs no docker login", strconv.FormatBool(slices.ContainsFunc(jobSteps(all, job), runs("docker login"))), "false"})
+		}
+	}
+	for _, job := range slices.Sorted(maps.Keys(builders)) {
+		steps := jobSteps(all, job)
+		at, build := slices.IndexFunc(steps, runs("docker login ghcr.io")), slices.IndexFunc(steps, runs(builders[job]))
+		step := stepWhere(all, job, runs("docker login ghcr.io"))
+		cases = append(cases,
+			field{job + " logs in with the token on standard input", step["run"], login},
+			field{job + " logs in with the job's own token and actor", step["env.GHCR_TOKEN"] + " " + step["env.GHCR_USER"], "${{ github.token }} ${{ github.actor }}"},
+			field{job + " logs in only for the caller's own code", step["if"], "inputs.repository == ''"},
+			field{job + " logs in before its build", strconv.FormatBool(at >= 0 && at < build), "true"},
+		)
+	}
+
+	checkFields(t, "ci-go.yml", "", cases)
+}
