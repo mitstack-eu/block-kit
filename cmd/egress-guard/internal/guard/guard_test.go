@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -413,13 +415,17 @@ func TestGuard_RefusesAndLogsATokenNamingAnAccountMappedToNeitherBlock(t *testin
 }
 
 func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
-	c := newCluster(t)
+	c, ech := newCluster(t), echConfigList(t, "api.example.com")
 	cases := map[string]func(conn net.Conn, v *vendor){
 		"no server name": func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "203.0.113.10", RootCAs: v.roots, MinVersion: tls.VersionTLS12}).Handshake()
 		},
 		"another server name": func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "other.example.org", RootCAs: v.roots, MinVersion: tls.VersionTLS12}).Handshake()
+		},
+		"an encrypted client hello whose outer name is the host": func(conn net.Conn, v *vendor) {
+			_ = tls.Client(conn, &tls.Config{ServerName: "api.example.com", RootCAs: v.roots, MinVersion: tls.VersionTLS13,
+				EncryptedClientHelloConfigList: ech}).Handshake()
 		},
 		"no TLS at all": func(conn net.Conn, _ *vendor) {
 			_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n")
@@ -444,6 +450,22 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// echConfigList is an ECHConfigList of one X25519 key whose public name is publicName, the name a client's outer hello carries.
+func echConfigList(t *testing.T, publicName string) []byte {
+	t.Helper()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u16, public := binary.BigEndian.AppendUint16, key.PublicKey().Bytes()
+	// Config id 1 with DHKEM(X25519, HKDF-SHA256), then the one suite HKDF-SHA256 with AES-128-GCM.
+	body := append(u16(u16([]byte{1}, 0x0020), uint16(len(public))), public...)
+	body = u16(u16(u16(body, 4), 0x0001), 0x0001)
+	body = append(append(append(body, 0, byte(len(publicName))), publicName...), 0, 0)
+	config := append(u16(u16(nil, 0xfe0d), uint16(len(body))), body...)
+	return append(u16(nil, uint16(len(config))), config...)
 }
 
 func TestGuard_MatchesNoWildcardSuffixOrPatternAHeldSetCarries(t *testing.T) {
