@@ -13,7 +13,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// maxHello bounds what the gate holds while a hello arrives; a TLS handshake message is at most 64 KiB plus its headers.
+// maxHello bounds what the gate holds while a hello arrives, since Go's TLS server reads no handshake message over 64 KiB.
 const maxHello = 64*1024 + 64
 
 const handshakeRecord = 0x16

@@ -123,7 +123,7 @@ func New(opts Options) (*Guard, error) {
 	return g, nil
 }
 
-// goproxyLog carries each line goproxy prints into the guard's JSON log as one warning.
+// goproxyLog keeps goproxy's lines in the guard's JSON log, since goproxy writes to the error output by default.
 type goproxyLog struct{ log *logrus.Logger }
 
 func (w goproxyLog) Write(p []byte) (int, error) {
@@ -131,7 +131,6 @@ func (w goproxyLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Handler serves the guard's proxy.
 func (g *Guard) Handler() http.Handler { return g.proxy }
 
 // Apply makes job the held set, dropping and logging each entry that is not an exact name, and closes every open tunnel the new set no longer admits.

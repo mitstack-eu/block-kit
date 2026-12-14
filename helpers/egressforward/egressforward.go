@@ -20,8 +20,7 @@ import (
 
 const dialTimeout = 10 * time.Second
 
-// Start serves the forwarder on a loopback address and points HTTPS_PROXY at it when the copy's settings name a guard, returning its URL, or returns "" and starts nothing when they name none.
-// Go's standard client reads HTTPS_PROXY once, at its first proxied call, so a copy calls Start before any call out.
+// Start points HTTPS_PROXY at a loopback forwarder when the copy's settings name a guard, and a copy calls it before any call out, since Go's standard client reads HTTPS_PROXY once.
 func Start(ctx context.Context, logger *log.Logger) (string, error) {
 	guard := os.Getenv(egressnames.GuardAddressSetting)
 	if guard == "" {
