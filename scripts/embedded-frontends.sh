@@ -251,7 +251,7 @@ build() {
   local frontend status=0
   while IFS= read -r frontend; do
     [ -n "$frontend" ] || continue
-    build_one "$frontend" || status=1
+    build_one "$frontend" </dev/null || status=1
   done <<<"$FRONTENDS"
   return "$status"
 }
