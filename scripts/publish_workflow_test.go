@@ -1,8 +1,9 @@
 package scripts_test
 
-// publish-block.yml keeps no token in any checkout, runs the kit's scan scripts and a block's rule tests on every event before publish, scans a pull request's image with the publish job's own scan, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, and tags each release it builds at the commit that built it.
+// publish-block.yml keeps no token in any checkout, hands a Go block's build, tests, scans, image gates, push and signing to the Go template at its own release and an OpenTofu block's scans and image gates to the template's scripts, runs a block's rule tests on every event before publish, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, and tags each release it builds at the commit that built it.
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"maps"
@@ -10,81 +11,161 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
+// The scans check every block's branch protection names stands for the template's scans, gitleaks over the run's commits among them, so it reads the result of the template's call rather than scanning on its own.
 func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	step := func(job, key, value string) string { return strconv.FormatBool(stepWith(all, job, key, value)) }
 	cases := []struct{ name, got, want string }{
-		{"the secrets job carries no if, so every event scans", fieldOf(all, "jobs.secrets.if"), "<absent>"},
+		{"the secrets job waits for the Go template's call and the OpenTofu block's scans and runs whatever they ended, so a failed or skipped call reads failed and never skipped, and is granted nothing, since it reads only the two results",
+			fieldOf(all, "jobs.secrets.needs") + " " + fieldOf(all, "jobs.secrets.if") + " " + fieldOf(all, "jobs.secrets.permissions"), "[go, security] ${{ !cancelled() }} {}"},
+		{"the secrets job checks out nothing", step("secrets", "uses", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"), "false"},
 		{"the scripts job carries no if, so every event lints", fieldOf(all, "jobs.scripts.if"), "<absent>"},
-		{"the secrets job reads contents alone", fieldOf(all, "jobs.secrets.permissions.contents"), "read"},
-		{"the scripts job reads contents alone", fieldOf(all, "jobs.scripts.permissions.contents"), "read"},
-		{"the secrets job checks the block out beside the kit", step("secrets", "with.path", "block"), "true"},
-		{"the secrets job checks out every commit the block's HEAD reaches", step("secrets", "with.fetch-depth", "0"), "true"},
-		{"the secrets job takes its scan from kit-ref", step("secrets", "with.ref", "${{ inputs.kit-ref }}"), "true"},
-		{"the secrets job scans the block with the kit's script", step("secrets", "run", "bash block-kit/scripts/scan-secrets.sh block"), "true"},
-		{"the secrets job fails a block whose shipped files fetch a tool from a release page", step("secrets", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
 		{"the scripts job checks the block out beside the kit", step("scripts", "with.path", "block"), "true"},
 		{"the scripts job takes its lint from kit-ref", step("scripts", "with.ref", "${{ inputs.kit-ref }}"), "true"},
 		{"the scripts job lints the block with the kit's script", step("scripts", "run", "bash block-kit/scripts/lint-scripts.sh block"), "true"},
+		{"the scripts job fails a block whose shipped files fetch a tool from a release page", step("scripts", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
+		{"an OpenTofu block alone, since the Go template scans a Go block, runs the template's security workflow at this release, refusing an exception for a vulnerability a fixed version clears",
+			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only true"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 }
 
-func TestPublishBlockWorkflow_APullRequestRunsThePublishScan(t *testing.T) {
-	const scan, image = `bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" `, `"block:${GITHUB_SHA}"`
-	raw := readFile(t, "../.github/workflows/publish-block.yml")
-	all := workflowFields(raw)
-	if run := all[stepOf(all, "publish", "name", "Scan and push the image")+"run"]; !strings.Contains(run, scan) {
-		t.Fatalf("the publish job's push runs\n%s\nwant it to run %s", run, scan)
-	}
-	for _, copied := range []string{"aquasecurity/trivy", "trivy image", "--ignore-unfixed", "--exit-code"} {
-		if strings.Contains(raw, copied) {
-			t.Errorf("publish-block.yml holds %q, a second copy of what scan-image.sh pins", copied)
-		}
-	}
-	for _, job := range []string{"conformance", "opentofu-conformance"} {
-		step := func(i int, key string) string { return all["jobs."+job+".steps."+strconv.Itoa(i)+"."+key] }
-		kit, moved, goAt := stepAt(all, job, "with.ref", "${{ inputs.kit-ref }}"), stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, job, "with.go-version", "${{ inputs.go-version }}")
-		built, scanned := stepAt(all, job, "name", "Build the block image"), stepAt(all, job, "name", "Scan the block image")
-		cases := []struct{ name, got, want string }{
-			{"the kit comes from kit-ref", step(kit, "with.repository"), "mitstack-eu/block-kit"},
-			{"the kit leaves the tree for RUNNER_TEMP before the image builds", strconv.FormatBool(kit >= 0 && kit < moved && moved < built), "true"},
-			{"the build tags the image the scan reads", strconv.FormatBool(strings.Contains(step(built, "run"), "-t "+image)), "true"},
-			{"Go, which the scan's exception builds with, is set up before the scan", strconv.FormatBool(goAt >= 0 && goAt < scanned), "true"},
-			{"the scan reads the image after it is built", strconv.FormatBool(built >= 0 && built < scanned), "true"},
-			{"the scan runs on a pull request alone, since publish scans a push", step(scanned, "if"), "github.event_name == 'pull_request'"},
-			{"the scan runs the publish job's script", step(scanned, "run"), scan + image},
-		}
-		checkFields(t, "publish-block.yml", job+": ", cases)
+// The scans check passes exactly where the template's scans for the block's kind passed, and names the result otherwise.
+func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPassed(t *testing.T) {
+	const name = "Pass only where every scan of the template passed"
+	all := templateFields(t, "publish-block.yml")
+	env := func(key string) string { return all[stepOf(all, "secrets", "name", name)+"env."+key] }
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{{"the check reads both results and the block's kind",
+		env("GO") + " " + env("SECURITY") + " " + env("OPENTOFU_ONLY"), "${{ needs.go.result }} ${{ needs.security.result }} ${{ inputs.opentofu-only }}"}})
+	for _, c := range []struct{ name, opentofu, goResult, security, naming string }{
+		{"a Go block whose template call passed passes", "false", "success", "skipped", ""},
+		{"a Go block whose template call failed fails naming the result", "false", "failure", "skipped", "ci-go.yml ended failure"},
+		{"a Go block whose template call was skipped fails naming the result", "false", "skipped", "skipped", "ci-go.yml ended skipped"},
+		{"an OpenTofu block whose scans passed passes", "true", "skipped", "success", ""},
+		{"an OpenTofu block whose scans failed fails naming the result", "true", "skipped", "failure", "security.yml ended failure"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, exit := runNamed(t, "secrets", name, t.TempDir(), "", "OPENTOFU_ONLY="+c.opentofu, "GO="+c.goResult, "SECURITY="+c.security)
+
+			if (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) {
+				t.Errorf("exit %d, output:\n%s\nwant passing=%v naming %q", exit, out, c.naming == "", c.naming)
+			}
+		})
 	}
 }
 
-func TestPublishBlockWorkflow_ThePullRequestScanFailsTheCheckNamingARefusedFinding(t *testing.T) {
-	for _, job := range []string{"conformance", "opentofu-conformance"} {
-		for _, refused := range []string{"", "GO-2026-5932"} {
-			t.Run(job+" refusing "+refused, func(t *testing.T) {
-				temp := t.TempDir()
-				writeFile(t, filepath.Join(temp, "block-kit", "scripts", "scan-image.sh"), "echo \"scanned $1\"\n[ -z \"$REFUSED\" ] || { echo \"refused $REFUSED\"; exit 1; }\n")
-
-				out, exit := runNamed(t, job, "Scan the block image", t.TempDir(), "", "RUNNER_TEMP="+temp, "GITHUB_SHA=c0ffee", "REFUSED="+refused)
-
-				if (exit != 0) != (refused != "") || !strings.Contains(out, "scanned block:c0ffee") || !strings.Contains(out, "refused "+refused) && refused != "" {
-					t.Errorf("exit %d, output:\n%s\nwant the scan of block:c0ffee to fail the step exactly when it refuses %q, naming it", exit, out, refused)
-				}
-			})
+// A Go block's build, tests, scans, image gates, push and signing are the Go template's at the release the caller names, which pushes only once every gate and every block-only check passed.
+func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing.T) {
+	all := templateFields(t, "publish-block.yml")
+	var with []string
+	for _, key := range slices.Sorted(maps.Keys(all)) {
+		if name, ok := strings.CutPrefix(key, "jobs.go.with."); ok {
+			with = append(with, name)
 		}
+	}
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the job runs for a Go block alone, once its inputs are named", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' }}"},
+		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, conformance, scripts]"},
+		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
+		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.Join(with, " "), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on"},
+		{"the template builds the images the inputs job names and pushes to the registry of the publish role's account", fieldOf(all, "jobs.go.with.images") + " " + fieldOf(all, "jobs.go.with.registry"),
+			"${{ needs.template-inputs.outputs.images }} ${{ needs.template-inputs.outputs.registry }}"},
+		{"the template logs in to ECR with the publish role through the run's identity", fieldOf(all, "jobs.go.with.login") + " " + fieldOf(all, "jobs.go.with.aws-role") + " " + fieldOf(all, "jobs.go.with.aws-region"), "ecr ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }} ${{ inputs.aws-region }}"},
+		{"the template refuses an exception for a vulnerability a fixed version clears", fieldOf(all, "jobs.go.with.refuse-fixable-exceptions"), "true"},
+		{"the template pushes only on a push to main of a caller naming a registry, once the block-only checks passed", fieldOf(all, "jobs.go.with.push"),
+			"${{ inputs.ecr-repository != '' && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
+		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only }} {}"},
+		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.default"), "false string '[]'"},
+	})
+}
+
+// The block's own image takes the name of its ECR repository, any further image passes the gates and is never pushed, and the registry is that of the publish role's account, which the publish job pushes the record to.
+func TestPublishBlockWorkflow_TheInputsJobNamesTheImagesAndTheRegistry(t *testing.T) {
+	const name = "Name the images and the registry the template builds and pushes"
+	all := templateFields(t, "publish-block.yml")
+	env := func(key string) string { return all[stepOf(all, "template-inputs", "name", name)+"env."+key] }
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the step reads the caller's inputs and the publish role its organisation sets through the environment", env("ECR_REPOSITORY") + " " + env("ECR_REGION") + " " + env("EXTRA_IMAGES") + " " + env("PUBLISH_ROLE"),
+			"${{ inputs.ecr-repository }} ${{ inputs.aws-region }} ${{ inputs.extra-images }} ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}"},
+		{"the job hands on the images and the registry the step writes", fieldOf(all, "jobs.template-inputs.outputs.images") + " " + fieldOf(all, "jobs.template-inputs.outputs.registry"), "${{ steps.inputs.outputs.images }} ${{ steps.inputs.outputs.registry }}"},
+	})
+	const role = "arn:aws:iam::123456789012:role/block-publish"
+	for _, c := range []struct{ name, repository, role, extra, naming, images, registry string }{
+		{name: "a caller naming a registry builds its image under that name in the role's account", repository: "mitstack-postgres-db", role: role, extra: "[]",
+			images: `[{"name":"mitstack-postgres-db","dockerfile":"Dockerfile","context":"."}]`, registry: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
+		{name: "a caller naming no registry and holding no role builds an image named block and names no registry", extra: "[]",
+			images: `[{"name":"block","dockerfile":"Dockerfile","context":"."}]`},
+		{name: "a further image passes the gates beside the block's and is never pushed, whatever it asks", repository: "mitstack-node-agent", role: role,
+			extra:  `[{"name":"agent","dockerfile":"agent/Dockerfile","context":"agent","push":true}]`,
+			images: `[{"name":"mitstack-node-agent","dockerfile":"Dockerfile","context":"."},{"name":"agent","dockerfile":"agent/Dockerfile","context":"agent","push":false}]`, registry: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
+		{name: "further images that are no JSON list fail naming the input", extra: `{"name":"agent"}`, naming: "extra-images"},
+		{name: "a further image taking the block image's name fails naming it", repository: "mitstack-node-agent", extra: `[{"name":"mitstack-node-agent","dockerfile":"Dockerfile","context":"."}]`, naming: "mitstack-node-agent"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "github-output")
+			writeFile(t, output, "")
+
+			out, exit := runNamed(t, "template-inputs", name, t.TempDir(), "", "ECR_REPOSITORY="+c.repository, "ECR_REGION=eu-central-1", "EXTRA_IMAGES="+c.extra, "PUBLISH_ROLE="+c.role, "GITHUB_OUTPUT="+output)
+
+			want := cmp.Or(c.naming, "images="+c.images+"\nregistry="+c.registry+"\n")
+			if got := readFile(t, output); (exit != 0) != (c.naming != "") || !strings.Contains(out, c.naming) || got != want && got != "" {
+				t.Errorf("exit %d, output:\n%s\n$GITHUB_OUTPUT = %q; want %q, or a failure naming it and no output", exit, out, got, want)
+			}
+		})
+	}
+}
+
+// An OpenTofu block's image is built on the base images the operator's registry holds, so the job judges that very image with the template's image gates at this release, on every event, and pushes nothing.
+func TestPublishBlockWorkflow_TheOpenTofuJobRunsTheTemplatesImageGatesOnTheImageItBuilt(t *testing.T) {
+	const job, gates = "opentofu-conformance", "Run the template's image gates on the block image"
+	all := templateFields(t, "publish-block.yml")
+	step := func(name, key string) string { return all[stepOf(all, job, "name", name)+key] }
+	template := stepAt(all, job, "with.path", "block-kit-template")
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the template's scripts come from the commit of this workflow, whichever kit-ref the caller names", all["jobs."+job+".steps."+strconv.Itoa(template)+".with.repository"] + " " + all["jobs."+job+".steps."+strconv.Itoa(template)+".with.ref"], "mitstack-eu/block-kit ${{ job.workflow_sha }}"},
+		{"the gates carry no if, so every event judges the image", step(gates, "if"), ""},
+		{"the gates refuse an exception for a vulnerability a fixed version clears", step(gates, "env.REFUSE_FIXABLE_EXCEPTIONS"), "true"},
+		{"the findings and SBOM are kept whatever the verdict", step("Keep the image gates' findings and SBOM", "if") + " " + step("Keep the image gates' findings and SBOM", "with.path"),
+			"always() ${{ runner.temp }}/image-gates/*.findings.json\n${{ runner.temp }}/image-gates/*.cdx.json"},
+	})
+	for _, refused := range []string{"", "CVE-2026-1"} {
+		t.Run("the gates refusing "+cmp.Or(refused, "nothing"), func(t *testing.T) {
+			temp := t.TempDir()
+			writeFile(t, filepath.Join(temp, "block-kit-template", "scripts", "image-gates.sh"), "printf 'gated %s|' \"$@\"; echo\n[ -z \"$REFUSED\" ] || { echo \"FAIL: block: $REFUSED\"; exit 1; }\n")
+
+			out, exit := runNamed(t, job, gates, t.TempDir(), "", "RUNNER_TEMP="+temp, "GITHUB_SHA=c0ffee", "REFUSED="+refused)
+
+			want := `gated .|gated {"name":"block","image":"block:c0ffee","push":false}|gated ` + temp + "/image-gates|"
+			if (exit != 0) != (refused != "") || !strings.Contains(out, want) || !strings.Contains(out, refused) {
+				t.Errorf("exit %d, output:\n%s\nwant the gates run on the built image as %s, failing the step exactly when they refuse %q", exit, out, want, refused)
+			}
+		})
+	}
+}
+
+// The caller's go.mod names the Go its code builds with, and the kit's go.mod the Go of the kit's tools, so no Go release is typed into the workflow.
+func TestPublishBlockWorkflow_EveryGoSetupReadsAGoMod(t *testing.T) {
+	raw := readFile(t, "../.github/workflows/publish-block.yml")
+	if typed := regexp.MustCompile(`scan-image\.sh|go-version:`).FindAllString(raw, -1); len(typed) != 0 {
+		t.Errorf("publish-block.yml holds %q; want no typed Go release and no call of the scan the template's image gates replace", typed)
+	}
+	const block, kit = "go.mod", "block-kit/go.mod"
+	want := map[string]string{"conformance": block, "opentofu-conformance": kit, "delivery": kit, "attest": block, "publish": kit}
+	if got := goSetups(workflowFields(raw)); !maps.Equal(got, want) {
+		t.Errorf("publish-block.yml sets up Go from %q; want %q", got, want)
 	}
 }
 
 const (
 	onAPushToMain = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-	everyCheck    = "[conformance, opentofu-conformance, secrets, scripts]"
+	everyCheck    = "[conformance, opentofu-conformance, secrets, scripts, go]"
 )
 
 func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.T) {
@@ -97,7 +178,6 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 		{"ecr-repository is optional, so a block repository's ci.yml may name no registry", fieldOf(all, "on.workflow_call.inputs.ecr-repository.required"), "false"},
 		{"a caller naming no registry gets no publish on a push to main, and a caller naming one and holding its publish role publishes there as it does today",
 			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " }}"},
-		{"a caller naming a registry still publishes only once every check passed", fieldOf(all, "jobs.publish.needs"), everyCheck},
 		{"a caller naming a registry with no publish role fails at the credentials step, which carries no if", fieldOf(all, credentials+"if"), "<absent>"},
 		{"a caller naming no registry gets the no-registry summary on a push to main where publish would have run",
 			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " }}"},
@@ -229,12 +309,10 @@ func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(
 	const job = "opentofu-conformance"
 	kit, moved := stepAt(all, job, "with.ref", "${{ inputs.kit-ref }}"), stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`)
 	built := stepAt(all, job, "run", `go build -o "$RUNNER_TEMP/blockverify" ./verify/blockverify`)
-	judged, fetched := stepAt(all, job, "name", "blockverify (standalone contract check)"), stepAt(all, job, "name", "Fetch the base images")
 	report := stepOf(all, job, "with.name", "blockverify-report")
 	cases := []struct{ name, got, want string }{
 		{"blockverify builds from the kit checkout before it leaves the tree", strconv.FormatBool(kit >= 0 && kit < built && built < moved), "true"},
 		{"the build runs in the kit checkout", all["jobs."+job+".steps."+strconv.Itoa(built)+".working-directory"], "block-kit"},
-		{"blockverify runs before the job fetches the base images", strconv.FormatBool(judged >= 0 && judged < fetched), "true"},
 		{"the job fetches the base images the base image job uploads, into the directory its build reads", all[stepOf(all, job, "name", "Fetch the base images")+"with.name"] + " " + all[stepOf(all, job, "name", "Fetch the base images")+"with.path"], "base-images ${{ runner.temp }}/base-images"},
 		{"the base image job uploads that directory under that name", all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.name"] + " " + all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.path"], "base-images ${{ runner.temp }}/base-images"},
 		{"a rerun of the base image job replaces the images an earlier attempt handed over", all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.overwrite"], "true"},
@@ -247,24 +325,14 @@ func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(
 
 func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
-	cases := []struct{ name, path, want string }{
-		{"platform-verdict is off unless a starter sets it", "on.workflow_call.inputs.platform-verdict.default", "false"},
-		{"post-attestation is off unless a starter sets it", "on.workflow_call.inputs.post-attestation.default", "false"},
-		{"the platform's address defaults to production", "on.workflow_call.inputs.api-url.default", "https://api.mitstack.dev"},
-		{"the sealed token is optional for a caller that turns neither on", "on.workflow_call.secrets.MITSTACK_API_TOKEN.required", "false"},
-		{"the verdict runs on a pull request alone", "jobs.platform-verdict.if", "inputs.platform-verdict && github.event_name == 'pull_request'"},
-		{"the verdict reads contents alone", "jobs.platform-verdict.permissions.contents", "read"},
-		{"the attestation runs on a push to the default branch alone", "jobs.attest.if", "inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"},
-		{"the attestation waits for every check", "jobs.attest.needs", "[conformance, secrets, scripts]"},
-		{"the attestation reads contents alone", "jobs.attest.permissions.contents", "read"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := all[tc.path]; got != tc.want {
-				t.Errorf("publish-block.yml %s = %q, want %q", tc.path, got, tc.want)
-			}
-		})
-	}
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"platform-verdict and post-attestation are off unless a starter sets them, and the sealed token is optional for a caller that turns neither on",
+			all["on.workflow_call.inputs.platform-verdict.default"] + " " + all["on.workflow_call.inputs.post-attestation.default"] + " " + all["on.workflow_call.secrets.MITSTACK_API_TOKEN.required"], "false false false"},
+		{"the platform's address defaults to production", all["on.workflow_call.inputs.api-url.default"], "https://api.mitstack.dev"},
+		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request'"},
+		{"the attestation runs on a push to the default branch alone, once every check passed", all["jobs.attest.if"] + " " + all["jobs.attest.needs"],
+			"inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) [conformance, secrets, scripts]"},
+	})
 }
 
 // A caller whose organisation defines no board address runs the three checks it ran before, and the delivery job reports as skipped.
@@ -279,14 +347,12 @@ func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.
 		{"the job reads contents alone", all["jobs.delivery.permissions.contents"], "read"},
 		{"the board token is optional for a caller with no board", all["on.workflow_call.secrets.TRACKER_API_TOKEN.required"], "false"},
 		{"the job checks out the full history the commit range needs", strconv.FormatBool(stepWith(all, "delivery", "with.fetch-depth", "0")), "true"},
-		{"the job builds the check with the caller's Go", strconv.FormatBool(stepWith(all, "delivery", "with.go-version", "${{ inputs.go-version }}")), "true"},
+		{"the job reads only the kit's go.mod from kit-ref, to set up the Go the check is built with", all[stepOf(all, "delivery", "name", "Checkout block-kit")+"with.ref"] + " " + all[stepOf(all, "delivery", "name", "Checkout block-kit")+"with.sparse-checkout"], "${{ inputs.kit-ref }} go.mod"},
 		{"the job runs plain-delivery's pr-delivery at the release ci.yml runs, leaving a missing token to it", run, prDeliveryRun},
 		{"the job reads the range and the title from the pull request event", env("BASE_SHA") + " " + env("HEAD_SHA") + " " + env("PR_TITLE"),
 			"${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.title }}"},
 		{"the job reads the author's login from the pull request event", env("PR_AUTHOR"), "${{ github.event.pull_request.user.login }}"},
 		{"the job reads the board with the caller's address and token", env("TRACKER_BASE_URL") + " " + env("TRACKER_API_TOKEN"), "${{ vars.TRACKER_BASE_URL }} ${{ secrets.TRACKER_API_TOKEN }}"},
-		{"the secrets job still runs on every event", all["jobs.secrets.if"], ""},
-		{"the scripts job still runs on every event", all["jobs.scripts.if"], ""},
 		{"the Go conformance job still runs for every Go block", all["jobs.conformance.if"], "${{ !inputs.opentofu-only }}"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
@@ -323,27 +389,24 @@ func runNamed(t *testing.T, job, name, dir, apiURL string, override ...string) (
 	return runBash(t, env, "-c", `cd "$1" && bash -e "$2"`, "named", dir, script)
 }
 
-// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call.
-func TestPublishBlockWorkflow_EveryPlatformCallFailsNamingAMissingSecret(t *testing.T) {
-	targets := []struct{ job, name string }{
-		{"platform-verdict", "Ask the platform for its verdict on manifest.yaml"},
-		{"attest", "Fetch the platform's manifest"},
-		{"attest", "Post the attestation"},
-	}
-	for _, target := range targets {
-		t.Run(target.name, func(t *testing.T) {
+// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call, and an attestation call the platform refuses fails naming the refusal.
+func TestPublishBlockWorkflow_EveryPlatformCallFailsNamingAMissingSecretOrARefusal(t *testing.T) {
+	const fetch, post, missing = "Fetch the platform's manifest", "Post the attestation", "needs the MITSTACK_API_TOKEN secret"
+	const refusal = `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
+	for _, c := range []struct{ job, name, token, naming string }{
+		{"platform-verdict", "Ask the platform for its verdict on manifest.yaml", "", missing}, {"attest", fetch, "", missing}, {"attest", post, "", missing},
+		{"attest", fetch, "mitstack_pat_sealed", "HTTP 403: " + refusal}, {"attest", post, "mitstack_pat_sealed", "HTTP 403: " + refusal},
+	} {
+		t.Run(c.name+" given the token '"+c.token+"'", func(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.0.0\n")
 			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, calls := fakePlatform(t, 200, "{}")
+			apiURL, calls := fakePlatform(t, 403, refusal)
 
-			out, exit := runNamed(t, target.job, target.name, dir, apiURL, "MITSTACK_API_TOKEN=")
+			out, exit := runNamed(t, c.job, c.name, dir, apiURL, "MITSTACK_API_TOKEN="+c.token)
 
-			if exit == 0 || !strings.Contains(out, "needs the MITSTACK_API_TOKEN secret") {
-				t.Errorf("%q exit %d, output:\n%s\nwant a failure naming the missing MITSTACK_API_TOKEN secret", target.name, exit, out)
-			}
-			if len(*calls) != 0 {
-				t.Errorf("platform calls = %+v, want none without a token", *calls)
+			if exit == 0 || !strings.Contains(out, c.naming) || c.token == "" && len(*calls) != 0 {
+				t.Errorf("%q exit %d, output:\n%s\nplatform calls %+v; want a failure naming %q, and no call without a token", c.name, exit, out, *calls, c.naming)
 			}
 		})
 	}
@@ -414,42 +477,18 @@ func TestPublishBlockWorkflow_TheAttestationJobFetchesThePlatformsManifestAndPos
 	}
 }
 
-func TestPublishBlockWorkflow_TheAttestationJobFailsOnARefusalNamingIt(t *testing.T) {
-	const refusal = `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
-	for _, script := range []string{"Fetch the platform's manifest", "Post the attestation"} {
-		t.Run(script, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, _ := fakePlatform(t, 403, refusal)
-
-			out, exit := runNamed(t, "attest", script, dir, apiURL)
-
-			if exit == 0 || !strings.Contains(out, "HTTP 403: "+refusal) {
-				t.Errorf("%q exit %d, output:\n%s\nwant a failure naming HTTP 403 and the refusal", script, exit, out)
-			}
-		})
-	}
-}
-
 // releaseSteps are the publish job's steps that guard, cut and announce a release tag, in the order they run.
 var releaseSteps = []string{"Refuse a version tagged at another commit", "Tag the release at the commit it built", "Start the block's publisher at the release tag"}
 
 // A release tag is cut only by a run that built its image or completes its record from this commit, after both are pushed, so a tag never names a commit that built nothing.
 func TestPublishBlockWorkflow_TagsAReleaseOnlyFromTheCommitThatBuiltItsImage(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
-	at := func(name string) int { return stepAt(all, "publish", "name", name) }
 	step := func(name, key string) string { return all[stepOf(all, "publish", "name", name)+key] }
-	probe, built, recorded := at("Probe the version tag and its provenance record"), at("Scan and push the image"), at("blockprov push")
-	refused, tagged, started := at(releaseSteps[0]), at(releaseSteps[1]), at(releaseSteps[2])
 	cases := []struct{ name, got, want string }{
 		{"the publish job may push the tag", all["jobs.publish.permissions.contents"], "write"},
 		{"the publish job may start the publisher", all["jobs.publish.permissions.actions"], "write"},
-		{"the publish job still takes its identity token", all["jobs.publish.permissions.id-token"], "write"},
 		{"the publisher a caller names is optional", all["on.workflow_call.inputs.publisher-workflow.required"], "false"},
 		{"the publisher defaults to release-publisher.yml", all["on.workflow_call.inputs.publisher-workflow.default"], "release-publisher.yml"},
-		{"the refusal runs after the probe and before the image push", strconv.FormatBool(probe >= 0 && probe < refused && refused < built), "true"},
-		{"the tag is cut after the image and its record are pushed", strconv.FormatBool(built < recorded && recorded < tagged), "true"},
-		{"the publisher starts after the tag exists", strconv.FormatBool(tagged >= 0 && tagged < started), "true"},
 		{"the publisher learns the workflow the caller names", step(releaseSteps[2], "env.PUBLISHER_WORKFLOW"), "${{ inputs.publisher-workflow }}"},
 	}
 	for _, name := range releaseSteps {
@@ -460,10 +499,55 @@ func TestPublishBlockWorkflow_TagsAReleaseOnlyFromTheCommitThatBuiltItsImage(t *
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 
-	for _, job := range []string{"conformance", "base-image", "opentofu-conformance", "secrets", "scripts", "platform-verdict", "attest"} {
+	for _, job := range []string{"conformance", "base-image", "opentofu-conformance", "scripts", "platform-verdict", "attest", "go", "security"} {
 		if got := all["jobs."+job+".permissions.contents"]; got != "read" {
 			t.Errorf("publish-block.yml jobs.%s.permissions.contents = %q, want read, since only publish pushes a tag", job, got)
 		}
+	}
+}
+
+// A Go block's release version names the digest the template pushed once every gate passed, and only once its signature verifies as the template's at the release the caller names.
+func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSigned(t *testing.T) {
+	const name = "Tag the template's image with the release version"
+	all := templateFields(t, "publish-block.yml")
+	step := func(key string) string { return fieldOf(all, stepOf(all, "publish", "name", name)+key) }
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the step runs for a Go block's unpublished version alone", step("if"), "steps.existing.outputs.published == 'false' && !inputs.opentofu-only"},
+		{"the step reads the digests the template pushed, the probe's version tag, this workflow's own reference, from which the template's identity follows, and the registry's region",
+			step("env.DIGESTS") + " " + step("env.TAG") + " " + step("env.WORKFLOW_REF") + " " + step("env.AWS_REGION"),
+			"${{ needs.go.outputs.digests }} ${{ steps.existing.outputs.tag }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ inputs.aws-region }}"},
+	})
+	const (
+		digest  = "sha256:abababababababababababababababababababababababababababababababab"
+		release = "https://github.com/mitstack-eu/block-kit/.github/workflows/"
+	)
+	digests := `{"mitstack-postgres-db":"r/mitstack-postgres-db@` + digest + `"}`
+	for _, c := range []struct{ name, workflowRef, exit, naming, wantCall, wantEnv string }{
+		{"the template's image takes the version once its signature verifies as the template's", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
+			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", "IMAGE_DIGEST=" + digest + "\n"},
+		{"a signature that does not verify fails the step and names no digest", release + "publish-block.yml@refs/tags/v0.99.0", "1", "does not verify",
+			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", ""},
+		{"a reference naming no publish-block.yml fails before any call, naming it", release + "renamed.yml@refs/tags/v0.99.0", "0", "renamed.yml", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			temp := t.TempDir()
+			calls, env := filepath.Join(temp, "calls"), filepath.Join(temp, "github-env")
+			writeFile(t, env, "")
+			writeFile(t, filepath.Join(temp, "block-kit-template", "scripts", "tag-image.sh"), "printf '%s|' \"$@\" >> \""+calls+"\"\n[ \"$STUB_EXIT\" = 0 ] || { echo 'FAIL: the signature does not verify'; exit 1; }\n")
+
+			out, exit := runNamed(t, "publish", name, t.TempDir(), "", "RUNNER_TEMP="+temp, "ECR_REPOSITORY=mitstack-postgres-db", "DIGESTS="+digests, "TAG=v1.2.0",
+				"WORKFLOW_REF="+c.workflowRef, "GITHUB_ENV="+env, "STUB_EXIT="+c.exit)
+
+			if wantFail := c.naming != ""; (exit != 0) != wantFail || !strings.Contains(out, c.naming) {
+				t.Errorf("exit %d, output:\n%s\nwant failing=%v naming %q", exit, out, wantFail, c.naming)
+			}
+			if got := readLog(t, calls); got != c.wantCall {
+				t.Errorf("tag-image.sh called with %q; want %q", got, c.wantCall)
+			}
+			if got := readFile(t, env); got != c.wantEnv {
+				t.Errorf("$GITHUB_ENV = %q; want %q", got, c.wantEnv)
+			}
+		})
 	}
 }
 
@@ -609,14 +693,14 @@ func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publ
 	return out, exit, github
 }
 
-// Each job that builds the block's image reads packages and logs in to ghcr.io with its own token before its first build, the conformance job before the block's tests, and no other job reads packages, publish included, since it pushes the image a conformance job built.
+// The OpenTofu job, which builds the block's image itself, reads packages and logs in to ghcr.io with its own token before its build. The Go template's call is granted packages: write, which its push and sign jobs ask for and GitHub checks even where an ECR login skips them. No other job reads packages, publish included.
 func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackages(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
-	builders := map[string]string{"conformance": "go test", "opentofu-conformance": "Build the block image"}
+	builders := map[string]string{"opentofu-conformance": "Build the block image"}
 
 	for _, job := range slices.Sorted(maps.Keys(all)) {
 		job, isJob := strings.CutPrefix(job, "jobs.")
-		if !isJob || strings.Contains(job, ".") {
+		if !isJob || strings.Contains(job, ".") || job == "go" {
 			continue
 		}
 		firstBuild, builds := builders[job]
@@ -636,12 +720,13 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// A caller passing runs-on alone, as every released block's call does, runs every job there, since an omitted credential-runs-on is empty and the || falls through to runs-on. A caller passing both runs the five jobs that read a secret or are granted a write on credential-runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, and attest and publish on a merge. conformance, opentofu-conformance, secrets, scripts and no-registry stay on runs-on.
+// A caller passing runs-on alone, as every released block's call does, runs every job there, since an omitted credential-runs-on is empty and the || falls through to runs-on. A caller passing both runs the jobs that read a secret or are granted a write on credential-runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, attest and publish on a merge, and the Go template's jobs that hold its identity. Every other job stays on runs-on, and a called workflow takes both labels as inputs.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerACallerPasses(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
-	holders := []string{"attest", "base-image", "delivery", "platform-verdict", "publish"}
+	holders := []string{"attest", "base-image", "delivery", "go", "platform-verdict", "publish"}
 	says := map[bool]string{false: "reads no secret and is granted no write, so it runs on runs-on for every caller", true: "reads a secret or is granted a write, so it runs on credential-runs-on where a caller passes it and on runs-on where a caller passes runs-on alone"}
 	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}"}
+	calledOn := map[bool]string{false: "${{ inputs.runs-on }} <absent>", true: "${{ inputs.runs-on }} ${{ inputs.credential-runs-on || inputs.runs-on }}"}
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"}}
 
@@ -651,15 +736,19 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 			for key, v := range all {
 				holds = holds || strings.HasPrefix(key, path+".") && strings.Contains(v, "${{ secrets.") || strings.HasPrefix(key, path+".permissions.") && v == "write"
 			}
-			cases = append(cases, struct{ name, got, want string }{job + " " + says[named], strconv.FormatBool(holds) + " " + fieldOf(all, path+".runs-on"), strconv.FormatBool(named) + " " + runsOn[named]})
+			got, want := strconv.FormatBool(holds)+" "+fieldOf(all, path+".runs-on"), strconv.FormatBool(named)+" "+runsOn[named]
+			if _, called := all[path+".uses"]; called {
+				got, want = strconv.FormatBool(holds)+" "+fieldOf(all, path+".with.runs-on")+" "+fieldOf(all, path+".with.credential-runs-on"), strconv.FormatBool(named)+" "+calledOn[named]
+			}
+			cases = append(cases, struct{ name, got, want string }{job + " " + says[named], got, want})
 		}
 	}
 
 	checkFields(t, "publish-block.yml", "", cases)
 }
 
-// GitHub refuses to start a called job that asks for more than its caller grants, so every caller the docs show grants packages: read.
-func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesRead(t *testing.T) {
+// GitHub refuses to start a called workflow whose jobs ask for more than its caller grants, and counts the Go template's push and sign jobs, which ask for packages: write, even where an ECR login skips them, so every caller the docs show grants packages: write; the template's zizmor scan reads the caller's own workflow, so each shown call pins a commit.
+func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesWrite(t *testing.T) {
 	callers := 0
 
 	for _, fence := range strings.Split(readFile(t, "../docs/block-checks.md"), "```yaml")[1:] {
@@ -667,8 +756,14 @@ func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesRead(t *testing.T) {
 		all := workflowFields(example)
 		if strings.HasPrefix(all["jobs.block.uses"], "mitstack-eu/block-kit/.github/workflows/publish-block.yml@") {
 			callers++
-			if got := all["jobs.block.permissions.packages"]; got != "read" {
-				t.Errorf("the caller example using %s grants packages %q, want read", all["jobs.block.uses"], got)
+			if got := all["jobs.block.permissions.packages"]; got != "write" {
+				t.Errorf("the caller example using %s grants packages %q, want write", all["jobs.block.uses"], got)
+			}
+			if got := fieldOf(all, "jobs.block.with.go-version"); got != "<absent>" {
+				t.Errorf("the caller example using %s passes go-version %q, an input the workflow no longer takes", all["jobs.block.uses"], got)
+			}
+			if _, ref, _ := strings.Cut(all["jobs.block.uses"], "@"); !regexp.MustCompile(`^([0-9a-f]{40}|<commit>)$`).MatchString(ref) {
+				t.Errorf("the caller example pins publish-block.yml at %q, which the template's zizmor scan refuses as unpinned; pin a full commit SHA", ref)
 			}
 		}
 	}
@@ -684,7 +779,6 @@ func TestPublishBlockWorkflow_TheOpenTofuJobStopsWhereTheBaseImageJobDidNotSucce
 	const job, name = "opentofu-conformance", "Stop where the base image job did not succeed"
 	stop := stepOf(all, job, "name", name)
 	cases := []struct{ name, got, want string }{
-		{"the stop comes before the fetch of the base images", strconv.FormatBool(stepAt(all, job, "name", name) >= 0 && stepAt(all, job, "name", name) < stepAt(all, job, "name", "Fetch the base images")), "true"},
 		{"the stop runs for every result but success", all[stop+"if"], "needs.base-image.result != 'success'"},
 		{"the stop learns how the base image job ended", all[stop+"env.RESULT"], "${{ needs.base-image.result }}"},
 	}

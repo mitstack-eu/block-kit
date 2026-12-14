@@ -5,6 +5,7 @@ package scripts_test
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -100,38 +101,9 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 		{"the template runs the security workflow from its own repository and commit, not its caller's", fieldOf(all, "jobs.security.uses"), "$/.github/workflows/security.yml"},
 		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
 		{"no input or event skips a gate job, so a merge runs every gate again", fieldOf(all, "jobs.build.if") + fieldOf(all, "jobs.govulncheck.if") + fieldOf(all, "jobs.image.if") + fieldOf(all, "jobs.security.if"), "<absent><absent><absent><absent>"},
+		{"the push waits for every gate, and the signing for the push alone, so only a pushed digest is signed", fieldOf(all, "jobs.push.needs") + " " + fieldOf(all, "jobs.sign.needs"), "[source, build, govulncheck, image, security] push"},
 	}
 	checkFields(t, "ci-go.yml", "", cases)
-	for _, input := range []string{"severity", "ignore-unfixed", "exceptions", "skip", "trivyignore", "config"} {
-		if v := fieldOf(all, "on.workflow_call.inputs."+input); v != "<absent>" {
-			t.Errorf("ci-go.yml takes an input %q; want no input that loosens a scan", input)
-		}
-	}
-}
-
-func TestGoTemplate_PushesOnlyAfterEveryGateAndNeverOnAPullRequestOrMergeQueue(t *testing.T) {
-	all := templateFields(t, "ci-go.yml")
-	needs := needsOf(all, "push")
-	for _, gate := range []string{"build", "govulncheck", "image", "security"} {
-		if !slices.Contains(needs, gate) {
-			t.Errorf("ci-go.yml push needs %q; want it to need %s", needs, gate)
-		}
-	}
-	cond := fieldOf(all, "jobs.push.if")
-	for _, want := range []string{"github.event_name == 'push'", "github.event_name == 'workflow_dispatch'", "inputs.push"} {
-		if !strings.Contains(cond, want) {
-			t.Errorf("ci-go.yml push if = %q; want it to hold %q", cond, want)
-		}
-	}
-	if strings.Contains(cond, "github.event_name !=") {
-		t.Errorf("ci-go.yml push if = %q; want only the events it names to push, so an event added later never pushes", cond)
-	}
-	if strings.Contains(cond, "always()") || strings.Contains(cond, "failure()") {
-		t.Errorf("ci-go.yml push if = %q; want no condition that runs it past a failed gate", cond)
-	}
-	if v := fieldOf(all, "jobs.sign.needs"); v != "push" {
-		t.Errorf("ci-go.yml sign needs %q; want push, so only a pushed digest is signed", v)
-	}
 }
 
 func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
@@ -144,20 +116,14 @@ func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
 			t.Errorf("ci-go.yml %s grants id-token: write; want it on source, push and sign alone, none of which runs the caller's code", job)
 		}
 	}
-	steps := jobSteps(all, "sign")
-	if len(steps) == 0 {
-		t.Fatal("ci-go.yml has no sign job")
-	}
-	for i, step := range steps {
+	var signs bool
+	for i, step := range jobSteps(all, "sign") {
 		if strings.HasPrefix(step["uses"], "actions/checkout@") && step["with.repository"] != "mitstack-eu/block-kit" {
 			t.Errorf("ci-go.yml sign step %d checks out %q; want the kit alone, so no caller code runs beside the signing token", i, step["with.repository"])
 		}
 		if strings.HasPrefix(step["uses"], "actions/download-artifact@") || strings.Contains(step["run"], "EXTRA_CHECK") {
 			t.Errorf("ci-go.yml sign step %d runs caller material: %v", i, step)
 		}
-	}
-	var signs bool
-	for _, step := range steps {
 		signs = signs || strings.Contains(step["run"], "scripts/sign-images.sh")
 	}
 	if !signs {
@@ -165,11 +131,20 @@ func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
 	}
 }
 
+// The push job signs what the image job saved as this commit's build, so an image the template did not build is refused before any gate runs.
+func TestGoTemplate_RefusesAnImageTheTemplateDidNotBuild(t *testing.T) {
+	temp := t.TempDir()
+	writeFile(t, filepath.Join(temp, "block-kit", "scripts", "image-gates.sh"), "echo gated\n")
+
+	out, exit := runBash(t, []string{"RUNNER_TEMP=" + temp, `IMAGES=[{"name":"app","image":"block-kit-ci/app:old"}]`}, "-c", stepWhere(templateFields(t, "ci-go.yml"), "image", runs("scripts/image-gates.sh"))["run"])
+
+	if exit == 0 || strings.Contains(out, "gated") || !strings.Contains(out, "app") {
+		t.Errorf("exit %d, output:\n%s\nwant a failure naming the image app before any gate runs", exit, out)
+	}
+}
+
 func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForADay(t *testing.T) {
 	all := templateFields(t, "security.yml")
-	if v := fieldOf(all, "on.workflow_call"); v == "<absent>" {
-		t.Fatal("security.yml is not callable")
-	}
 	tools := fieldOf(all, "jobs.scan.strategy.matrix.tool")
 	for _, tool := range []string{"gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"} {
 		if !strings.Contains(tools, tool) {
@@ -197,33 +172,31 @@ func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForA
 	}
 }
 
-func TestSecurityWorkflow_HandsGitleaksTheDefaultBranchAndNeverScansTheWholeTree(t *testing.T) {
-	all := templateFields(t, "security.yml")
-	var named bool
-	for i, step := range jobSteps(all, "scan") {
-		named = named || strings.Contains(step["env.SCAN_DEFAULT_REF"], "github.event.repository.default_branch")
-		if strings.Contains(step["run"], "whole tree") {
-			t.Errorf("security.yml scan step %d still falls back to the whole tree: %q", i, step["run"])
+// goSetups maps each job of all that sets up Go to the go.mod its setup-go steps read, or to "typed <version>" for a step given a version.
+func goSetups(all map[string]string) map[string]string {
+	got := map[string]string{}
+	for _, job := range jobsOf(all) {
+		for _, step := range slices.DeleteFunc(jobSteps(all, job), func(s map[string]string) bool { return !uses("actions/setup-go")(s) }) {
+			file := step["with.go-version-file"]
+			if typed, ok := step["with.go-version"]; ok {
+				file = "typed " + typed
+			}
+			got[job] = strings.TrimSpace(got[job] + " " + file)
 		}
 	}
-	if !named {
-		t.Error("security.yml scan job hands gitleaks no SCAN_DEFAULT_REF naming the default branch, so a run with no range cannot find where its branch began")
-	}
+	return got
 }
 
-func TestGoTemplate_HandsItsGoVersionAndSignerToTheScansAndThePush(t *testing.T) {
-	all := templateFields(t, "ci-go.yml")
-	if v := fieldOf(all, "jobs.security.with.go-version"); v != "${{ inputs.go-version }}" {
-		t.Errorf("ci-go.yml security with.go-version = %q; want the caller's go-version, so the scans build with the Go the build used", v)
-	}
-	var push bool
-	for _, step := range jobSteps(all, "push") {
-		if strings.Contains(step["run"], "scripts/push-images.sh") {
-			push = strings.Contains(step["run"], `"$IDENTITY"`) && step["env.IDENTITY"] == "${{ github.server_url }}/${{ job.workflow_ref }}"
+// The caller's code builds and is scanned with the Go its own go.mod names, so govulncheck reports the standard library the build used, and the template's tools build with the Go the kit's go.mod names.
+func TestGoTemplate_EveryGoSetupReadsItsGoFromAGoMod(t *testing.T) {
+	const kitMoved = "${{ runner.temp }}/block-kit/go.mod"
+	for file, want := range map[string]map[string]string{
+		"ci-go.yml":    {"build": "go.mod", "govulncheck": "go.mod", "image": kitMoved, "report": "go.mod"},
+		"security.yml": {"policy": kitMoved, "scan": kitMoved, "report": "go.mod"},
+	} {
+		if got := goSetups(templateFields(t, file)); !maps.Equal(got, want) {
+			t.Errorf("%s sets up Go from %q; want %q", file, got, want)
 		}
-	}
-	if !push {
-		t.Error("ci-go.yml push never hands push-images.sh the template's signer identity, so a re-run cannot tell a signed tag it may reuse")
 	}
 }
 
@@ -315,36 +288,29 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	notInput := func(k string) bool { return strings.Count(k, ".") != 3 || !strings.Contains(k, ".inputs.") }
 	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
-		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check go-version images login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign] [go-version ref refuse-fixable-exceptions report runs-on source-artifact]"},
-		{"repository names the code to build, by default the caller's own", inputOf(ci, "repository"), "string ''"},
-		{"ref names the commit to build, by default the caller's own", inputOf(ci, "ref"), "string ''"},
-		{"checkout-token-url names the route that exchanges the run's identity", inputOf(ci, "checkout-token-url"), "string ''"},
-		{"checkout-token-audience names the audience of that identity", inputOf(ci, "checkout-token-audience"), "string ''"},
-		{"runs-on lists the runner labels of every job holding no OIDC grant", inputOf(ci, "runs-on"), `string '["ubuntu-latest"]'`},
-		{"credential-runs-on lists the runner labels of every job holding one", inputOf(ci, "credential-runs-on"), `string '["ubuntu-latest"]'`},
+		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign] [ref refuse-fixable-exceptions report runs-on source-artifact]"},
+		{"repository, ref, checkout-token-url and checkout-token-audience name the code to build, by default the caller's own, and the route and audience that exchange the run's identity",
+			inputOf(ci, "repository") + " " + inputOf(ci, "ref") + " " + inputOf(ci, "checkout-token-url") + " " + inputOf(ci, "checkout-token-audience"), "string '' string '' string '' string ''"},
+		{"runs-on and credential-runs-on list the runner labels of every job holding no OIDC grant and of every job holding one", inputOf(ci, "runs-on") + " " + inputOf(ci, "credential-runs-on"), `string '["ubuntu-latest"]' string '["ubuntu-latest"]'`},
 		{"setup is a command run before the build and tests", inputOf(ci, "setup"), "string ''"},
-		{"race runs the tests with the race detector", inputOf(ci, "race"), "boolean false"},
-		{"private-images fails a push whose image reads as public", inputOf(ci, "private-images"), "boolean false"},
-		{"refuse-fixable-exceptions refuses an exception for a fixable vulnerability", inputOf(ci, "refuse-fixable-exceptions"), "boolean false"},
-		{"the template outputs the joined coverage", fieldOf(ci, "on.workflow_call.outputs.coverage.value"), "${{ jobs.build.outputs.coverage }}"},
-		{"the template outputs each image's base images", fieldOf(ci, "on.workflow_call.outputs.base-images.value"), "${{ jobs.image.outputs.base-images }}"},
-		{"the template outputs each gate's result and the verdict", fieldOf(ci, "on.workflow_call.outputs.gates.value"), "${{ jobs.report.outputs.gates }}"},
-		{"source holds the OIDC grant", fieldOf(ci, "jobs.source.permissions.id-token"), "write"},
-		{"source reads contents", fieldOf(ci, "jobs.source.permissions.contents"), "read"},
+		{"race runs the tests with the race detector, private-images fails a push whose image reads as public, and refuse-fixable-exceptions refuses an exception for a fixable vulnerability",
+			inputOf(ci, "race") + " " + inputOf(ci, "private-images") + " " + inputOf(ci, "refuse-fixable-exceptions"), "boolean false boolean false boolean false"},
+		{"the template outputs the joined coverage, each image's base images, and each gate's result and the verdict", fieldOf(ci, "on.workflow_call.outputs.coverage.value") + " " + fieldOf(ci, "on.workflow_call.outputs.base-images.value") + " " + fieldOf(ci, "on.workflow_call.outputs.gates.value"),
+			"${{ jobs.build.outputs.coverage }} ${{ jobs.image.outputs.base-images }} ${{ jobs.report.outputs.gates }}"},
+		{"source holds the OIDC grant and reads contents", fieldOf(ci, "jobs.source.permissions.id-token") + " " + fieldOf(ci, "jobs.source.permissions.contents"), "write read"},
 		{"source outputs the commit it checked out", fieldOf(ci, "jobs.source.outputs.commit"), "${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}"},
 		{"source fetches under the id its output reads, only when a repository is named", fetch["id"] + " " + fetch["if"], "fetch inputs.repository != ''"},
-		{"source fetches the named repository", fetch["env.REPOSITORY"], "${{ inputs.repository }}"},
-		{"source fetches the named ref", fetch["env.REF"], "${{ inputs.ref }}"},
-		{"source exchanges through the named route", fetch["env.CHECKOUT_TOKEN_URL"], "${{ inputs.checkout-token-url }}"},
-		{"source mints the identity for the named audience", fetch["env.CHECKOUT_TOKEN_AUDIENCE"], "${{ inputs.checkout-token-audience }}"},
-		{"security scans the commit the source job resolved the ref input to", fieldOf(ci, "jobs.security.with.ref"), pinnedRef},
-		{"security scans the source job's artifact when a repository is named", fieldOf(ci, "jobs.security.with.source-artifact"), "${{ inputs.repository != '' && 'ci-go-source' || '' }}"},
-		{"security runs on the runs-on input", fieldOf(ci, "jobs.security.with.runs-on"), "${{ inputs.runs-on }}"},
-		{"security is handed the strict exception setting", fieldOf(ci, "jobs.security.with.refuse-fixable-exceptions"), strict},
+		{"source fetches the named repository and ref, exchanging through the named route for the named audience", fetch["env.REPOSITORY"] + " " + fetch["env.REF"] + " " + fetch["env.CHECKOUT_TOKEN_URL"] + " " + fetch["env.CHECKOUT_TOKEN_AUDIENCE"],
+			"${{ inputs.repository }} ${{ inputs.ref }} ${{ inputs.checkout-token-url }} ${{ inputs.checkout-token-audience }}"},
+		{"security scans the commit the source job resolved the ref input to, and the source job's artifact when a repository is named, on the runs-on input with the strict exception setting",
+			fieldOf(ci, "jobs.security.with.ref") + " " + fieldOf(ci, "jobs.security.with.source-artifact") + " " + fieldOf(ci, "jobs.security.with.runs-on") + " " + fieldOf(ci, "jobs.security.with.refuse-fixable-exceptions"),
+			pinnedRef + " ${{ inputs.repository != '' && 'ci-go-source' || '' }} ${{ inputs.runs-on }} " + strict},
 		{"push tags the source job's commit", push["env.COMMIT"], "${{ needs.source.outputs.commit }}"},
 		{"push tags $COMMIT, never the run's own commit", fmt.Sprint(strings.Contains(push["run"], `"$COMMIT"`), strings.Contains(push["run"], "GITHUB_SHA")), "true false"},
 		{"push runs on push, workflow_dispatch and repository_dispatch alone", fieldOf(ci, "jobs.push.if"), "inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')"},
 		{"push is handed the private-images input", push["env.PRIVATE_IMAGES"], "${{ inputs.private-images }}"},
+		{"push hands push-images.sh the template's signer identity, so a re-run can tell a signed tag it may reuse", fmt.Sprint(strings.Contains(push["run"], `"$IDENTITY"`), " ", push["env.IDENTITY"]),
+			"true ${{ github.server_url }}/${{ job.workflow_ref }}"},
 		{"build runs setup only when given", setup["if"], "inputs.setup != ''"},
 		{"build runs setup after the toolchain and before the build", fmt.Sprint(order), "true"},
 		{"build hands setup the command through env, and no other variable", fmt.Sprint(variables, " ", setup["env.SETUP"]), "1 ${{ inputs.setup }}"},
@@ -375,10 +341,8 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"report reads the gates whatever failed", gates["if"], "always()"},
 		{"report writes the gates and the verdict as its output", fmt.Sprint(strings.Contains(gates["run"], "{gates, verdict}"), strings.Contains(gates["run"], "GITHUB_OUTPUT")), "true true"},
 		{"report outputs the gates", fieldOf(ci, "jobs.report.outputs.gates"), "${{ steps.gates.outputs.gates }}"},
-		{"security.yml takes the ref to scan", inputOf(sec, "ref"), "string ''"},
-		{"security.yml takes the artifact holding the code", inputOf(sec, "source-artifact"), "string ''"},
-		{"security.yml runs on the GitHub runners by default", inputOf(sec, "runs-on"), `string '["ubuntu-latest"]'`},
-		{"security.yml takes the strict exception setting", inputOf(sec, "refuse-fixable-exceptions"), "boolean false"},
+		{"security.yml takes the ref to scan and the artifact holding the code, runs on the GitHub runners by default, and takes the strict exception setting",
+			inputOf(sec, "ref") + " " + inputOf(sec, "source-artifact") + " " + inputOf(sec, "runs-on") + " " + inputOf(sec, "refuse-fixable-exceptions"), `string '' string '' string '["ubuntu-latest"]' boolean false`},
 		{"security.yml hands the scan the strict exception setting", scan["env.REFUSE_FIXABLE_EXCEPTIONS"], strict},
 		{"security.yml names a default branch the fetched history holds", scan["env.SCAN_DEFAULT_REF"], "origin/${{ inputs.source-artifact != '' && 'HEAD' || github.event.repository.default_branch }}"},
 	})

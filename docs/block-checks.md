@@ -199,7 +199,9 @@ curl -fsS https://api.mitstack.dev/v1/resource-types/snapshots/latest -o type-sn
 ## Where CI runs it
 
 Your block's CI calls the kit's reusable workflow,
-`.github/workflows/publish-block.yml`, with `uses:` and the block's id:
+`.github/workflows/publish-block.yml`, with `uses:` and the block's id.
+`<commit>` stands for the commit SHA of the kit release you call, which the
+pinning paragraph below explains:
 
 ```yaml
 jobs:
@@ -208,8 +210,8 @@ jobs:
       contents: write
       actions: write
       id-token: write
-      packages: read
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@v0.4.0
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # v0.4.0
     with:
       block-id: hetzner-firewall
       ecr-repository: mitstack-hetzner-firewall
@@ -219,29 +221,51 @@ jobs:
 
 The `permissions` block grants the most the workflow's jobs may use, because
 a called job gets no more than its caller grants. GitHub refuses to start the
-workflow when one of its jobs asks for more, with an error such as `The nested
-job 'conformance' is requesting 'packages: read', but is only allowed
-'packages: none'`. So grant all four lines, even when your block needs none of
-what one of them opens.
+workflow when one of its jobs asks for more, and names that job and the
+permission. So grant all four lines, even when your block needs none of what
+one of them opens.
 
-`packages: read` lets each job that builds your image log in to ghcr.io,
-GitHub's container registry, with the job's own token. A Go block builds it in
-`conformance` on a pull request and in `publish` on main, and an OpenTofu-only
-block in `opentofu-conformance` and `publish`. Because the runner is logged in,
-a `FROM` line or a `COPY --from` line in your `Dockerfile` may name a private
-package your repository publishes, with nothing in the `Dockerfile` itself.
+A Go block's build, tests, scans, image push and signature come from the Go
+template, `ci-go.yml`, which [ci-template.md](ci-template.md) describes. The
+`go` job calls it at the release your `uses:` line names. Two of the
+template's jobs, `push` and `sign`, ask for `packages: write`, so they can
+push an image and its signature to ghcr.io, GitHub's container registry. A
+block pushes to Amazon's registry instead and never uses that grant. GitHub
+still counts the permissions of a job the run skips, so the caller grants
+`packages: write` all the same.
 
-In `conformance` the login comes before your block's own tests, which may build
-the image. The token sits in the runner's `~/.docker/config.json` while they
-run and holds `contents: read` and `packages: read`. So never print, upload or
-send that file from a test. On a self-hosted runner the file outlives the job,
-although the token expires when the job ends.
+The template builds and tests a Go block with no login to ghcr.io, so a pull
+of a private ghcr.io package fails there. That covers a `FROM` line in your
+`Dockerfile` and a test that pulls an image. Name a public image, by digest,
+instead. An OpenTofu-only block's `opentofu-conformance` job logs in to
+ghcr.io with its own token before it builds the image, so its `Dockerfile` may
+name a private package.
+
+The template installs the Go that your `go.mod` names on its `toolchain` line,
+or else its `go` line, so the workflow takes no Go version of its own. GitHub
+refuses to start a call that passes an input the called workflow does not
+define, so drop a `go-version:` line from your call when you move to this
+release.
+
+`extra-images` is optional and names further images of a Go block, in the
+template's form, such as
+`'[{"name":"agent","dockerfile":"agent/Dockerfile","context":"agent"}]'`.
+Each passes the same image gates as the block's own image, and none is ever
+pushed. The run fails when the input is no JSON list, or when it repeats a
+name or reuses the name of the block's own image.
 
 `ecr-repository` names the repository in Amazon Elastic Container Registry
 (ECR), AWS's image registry, that receives the image, and `kit-ref` the
-block-kit tag the workflow builds blockverify and `blockprov` from. The
-workflow also runs its scan scripts from that tag, so name the same tag in
-`uses:` and in `kit-ref`. A mitstack
+block-kit tag the workflow builds blockverify and `blockprov` from. The scans
+and image gates come from the release your `uses:` line names, so name the
+same release in `uses:` and in `kit-ref`.
+
+Pin `uses:` to the full commit SHA of that release's tag, in place of
+`<commit>`, and keep the tag as a comment after it. The template's zizmor
+scan reads your repository's own workflows too, and it fails a call to
+another repository's workflow at a tag or a branch, since either can be moved
+to other code. `git ls-remote https://github.com/mitstack-eu/block-kit
+refs/tags/v0.4.0` prints the SHA. `kit-ref` names the tag itself. A mitstack
 maintainer creates that ECR repository and a publish role in the platform
 repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `deploy/tofu/block_publish.tf`. The maintainer then sets the
@@ -256,8 +280,9 @@ free for a public repository. Set the repository variable
 every job onto your own runners.
 
 `credential-runs-on` is optional and names, in the same form, the runner of the
-five jobs that hold a credential. Those jobs are `base-image`, `delivery`,
-`platform-verdict`, `attest` and `publish`. Each one reads a secret, such as
+jobs that hold a credential. Those jobs are `base-image`, `delivery`,
+`platform-verdict`, `attest`, `publish` and the template's `source`, `push`
+and `sign`. Each one reads a secret, such as
 the platform token or the board token, or is granted a write, such as the
 identity token that signs a release. A runner pool shared with other
 repositories runs their jobs beside yours. This input lets your checks use
@@ -303,28 +328,35 @@ module or another block's module, as [How a block's imports are
 judged](#how-a-blocks-imports-are-judged) explains.
 
 A red verdict stops the `publish` job, so no image ships without a pass. On a
-push to your default branch, the conformance job builds your image and hands
-it to `publish` with `manifest.yaml` and its verdict. The `publish` job scans
-that image and pushes it to the ECR repository you name. It then runs
-`blockprov`, which builds a provenance record naming your repository, commit
-and CI run, signs it with the run's GitHub Actions identity token and pushes
-it beside the image.
+push to your default branch, a Go block's image is pushed by the template's
+`push` job, tagged with the commit, once every gate and every block-only check
+passed, and the template's `sign` job signs it right after. That happens on
+every such push that passes, so each one leaves an image tagged with its
+commit in the ECR repository you name. The `publish` job gives that image the
+version tag once its signature verifies as the template's. An OpenTofu-only
+block's `opentofu-conformance` job builds the image, judges it with the
+template's image gates and hands it to `publish` with `manifest.yaml` and its
+verdict, and `publish` pushes it. Either way, `publish` then runs `blockprov`,
+which builds a provenance record naming your repository, commit and CI run,
+signs it with the run's GitHub Actions identity token and pushes it beside the
+image.
 
-The job that signs runs none of your block's code. GitHub issues an identity
-token only to a job that holds the `id-token` permission, and no job of
-`publish-block.yml` that checks out your repository or runs your image holds
-it. The `publish` job checks out nothing of yours and never builds or runs
+No job that holds an identity token runs your block's code. GitHub issues one
+only to a job that holds the `id-token` permission, and the jobs that hold it,
+in `publish-block.yml` and in the template, never build, test or run your
+code. The `publish` job checks out nothing of yours and never builds or runs
 the image. It reads the files the conformance job handed it as data, with the
 kit's own tools. A record's signature therefore says that the kit's steps
 wrote the record, and a test of yours that asks GitHub for a token gets none.
 
 Once the image and its record are pushed, the `publish` job cuts your block's
 release tag, `v` and the `spec.version` of `manifest.yaml`, such as `v1.2.0`,
-at the commit it built. A tag never moves. So before it pushes anything, the
-job fails when that tag already names another commit, and tells you to raise
-`spec.version`. A later push that keeps the version, such as a change to a
-README, finds the image and its record published, pushes nothing and cuts no
-tag.
+at the commit it built. A tag never moves. So before it gives the image a
+version tag or pushes a record, the job fails when that tag already names
+another commit, and tells you to raise `spec.version`. A later push that keeps
+the version, such as a change to a README, finds the image and its record
+published, adds no version tag and cuts no release tag. A Go block's run still
+pushes and signs its image under the commit tag.
 
 When a run pushes the image and then fails before its record is pushed,
 re-run only that run's failed jobs, within one day. The `publish` job
@@ -355,14 +387,18 @@ The job pushes the tag with `contents: write`, starts the publisher with
 `actions: write` and signs the record with `id-token: write`. A called
 workflow gets no more than its caller grants, so the job of yours that calls
 `publish-block.yml`, `block` in the examples, grants all four lines, these
-three and the `packages: read` the image build needs.
+three and the `packages: write` the template's jobs ask for.
 
-Two scan jobs also run on every event your CI calls the workflow for, and
-`publish` waits for both. The `secrets` job runs `scripts/scan-secrets.sh`,
-which scans your whole history, every commit your `HEAD` reaches, with the
-secret scanner gitleaks 8.21.2, and names the commit that added a secret. The
-same job then runs `scripts/check-runtime-downloads.sh`, which fails when a
-file your repository tracks names a GitHub `releases/download` URL, and names
+Two more jobs run on every event your CI calls the workflow for, and
+`publish` waits for both. The `secrets` job passes exactly where every scan of
+the template passed. A Go block's scans run in the template's call, and an
+OpenTofu-only block's in the `security` job, which calls the template's
+`security.yml` alone. Among them, gitleaks reads the commits the run brings
+and names the commit that added a secret. [ci-template.md](ci-template.md)
+lists every scanner and what stops it.
+
+The `scripts` job runs `scripts/check-runtime-downloads.sh`, which fails when
+a file your repository tracks names a GitHub `releases/download` URL, and names
 each such file and line. A tool fetched from a release page while your block
 runs fails whenever GitHub does, so copy it from an image by digest with
 [`helpers/tools`](helpers.md#copying-a-tool-out-of-an-image-by-digest)
@@ -373,20 +409,18 @@ deeper in the tree is checked, because a block commits what it holds into
 another repository. A build-time download in your block's own `Dockerfile` is
 checked too, so fetch it from an image there as well. The check keeps no
 allow list, so a line that only mentions such a URL, as a README might, is
-reworded or moved into `testdata/`. The
-`scripts` job runs `scripts/lint-scripts.sh`, which runs the shell-script
-linter shellcheck 0.11.0 over every shell script your repository tracks. All
-three scripts come from the kit at `kit-ref`. `scan-secrets.sh` and
-`lint-scripts.sh` each pin their tool's sha256 in the script and refuse to run
-a download whose sha256 differs.
+reworded or moved into `testdata/`. The same job runs
+`scripts/lint-scripts.sh`, which runs the shell-script linter shellcheck
+0.11.0 over every shell script your repository tracks. Both scripts come from
+the kit at `kit-ref`. `lint-scripts.sh` pins shellcheck's sha256 in the script
+and refuses to run a download whose sha256 differs.
 
-To run any of them on your own checkout, clone the kit beside your block at the
+To run either on your own checkout, clone the kit beside your block at the
 tag your `kit-ref` names, shown as `<tag>`, and run it from your block's
 directory:
 
 ```sh
 git clone --branch <tag> https://github.com/mitstack-eu/block-kit ../block-kit
-bash ../block-kit/scripts/scan-secrets.sh .
 bash ../block-kit/scripts/lint-scripts.sh .
 bash ../block-kit/scripts/check-runtime-downloads.sh .
 ```
@@ -540,90 +574,36 @@ above, run this from your block's directory:
 bash ../block-kit/scripts/run-rule-tests.sh .
 ```
 
-### How the publish job scans the image
+### How the image gates judge the image
 
-The `publish` job runs the kit's `scripts/scan-image.sh` on the image the
-conformance job built, before any push. The script runs the image scanner
-Trivy 0.76.0, checked by its sha256, from an empty directory with every
-`TRIVY_` variable unset, so no ignore file or setting can silence a finding.
-Any finding that has a fixed version, at any severity, stops the job, with the
-one exception below. An error of Trivy's own stops the job too.
+Every event judges your block's image with the Go template's image gates,
+`scripts/image-gates.sh` at the release your `uses:` line names, before
+anything is pushed. Trivy scans the image once for vulnerabilities, licences
+and secrets, and the gates write its SBOM, the list of every package in the
+image. A finding that the template's stop rule names stops the run, as
+[What stops a run](ci-template.md#what-stops-a-run) lists. The workflow sets
+`refuse-fixable-exceptions`, so an entry in your `security/exceptions.yaml` for
+a vulnerability is refused once a released version fixes it. Fix such a
+finding in your block by moving to that release.
 
-A pull request runs the same scan before merge, so a finding the publish job
-would refuse fails `block / conformance` first. The conformance job for your
-block type builds your image, tags it `block:<commit>` on the runner and
-pushes it nowhere. It then runs `scripts/scan-image.sh` from the kit at
-`kit-ref`, the script and pin the publish job runs, so a block naming no image
-registry is scanned too. On a push to your default branch, the publish job
-alone scans the image.
+A Go block's image is built and judged in the template's `image` job, so a
+pull request fails on a finding before it merges. On a push to your default
+branch the template pushes the image, tagged with its commit, only once every
+gate and every check of this workflow passed, and it signs the digest. The
+`publish` job then gives that digest the version tag `v<version>`, once the
+signature verifies as the template's at the release your `uses:` line names.
+Each push to your default branch pushes and signs an image tagged with its
+commit, even when its version is already published. Such an image takes no
+version tag.
 
-The exception covers [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932), an
-advisory in the Go vulnerability database that marks the whole
-`golang.org/x/crypto/openpgp` package unsafe. Its fix is a commit of
-golang.org/x/crypto that no release names yet. Go knows that commit only by
-the pseudo-version `v0.58.1-0.20261009181718-2f1f834330b2`, which Go's
-version order puts above v0.58.0 and below v0.58.1. Every x/crypto release up
-to v0.58.0 therefore counts as affected. Trivy reports the advisory in every
-OpenTofu provider built on such a release, whether or not the provider uses
-openpgp.
+An OpenTofu-only block's image is built in `opentofu-conformance`, which runs
+the same script on it and keeps its findings and SBOM in the run's
+`block-image-findings` artifact. The `publish` job pushes that very image.
 
-An OpenTofu provider is the plugin OpenTofu downloads to call a cloud's API,
-and `tofu init` keeps it in the image's plugin cache. The exception covers a
-provider binary in that cache and no other binary. Your block's own binary, such as its operator, keeps the full
-refusal for GO-2026-5932, as for every other finding.
-`scripts/go-2026-5932-exception.sh` accepts the finding only when each
-condition in this table holds, and refuses it otherwise:
-
-| Condition | How the script proves it |
-|---|---|
-| The binary is an OpenTofu provider the image installs | Its path in the image is `/var/cache/tofu-plugins/<host>/<namespace>/<type>/<version>/<platform>/terraform-provider-<type>`, with an optional `_` suffix. That directory is the plugin cache the opentofu-operator image names in `/etc/tofu.tfrc` |
-| No openpgp code is compiled into it | `cmd/gofuncnames` prints the names in the binary's `.gopclntab` section. That is the table of every function, inlined ones included, that the Go runtime keeps for its stack traces. Stripping a binary removes its symbol table but leaves this one. The names must include at least one `golang.org/x/crypto` function and none under `golang.org/x/crypto/openpgp`. A refusal for openpgp code lists every openpgp name the table holds |
-| The provider has shipped no release on a fixed x/crypto | The script reads the provider's newest release from `https://<host>/v1/providers/<namespace>/<type>/versions`. It then reads that release's `go.mod` from `https://raw.githubusercontent.com/<owner>/<repo>/v<release>/go.mod`. `<owner>/<repo>` comes from the binary's main module, the path `go version -m <binary>` prints on its `mod` line. The release's `golang.org/x/crypto` requirement must order below the fixed version above |
-
-The script also runs govulncheck v1.9.0, the Go team's vulnerability scanner,
-on each provider binary that holds the finding. Its install is checked against
-its module sum, the hash the Go checksum database records for that release. It
-prints govulncheck's result, which does not decide. A provider release is
-stripped, which means it is built without the symbol table govulncheck reads
-to see which packages a binary holds. govulncheck then judges by module
-versions alone, which its output calls go.mod-level precision, and lists every
-openpgp package as present. If govulncheck cannot run, the script prints why
-and the function table alone decides.
-
-The script names each binary by its path inside the image, with no leading
-slash. For the AWS provider 6.71.0, one accepted finding reads like this:
-
-```text
-  govulncheck v1.9.0 against https://vuln.go.dev, modified 2026-11-02T22:01:43Z, ran at go.mod-level precision because the binary is stripped, so it cannot show which packages are present, and it does not decide:
-    GO-2026-5932 at module golang.org/x/crypto@v0.58.0, and in 7 package(s): golang.org/x/crypto/openpgp, ...
-accepted GO-2026-5932 in var/cache/tofu-plugins/registry.opentofu.org/hashicorp/aws/6.71.0/linux_amd64/terraform-provider-aws_v6.71.0: its Go function table names 366 golang.org/x/crypto functions and 0 in golang.org/x/crypto/openpgp, and registry.opentofu.org/hashicorp/aws's newest release 6.71.0 still requires golang.org/x/crypto v0.58.0, below the fix v0.58.1-0.20261009181718-2f1f834330b2
-```
-
-The exception ends for each provider on its own. Once a provider's newest
-release requires the fixed x/crypto or none at all, the scan refuses that
-provider's finding and names the release to lock, as in
-`move the block to registry.opentofu.org/hashicorp/aws 6.72.0`. A registry or
-`go.mod` read that gets no answer stops the job and names the read.
-
-Every other finding in a provider binary keeps the full refusal, like a
-finding anywhere else in the image. A provider finding that no release fixes
-yet therefore fails the block's scan until the provider ships a release that
-fixes it and the block moves to that release. For the Scaleway provider
-2.92.1, one refused finding reads like this:
-
-```text
-refused CVE-2026-78661 in var/cache/tofu-plugins/registry.opentofu.org/scaleway/scaleway/2.92.1/linux_amd64/terraform-provider-scaleway_v2.92.1: golang.org/x/net v0.61.0 has a fix in 0.62.0
-```
-
-To scan an image you built yourself, install Docker, Go, jq and curl, and
-clone the kit beside your block at the tag your `kit-ref` names. Then build
-and scan the image from your block's directory:
-
-```sh
-git clone --branch <tag> https://github.com/mitstack-eu/block-kit ../block-kit
-docker build -t my-block:dev .
-bash ../block-kit/scripts/scan-image.sh my-block:dev
-```
+A finding in an OpenTofu provider's binary, the plugin OpenTofu downloads to
+call a cloud's API, stops the run like any other. The block passes again once
+the provider ships a release built on the fixed module and the block moves to
+that release.
 
 ### Checks for an OpenTofu-only block
 
@@ -641,8 +621,8 @@ jobs:
       contents: write
       actions: write
       id-token: write
-      packages: read
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
     with:
       block-id: opentofu-s3-bucket
       ecr-repository: mitstack-opentofu-s3-bucket
@@ -700,8 +680,9 @@ text through GitHub's API. Write the operator image's name there in full,
 with its tag or digest and no variable inside it, or the job fails naming it.
 
 The conformance job builds your block's image once on the image it was handed
-and runs three checks inside it, and on a pull request it then scans the image
-as the publish job does:
+and runs three checks inside it. It then runs the image gates on that image,
+as [How the image gates judge the image](#how-the-image-gates-judge-the-image)
+describes. The three checks are these:
 
 | Check | What it runs |
 |---|---|
@@ -751,8 +732,8 @@ block-verify judges an OpenTofu-only block's module as blockverify's Go
 operator suites judge a Go block's code. It comes from the operator image,
 while blockverify comes from the kit at `kit-ref`.
 
-On a push to your default branch, the `publish` job scans and pushes the
-image the conformance job built, as it does for a Go block. It hands the
+On a push to your default branch, the `publish` job pushes the image the
+conformance job built and judged. It hands the
 output block-verify printed in that image to `blockprov build --block-verify`.
 The provenance record's `conformance` then carries block-verify's verdict and
 the sha256 of its output. Its `suiteVersion`, the field naming the checks that
@@ -778,8 +759,8 @@ jobs:
       contents: write
       actions: write
       id-token: write
-      packages: read
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
     with:
       block-id: "@acme/billing-db"
       ecr-repository: mitstack-billing-db
@@ -832,8 +813,8 @@ jobs:
       contents: write
       actions: write
       id-token: write
-      packages: read
-    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<commit> # <tag>
     with:
       block-id: billing-db
       ecr-repository: mitstack-billing-db

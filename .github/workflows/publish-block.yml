@@ -8,10 +8,14 @@
 #
 # No job that runs the block's code holds the `id-token` permission, so
 # nothing a block ships can ask GitHub for the identity token that signs its
-# record. On a push that publishes, the conformance job hands `publish` the
-# image it built, manifest.yaml and its verdict as the `block-release`
-# artifact. `publish` checks out none of the block's tree, never builds or
-# runs its image, and runs only the kit's own tools on those files.
+# record. A Go block's build, tests, scans, image gates, push and keyless
+# signature are the Go template's, ci-go.yml, called in the `go` job at the
+# release of this workflow the caller names. Its jobs that run the block's
+# code hold no identity token either. On a push that publishes, the
+# conformance job hands `publish` manifest.yaml and its verdict as the
+# `block-release` artifact, with the image it built for an OpenTofu block.
+# `publish` checks out none of the block's tree, never builds or runs its
+# image, and runs only the kit's own tools on those files.
 #
 # An OpenTofu-only block, a module with no go.mod whose image builds on the
 # opentofu-operator image, sets `opentofu-only`. Its checks then run in the
@@ -22,14 +26,17 @@
 # kit's blockverify with --opentofu-only on the tree, which on a pull request
 # judges spec.version as the Go job does, builds the block's image once on
 # the image it was handed, and runs `tofu fmt`, `tofu test` and the operator's
-# block-verify inside it. The publish job signs that block-verify result into
-# the provenance record, with the kit version the operator binary was built
-# with.
+# block-verify inside it, then the template's image gates on that image. The
+# `security` job runs the template's security.yml over its tree. The publish
+# job signs that block-verify result into the provenance record, with the kit
+# version the operator binary was built with.
 #
 # The block type's conformance job, `secrets` and `scripts` run on every
-# event. `publish` runs only on a push to the caller's default branch, so a
-# pull-request run of a caller gets the three checks with the publish job
-# skipped. A caller whose calling job is named `block` reports them as
+# event. `secrets` passes exactly where the template's scans passed, gitleaks
+# over the run's commits among them, so the check every block's main requires
+# stands for all of them. `publish` runs only on a push to the caller's
+# default branch, so a pull-request run of a caller gets the three checks
+# with the publish job skipped. A caller whose calling job is named `block` reports them as
 # `block / conformance`, `block / secrets` and `block / scripts`, the contexts
 # its main requires.
 #
@@ -46,18 +53,21 @@
 # attestation, and the `no-registry` job runs in place of `publish` to say in
 # the run's summary that nothing was published.
 #
-# The scan jobs run the kit's own scripts at kit-ref, so a scanner pin
-# changes in one place for every block.
+# Every scan is the template's, at the commit of this workflow, so a scanner
+# pin changes in one place for every block and every repository the template
+# builds.
 #
-# Every caller grants packages: read, since GitHub refuses to start a called
-# job that asks for more than its caller grants.
+# Every caller grants packages: write. GitHub refuses to start a called
+# workflow whose jobs ask for more than its caller grants, and it counts the
+# template's push and sign jobs, which ask for packages: write, even where the
+# ECR login skips them.
 #
-# Every job runs on the caller's `runs-on`, except the five that read a secret
-# or are granted a write: base-image, delivery, platform-verdict, attest and
-# publish. Those run on `credential-runs-on` where the caller passes it, so a
-# caller can send its checks to a shared runner pool while the jobs holding a
-# credential stay off it. A caller that passes `runs-on` alone runs every job
-# there.
+# Every job runs on the caller's `runs-on`, except those that read a secret
+# or are granted a write: base-image, delivery, platform-verdict, attest,
+# publish and the template's jobs that hold its identity. Those run on
+# `credential-runs-on` where the caller passes it, so a caller can send its
+# checks to a shared runner pool while the jobs holding a credential stay off
+# it. A caller that passes `runs-on` alone runs every job there.
 #
 # Two more jobs call the platform with the MITSTACK_API_TOKEN secret, each
 # only when the caller sets its input. `platform-verdict` asks for a dry-run
@@ -67,14 +77,15 @@
 # A run that builds a version's image, or completes its record from the commit
 # that built it, cuts the release tag v<version> at that commit once both are
 # pushed, and then starts the block's publisher workflow at the tag where the
-# block holds one. Before it pushes anything, the run fails when the tag
-# already names another commit, so a tag never moves. A later push that keeps
-# spec.version, as a change to Markdown alone may, finds the image and its
-# record published, pushes nothing and cuts no tag.
+# block holds one. Before it adds a version tag or a record, the run fails when
+# the tag already names another commit, so a tag never moves. A later push
+# that keeps spec.version, as a change to Markdown alone may, finds the image
+# and its record published, adds neither and cuts no tag, though the Go
+# template still pushes and signs that commit's image under its commit tag.
 #
 # A version tag already in the registry is never pushed over. The probe asks
-# two questions, whether the tag is published and whether its provenance
-# record sits beside it. A rerun that finds the tag published but no
+# whether the tag is published, whether its provenance record sits beside it,
+# and whether this commit built the image. A rerun that finds the tag published but no
 # provenance record builds and pushes the record for the existing digest and
 # never pushes the image again. The record signs the run's commit, so only a
 # rerun of the run that built the image completes it; a later commit that
@@ -96,14 +107,14 @@
 # record, posts the same one. A caller that names no platform gets no such
 # step.
 #
-# Two events scan the block's image with the kit's scripts/scan-image.sh, which
-# refuses every finding that has a fixed version. On a pull request, whichever
-# conformance job runs builds the image, pushes it nowhere and scans it, so a
-# finding fails the conformance check before merge. On a push to the default
-# branch, the publish job scans the image it was handed before any push. No
-# other event scans the image. The script accepts GO-2026-5932 in an OpenTofu
-# provider binary that scripts/go-2026-5932-exception.sh proves free of openpgp
-# code.
+# Every event judges the block's image with the template's image gates, which
+# refuse an exception for a finding that has a fixed version. A Go block's
+# image is built, judged, pushed by its commit and signed by the template, the
+# push only on a push to the default branch once every gate and every check
+# of this workflow passed, and `publish` gives that signed digest its version
+# tag. An OpenTofu block's image is judged where the conformance job built it,
+# and `publish` pushes the image it was handed. `extra-images` names further
+# images of a Go block, which pass the same gates and are never pushed.
 name: publish-block
 
 on:
@@ -123,18 +134,21 @@ on:
         required: false
         type: string
         default: main
-      go-version:
+      # Further images of a Go block, as the template's JSON list of
+      # {"name", "dockerfile", "context", ...}. Each passes the image gates
+      # beside the block's own and is never pushed.
+      extra-images:
         required: false
         type: string
-        default: "1.27.5"
+        default: '[]'
       # The runner of every job, as a JSON list of labels such as
       # '["ubuntu-latest"]', with no default, so no caller lands on a paid
       # runner it never chose.
       runs-on:
         required: true
         type: string
-      # The runner of the five jobs that read a secret or are granted a write,
-      # in the form runs-on takes. A caller that passes none runs them on
+      # The runner of the jobs that read a secret or are granted a write, in
+      # the form runs-on takes. A caller that passes none runs them on
       # runs-on.
       credential-runs-on:
         required: false
@@ -197,43 +211,15 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
-      packages: read
     steps:
-      # The block's own tests run in this tree, so the checkout keeps no token.
+      # The block's tree is judged here, so the checkout keeps no token.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Trivy reads these from its working directory with no flag, so a
-      # committed one could silence a finding. None is allowed anywhere.
-      - name: Refuse a committed Trivy ignore or config file
-        run: |
-          set -euo pipefail
-          found=$(find . -path ./.git -prune -o \( -name .trivyignore -o -name .trivyignore.yaml -o -name trivy.yaml -o -name trivy-secret.yaml \) -print)
-          if [ -n "$found" ]; then
-            printf 'Trivy would read these with no flag, so the image is neither scanned nor pushed:\n%s\n' "$found" >&2
-            exit 1
-          fi
-
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
-
-      - name: go vet
-        run: go vet ./...
-
-      # The block's own tests may build its image, which may build on a
-      # private package its own repository publishes.
-      - name: Log in to ghcr.io with the job's token
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_USER: ${{ github.actor }}
-        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
-
-      # This is where the block's own kittest goldens and verb-semantics
-      # suite run — the block's go.mod, not the kit's.
-      - name: go test
-        run: go test ./...
+          go-version-file: go.mod
 
       # blockverify is built from a checkout of kit-ref rather than a `go run`
       # of a released tag, so the reusable workflow works whether or not a
@@ -254,7 +240,6 @@ jobs:
         working-directory: block-kit
         run: go build -o ../commentcheck ./cmd/commentcheck
 
-      # The image builds from the block's tree, so the binary stays outside it.
       - name: Build checkpolls
         working-directory: block-kit
         run: go build -o "$RUNNER_TEMP/checkpolls" ./cmd/checkpolls
@@ -263,10 +248,9 @@ jobs:
         working-directory: block-kit
         run: go build -o "$RUNNER_TEMP/checkimports" ./cmd/checkimports
 
-      # blockverify judges `.` and the image builds from `.`, so the kit
-      # checked out inside the block's tree must be gone before either reads
-      # it, or the block is judged by the kit's own source. The image scan
-      # runs the kit's scripts from where the checkout moves to.
+      # blockverify judges `.`, so the kit checked out inside the block's tree
+      # must be gone before it reads it, or the block is judged by the kit's
+      # own source. Later steps run the kit's scripts from where it moves to.
       - name: Remove the kit checkout from the block tree
         run: mv block-kit "$RUNNER_TEMP/block-kit"
 
@@ -322,20 +306,12 @@ jobs:
           name: blockverify-report
           path: blockverify-report.json
 
-      # A push that publishes hands this image to publish, which scans it.
-      - name: Build the block image
-        if: github.event_name == 'pull_request' || env.PUBLISHES == 'true'
-        run: DOCKER_BUILDKIT=1 docker build -t "block:${GITHUB_SHA}" .
-
-      - name: Scan the block image
-        if: github.event_name == 'pull_request'
-        run: bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" "block:${GITHUB_SHA}"
-
+      # The template pushed the image, so the release carries none.
       - name: Collect what the release signs
         if: env.PUBLISHES == 'true'
         env:
           PUBLISHER_WORKFLOW: ${{ inputs.publisher-workflow }}
-        run: bash "$RUNNER_TEMP/block-kit/scripts/collect-release.sh" "block:${GITHUB_SHA}" "$RUNNER_TEMP/block-release" "$PUBLISHER_WORKFLOW" manifest.yaml go.mod blockverify-report.json
+        run: bash "$RUNNER_TEMP/block-kit/scripts/collect-release.sh" "" "$RUNNER_TEMP/block-release" "$PUBLISHER_WORKFLOW" manifest.yaml go.mod blockverify-report.json
 
       - name: Hand the release to the publish job
         if: env.PUBLISHES == 'true'
@@ -412,23 +388,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Trivy reads these from its working directory with no flag, so a
-      # committed one could silence a finding. None is allowed anywhere.
-      - name: Refuse a committed Trivy ignore or config file
-        run: |
-          set -euo pipefail
-          found=$(find . -path ./.git -prune -o \( -name .trivyignore -o -name .trivyignore.yaml -o -name trivy.yaml -o -name trivy-secret.yaml \) -print)
-          if [ -n "$found" ]; then
-            printf 'Trivy would read these with no flag, so the image is neither scanned nor pushed:\n%s\n' "$found" >&2
-            exit 1
-          fi
-
-      # blockverify and the image scan's GO-2026-5932 exception are Go tools
-      # of the kit's.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ inputs.go-version }}
-
       - name: Checkout block-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -436,6 +395,12 @@ jobs:
           ref: ${{ inputs.kit-ref }}
           path: block-kit
           persist-credentials: false
+
+      # The block holds no go.mod, and blockverify and the image gates are Go
+      # tools of the kit's.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: block-kit/go.mod
 
       # The image copies the block's whole tree, so blockverify and its report
       # live in RUNNER_TEMP.
@@ -447,9 +412,22 @@ jobs:
         working-directory: block-kit
         run: go build -o "$RUNNER_TEMP/checkpolls" ./cmd/checkpolls
 
+      # job.workflow_sha is the commit of this workflow, whichever kit-ref the
+      # caller names, so the gates are those of the release the caller called.
+      - name: Check out the template at this release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit-template
+          persist-credentials: false
+
       # The image builds from `.`, so the kit leaves the block's tree first.
       - name: Remove the kit checkout from the block tree
         run: mv block-kit "$RUNNER_TEMP/block-kit"
+
+      - name: Move the template out of the block tree
+        run: mv block-kit-template "$RUNNER_TEMP/block-kit-template"
 
       # A block holding no testdata/rules/ passes this step without fetching promtool.
       - name: Run the block's alert rule tests with promtool
@@ -544,10 +522,25 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint block-verify "$IMAGE_ID" -test.v | tee "$RUNNER_TEMP/block-verify.txt"
 
-      # A push that publishes hands this image to publish, which scans it.
-      - name: Scan the block image
-        if: github.event_name == 'pull_request'
-        run: bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" "block:${GITHUB_SHA}"
+      # Every event judges the image publish would push, which is this one.
+      - name: Run the template's image gates on the block image
+        env:
+          REFUSE_FIXABLE_EXCEPTIONS: true
+        run: |
+          set -euo pipefail
+          spec=$(jq -cn --arg image "block:${GITHUB_SHA}" '{name: "block", image: $image, push: false}')
+          bash "$RUNNER_TEMP/block-kit-template/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/image-gates"
+
+      - name: Keep the image gates' findings and SBOM
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: block-image-findings
+          path: |
+            ${{ runner.temp }}/image-gates/*.findings.json
+            ${{ runner.temp }}/image-gates/*.cdx.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect what the release signs
         if: env.PUBLISHES == 'true'
@@ -565,32 +558,105 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  secrets:
+  # The template's call takes the images and the registry as inputs, and a
+  # called workflow's with: cannot run a step, so this job names them.
+  template-inputs:
+    name: template inputs
+    if: ${{ !inputs.opentofu-only }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions: {}
+    outputs:
+      images: ${{ steps.inputs.outputs.images }}
+      registry: ${{ steps.inputs.outputs.registry }}
+    steps:
+      # The registry is that of the publish role's account, which publish
+      # pushes the record to.
+      - name: Name the images and the registry the template builds and pushes
+        id: inputs
+        env:
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          ECR_REGION: ${{ inputs.aws-region }}
+          EXTRA_IMAGES: ${{ inputs.extra-images }}
+          PUBLISH_ROLE: ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          name=${ECR_REPOSITORY:-block}
+          if ! jq -e 'type == "array" and all(.[]; type == "object")' <<<"$EXTRA_IMAGES" >/dev/null 2>&1; then
+            echo "::error::extra-images is no JSON list of image descriptions: $EXTRA_IMAGES"
+            exit 1
+          fi
+          images=$(jq -c --arg name "$name" '[{name: $name, dockerfile: "Dockerfile", context: "."}] + map(. + {push: false})' <<<"$EXTRA_IMAGES")
+          if duplicate=$(jq -er '[.[].name] | group_by(.) | map(select(length > 1)[0]) | first // empty' <<<"$images"); then
+            echo "::error::extra-images names ${duplicate} twice or as the block's own image"
+            exit 1
+          fi
+          registry=""
+          if [ -n "$PUBLISH_ROLE" ]; then
+            registry="$(cut -d: -f5 <<<"$PUBLISH_ROLE").dkr.ecr.${ECR_REGION}.amazonaws.com"
+          fi
+          {
+            echo "images=$images"
+            echo "registry=$registry"
+          } >> "$GITHUB_OUTPUT"
+
+  # A Go block's build, tests, scans, image gates, push and signing, at the
+  # release of this workflow the caller names. It pushes only once every
+  # block-only check passed, so it waits for them, and it runs whatever they
+  # ended so a pull request sees every finding at once.
+  go:
+    name: go
+    needs: [template-inputs, conformance, scripts]
+    if: ${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' }}
     permissions:
       contents: read
+      packages: write # asked by the template's push and sign jobs, which GitHub counts even where the ECR login skips them
+      id-token: write # the template's source, push and sign jobs, none of which runs the block's code
+    uses: $/.github/workflows/ci-go.yml
+    with:
+      images: ${{ needs.template-inputs.outputs.images }}
+      registry: ${{ needs.template-inputs.outputs.registry }}
+      login: ecr
+      aws-role: ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}
+      aws-region: ${{ inputs.aws-region }}
+      push: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}
+      refuse-fixable-exceptions: true
+      runs-on: ${{ inputs.runs-on }}
+      credential-runs-on: ${{ inputs.credential-runs-on || inputs.runs-on }}
+
+  # An OpenTofu block builds no Go, so it takes the template's scans alone.
+  security:
+    name: scans
+    if: inputs.opentofu-only
+    permissions:
+      contents: read
+    uses: $/.github/workflows/security.yml
+    with:
+      refuse-fixable-exceptions: true
+      runs-on: ${{ inputs.runs-on }}
+
+  # A failed or skipped need would skip this job, and a required check that
+  # is skipped reads as passed, so it runs whatever they ended.
+  secrets:
+    needs: [go, security]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: block
-          fetch-depth: 0 # the scan reads every commit HEAD reaches
-          persist-credentials: false
-
-      - name: Checkout block-kit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: mitstack-eu/block-kit
-          ref: ${{ inputs.kit-ref }}
-          path: block-kit
-          persist-credentials: false
-
-      - name: Scan every commit for secrets with gitleaks
-        run: bash block-kit/scripts/scan-secrets.sh block
-
-      # A tool a block fetches from a GitHub release page while it runs fails
-      # whenever GitHub does, so a block copies it from an image by digest.
-      - name: Fail a shipped file that fetches a tool from a GitHub release page
-        run: bash block-kit/scripts/check-runtime-downloads.sh block
+      - name: Pass only where every scan of the template passed
+        env:
+          GO: ${{ needs.go.result }}
+          SECURITY: ${{ needs.security.result }}
+          OPENTOFU_ONLY: ${{ inputs.opentofu-only }}
+        run: |
+          if [ "$OPENTOFU_ONLY" = true ]; then
+            workflow=security.yml result=$SECURITY
+          else
+            workflow=ci-go.yml result=$GO
+          fi
+          if [ "$result" != success ]; then
+            echo "::error::the template's scans in ${workflow} ended ${result}, so this block's scans did not pass"
+            exit 1
+          fi
 
   scripts:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
@@ -613,6 +679,11 @@ jobs:
       - name: Lint every tracked shell script with shellcheck
         run: bash block-kit/scripts/lint-scripts.sh block
 
+      # A tool a block fetches from a GitHub release page while it runs fails
+      # whenever GitHub does, so a block copies it from an image by digest.
+      - name: Fail a shipped file that fetches a tool from a GitHub release page
+        run: bash block-kit/scripts/check-runtime-downloads.sh block
+
   delivery:
     if: github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != ''
     runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
@@ -624,9 +695,21 @@ jobs:
           fetch-depth: 0 # the commit range needs history a shallow checkout has not
           persist-credentials: false
 
+      # An OpenTofu block holds no go.mod, so the check builds with the Go the
+      # kit's names.
+      - name: Checkout block-kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ inputs.kit-ref }}
+          path: block-kit
+          sparse-checkout: go.mod
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: block-kit/go.mod
 
       # The title reaches the shell through the environment, since a pull
       # request's title is text its author controls.
@@ -692,7 +775,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ inputs.go-version }}
+          go-version-file: go.mod
 
       - name: Checkout block-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -759,14 +842,15 @@ jobs:
           fi
           echo "The platform signed the attestation: $body"
 
-  # The one job that signs: it holds `id-token`, so it checks out no block
-  # tree, never builds or runs the image, and reads the block's files as data.
+  # The job that signs the provenance record: it holds `id-token`, so it checks
+  # out no block tree, never builds or runs the image, and reads the block's
+  # files as data.
   #
   # One of the two conformance jobs is always skipped, and GitHub skips a job
   # with a skipped need unless its if: calls a status function. So this if:
   # asks that no need failed or was cancelled.
   publish:
-    needs: [conformance, opentofu-conformance, secrets, scripts]
+    needs: [conformance, opentofu-conformance, secrets, scripts, go]
     if: ${{ !cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
     # contents: write cuts the release tag and actions: write starts the
@@ -781,10 +865,6 @@ jobs:
       ECR_REPOSITORY: ${{ inputs.ecr-repository }}
       BLOCK_ID: ${{ inputs.block-id }}
     steps:
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ inputs.go-version }}
-
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
@@ -799,17 +879,34 @@ jobs:
           path: block-kit
           persist-credentials: false
 
+      # Nothing of the block's is checked out here, so the Go is the kit's.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: block-kit/go.mod
+
       # blockprov lives in RUNNER_TEMP, where no file of the block's can
       # replace it.
       - name: Build blockprov
         working-directory: block-kit
         run: go build -o "$RUNNER_TEMP/blockprov" ./verify/blockprov
 
+      # tag-image.sh must be the release whose ci-go.yml signed the image.
+      - name: Check out the template at this release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit-template
+          persist-credentials: false
+
       # The block's files land in the working directory below, so the kit
       # leaves it first, or one of them could replace a kit script.
       - name: Move the kit out of the working directory
         run: |
           mv block-kit "$RUNNER_TEMP/block-kit"
+
+      - name: Move the template out of the working directory
+        run: mv block-kit-template "$RUNNER_TEMP/block-kit-template"
 
       - name: Log in to ECR
         run: |
@@ -902,41 +999,67 @@ jobs:
           TAG: ${{ steps.existing.outputs.tag }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/release-tag.sh" check "$TAG"
 
-      # The image is the one the conformance job built and judged. Any finding
-      # with a fixed version, at any severity, stops the job before the first
-      # push, except the GO-2026-5932 findings scan-image.sh accepts.
-      - name: Scan and push the image
-        if: steps.existing.outputs.published == 'false'
+      # The template pushed the image under this commit's sha tag only once
+      # every gate passed, and signed it. The version tag goes on that digest
+      # only where the signature verifies as the template's at this release.
+      - name: Tag the template's image with the release version
+        if: steps.existing.outputs.published == 'false' && !inputs.opentofu-only
+        env:
+          DIGESTS: ${{ needs.go.outputs.digests }}
+          TAG: ${{ steps.existing.outputs.tag }}
+          WORKFLOW_REF: ${{ github.server_url }}/${{ job.workflow_ref }}
+          AWS_REGION: ${{ inputs.aws-region }}
+        run: |
+          set -euo pipefail
+          if [[ $WORKFLOW_REF != */.github/workflows/publish-block.yml@* ]]; then
+            echo "::error::this workflow runs as ${WORKFLOW_REF}, which names no publish-block.yml, so the template's identity beside it is unknown and nothing is tagged" >&2
+            exit 1
+          fi
+          identity=${WORKFLOW_REF/publish-block.yml@/ci-go.yml@}
+          bash "$RUNNER_TEMP/block-kit-template/scripts/tag-image.sh" "$DIGESTS" "$ECR_REPOSITORY" "$TAG" "$identity" ecr
+          ref=$(jq -r --arg name "$ECR_REPOSITORY" '.[$name]' <<<"$DIGESTS")
+          echo "IMAGE_DIGEST=${ref##*@}" >> "$GITHUB_ENV"
+
+      # An OpenTofu block's image passed the template's gates in the job that
+      # built it. The sha tag goes first: a version tag in the registry then
+      # always has the sha tag the probe checks before completing a record.
+      - name: Push the image
+        if: steps.existing.outputs.published == 'false' && inputs.opentofu-only
         run: |
           set -euo pipefail
           VERSION=$(awk '$1=="version:"{print $2; exit}' manifest.yaml)
           docker load --input image.tar
           docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
           docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
-          bash "$RUNNER_TEMP/block-kit/scripts/scan-image.sh" "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
-          # The sha tag goes first: a version tag in the registry then always
-          # has the sha tag the probe checks before completing a record.
           docker push "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
           docker push "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
           IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}" | cut -d@ -f2)
           echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> "$GITHUB_ENV"
 
       # The record signs the verdict of the image this run was handed, so it
-      # is completed only where that image is the one already published.
+      # is completed only where that image is the one already published. A Go
+      # block's is the digest the template pushed in this run.
       - name: Refuse to complete the record of an image this run was not handed
         if: steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'
+        env:
+          OPENTOFU_ONLY: ${{ inputs.opentofu-only }}
+          DIGESTS: ${{ needs.go.outputs.digests }}
         run: |
           set -euo pipefail
           published="${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
-          docker load --input image.tar
-          docker pull "$published"
-          content='{{json .RootFS.Layers}} {{json .Config}}'
-          handed=$(docker image inspect --format "$content" "block:${GITHUB_SHA}")
-          found=$(docker image inspect --format "$content" "$published")
-          if [ "$handed" != "$found" ]; then
-            echo "::error::the image this run was handed is not the one published as ${published}, so its verdict cannot be signed for that image. Re-run only the failed jobs of the run that pushed it, while GitHub keeps that run's block-release artifact, or release a new version." >&2
-            exit 1
+          if [ "$OPENTOFU_ONLY" = true ]; then
+            docker load --input image.tar
+            docker pull "$published"
+            content='{{json .RootFS.Layers}} {{json .Config}}'
+            handed=$(docker image inspect --format "$content" "block:${GITHUB_SHA}")
+            found=$(docker image inspect --format "$content" "$published")
+            [ "$handed" = "$found" ] && exit 0
+          else
+            pushed=$(jq -r --arg name "$ECR_REPOSITORY" '.[$name] // ""' <<<"${DIGESTS:-null}")
+            [[ $pushed == *"@${IMAGE_DIGEST}" ]] && exit 0
           fi
+          echo "::error::the image this run was handed is not the one published as ${published}, so its verdict cannot be signed for that image. Re-run only the failed jobs of the run that pushed it, while GitHub keeps that run's block-release artifact, or release a new version." >&2
+          exit 1
 
       # kit-ref names the kit that BUILT the tools above, not the one this
       # block compiles against, so the record's kitVersion comes from the
@@ -1075,7 +1198,7 @@ jobs:
   # Runs where publish would, for a caller naming no registry, so a push that
   # publishes nothing says so in the run's summary.
   no-registry:
-    needs: [conformance, opentofu-conformance, secrets, scripts]
+    needs: [conformance, opentofu-conformance, secrets, scripts, go]
     if: ${{ !cancelled() && !failure() && inputs.ecr-repository == '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}

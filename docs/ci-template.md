@@ -51,15 +51,19 @@ cannot be downloaded, or whose file does not match its pin, fails its job.
 
 ## How to call it
 
-Call the template from a job of your own workflow, at a release tag of the
-kit. Every job then runs the scripts and pins of that one commit. The tags
-page, https://github.com/mitstack-eu/block-kit/tags, lists every release
-tag, and `v1.2.3` below stands for one.
+Call the template from a job of your own workflow, at a release of the kit.
+Every job then runs the scripts and pins of that one commit. Pin `uses:` to
+the release's full commit SHA and name the tag in a comment, because the
+template's zizmor scan fails a workflow that calls another repository's
+workflow by tag or branch. The tags page,
+https://github.com/mitstack-eu/block-kit/tags, lists every release tag, and
+`git ls-remote https://github.com/mitstack-eu/block-kit refs/tags/v1.2.3`
+prints the commit of one. Below, `<commit> # v1.2.3` stands for a release.
 
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       images: '[{"name":"app","dockerfile":"Dockerfile","context":"."}]'
@@ -71,7 +75,7 @@ jobs:
 
 | Input | What it sets | Default |
 |---|---|---|
-| `images` | The images to build, as a JSON list; each names `name`, `dockerfile` and `context`, and may add `platform`, `build-args` and `writable-paths` as the next table shows; `[]` builds none | Required |
+| `images` | The images to build, as a JSON list; each names `name`, `dockerfile` and `context`, and may add `platform`, `build-args`, `writable-paths` and `push` as the next table shows; `[]` builds none | Required |
 | `registry` | Where each image is pushed, as `<registry>/<name>` | Empty |
 | `login` | How the push logs in: `github-packages` with the run's token, or `ecr`; any other value is refused | Empty |
 | `aws-role`, `aws-region` | The role an `ecr` login, to Amazon's container registry, assumes with the short-lived identity token GitHub issues to the run, and the registry's region; an empty role uses the AWS credentials the runner already holds | Empty, `eu-central-1` |
@@ -82,20 +86,35 @@ jobs:
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed and before the build, such as one that builds files your Go code embeds. The build fails at the first line of it that fails | Empty |
-| `go-version` | The Go release every job installs | `1.27.5` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
 | `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience, the name of the intended receiver that GitHub writes into the identity token, so that only a route expecting that name accepts it. Both are required once `repository` is set | Empty |
 | `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
 | `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one. A separate list lets a caller keep the runners that hold credentials apart from the runners that run its code | `["ubuntu-latest"]` |
 
-Each entry of `images` may add three keys of its own.
+No input names a Go release. The build, govulncheck and report jobs install
+the Go that the `go.mod` at your repository's root names, on its `toolchain`
+line or else its `go` line. A `go.mod` holding `go 1.26.0` and
+`toolchain go1.27.5` gets Go 1.27.5. The image job and the scans run only the
+kit's own tools, so they install the Go of the kit's `go.mod` at the release
+you call.
+
+Each entry of `images` may add four keys of its own.
 
 | Key | What it sets |
 |---|---|
 | `platform` | The platform to build the image for, such as `linux/arm64`; empty builds for the runner's own |
 | `build-args` | Build arguments, as an object of strings; each name must be a shell variable name |
 | `writable-paths` | Folders the image's user must be able to write, absolute or relative to the image's working directory; a path holding `..` is refused |
+| `push` | `false` judges the image by every gate and never pushes it, so `digests` leaves it out; any value other than `true` or `false` fails the image. The default is `true` |
+
+`scripts/image-gates.sh` also reads an `image` key, a reference to an image
+already on the runner, which it judges in place of a build. The template
+builds every image itself and fails an entry you pass it that names an
+`image`, since its push job signs each image as the commit's own build.
+The kit's block workflow, `publish-block.yml`, runs the script that way on the
+image of a block written only in OpenTofu, which its own job builds.
+[block-checks.md](block-checks.md#where-ci-runs-it) describes that workflow.
 
 Each image is built from the files of the commit the run checked out and from
 nothing else, and the Dockerfile comes from the same commit. The build sees no
@@ -130,7 +149,11 @@ The template hands four outputs to the job that called it.
 | `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
-with the release version.
+with the release version. A block's `publish-block.yml` calls it the same
+way, at its own release, with an `ecr` login. Its publish job gives the
+block's pushed digest the release version, once the signature verifies as
+this template's, and [block-checks.md](block-checks.md#where-ci-runs-it) says
+what a block's caller grants.
 
 Every repository is linted with the kit's settings in
 `security/golangci.yml`. A `.golangci.yml` in your repository is not read.
@@ -148,7 +171,7 @@ exchanges the run's identity for a token reading that one repository.
 ```yaml
 jobs:
   go:
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@<commit> # v1.2.3
     permissions: {contents: read, packages: write, id-token: write}
     with:
       repository: example/app
@@ -222,7 +245,10 @@ scan, so a pull request could hide its own finding. Such a file or comment is
 called a silencer here. The security job fails a repository that tracks a
 silencer: a file such as `.gitleaksignore`, `.trivyignore`,
 `trivy-secret.yaml` or `.semgrepignore`, or a `trivy:ignore` or
-`tfsec:ignore` comment.
+`tfsec:ignore` comment. A `//nolint` comment in a Go file counts too, since
+the linter golangci-lint drops the finding it marks. The check reads the text
+alone, so it also refuses `//nolint` inside a Go string. Fix what the linter
+reports, because no exception accepts a lint finding.
 
 The one place to accept a finding is `security/exceptions.yaml` in your
 repository. Each entry names the rule and the object of one finding, says why
@@ -262,7 +288,6 @@ It takes these inputs.
 | Input | What it sets | Default |
 |---|---|---|
 | `report` | Write `security-report.json` from these scans; `ci-go.yml` turns it off and writes one report for its whole run | `true` |
-| `go-version` | The Go release the scans install | `1.27.5` |
 | `ref` | The commit, branch or tag to scan in place of the run's own | Empty |
 | `source-artifact` | An artifact of the same run holding `source.tar`, a checkout packed with its whole git history as `scripts/fetch-source.sh` writes it, scanned in place of your repository. `ci-go.yml` hands its `ci-go-source` artifact over this way | Empty |
 | `runs-on` | The runner labels of every job, as a JSON list | `["ubuntu-latest"]` |
@@ -271,7 +296,7 @@ It takes these inputs.
 ```yaml
 jobs:
   security:
-    uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/security.yml@<commit> # v1.2.3
     permissions: {contents: read}
 ```
 
@@ -291,7 +316,7 @@ file inside the artifact, which the image job calls after the image, such as
 ```yaml
 jobs:
   rescan:
-    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@v1.2.3
+    uses: mitstack-eu/block-kit/.github/workflows/scan-sbom.yml@<commit> # v1.2.3
     permissions: {contents: read, actions: read}
     with:
       sbom: app.cdx.json
