@@ -234,18 +234,17 @@ type rig struct {
 	dialled []string
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, tune ...func(*guard.Options)) *rig {
 	t.Helper()
 	r := &rig{log: newSyncBuffer(), vendors: map[string]*vendor{}}
 	for _, name := range []string{"api.example.com", "old.example.net", "other.example.org"} {
 		r.vendors[addresses[name]+":443"] = newVendor(t, name)
 	}
-	g, err := guard.New(guard.Options{
-		DenyRanges: []string{inCluster},
-		LookupIP:   lookup,
-		Dial:       r.dial,
-		Log:        r.log,
-	})
+	opts := guard.Options{DenyRanges: []string{inCluster}, LookupIP: lookup, Dial: r.dial, Log: r.log}
+	for _, change := range tune {
+		change(&opts)
+	}
+	g, err := guard.New(opts)
 	if err != nil {
 		t.Fatalf("guard.New = %v", err)
 	}
@@ -456,6 +455,91 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 				t.Fatalf("the vendor received %d bytes; want none before a hello naming api.example.com", n)
 			}
 		})
+	}
+}
+
+func TestGuard_ClosesATunnelWhoseCopySendsNoHelloInTime(t *testing.T) {
+	c := newCluster(t)
+	r := newRig(t, func(o *guard.Options) { o.HelloTimeout = 100 * time.Millisecond })
+	r.guard.Apply(twoBlocks(c))
+
+	resp, _ := r.ask(t, http.MethodConnect, "api.example.com:443", tokenA(c, time.Now())(t))
+
+	if n := r.vendors["203.0.113.10:443"].carriedIn(t); resp.StatusCode != http.StatusOK || n != 0 {
+		t.Fatalf("CONNECT answered %s and the vendor received %d bytes; want 200 and the tunnel closed with none", resp.Status, n)
+	}
+}
+
+// keptOpen is a connection whose Close fails and leaves it open.
+type keptOpen struct{ net.Conn }
+
+func (keptOpen) Close() error { return errors.New("close refused") }
+
+func TestApply_CountsATunnelItCouldNotCloseAsOpenAndLogsWhy(t *testing.T) {
+	c := newCluster(t)
+	r := newRig(t, func(o *guard.Options) {
+		dial := o.Dial
+		o.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return keptOpen{conn}, nil
+		}
+	})
+	r.guard.Apply(twoBlocks(c))
+	if resp, _ := r.ask(t, http.MethodConnect, "old.example.net:443", tokenA(c, time.Now())(t)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT old.example.net:443 answered %s; want 200", resp.Status)
+	}
+
+	r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
+
+	if logged := r.log.String(); strings.Count(logged, `"tunnels_closed":0`) != 2 || !strings.Contains(logged, "close refused") {
+		t.Fatalf("the guard logged %q; want no tunnel counted closed and the close's error named", logged)
+	}
+}
+
+func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
+	c := newCluster(t)
+	cases := []struct {
+		name, want string
+		edit       func(j *guard.Job)
+	}{
+		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			log := newSyncBuffer()
+			g, err := guard.New(guard.Options{Log: log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := job(c, tc.name, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+			tc.edit(&j)
+
+			g.Apply(j)
+
+			if logged := log.String(); !strings.Contains(logged, "dropped an entry of the set") || !strings.Contains(logged, tc.want) {
+				t.Fatalf("applying the set logged %q; want an entry dropped since %q", logged, tc.want)
+			}
+		})
+	}
+}
+
+func TestGuard_KeepsAServersErrorLinesInItsJSONLog(t *testing.T) {
+	log := newSyncBuffer()
+	g, err := guard.New(guard.Options{Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := log.String()
+	g.ErrorLog("http").Print("http: TLS handshake error")
+
+	written := strings.TrimPrefix(log.String(), before)
+	var line struct{ Source, Msg string }
+	if json.Unmarshal([]byte(written), &line) != nil || line.Source != "http" || line.Msg != "http: TLS handshake error" {
+		t.Fatalf("the guard logged %q; want one JSON line from source http holding the server's line", written)
 	}
 }
 

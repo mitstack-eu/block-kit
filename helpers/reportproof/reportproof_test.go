@@ -374,3 +374,17 @@ func TestVerifySubject_RefusesATokenThatIsNotSignedForTheAudienceNowOrNamesNoSub
 		})
 	}
 }
+
+func TestCheckKeySet_NamesAKeySetNoSignatureCouldVerifyAgainst(t *testing.T) {
+	key := newKey(t).Public().(ed25519.PublicKey)
+	for keySet, want := range map[string]string{
+		string(reportproof.KeySet(hostKid, key)):           "",
+		`{"keys": []}`:                                     "holds no key",
+		`{"keys": [{"kty": "RSA", "kid": "no-exponent"}]}`: `["no-exponent"] cannot be used`,
+		`not json`: "cannot be read",
+	} {
+		if err := reportproof.CheckKeySet([]byte(keySet)); (err == nil) != (want == "") || !strings.Contains(fmt.Sprint(err), want) {
+			t.Errorf("CheckKeySet(%s) = %v; want an error holding %q, or none when that is empty", keySet, err, want)
+		}
+	}
+}
