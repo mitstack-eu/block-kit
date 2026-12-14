@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/cmd/egress-guard/internal/guard"
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
 const (
@@ -31,7 +29,6 @@ type reachRoute struct {
 	server  *httptest.Server
 	replies chan reply
 	asked   chan fetch
-	refused chan string
 }
 
 // reply is one answer of the stand-in route, a 200 carrying job unless status names another.
@@ -48,10 +45,9 @@ type fetch struct {
 
 func newReachRoute(t *testing.T) *reachRoute {
 	t.Helper()
-	route := &reachRoute{replies: make(chan reply, 4), asked: make(chan fetch, 8), refused: make(chan string, 8)}
+	route := &reachRoute{replies: make(chan reply, 4), asked: make(chan fetch, 8)}
 	route.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/reach/"+subscription || r.Header.Get("Authorization") != "Bearer "+reachToken {
-			route.refused <- r.URL.Path
 			http.Error(w, "refused", http.StatusUnauthorized)
 			return
 		}
@@ -73,10 +69,8 @@ func (route *reachRoute) nextFetch(t *testing.T) fetch {
 	select {
 	case asked := <-route.asked:
 		return asked
-	case path := <-route.refused:
-		t.Fatalf("the stand-in route refused a fetch of %s; want the subscription's path and the guard's token", path)
 	case <-time.After(waitLimit):
-		t.Fatal("the guard sent no fetch; want it to ask again")
+		t.Fatal("the guard sent no fetch the stand-in route accepts; want it to ask again with the subscription's path and its token")
 	}
 	return fetch{}
 }
@@ -113,19 +107,14 @@ func TestFollow_AppliesAChangedSetAndClosesEveryTunnelToAHostItRemoved(t *testin
 	first := route.nextFetch(t)
 	held := route.nextFetch(t)
 	old := r.vendors["203.0.113.11:443"]
-	resp, conn := r.ask(t, http.MethodConnect, "old.example.net:443", bearer(c.token(t, subjectA, egressnames.GuardAudience, time.Now())))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("under the first set CONNECT old.example.net:443 answered %s; want 200", resp.Status)
-	}
-	client := tls.Client(conn, &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
+	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
 	if err := client.Handshake(); err != nil {
 		t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
 	}
-	_ = conn.SetDeadline(time.Now().Add(waitLimit))
 
 	route.replies <- reply{job: trimmed}
 
-	if _, err := client.Read(make([]byte, 1)); err == nil || isTimeout(err) {
+	if _, err := client.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("reading the open tunnel to old.example.net answered %v; want it closed once the set removed the host", err)
 	}
 	again := route.nextFetch(t)
@@ -133,8 +122,8 @@ func TestFollow_AppliesAChangedSetAndClosesEveryTunnelToAHostItRemoved(t *testin
 		t.Fatalf("the guard asked after %q, %q, %q as %q; want none, then each version it applied, as %q",
 			first.Get("after"), held.Get("after"), again.Get("after"), first.Get("caller"), caller)
 	}
-	refused, _ := r.ask(t, http.MethodConnect, "old.example.net:443", bearer(c.token(t, subjectA, egressnames.GuardAudience, time.Now())))
-	kept, _ := r.ask(t, http.MethodConnect, "api.example.com:443", bearer(c.token(t, subjectA, egressnames.GuardAudience, time.Now())))
+	refused, _ := r.ask(t, http.MethodConnect, "old.example.net:443", c.bearerA(t))
+	kept, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
 	if refused.StatusCode != http.StatusProxyAuthRequired || kept.StatusCode != http.StatusOK {
 		t.Fatalf("under the changed set old.example.net answered %s and api.example.com %s; want 407 and 200", refused.Status, kept.Status)
 	}
@@ -143,15 +132,27 @@ func TestFollow_AppliesAChangedSetAndClosesEveryTunnelToAHostItRemoved(t *testin
 func TestFollow_EndsOnATokenTheRouteRefusesSoARestartReadsItAfresh(t *testing.T) {
 	r, route := newRig(t), newReachRoute(t)
 
-	done := follow(t, r, route, "a-revoked-token")
-
 	select {
-	case err := <-done:
+	case err := <-follow(t, r, route, "a-revoked-token"):
 		if err == nil || !strings.Contains(err.Error(), "401") {
 			t.Fatalf("Follow returned %v; want an error naming the 401 the route answered", err)
 		}
 	case <-time.After(waitLimit):
 		t.Fatal("Follow kept retrying a token the route refused; want it to end so the guard restarts")
+	}
+}
+
+func TestFollow_RefusesARouteWhoseAddressItCannotTrust(t *testing.T) {
+	g := newRig(t).guard
+	for want, route := range map[string]guard.ReachRoute{
+		"is no https origin":           {Origin: "http://platform.example", Subscription: subscription},
+		"names no single path segment": {Origin: "https://platform.example", Subscription: "sub_example0123/../other"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := g.Follow(ctx, route); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Follow(%+v) = %v; want it refused at once, since the route %s", route, err, want)
+		}
 	}
 }
 
@@ -203,15 +204,10 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 			follow(t, r, route, tc.token)
 
 			awaitEither(t, tc.want, r.log, newSyncBuffer())
-			resp, _ := r.ask(t, http.MethodConnect, "api.example.com:443", bearer(c.token(t, subjectA, egressnames.GuardAudience, time.Now())))
+			resp, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
 			if resp.StatusCode != http.StatusProxyAuthRequired {
 				t.Fatalf("CONNECT answered %s; want 407, since no set was applied", resp.Status)
 			}
 		})
 	}
-}
-
-func isTimeout(err error) bool {
-	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
 }

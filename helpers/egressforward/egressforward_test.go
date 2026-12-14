@@ -41,10 +41,7 @@ func (g *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusProxyAuthRequired)
 		return
 	}
-	conn, buffered, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		return
-	}
+	conn, buffered, _ := w.(http.Hijacker).Hijack()
 	defer conn.Close()
 	if g.silent {
 		_, _ = io.Copy(io.Discard, conn)
@@ -79,9 +76,7 @@ func startCopy(t *testing.T, guard *standIn, token, tokenName string) (proxyAddr
 	if token != "" {
 		writeToken(t, tokenFile, token)
 	}
-	t.Setenv(egressnames.GuardAddressSetting, server.Listener.Addr().String())
-	t.Setenv(egressnames.TokenFileSetting, tokenFile)
-	t.Setenv("HTTPS_PROXY", "")
+	settings(t, server.Listener.Addr().String(), tokenFile)
 	if guard.down {
 		server.Close()
 	}
@@ -92,8 +87,13 @@ func startCopy(t *testing.T, guard *standIn, token, tokenName string) (proxyAddr
 	return strings.TrimPrefix(proxy, "http://"), tokenFile
 }
 
+func settings(t *testing.T, guard, tokenFile string) {
+	t.Setenv(egressnames.GuardAddressSetting, guard)
+	t.Setenv(egressnames.TokenFileSetting, tokenFile)
+	t.Setenv("HTTPS_PROXY", "")
+}
+
 func writeToken(t *testing.T, file, token string) {
-	t.Helper()
 	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -112,13 +112,10 @@ func tunnel(t *testing.T, proxyAddr, requestLine string) (status, echoed string)
 	if err != nil {
 		t.Fatalf("the forwarder gave no answer to %s: %v", requestLine, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return resp.Status, ""
-	}
 	_, _ = io.WriteString(conn, "ping")
 	echo := make([]byte, len("ping"))
-	_, _ = io.ReadFull(reader, echo)
-	return resp.Status, string(echo)
+	n, _ := io.ReadFull(reader, echo)
+	return resp.Status, string(echo[:n])
 }
 
 func TestStart_StartsNothingWithoutAGuardAndRefusesSettingsNoTunnelCouldUse(t *testing.T) {
@@ -129,9 +126,7 @@ func TestStart_StartsNothingWithoutAGuardAndRefusesSettingsNoTunnelCouldUse(t *t
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(egressnames.GuardAddressSetting, tc.guard)
-			t.Setenv(egressnames.TokenFileSetting, tc.tokenFile)
-			t.Setenv("HTTPS_PROXY", "")
+			settings(t, tc.guard, tc.tokenFile)
 			var logged strings.Builder
 
 			proxy, err := egressforward.Start(t.Context(), log.New(&logged, "", 0))
