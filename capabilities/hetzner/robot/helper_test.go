@@ -120,6 +120,30 @@ func assertNothingLeft(t *testing.T, h *helperHarness, booted bool) {
 	}
 }
 
+// assertAsItStood checks a step that failed before its helper stood left no helper, mailbox, key, rescue boot or reset,
+// and the server's firewall as it stood.
+func assertAsItStood(t *testing.T, h *helperHarness, firewall []string) {
+	t.Helper()
+	if len(h.cloud.running) != 0 {
+		t.Errorf("the helpers %v still stand, want every helper deleted", h.cloud.running)
+	}
+	if open := h.platform.Open(); open != 0 {
+		t.Errorf("the platform holds %d open mailboxes, want 0", open)
+	}
+	if keys := h.robot.Keys(); len(keys) != 0 {
+		t.Errorf("Robot still holds the keys %v, want the one-time rescue key deleted", keys)
+	}
+	if got := ruleNames(h.robot.Firewall(number).Input); !slices.Equal(got, firewall) {
+		t.Errorf("the firewall holds %v, want it as it stood, %v", got, firewall)
+	}
+	if st := h.robot.State(number); st.RescueActive {
+		t.Errorf("the server's rescue boot is still active, want it cleared")
+	}
+	if resets := h.robot.FirewallsAtReset(number); len(resets) != 0 {
+		t.Errorf("the server was reset %d times, want none", len(resets))
+	}
+}
+
 func TestHelper_BeginStartsAHelperTheRescueWindowAloneAdmitsInEachLocation(t *testing.T) {
 	for _, tc := range []struct{ location, dc string }{{"fsn1", "FSN1-DC14"}, {"nbg1", "NBG1-DC3"}, {"hel1", "HEL1-DC1"}} {
 		t.Run(tc.location, func(t *testing.T) {
@@ -261,7 +285,6 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		break_ func(h *helperHarness)
-		booted bool
 	}{
 		{"the mailbox open is refused", func(h *helperHarness) {
 			for range 4 {
@@ -269,15 +292,16 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-		}, true},
-		{"the helper is not created", func(h *helperHarness) { h.cloud.fail = errors.New("server limit reached") }, true},
-		{"Robot names a host key no pattern matches", func(h *helperHarness) { h.robot.HostKeys = []string{"'; rm -rf / #"} }, true},
+		}},
+		{"the helper is not created", func(h *helperHarness) { h.cloud.fail = errors.New("server limit reached") }},
+		{"Robot names a host key no pattern matches", func(h *helperHarness) { h.robot.HostKeys = []string{"'; rm -rf / #"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
 			tc.break_(h)
 			ctx := context.Background()
 			others := h.platform.Open()
+			before := ruleNames(h.robot.Firewall(number).Input)
 
 			_, err := h.helper.Begin(ctx, h.target, "read")
 
@@ -293,11 +317,11 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 			if keys := h.robot.Keys(); len(keys) != 0 {
 				t.Errorf("Robot still holds the keys %v", keys)
 			}
-			if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
-				t.Errorf("the firewall holds %v, want the target's %v", got, want)
+			if got := ruleNames(h.robot.Firewall(number).Input); !slices.Equal(got, before) {
+				t.Errorf("the firewall holds %v, want it as it stood, %v, since no helper stood to prepare the server for", got, before)
 			}
-			if tc.booted && h.robot.State(number).Booted != "disk" {
-				t.Errorf("the server booted %q, want it reset into its disk", h.robot.State(number).Booted)
+			if resets := h.robot.FirewallsAtReset(number); len(resets) != 0 {
+				t.Errorf("the server was reset %d times, want none", len(resets))
 			}
 		})
 	}
@@ -320,7 +344,7 @@ func TestHelper_AbandonLeavesNothingAndRunsTwice(t *testing.T) {
 	assertNothingLeft(t, h, true)
 }
 
-func TestHelper_AbandonOfABeginThatRecordedNothingStillClearsTheServer(t *testing.T) {
+func TestHelper_AbandonOfAPendingTheCallerLostClearsTheServerItSaysMayBeInRescue(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
 	if _, err := h.helper.Begin(ctx, h.target, "read"); err != nil {
@@ -328,7 +352,7 @@ func TestHelper_AbandonOfABeginThatRecordedNothingStillClearsTheServer(t *testin
 	}
 	h.cloud.running = nil
 
-	if err := h.helper.Abandon(ctx, h.target, robot.Pending{}); err != nil {
+	if err := h.helper.Abandon(ctx, h.target, robot.Pending{Prepared: true, Booted: true}); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
 
@@ -339,7 +363,7 @@ func TestHelper_AbandonOfABeginThatRecordedNothingStillClearsTheServer(t *testin
 		t.Errorf("the firewall holds %v, want the target's %v", got, want)
 	}
 	if st := h.robot.State(number); st.Booted != "disk" {
-		t.Errorf("the server booted %q, want it reset into its disk, since a lost Pending may hide a rescue boot", st.Booted)
+		t.Errorf("the server booted %q, want it reset into its disk, since the caller says the lost step may have booted its rescue system", st.Booted)
 	}
 }
 
@@ -348,24 +372,26 @@ func TestHelper_ABeginWhoseCleanUpFailsAnswersThePendingAbandonNeeds(t *testing.
 	h.cloud.failAfterCreate = errors.New("the create action timed out")
 	h.cloud.failDeletes = 1
 	ctx := context.Background()
+	before := ruleNames(h.robot.Firewall(number).Input)
 
 	pending, err := h.helper.Begin(ctx, h.target, "read")
 
 	if err == nil {
 		t.Fatal("Begin succeeded, want the failure")
 	}
-	if pending.Helper != 1 || pending.Mailbox == "" {
-		t.Fatalf("Begin answered %+v beside its failed clean-up, want helper 1 and its mailbox, so Abandon can finish the clean-up", pending)
+	if pending.Helper != 1 || pending.Mailbox == "" || pending.Prepared || pending.Booted {
+		t.Fatalf("Begin answered %+v beside its failed clean-up, want helper 1 and its mailbox, the server neither prepared nor booted, so Abandon can finish the clean-up", pending)
 	}
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
-	assertNothingLeft(t, h, true)
+	assertAsItStood(t, h, before)
 }
 
 func TestHelper_AHelperCreatedBesideAnErrorIsDeleted(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	h.cloud.failAfterCreate = errors.New("the create action timed out")
+	before := ruleNames(h.robot.Firewall(number).Input)
 
 	pending, err := h.helper.Begin(context.Background(), h.target, "read")
 
@@ -375,7 +401,7 @@ func TestHelper_AHelperCreatedBesideAnErrorIsDeleted(t *testing.T) {
 	if pending != (robot.Pending{}) {
 		t.Errorf("Begin answered %+v after a clean-up that succeeded, want an empty Pending", pending)
 	}
-	assertNothingLeft(t, h, true)
+	assertAsItStood(t, h, before)
 }
 
 func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T) {
@@ -862,11 +888,13 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 	for _, tc := range []struct {
 		name  string
 		fails func(r *http.Request) bool
+		// prepared is whether the failure came once the helper stood and the server took the target's firewall.
+		prepared bool
 	}{
 		{"Robot answers the rescue boot with an error after making it", func(r *http.Request) bool {
 			return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/boot/") && strings.HasSuffix(r.URL.Path, "/rescue")
-		}},
-		{"Robot answers the rescue window's firewall write with an error after making it", firewallWrite(2)},
+		}, false},
+		{"Robot answers the rescue window's firewall write with an error after making it", firewallWrite(2), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
@@ -889,7 +917,14 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 			if err == nil || !failed.Load() {
 				t.Fatalf("Begin answered %v with the failure sent %v, want the failure", err, failed.Load())
 			}
-			assertNothingLeft(t, h, true)
+			if tc.prepared {
+				assertNothingLeft(t, h, true)
+				return
+			}
+			if len(h.cloud.created) != 0 || len(h.robot.Keys()) != 0 || h.robot.State(number).RescueActive || len(h.robot.FirewallsAtReset(number)) != 0 {
+				t.Errorf("Begin created %v and left keys %v, rescue active %v and %d resets, want nothing done to the server",
+					h.cloud.created, h.robot.Keys(), h.robot.State(number).RescueActive, len(h.robot.FirewallsAtReset(number)))
+			}
 		})
 	}
 }
