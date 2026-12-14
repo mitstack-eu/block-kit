@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // ReachDefaultPort is the port of a spec.reaches entry that names none.
@@ -13,9 +15,6 @@ const ReachDefaultPort = 443
 
 // reachForbiddenPort is never admitted, since an operator opens no SSH connection.
 const reachForbiddenPort = 22
-
-// reachFixedTailLabels keeps a template from standing for every name under a top-level domain.
-const reachFixedTailLabels = 2
 
 const (
 	reachMaxHostLength  = 253
@@ -184,7 +183,8 @@ func placeholderOf(label string) (string, bool) {
 	return label[1 : len(label)-1], true
 }
 
-// parseReachLabels holds host to two or more labels, a fixed tail and the length a DNS name allows.
+// parseReachLabels holds host to two or more labels, a registered domain after its last placeholder and the length a
+// DNS name allows.
 func parseReachLabels(host string, labels []string) ([]ReachLabel, error) {
 	if len(labels) < 2 {
 		return nil, fmt.Errorf("%q is a name of one label; a host is a DNS name of two or more labels", host)
@@ -204,14 +204,46 @@ func parseReachLabels(host string, labels []string) ([]ReachLabel, error) {
 		}
 		parsed = append(parsed, l)
 	}
-	if lastPlaceholder >= 0 && len(labels)-1-lastPlaceholder < reachFixedTailLabels {
-		return nil, fmt.Errorf("%q has a placeholder in its last two labels, so it would name hosts under any domain; "+
-			"keep at least two fixed labels after the last placeholder", host)
+	if lastPlaceholder >= 0 {
+		if err := checkRegisteredTail(host, labels[lastPlaceholder+1:]); err != nil {
+			return nil, err
+		}
 	}
 	if last := parsed[len(parsed)-1].Literal; last != "" && (last[0] < 'a' || last[0] > 'z') {
 		return nil, fmt.Errorf("%q ends in the label %q, which must start with a letter, so the name is never an address", host, last)
 	}
 	return parsed, nil
+}
+
+// checkRegisteredTail refuses a template whose fixed labels after its last placeholder are no longer than their public
+// suffix, a name under which anyone may register a domain, so the template would name hosts of many owners.
+func checkRegisteredTail(host string, tail []string) error {
+	if len(tail) == 0 {
+		return fmt.Errorf("%q ends in a placeholder, so it would name hosts under any domain; "+
+			"put a registered domain such as \"example.com\" after the last placeholder", host)
+	}
+	fixed := strings.Join(tail, ".")
+	suffix := icannSuffix(fixed)
+	if len(tail) > strings.Count(suffix, ".")+1 {
+		return nil
+	}
+	return fmt.Errorf("%q keeps only %q after its last placeholder, a public suffix under which anyone may register a "+
+		"name, so it would name hosts of many owners; put a registered domain such as %q after the last placeholder",
+		host, suffix, "example."+fixed)
+}
+
+// icannSuffix returns the public suffix of name that ICANN manages, skipping a suffix a provider lists for its own
+// tenants, so a provider-hosted name keeps that provider's domain as its registered part.
+func icannSuffix(name string) string {
+	suffix, icann := publicsuffix.PublicSuffix(name)
+	for !icann {
+		_, parent, found := strings.Cut(suffix, ".")
+		if !found {
+			return suffix
+		}
+		suffix, icann = publicsuffix.PublicSuffix(parent)
+	}
+	return suffix
 }
 
 func parseReachLabel(host, label string) (ReachLabel, error) {

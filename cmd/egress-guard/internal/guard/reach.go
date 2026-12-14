@@ -36,7 +36,7 @@ const (
 // fetchLimit bounds one fetch, header and set alike: the route holds it for its hold limit at most, and the margin carries the answer back.
 var fetchLimit = egressnames.ReachHoldLimit + 15*time.Second
 
-// errEnds marks a refused token or a subscription gone: Follow ends on it so the restarted guard reads its token afresh and refuses every call until its first set lands, while any other failure may pass and is retried with the set held.
+// errEnds marks a refused token or a subscription gone: Follow ends on it so the restarted guard reads its token afresh and refuses every call until its first set lands, while any other failure may pass and is retried with the set held until its maximum age.
 var errEnds = errors.New("so the guard ends and its restart reads its token afresh")
 
 // Follow fetches the route's set, applies each version it has not applied yet, and fetches again, until ctx ends or the route refuses the guard for good.
@@ -76,6 +76,7 @@ func (g *Guard) Follow(ctx context.Context, route ReachRoute) error {
 			after = job.Version
 			continue
 		}
+		g.confirm()
 		// An unchanged answer sooner than the first backoff waits out the rest, so a route that stops holding is not asked in a tight loop.
 		if err := waitFor(ctx, firstBackoff-time.Since(asked)); err != nil {
 			return err

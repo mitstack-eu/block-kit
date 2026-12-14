@@ -1946,8 +1946,10 @@ all of these hold:
    `mitstack-egress-guard` as its audience and has not expired, and its
    subject is the account the set maps to one block.
 3. That block's hosts hold the exact host name and port asked for. When the
-   guard applies a set, it drops and logs each entry for port 22 and each one
-   that is no exact host name, so no set it holds admits either.
+   guard applies a set, it judges each entry with `contract.IsReachHost`, the
+   rule the manifest parser holds. It drops and logs each entry that rule
+   refuses, such as one for port 22 or `example.1a`, whose last label starts
+   with a digit. It applies the rest of the set.
 4. The name resolves to a public address. The guard refuses a private,
    loopback, link-local or carrier-grade NAT address, and any address in the
    ranges its `-deny` flag names, such as the cluster's own.
@@ -1972,6 +1974,19 @@ failure, such as a 5xx answer, a network error or an answer it cannot read,
 may pass. The guard logs it, keeps the set it holds, and asks again after a
 wait that doubles from one second up to thirty. A `Retry-After` header on the
 answer sets that wait, capped at thirty seconds.
+
+The guard serves its set only while the route's newest answer is younger than
+the maximum age its `-max-set-age` flag sets, ten minutes by default. Ten
+minutes is the longest a copy's token lives. Every answer counts, including
+one that repeats the version the guard holds when the route's hold limit runs
+out, so a set the platform leaves unchanged never ages out. Past the maximum
+age, a failing route may be hiding a removed host or a rotated key. So the
+guard refuses every tunnel, and logs each refusal with the set's age, until
+its next good fetch. A refusal reads like this:
+
+```text
+the guard's set is 10m3s old, past its maximum age of 10m0s, so it may hold a removed host or a rotated key
+```
 
 The guard writes every line as JSON on its standard output, including why it
 could not start.
