@@ -98,21 +98,20 @@ func checkFields(t *testing.T, workflow, prefix string, cases []struct{ name, go
 	}
 }
 
+// A kit tag carries every package the kit's module imports, so no kit release waits on another module's tag.
+func TestKitModule_RequiresNoModuleNestedInTheKit(t *testing.T) {
+	if mod := readFile(t, "../go.mod"); strings.Contains(mod, "github.com/mitstack-eu/block-kit/") {
+		t.Fatalf("the kit's go.mod names a module nested in the kit:\n%s\nwant none, so a kit tag never waits on another module's tag", mod)
+	}
+}
+
 // prDeliveryRun is how ci.yml and publish-block.yml run plain-delivery's delivery check, at one release.
 const prDeliveryRun = `go run github.com/mitstack-eu/plain-delivery/cmd/pr-delivery@v0.2.2 --repo . --base "$BASE_SHA" --head "$HEAD_SHA"`
 
 func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 	const checkout, setupGo = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 	const releaseDryRun = "bash scripts/release-block-kit.sh --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
-	const rescueSSH = "capabilities/hetzner/robot/rescuessh"
-	const moduleDryRun = "bash scripts/release-block-kit.sh --module " + rescueSSH + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
-	const moduleScan = "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C " + rescueSSH + " -scan package ./..."
-	const healthz = "helpers/healthz"
 	const importCheck = "go run ./cmd/checkimports ."
-	const healthzDryRun = "bash scripts/release-block-kit.sh --module " + healthz + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
-	const s3store = "capabilities/s3store"
-	const s3storeDryRun = "bash scripts/release-block-kit.sh --module " + s3store + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
-	const s3storeScan = "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C " + s3store + " -scan package ./..."
 	const planned = "steps.plan.outputs.planned != ''"
 	const tagImage = `bash scripts/tag-image.sh "$DIGESTS" block-kit-tools "$TAG" "$IDENTITY" github-packages`
 	const templateIdentity = "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"
@@ -120,13 +119,9 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 	const cutPinned = `bash scripts/release-block-kit.sh --tools-image "$TOOLS_IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"`
 	const toolsImages = `[{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"},` +
 		`{"name":"egress-guard","dockerfile":"cmd/egress-guard/Dockerfile","context":".","platform":"linux/amd64"}]`
-	const egressNames = "helpers/egressnames"
-	const egressNamesDryRun = "bash scripts/release-block-kit.sh --module " + egressNames + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""
-	const egressGuard = "cmd/egress-guard"
-	const egressGuardScan = "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C " + egressGuard + " -scan package ./..."
-	const tagGuardImage = `bash scripts/tag-image.sh "$DIGESTS" egress-guard "$TAG" "$IDENTITY" github-packages`
+	type row = struct{ name, got, want string }
 	all := templateFields(t, "ci.yml")
-	cases := []struct{ name, got, want string }{
+	cases := []row{
 		{"it runs on a pull request", fieldOf(all, "on.pull_request"), ""},
 		{"it runs on a push to main", fieldOf(all, "on.push.branches"), "[main]"},
 		{"it runs on a dispatch", fieldOf(all, "on.workflow_dispatch"), ""},
@@ -155,13 +150,9 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"the release job checks out the tags the version scan reads", strconv.FormatBool(stepWith(all, "release", "with.fetch-depth", "0")), "true"},
 		{"the release job runs its script under bash, so pipefail fails a red release", strconv.FormatBool(stepWith(all, "release", "shell", "bash")), "true"},
 		{"the release job plans its tag with the release script's dry run into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --dry-run | tee -a "$GITHUB_STEP_SUMMARY"`)+"id"), "plan"},
-		{"the release job pushes the tools image only when a tag is planned", fieldOf(all, stepOf(all, "release", "id", "image")+"if"), planned},
 		{"the release job grants packages: write to push the tools image", fieldOf(all, "jobs.release.permissions.packages"), "write"},
 		{"the release job signs nothing, since the template signed the digest it tags", fieldOf(all, "jobs.release.permissions.id-token"), "<absent>"},
 		{"the release job names the tools image's package", fieldOf(all, "jobs.release.env.TOOLS_PACKAGE"), "ghcr.io/mitstack-eu/block-kit-tools"},
-		{"the release job tags the digest the template pushed with the planned version, once its signature verifies as the template's",
-			fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.DIGESTS") + " " + fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.TAG") + " " + fieldOf(all, stepOf(all, "release", "run", tagImage)+"env.IDENTITY"),
-			"${{ needs.go.outputs.digests }} ${{ steps.plan.outputs.planned }} " + templateIdentity},
 		{"the tag step is the image step", fieldOf(all, stepOf(all, "release", "run", tagImage)+"id"), "image"},
 		{"the release job copies every tool out of the image it pushed, through Docker and over the registry's HTTP API",
 			fieldOf(all, stepOf(all, "release", "run", toolsImageTest)+"env.TOOLS_IMAGE"), "${{ steps.image.outputs.ref }}"},
@@ -176,30 +167,6 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"the test job vets and tests the example block, then runs blockverify on it", strconv.FormatBool(stepWith(all, "test", "run", "go -C examples/hetzner-firewall vet ./...\ngo -C examples/hetzner-firewall test ./...\ngo run ./verify/blockverify --standalone examples/hetzner-firewall")), "true"},
 		{"the test job refuses an import of the core module or of a block's module from the kit and from every module nested in it, the example block's included", strconv.FormatBool(stepWith(all, "test", "run", importCheck)), "true"},
 		{"the import check carries no if, so a push to main runs it too", fieldOf(all, stepOf(all, "test", "run", importCheck)+"if"), "<absent>"},
-		{"the test job vets and tests the rescuessh module, which ./... leaves out", strconv.FormatBool(stepWith(all, "test", "run", "go -C "+rescueSSH+" vet ./...\ngo -C "+rescueSSH+" test ./...")), "true"},
-		{"the test job scans the packages the rescuessh module imports for known vulnerabilities", strconv.FormatBool(stepWith(all, "test", "run", moduleScan)), "true"},
-		{"the rescuessh scan carries no if, so a push to main runs it too", fieldOf(all, stepOf(all, "test", "run", moduleScan)+"if"), "<absent>"},
-		{"the test job dry-runs the rescuessh release over a pull request's base and head, on a pull request alone",
-			fieldOf(all, stepOf(all, "test", "run", moduleDryRun)+"if"), "github.event_name == 'pull_request'"},
-		{"the release job releases the rescuessh module by its own tags into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --module `+rescueSSH+` | tee -a "$GITHUB_STEP_SUMMARY"`)+"shell"), "bash"},
-		{"the test job vets and tests the healthz module, which ./... leaves out", strconv.FormatBool(stepWith(all, "test", "run", "go -C "+healthz+" vet ./...\ngo -C "+healthz+" test ./...")), "true"},
-		{"the test job dry-runs the healthz release over a pull request's base and head, on a pull request alone",
-			fieldOf(all, stepOf(all, "test", "run", healthzDryRun)+"if"), "github.event_name == 'pull_request'"},
-		{"the release job releases the healthz module by its own tags into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --module `+healthz+` | tee -a "$GITHUB_STEP_SUMMARY"`)+"shell"), "bash"},
-		{"the test job vets and tests the s3store module, which ./... leaves out", strconv.FormatBool(stepWith(all, "test", "run", "go -C "+s3store+" vet ./...\ngo -C "+s3store+" test ./...")), "true"},
-		{"the test job scans the packages the s3store module imports for known vulnerabilities, on every event", strconv.FormatBool(stepWith(all, "test", "run", s3storeScan)) + " " + fieldOf(all, stepOf(all, "test", "run", s3storeScan)+"if"), "true <absent>"},
-		{"the test job dry-runs the s3store release over a pull request's base and head, on a pull request alone",
-			fieldOf(all, stepOf(all, "test", "run", s3storeDryRun)+"if"), "github.event_name == 'pull_request'"},
-		{"the release job releases the s3store module by its own tags into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --module `+s3store+` | tee -a "$GITHUB_STEP_SUMMARY"`)+"shell"), "bash"},
-		{"the test job vets and tests the egressnames module, which ./... leaves out", strconv.FormatBool(stepWith(all, "test", "run", "go -C "+egressNames+" vet ./...\ngo -C "+egressNames+" test ./...")), "true"},
-		{"the test job dry-runs the egressnames release over a pull request's base and head, on a pull request alone",
-			fieldOf(all, stepOf(all, "test", "run", egressNamesDryRun)+"if"), "github.event_name == 'pull_request'"},
-		{"the release job releases the egressnames module by its own tags into the job summary", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --module `+egressNames+` | tee -a "$GITHUB_STEP_SUMMARY"`)+"shell"), "bash"},
-		{"the test job vets and tests the egress guard's module, which ./... leaves out", strconv.FormatBool(stepWith(all, "test", "run", "go -C "+egressGuard+" vet ./...\ngo -C "+egressGuard+" test ./...")), "true"},
-		{"the test job scans the packages the egress guard's module imports for known vulnerabilities, on every event", strconv.FormatBool(stepWith(all, "test", "run", egressGuardScan)) + " " + fieldOf(all, stepOf(all, "test", "run", egressGuardScan)+"if"), "true <absent>"},
-		{"the release job tags the guard's digest with the planned version once its signature verifies as the template's, when a tag is planned",
-			fieldOf(all, stepOf(all, "release", "run", tagGuardImage)+"env.DIGESTS") + " " + fieldOf(all, stepOf(all, "release", "run", tagGuardImage)+"env.TAG") + " " + fieldOf(all, stepOf(all, "release", "run", tagGuardImage)+"env.IDENTITY") + " " + fieldOf(all, stepOf(all, "release", "run", tagGuardImage)+"if"),
-			"${{ needs.go.outputs.digests }} ${{ steps.plan.outputs.planned }} " + templateIdentity + " " + planned},
 		{"the test job reports as test, the context branch protection requires", fieldOf(all, "jobs.test.name"), "test"},
 		{"the test job carries no if, so every event runs the check main requires", fieldOf(all, "jobs.test.if"), "<absent>"},
 		{"the release tests carry no if, so every event runs them", fieldOf(all, stepOf(all, "test", "run", "bash scripts/release-block-kit_test.sh")+"if"), "<absent>"},
@@ -231,6 +198,26 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 		{"record delivery grants contents: write to advance the board-synced tag", fieldOf(all, "jobs.record-delivery.permissions.contents"), "write"},
 		{"record delivery serialises its runs in one concurrency group", fieldOf(all, "jobs.record-delivery.concurrency.group"), "record-delivery"},
 		{"record delivery never cancels a run between the board write and the tag advance", fieldOf(all, "jobs.record-delivery.concurrency.cancel-in-progress"), "false"},
+	}
+	for _, image := range []string{"block-kit-tools", "egress-guard"} {
+		tag := stepOf(all, "release", "run", `bash scripts/tag-image.sh "$DIGESTS" `+image+` "$TAG" "$IDENTITY" github-packages`)
+		cases = append(cases, row{"the release job tags the " + image + " digest with the planned version once its signature verifies as the template's, when a tag is planned",
+			fieldOf(all, tag+"env.DIGESTS") + " " + fieldOf(all, tag+"env.TAG") + " " + fieldOf(all, tag+"env.IDENTITY") + " " + fieldOf(all, tag+"if"),
+			"${{ needs.go.outputs.digests }} ${{ steps.plan.outputs.planned }} " + templateIdentity + " " + planned})
+	}
+	// Each module ./... leaves out is vetted and tested; one released by its own tags is dry-run on a pull request and released after a merge.
+	for _, m := range []struct {
+		dir               string
+		released, scanned bool
+	}{{"capabilities/hetzner/robot/rescuessh", true, true}, {"helpers/healthz", true, false}, {"capabilities/s3store", true, true}, {"cmd/egress-guard", false, true}} {
+		cases = append(cases, row{"the test job vets and tests " + m.dir, strconv.FormatBool(stepWith(all, "test", "run", "go -C "+m.dir+" vet ./...\ngo -C "+m.dir+" test ./...")), "true"})
+		if scan := "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C " + m.dir + " -scan package ./..."; m.scanned {
+			cases = append(cases, row{"the test job scans what " + m.dir + " imports on every event", strconv.FormatBool(stepWith(all, "test", "run", scan)) + " " + fieldOf(all, stepOf(all, "test", "run", scan)+"if"), "true <absent>"})
+		}
+		if dryRun := "bash scripts/release-block-kit.sh --module " + m.dir + " --dry-run \\\n--base \"${{ github.event.pull_request.base.sha }}\" \\\n--head \"${{ github.event.pull_request.head.sha }}\""; m.released {
+			cases = append(cases, row{"the test job dry-runs the " + m.dir + " release on a pull request alone", fieldOf(all, stepOf(all, "test", "run", dryRun)+"if"), "github.event_name == 'pull_request'"},
+				row{"the release job releases " + m.dir + " by its own tags under bash", fieldOf(all, stepOf(all, "release", "run", `bash scripts/release-block-kit.sh --module `+m.dir+` | tee -a "$GITHUB_STEP_SUMMARY"`)+"shell"), "bash"})
+		}
 	}
 	checkFields(t, "ci.yml", "", cases)
 	for _, tc := range []struct{ name, scope, forbidden string }{
