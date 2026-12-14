@@ -383,10 +383,17 @@ The token reaches only the repositories named in the repository variable
 repository its release should bump and every private module those
 repositories require, since `go get` fetches a private module with the same
 token. A repository the App can reach but the list leaves out gets no bump.
-The list is a repository variable rather than an environment one, because
-the job's condition is judged before the job enters its environment. While
-either variable is unset, the `bump` job is skipped, since the action would
-otherwise mint a token for every repository the App can reach.
+Set the list as a repository variable, beside the App's ID.
+
+Before the token is minted, `scripts/open-kit-bumps.sh --token-repositories`
+checks the list, because the token action mints a token for every repository
+the App can reach when it gets no names. Commas, spaces and line breaks all
+separate names. The job fails with a message when the list names no
+repository, or when an entry is anything but a bare repository name, such as
+a wildcard or `mitstack-eu/first-block`. The `bump` job is skipped only while
+`MITSTACK_KIT_BUMP_APP_ID` is unset, so an App set up without its list fails
+the release run and nobody misses the gap.
+
 In each clone the job runs `go get` and `go mod tidy`, which fetch modules
 without building them, and it runs none of the block's own code or tests.
 
