@@ -404,6 +404,23 @@ func TestScanSource_StopsWhenZizmorCollectedNothingThoughAFileItReadsIsTracked(t
 	}
 }
 
+func TestScanSource_StopsWhenZizmorsSecondRunCollectedNothingOrAReportHoldsTwoDocuments(t *testing.T) {
+	for _, c := range []struct{ name, first, second string }{
+		{"the second run collected nothing", "printf '[{\"ident\":\"unpinned-uses\"}]'", "exit 3"},
+		{"the first report holds two documents", "printf '[] []'", "printf '[]'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, writes("main.go", "package main\n"))
+			g := newGateRun(t, repo, []string{"zizmor"})
+			g.stub("zizmor", "#!/usr/bin/env bash\ncase \"$*\" in *zizmor-kit-refs.yml*) "+c.second+" ;; *) "+c.first+" ;; esac\n")
+
+			text, exit := g.run(nil, "scan-source.sh", "zizmor", repo, t.TempDir())
+
+			wantNaming(t, "scan-source.sh zizmor", text, exit, 2, "zizmor")
+		})
+	}
+}
+
 // emptyFlag reports whether flag is passed with an empty value, which turns off a file Trivy would otherwise read from where it runs.
 func emptyFlag(args []string, flag string) bool {
 	i := slices.Index(args, flag)
