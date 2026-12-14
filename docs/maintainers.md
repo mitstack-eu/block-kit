@@ -368,6 +368,11 @@ after it has judged every other repository. The `bump` job runs once the
 kit tag is pushed, even when a later step of the `release` job fails, since a
 rerun of that job finds the tag already cut and plans nothing.
 
+An archived repository gets no bump. The run names it in its summary as
+`skipped (archived): mitstack-eu/first-block`, as it names a refused one, and
+its closing line counts the repositories opened, up to date, refused, skipped
+and failed.
+
 The job mints a token of the kit bump App. Neither kit needs the App,
 since the job reads block-kit through a public checkout, and the platform
 repository never holds it. The token lives one hour and holds
@@ -377,20 +382,27 @@ variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
 `MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment, which
 only `main` may use.
 
-The token reaches only the repositories named in the repository variable
+The token reaches only the repositories named in the variable
 `MITSTACK_KIT_BUMP_REPOSITORIES`, a comma-separated list of names such as
 `first-block,second-block`. Each kit sets its own list, which holds every
 repository its release should bump and every private module those
 repositories require, since `go get` fetches a private module with the same
 token. A repository the App can reach but the list leaves out gets no bump.
-Set the list as a repository variable, beside the App's ID.
+The variable lives in the kit's own repository, as a repository variable
+beside the App's ID. You set it under the repository's Settings, in
+Secrets and variables, Actions, on the Variables tab.
 
-Before the token is minted, `scripts/open-kit-bumps.sh --token-repositories`
-checks the list, because the token action mints a token for every repository
-the App can reach when it gets no names. Commas, spaces and line breaks all
-separate names. The job fails with a message when the list names no
-repository, or when an entry is anything but a bare repository name, such as
-a wildcard or `mitstack-eu/first-block`. The `bump` job is skipped only while
+The job mints the token through the token action,
+`actions/create-github-app-token`, which mints a token for every repository
+the App can reach when it gets no names. So before the token is minted,
+`scripts/open-kit-bumps.sh --token-repositories` checks the list. Commas,
+spaces and line breaks all separate names. The job fails with a message when
+the list names no repository, or when an entry is anything but a bare
+repository name, such as a wildcard or `mitstack-eu/first-block`. A bare name
+never starts with a hyphen and is never `.` or `..`, though it may start with
+a dot, as `.github` does. The step that runs the check also fails when the
+list it gets back is empty, so a later change to the script cannot hand the
+token action an empty list. The `bump` job is skipped only while
 `MITSTACK_KIT_BUMP_APP_ID` is unset, so an App set up without its list fails
 the release run and nobody misses the gap.
 
