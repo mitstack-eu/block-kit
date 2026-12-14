@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/open-kit-bumps.sh"
 
 ROOT="$(mktemp -d)"
-# The module cache is read-only by default, which rm cannot delete.
+# A module cache made without -modcacherw is read-only, which rm cannot delete.
 cleanup() { chmod -R u+w "$ROOT" 2>/dev/null; rm -rf "$ROOT"; }
 trap cleanup EXIT
 
@@ -385,7 +385,7 @@ assert_branch_file_has "a repository with no manifest has its kit requirement ra
 assert_gh_called "a repository with no manifest gets its pull request" "pr create" "mitstack-eu/no-manifest" "--head $BUMP"
 if branch_file no-manifest "$BUMP" manifest.yaml >/dev/null; then bad "a repository with no manifest gets no manifest.yaml"; else ok; fi
 
-# The kits themselves and a repository requiring no kit get nothing.
+# A repository already on the release and a repository requiring no kit get nothing.
 assert_gh_not_called "the talos block, already on v0.102.0, gets no block-kit bump" "pr create" "mitstack-eu/talos-block"
 assert_gh_not_called "a repository requiring no kit gets no pull request" "pr create" "mitstack-eu/no-go-mod-requirement"
 assert_gh_not_called "the run never asks a repository outside the installation" "repos/mitstack-eu/mitstack/"
@@ -419,6 +419,33 @@ assert_out_contains "the repositories after the failure are still judged" "refus
 : >"$LOG"
 OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
 assert_branch_file_has "a block on a pseudo-version below the release is bumped" on-pseudo-version "kit-bump/block-kit-v0.103.1" go.mod "require github.com/mitstack-eu/block-kit v0.103.1"
+
+# --- failures a run must not read as success ---
+new_block bad-manifest-version github.com/mitstack-eu/block-kit@v0.101.0
+sed -i 's/^  version: 1.4.2$/  version: 1.4/' "$WORK/bad-manifest-version/manifest.yaml"
+commit_fixture bad-manifest-version "a spec.version with no patch level"
+new_block unreadable-protection github.com/mitstack-eu/block-kit@v0.101.0
+echo '{"name":"main","protected":true}' >"$API/unreadable-protection/branch.json"
+{
+  printf '{"total_count":2,"repositories":['
+  printf '{"full_name":"mitstack-eu/bad-manifest-version","name":"bad-manifest-version","default_branch":"main","archived":false},'
+  printf '{"full_name":"mitstack-eu/unreadable-protection","name":"unreadable-protection","default_branch":"main","archived":false}'
+  printf ']}\n'
+} >"$API/installation.json"
+: >"$LOG"
+OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
+check "a run where a block's manifest cannot be raised exits 1" 1 $?
+assert_out_contains "the block whose manifest could not be raised is named as failed" "failed: mitstack-eu/bad-manifest-version"
+assert_gh_not_called "a block whose manifest could not be raised gets no pull request" "pr create" "mitstack-eu/bad-manifest-version"
+assert_out_contains "a branch read that carries no protection is named as failed" "failed: mitstack-eu/unreadable-protection"
+if grep -qF "refused: mitstack-eu/unreadable-protection" <<<"$OUT"; then
+  bad "a branch read that carries no protection is not taken for a branch requiring no check"
+else ok; fi
+
+echo '{"total_count":0,"repositories":[]}' >"$API/installation.json"
+OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
+check "a run whose installation reaches no repository exits 1" 1 $?
+assert_out_contains "the run says the installation reaches no repository" "the installation reaches no repository"
 
 # --- input refused where it enters ---
 OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version 0.102.0 2>&1)"
