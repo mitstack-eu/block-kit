@@ -59,6 +59,10 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
 		{name: "a go.mod declaring no module has every finding judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), mod: "go 1.26\n", exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "judged as new"}},
+		{name: "a binary of a module declared as a raw string stays strict", base: own, head: own, mod: "module `example.com/app`\n\ngo 1.26\n", exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a binary of a module declared in a block stays strict", base: own, head: own, mod: "module (\n\texample.com/app\n)\n\ngo 1.26\n", exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

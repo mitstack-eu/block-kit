@@ -69,6 +69,8 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 	}
 	unrooted := strings.Replace(goBinary("usr/local/bin/tool", "example.com/tool", "v1.26.0", "CVE-2026-50:1.26.1"), `{"Name":"example.com/tool","Relationship":"root"},`, "", 1)
 	licence := `{"Target":"OS Packages","Class":"license","Licenses":[{"Severity":"HIGH","Category":"forbidden","PkgName":"ghostscript","Name":"AGPL-3.0"}]}`
+	crate := `{"Target":"usr/local/bin/app","Class":"lang-pkgs","Type":"rustbinary","Packages":[{"Name":"app","Relationship":"root"}],` +
+		`"Vulnerabilities":[{"VulnerabilityID":"CVE-2026-60","PkgName":"time","InstalledVersion":"0.1.0","FixedVersion":"0.2.0","Severity":"HIGH"}]}`
 	cases := []struct {
 		name, base, head string
 		code             int
@@ -97,6 +99,8 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 		{name: "a package added beside one holding the same finding ID stops on it",
 			base: imageReport(osPackages("3.22.1")), head: imageReport(osPackages("3.22.1", "ssl_client")), code: 1,
 			stops: []string{"trivy:CVE-2026-30"}, carried: []string{"trivy:CVE-2026-30"}},
+		{name: "a binary of another language, whose own modules no go.mod lists, stops on a finding its base carried too",
+			base: imageReport(crate), head: imageReport(crate), code: 1, stops: []string{"trivy:CVE-2026-60"}},
 		{name: "a forbidden licence is never carried",
 			base: imageReport(licence), head: imageReport(licence), code: 1, stops: []string{"trivy:license:AGPL-3.0"}},
 	}
@@ -172,11 +176,29 @@ func TestRun_JudgeRefusesABaselineForAScannerWithNoArtifactToMatch(t *testing.T)
 	}
 }
 
+func TestRun_JudgeRefusesABaselineForTheSBOMScanNoGateJudgesAgainstABaseCommit(t *testing.T) {
+	code, out, _ := judgeAgainst(t, "trivy-sbom", imageReport(), imageReport(), "-own-module", "example.com/app")
+
+	if code != 2 || !strings.Contains(out, "-baseline") {
+		t.Errorf("judge = %d; want 2 naming -baseline\n%s", code, out)
+	}
+}
+
+func TestRun_JudgeRefusesAnImageBaselineNamingNoModuleTheRepositoryBuilds(t *testing.T) {
+	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
+
+	code, out, _ := judgeAgainst(t, "trivy-image", kubectl, kubectl)
+
+	if code != 2 || !strings.Contains(out, "-own-module") {
+		t.Errorf("judge = %d; want 2 naming -own-module, since with none every Go binary would read as another project's\n%s", code, out)
+	}
+}
+
 func TestRun_JudgeCarriesNoFindingWhoseExceptionItRefuses(t *testing.T) {
 	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
 	exceptions := writeTemp(t, t.TempDir(), "exceptions.yaml", "exceptions:\n  - rule: trivy:CVE-2026-10\n    object: stdlib@v1.35.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 2026-12-31\n")
 
-	code, out, findings := judgeAgainst(t, "trivy-image", kubectl, kubectl, "-exceptions", exceptions, "-refuse-fixable-exceptions")
+	code, out, findings := judgeAgainst(t, "trivy-image", kubectl, kubectl, "-exceptions", exceptions, "-refuse-fixable-exceptions", "-own-module", "example.com/app")
 
 	if code != 1 || len(findings) != 1 || findings[0].Carried || !strings.Contains(out, "is refused") {
 		t.Errorf("judge = %d, %+v; want 1 with the refused finding not carried\n%s", code, findings, out)
@@ -190,7 +212,7 @@ func TestRun_ReportCountsACarriedFindingWithoutStoppingTheRun(t *testing.T) {
 	if code, out := run(t, "judge", "-tool", "trivy-image", "-report", writeTemp(t, t.TempDir(), "r.json", kubectl), "-out", base); code == 2 {
 		t.Fatal(out)
 	}
-	run(t, "judge", "-tool", "trivy-image", "-report", writeTemp(t, t.TempDir(), "r.json", kubectl), "-baseline", base,
+	run(t, "judge", "-tool", "trivy-image", "-report", writeTemp(t, t.TempDir(), "r.json", kubectl), "-baseline", base, "-own-module", "example.com/app",
 		"-out", filepath.Join(findings, "trivy-image", "trivy-image.findings.json"))
 
 	code, text, _ := report(t, findings, `{"image":"success"}`, `[]`, "trivy-image")
