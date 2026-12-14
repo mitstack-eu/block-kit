@@ -519,19 +519,9 @@ func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
 		t.Fatal(err)
 	}
-	var refused atomic.Bool
-	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
-		if !refused.Load() && resp.Request.Method == http.MethodPost && strings.HasPrefix(resp.Request.URL.Path, "/reset/") {
-			refused.Store(true)
-			_ = resp.Body.Close()
-			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
-			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
-			resp.ContentLength = -1
-			resp.Header.Del("Content-Length")
-		}
-		return nil
+	refused := refuseOnce(t, h, func(r *http.Request) bool {
+		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/reset/")
 	})
-	h.helper.Robot = h.robot.ClientAt(proxy.URL)
 
 	_, _, err = h.helper.Finish(ctx, h.target, pending)
 
@@ -552,20 +542,10 @@ func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	var refused atomic.Bool
-	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
-		if !refused.Load() && resp.Request.Method == http.MethodDelete && strings.HasPrefix(resp.Request.URL.Path, "/boot/") {
-			refused.Store(true)
-			_ = resp.Body.Close()
-			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
-			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
-			resp.ContentLength = -1
-			resp.Header.Del("Content-Length")
-		}
-		return nil
-	})
 	direct := h.helper.Robot
-	h.helper.Robot = h.robot.ClientAt(proxy.URL)
+	refused := refuseOnce(t, h, func(r *http.Request) bool {
+		return r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/boot/")
+	})
 
 	err = h.helper.Abandon(ctx, h.target, pending)
 
@@ -607,6 +587,28 @@ func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFir
 	}
 	if keys := h.robot.Keys(); len(keys) != 0 {
 		t.Errorf("Robot still holds the keys %v, want the one-time rescue key deleted", keys)
+	}
+}
+
+func TestHelper_AbandonOfAStepThatNeverAdoptedReadsTheServersNameAfresh(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.helper.Robot.ReadWindow = robot.ReadWindow
+	ctx := context.Background()
+	if _, err := h.helper.Robot.GetServer(ctx, number); err != nil {
+		t.Fatal(err)
+	}
+	h.robot.EditServer(number, func(_ *robottest.Server, st *robottest.State) { st.Name = "mitstack-sub_other" })
+	before := len(h.robot.Writes())
+
+	err := h.helper.Abandon(ctx, h.target, robot.Pending{})
+
+	if err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	for _, w := range h.robot.Writes()[before:] {
+		if !strings.HasPrefix(w.Path, "/key") {
+			t.Errorf("Abandon wrote %s %s to a server another process's subscription named within the read window, want only its own key deleted", w.Method, w.Path)
+		}
 	}
 }
 
@@ -997,19 +999,7 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
-			var failed atomic.Bool
-			proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
-				if !failed.Load() && tc.fails(resp.Request) {
-					failed.Store(true)
-					_ = resp.Body.Close()
-					resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
-					resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
-					resp.ContentLength = -1
-					resp.Header.Del("Content-Length")
-				}
-				return nil
-			})
-			h.helper.Robot = h.robot.ClientAt(proxy.URL)
+			failed := refuseOnce(t, h, tc.fails)
 
 			_, err := h.helper.Begin(context.Background(), h.target, "read")
 
@@ -1029,6 +1019,26 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 }
 
 // firewallWrite matches the nth firewall write.
+// refuseOnce sends the helper's Robot calls through a proxy that answers the first request fails matches with a 409
+// after Robot made it, and reports whether it did.
+func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) *atomic.Bool {
+	t.Helper()
+	var refused atomic.Bool
+	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
+		if !refused.Load() && fails(resp.Request) {
+			refused.Store(true)
+			_ = resp.Body.Close()
+			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
+			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
+			resp.ContentLength = -1
+			resp.Header.Del("Content-Length")
+		}
+		return nil
+	})
+	h.helper.Robot = h.robot.ClientAt(proxy.URL)
+	return &refused
+}
+
 func firewallWrite(n int32) func(r *http.Request) bool {
 	var seen atomic.Int32
 	return func(r *http.Request) bool {
