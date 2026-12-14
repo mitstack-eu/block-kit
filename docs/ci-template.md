@@ -125,8 +125,8 @@ install the newest Go any of them asks for, which builds the others too. A
 line wins when both are present. The image, report and security jobs compile
 none of your Go code, only the kit's own tools, so they install the Go named
 in the kit's own `go.mod` at the release tag you call. The kit's
-`scripts/go-version-file.sh` picks the `go.mod` asking for the newest Go, and
-the build and govulncheck jobs install the Go that file asks for.
+`scripts/go-version-file.sh` makes that choice among your repository's own
+`go.mod` files.
 
 Each entry of `images` may add four keys of its own.
 
@@ -209,14 +209,17 @@ command and before the Go build, with no input to set.
    at the root of the Go module holding the embedding file. The first
    `package.json` it finds marks that folder's frontend. Say your repository
    has a module in `web/` whose `web/main.go` embeds `all:ui/dist`, and
-   `web/ui` holds a `package.json`: the frontend is `web/ui`.
+   `web/ui` holds a `package.json`: the frontend is `web/ui`. When no
+   `package.json` sits between the embedded folder and the module root, the
+   job logs the folder and skips it, and the Go build then fails on the embed
+   that matches no files.
 3. It sets up one Node version for every frontend. The job takes the
    frontends in the order git lists the Go files that embed them, and reads
    the Node version from the first. The first of these that exists decides:
    that frontend's `.nvmrc` or `.node-version`, then an `.nvmrc` or
    `.node-version` at your repository's root, then the Node version its
-   `package.json` declares for Volta, under `engines` or under `devEngines`.
-   With none of those it uses Node 24. The job turns off the package cache
+   `package.json` names under `volta.node`, `engines.node` or
+   `devEngines.runtime`. With none of those it uses Node 24. The job turns off the package cache
    that Node's setup step offers, so each run downloads the frontend's
    packages afresh.
 4. In each frontend it runs `npm ci` when a `package-lock.json` or
@@ -229,8 +232,9 @@ command and before the Go build, with no input to set.
 
 The job also builds a frontend whose folder your commit holds only as files
 whose names start with `.` or `_`, such as a placeholder `.gitkeep`. `all:`
-would embed such a file, but the folder holds no built frontend to serve. An embedded folder your commit already
-holds is never rebuilt, and neither is one your `setup` command wrote.
+would embed such a file, but the folder holds no built frontend to serve. An
+embedded folder your commit already holds is never rebuilt, and neither is one
+your `setup` command wrote.
 `scripts/embedded-frontends.sh` does the finding and the building. The
 frontend the build job builds never reaches your image, since the image job
 builds from your commit alone. A `Dockerfile` that serves the frontend
