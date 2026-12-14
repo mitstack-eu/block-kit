@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -116,8 +117,18 @@ func New(opts Options) (*Guard, error) {
 	if err := config.InitializeSelfConnectionDetection(); err != nil {
 		return nil, err
 	}
-	g.proxy = smokescreen.BuildProxy(config)
+	proxy := smokescreen.BuildProxy(config)
+	proxy.Logger = log.New(goproxyLog{logger}, "", 0)
+	g.proxy = proxy
 	return g, nil
+}
+
+// goproxyLog carries each line goproxy prints into the guard's JSON log as one warning.
+type goproxyLog struct{ log *logrus.Logger }
+
+func (w goproxyLog) Write(p []byte) (int, error) {
+	w.log.WithField("source", "goproxy").Warn(strings.TrimSpace(string(p)))
+	return len(p), nil
 }
 
 // Handler serves the guard's proxy.
