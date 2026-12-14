@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,11 +32,11 @@ type reachRoute struct {
 	asked   chan fetch
 }
 
-// reply is one answer of the stand-in route, a 200 carrying job unless status names another.
+// reply is one answer of the stand-in route, a 200 carrying job unless status names another, with its last cut bytes left off.
 type reply struct {
-	status     int
-	retryAfter string
-	job        guard.Job
+	status, cut int
+	retryAfter  string
+	job         guard.Job
 }
 
 type fetch struct {
@@ -56,7 +57,8 @@ func newReachRoute(t *testing.T) *reachRoute {
 		case next := <-route.replies:
 			w.Header().Set("Retry-After", next.retryAfter)
 			w.WriteHeader(max(next.status, http.StatusOK))
-			_ = json.NewEncoder(w).Encode(next.job)
+			body, _ := json.Marshal(next.job)
+			_, _ = w.Write(body[:len(body)-next.cut])
 		case <-r.Context().Done():
 		}
 	}))
@@ -66,13 +68,7 @@ func newReachRoute(t *testing.T) *reachRoute {
 
 func (route *reachRoute) nextFetch(t *testing.T) fetch {
 	t.Helper()
-	select {
-	case asked := <-route.asked:
-		return asked
-	case <-time.After(waitLimit):
-		t.Fatal("the guard sent no fetch the stand-in route accepts; want it to ask again with the subscription's path and its token")
-	}
-	return fetch{}
+	return within(t, route.asked, "the guard sent no fetch the stand-in route accepts; want it to ask again with the subscription's path and its token")
 }
 
 // follow runs Follow with token in its token file until the test ends, and returns what Follow returned before then.
@@ -134,13 +130,9 @@ func TestFollow_EndsOnARefusedTokenOrAGoneSubscriptionSoARestartReadsItsTokenAfr
 		r, route := newRig(t), newReachRoute(t)
 		route.replies <- reply{status: status}
 
-		select {
-		case err := <-follow(t, r, route, reachToken):
-			if err == nil || !strings.Contains(err.Error(), http.StatusText(status)) {
-				t.Fatalf("Follow returned %v; want an error naming the %d the route answered", err, status)
-			}
-		case <-time.After(waitLimit):
-			t.Fatalf("Follow kept retrying after a %d; want it to end so the guard restarts", status)
+		stalled := fmt.Sprintf("Follow kept retrying after a %d; want it to end so the guard restarts", status)
+		if err := within(t, follow(t, r, route, reachToken), stalled); err == nil || !strings.Contains(err.Error(), http.StatusText(status)) {
+			t.Fatalf("Follow returned %v; want an error naming the %d the route answered", err, status)
 		}
 	}
 }
@@ -194,7 +186,9 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 		{"a token file holding only blanks is never sent", " ", "holds no token", nil},
 		{"a refusal carrying a set", reachToken, "503", []reply{{status: http.StatusServiceUnavailable, job: twoBlocks(c)}}},
 		{"an answer naming no version", reachToken, "names no version", []reply{{job: noVersion}}},
+		{"an answer cut off after its version", reachToken, "cannot be read", []reply{{job: twoBlocks(c), cut: 10}}},
 		{"a Retry-After past the longest backoff waits the longest backoff", reachToken, `"retry_in":"30s"`, []reply{{status: http.StatusServiceUnavailable, retryAfter: "99999"}}},
+		{"a second failure in a row waits twice the first backoff", reachToken, `"retry_in":"2s"`, []reply{{status: http.StatusServiceUnavailable}, {status: http.StatusServiceUnavailable}}},
 		{"a Retry-After that is no number of seconds is named", reachToken, "soon", []reply{{status: http.StatusServiceUnavailable, retryAfter: "soon"}}},
 	}
 	for _, tc := range cases {

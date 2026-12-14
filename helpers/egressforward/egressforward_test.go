@@ -151,7 +151,7 @@ func TestForwarder_OpensEachTunnelAtTheGuardWithTheCopysCurrentTokenAndNeverShow
 		{name: "a token file the kubelet renewed is read afresh for the next tunnel", guard: &standIn{}, token: "token-one", renewTo: "token-two",
 			request: connect, wantStatus: "200 OK", wantAsked: []string{connect + " Bearer token-one", connect + " Bearer token-two"}},
 		{name: "a missing token file fails the call with an error naming why, and the guard is asked nothing", guard: &standIn{},
-			request: connect, wantStatus: "no such file or directory", wantLogged: "no such file or directory"},
+			request: connect, wantStatus: egressnames.TokenFileSetting + " names cannot be read", wantLogged: "no such file or directory"},
 		{name: "a token file holding only blanks fails the call as a missing one does", guard: &standIn{},
 			token: " ", request: connect, wantStatus: "holds no token", wantLogged: "holds no token"},
 		{name: "a token file path holding a line break is answered and logged on one line", guard: &standIn{},

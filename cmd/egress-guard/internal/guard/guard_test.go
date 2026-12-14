@@ -104,8 +104,8 @@ func hosts(names ...string) []guard.Host {
 	var held []guard.Host
 	for _, name := range names {
 		host, port, _ := strings.Cut(name, ":")
-		number, _ := strconv.Atoi(port)
-		held = append(held, guard.Host{Host: host, Port: cmp.Or(number, 443)})
+		number, _ := strconv.Atoi(cmp.Or(port, "443"))
+		held = append(held, guard.Host{Host: host, Port: number})
 	}
 	return held
 }
@@ -183,13 +183,19 @@ func (v *vendor) serve(conn net.Conn, config *tls.Config) {
 
 func (v *vendor) carriedIn(t *testing.T) int {
 	t.Helper()
+	return within(t, v.ended, "the connection to "+v.name+" stayed open; want the guard to close it")
+}
+
+func within[T any](t *testing.T, next <-chan T, stalled string) T {
+	t.Helper()
 	select {
-	case n := <-v.ended:
-		return n
+	case value := <-next:
+		return value
 	case <-time.After(waitLimit):
-		t.Fatalf("the connection to %s stayed open; want the guard to close it", v.name)
-		return 0
+		t.Fatal(stalled)
 	}
+	var none T
+	return none
 }
 
 // syncBuffer is a log many goroutines write, and wrote holds a mark after each write so a waiting test wakes.
@@ -473,7 +479,7 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	}
 	cases := []row{
 		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
-		{"a negative port", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:-1")},
+		{"port 0", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:0")},
 		{"port 65536", "outside 1 to 65535", entry("first-block", subjectA, "api.example.com:65536")},
 		{"port 22", "port 22", entry("first-block", subjectA, "api.example.com:22")},
 		{"a name over 253 characters", "longer than 253", entry("first-block", subjectA, strings.Repeat("a.", 127)+"com")},
