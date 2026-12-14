@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# open-kit-bumps_test.sh runs scripts/open-kit-bumps.sh against a fake organisation of bare git remotes and a fake gh, and asserts which repositories get a kit bump.
-# Usage: bash scripts/open-kit-bumps_test.sh
-# It exists because a bump opened where no check runs merges an untested kit, and a repository the script misses stays on the old kit.
+# A kit release opens a bump in each checked repository requiring an older release, and names every other one as refused, up to date or failed.
 set -uo pipefail
 
 # A runner redirects git's object and config storage, so every scratch repository is isolated from the ambient environment.
@@ -36,25 +34,8 @@ export FAKE_GH_LOG="$LOG" FAKE_GH_API="$API" FAKE_GH_ORG="$ORG"
 export PATH="$BIN:$PATH"
 export GH_TOKEN=fake-installation-token
 
-pass=0
-fail=0
-indent() { sed 's/^/    /'; }
-ok()  { pass=$((pass + 1)); }
-bad() { fail=$((fail + 1)); echo "FAIL: $1"; }
-
-check() { # check <desc> <want-exit> <got-exit>
-  if [ "$2" = "$3" ]; then ok; else
-    bad "$1 (want exit $2, got $3)"
-    [ -n "${OUT:-}" ] && indent <<<"$OUT"
-  fi
-}
-
-assert_out_contains() { # assert_out_contains <desc> <needle>
-  if grep -qF -- "$2" <<<"${OUT:-}"; then ok; else
-    bad "$1: '$2' not in output"
-    indent <<<"${OUT:-}"
-  fi
-}
+# shellcheck source=scripts/testlib-assert.sh
+. "$HERE/testlib-assert.sh"
 
 # log_has_line <needle>... succeeds when one gh call holds every needle.
 log_has_line() {
@@ -287,10 +268,17 @@ new_block requires-only-healthz github.com/mitstack-eu/block-kit/helpers/healthz
 new_block already-past github.com/mitstack-eu/block-kit@v0.103.0
 new_block no-required-check github.com/mitstack-eu/block-kit@v0.101.0
 no_required_check no-required-check
+# A repository whose only required check comes from a ruleset is checked, and one whose ruleset requires no check is not.
+new_block ruleset-check github.com/mitstack-eu/block-kit@v0.101.0
+no_required_check ruleset-check
+echo '[{"type":"pull_request","parameters":{}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"block / conformance"}],"strict_required_status_checks_policy":false}}]' >"$API/ruleset-check/rules.json"
+new_block ruleset-without-check github.com/mitstack-eu/block-kit@v0.101.0
+no_required_check ruleset-without-check
+echo '[{"type":"pull_request","parameters":{}},{"type":"deletion"}]' >"$API/ruleset-without-check/rules.json"
 new_block auto-merge-off github.com/mitstack-eu/block-kit@v0.101.0
 printf '{"full_name":"mitstack-eu/auto-merge-off","default_branch":"main","allow_auto_merge":false,"archived":false}\n' >"$API/auto-merge-off/repo.json"
 new_block holds-older-bump github.com/mitstack-eu/block-kit@v0.101.0
-echo '[{"number":7,"headRefName":"kit-bump/block-kit-v0.101.5"},{"number":8,"headRefName":"feature/MIT-1-unrelated"}]' >"$API/holds-older-bump/prs.json"
+echo '[{"number":7,"headRefName":"kit-bump/block-kit-v0.101.5"},{"number":8,"headRefName":"feature/MIT-1-unrelated"},{"number":9,"headRefName":"kit-bump/block-kit-0x-v0.1.0"}]' >"$API/holds-older-bump/prs.json"
 new_block talos-block github.com/mitstack-eu/block-kit@v0.102.0 github.com/mitstack-eu/talos-cluster-kit@v0.238.0 github.com/mitstack-eu/talos-cluster-kit/operator@v0.238.0
 new_block no-go-mod-requirement
 
@@ -320,9 +308,9 @@ printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge"
 printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' talos-cluster-kit >"$API/talos-cluster-kit/repo.json"
 
 {
-  printf '{"total_count":12,"repositories":['
+  printf '{"total_count":14,"repositories":['
   sep=""
-  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version; do
+  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check ruleset-check ruleset-without-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version; do
     printf '%s{"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":false}' "$sep" "$name" "$name"
     sep=","
   done
@@ -368,6 +356,11 @@ assert_gh_not_called "a repository whose main requires no check gets no pull req
 assert_out_contains "the run names the repository whose main requires no check as refused" "refused: mitstack-eu/no-required-check"
 assert_out_contains "the refusal says why" "requires no status check"
 
+# A ruleset's required check counts like branch protection's, and a ruleset requiring none leaves the branch unchecked.
+assert_gh_called "a repository whose only required check comes from a ruleset gets its pull request" "pr create" "mitstack-eu/ruleset-check" "--head $BUMP"
+assert_no_bump_branch "a repository whose ruleset requires no check gets no branch" ruleset-without-check
+assert_out_contains "the run names the repository whose ruleset requires no check as refused" "refused: mitstack-eu/ruleset-without-check"
+
 # A repository with auto-merge switched off gets no pull request, and the job names it.
 assert_no_bump_branch "a repository with auto-merge off gets no branch" auto-merge-off
 assert_out_contains "the run names the repository with auto-merge off as refused" "refused: mitstack-eu/auto-merge-off"
@@ -375,6 +368,7 @@ assert_out_contains "the run names the repository with auto-merge off as refused
 # A repository holding an open bump for an older kit release has it closed, and one for the newer release replaces it.
 assert_gh_called "the older bump is closed" "pr close 7" "mitstack-eu/holds-older-bump"
 assert_gh_not_called "a pull request that is no bump stays open" "pr close 8"
+assert_gh_not_called "a bump of a nested module whose directory starts with a digit stays open" "pr close 9"
 assert_gh_called "a bump for the newer release replaces it" "pr create" "mitstack-eu/holds-older-bump" "--head $BUMP"
 assert_branch_file_has "a quoted kit-ref moves to the new release" holds-older-bump "$BUMP" .github/workflows/ci.yml '      kit-ref: "v0.102.0"'
 assert_gh_called "the search for an earlier bump of this release asks for its branch alone" "pr list" "mitstack-eu/holds-older-bump" "--head $BUMP"

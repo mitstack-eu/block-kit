@@ -5,34 +5,20 @@
 set -uo pipefail
 
 # A runner redirects git's object and config storage, so every scratch repository is isolated from the ambient environment.
+# shellcheck source=scripts/testlib-hermetic-git.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/testlib-hermetic-git.sh"
 hermetic_git_env
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/release-block-kit.sh"
 
-pass=0
-fail=0
+ASSERT_SEPARATOR=" — "
+# shellcheck source=scripts/testlib-assert.sh
+. "$HERE/testlib-assert.sh"
+
 ROOTS=()
 cleanup() { local d; for d in "${ROOTS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done; }
 trap cleanup EXIT
-
-ok()  { pass=$((pass + 1)); }
-bad() { fail=$((fail + 1)); echo "FAIL: $1"; }
-
-check() { # check <desc> <want-exit> <got-exit>
-  if [ "$2" = "$3" ]; then ok; else
-    bad "$1 (want exit $2, got $3)"
-    [ -n "${OUT:-}" ] && sed 's/^/    /' <<<"$OUT"
-  fi
-}
-
-assert_out_contains() { # assert_out_contains <desc> <needle>
-  if grep -qF -- "$2" <<<"${OUT:-}"; then ok; else
-    bad "$1 — '$2' not in output"
-    sed 's/^/    /' <<<"${OUT:-}"
-  fi
-}
 
 assert_file_contains() { # assert_file_contains <desc> <file> <needle>
   if grep -qF -- "$3" "$2" 2>/dev/null; then ok; else
