@@ -82,9 +82,9 @@ type helperHarness struct {
 	target    robot.Target
 }
 
-func newHelper(t *testing.T, dc string) *helperHarness {
+func newHelper(t *testing.T, dc string, edit ...func(*robottest.Server)) *helperHarness {
 	t.Helper()
-	f, c := newFake(t, func(s *robottest.Server) { s.DC = dc })
+	f, c := newFake(t, append([]func(*robottest.Server){func(s *robottest.Server) { s.DC = dc }}, edit...)...)
 	p := mailboxtest.New(t, helperSubscription)
 	h := &helperHarness{robot: f, cloud: &fakeHelperCloud{}, platform: p}
 	h.mailboxes = mailbox.Platform{BaseURL: p.URL, Subscription: helperSubscription, Token: p.Token}
@@ -588,6 +588,31 @@ func TestHelper_BeginRefusesAServerOutsideTheLocationsBeforeAnyWrite(t *testing.
 	}
 	if w := h.robot.Writes(); len(w) != 0 || len(h.cloud.created) != 0 || h.platform.Open() != 0 {
 		t.Errorf("Begin wrote %v to Robot, created %v and opened %d mailboxes, want nothing", w, h.cloud.created, h.platform.Open())
+	}
+}
+
+func TestHelper_BeginRefusesAServerItMayNotAdoptBeforeAnyWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, class string
+		edit        func(*robottest.Server)
+	}{
+		{"a cancelled server", "server-cancelled", func(s *robottest.Server) { s.Cancelled = true }},
+		{"a server another subscription named", "server-taken", func(s *robottest.Server) { s.Name = "mitstack-sub_other" }},
+		{"a server Robot cannot firewall", "firewall-unavailable", func(s *robottest.Server) { s.NoFirewall = true }},
+		{"a server the account does not hold", "server-not-found", func(s *robottest.Server) { s.Number = 7 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14", tc.edit)
+
+			_, err := h.helper.Begin(context.Background(), h.target, "read")
+
+			if got := refusedClass(err); got != tc.class {
+				t.Errorf("Begin refused with class %q (%v), want %q", got, err, tc.class)
+			}
+			if w := h.robot.Writes(); len(w) != 0 || len(h.cloud.created) != 0 || h.platform.Open() != 0 {
+				t.Errorf("Begin wrote %v to Robot, created %v and opened %d mailboxes, want nothing", w, h.cloud.created, h.platform.Open())
+			}
+		})
 	}
 }
 
