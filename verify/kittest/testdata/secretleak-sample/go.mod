@@ -9,4 +9,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-replace github.com/mitstack-eu/block-kit => ../../../..
+replace (
+	github.com/mitstack-eu/block-kit => ../../../..
+	github.com/mitstack-eu/block-kit/helpers/egressnames => ../../../../helpers/egressnames
+)
