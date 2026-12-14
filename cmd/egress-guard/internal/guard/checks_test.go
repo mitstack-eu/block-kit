@@ -28,7 +28,7 @@ func SetFetchLimit(t *testing.T, limit time.Duration) {
 }
 
 func TestChecks_RefuseAnUnreadableHostAnUnverifiedTokenAndADialWithNoTunnelHost(t *testing.T) {
-	g, err := New(Options{Log: io.Discard, MaxSetAge: time.Minute, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dialled") }})
+	g, err := New(Options{Log: io.Discard, MaxSetAge: time.Hour, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dialled") }})
 	if err != nil {
 		t.Fatal(err)
 	}
