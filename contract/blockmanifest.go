@@ -131,6 +131,7 @@ type ManifestSpec struct {
 	Continuity         []ManifestContinuity   `json:"continuity,omitempty"`
 	Observability      *ManifestObservability `json:"observability,omitempty"`
 	ReceivesAppSecrets bool                   `json:"receivesAppSecrets,omitempty"`
+	Reaches            []string               `json:"reaches,omitempty"`
 
 	// Presentation, Connection, Kinds and Reach are sections of a capability manifest alone.
 	Presentation *ManifestPresentation `json:"presentation,omitempty"`
