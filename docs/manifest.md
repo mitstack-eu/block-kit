@@ -410,9 +410,9 @@ other host outside the machine it runs on.
 Today the kit's parser, `contract.ParseManifest`, reads the key and checks
 every entry, and nothing else reads the key yet. A platform built on an
 earlier kit refuses a manifest that carries it, as it refuses any key it does
-not know. So publish a manifest with the key only once the platform takes this
-kit. The rest of this section says what the platform release that takes it is
-to do.
+not know. A platform built on the kit release that carries the key accepts
+such a manifest. The rest of this section says what the platform release that
+takes it is to do.
 
 The platform is to let each operator reach the hosts its block lists and no
 others. It runs each operator on a Kubernetes cluster or a Docker host that an
