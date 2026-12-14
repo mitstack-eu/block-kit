@@ -234,8 +234,8 @@ block pushes to Amazon's registry instead and never uses that grant. GitHub
 still counts the permissions of a job the run skips, so the caller grants
 `packages: write` all the same.
 
-The template's `build` and `image` jobs log in to ghcr.io before they build,
-with the job's own token and `packages: read`, so they can only read. Your
+The template's `build` and `image` jobs log in to ghcr.io before your code
+runs, and out after it, with the job's own token and `packages: read`, so they can only read. Your
 `Dockerfile` and your tests may therefore pull a private ghcr.io package, such
 as an image your own repository publishes. The package must grant your
 repository read access, which a package your repository's own workflow

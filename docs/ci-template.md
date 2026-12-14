@@ -45,10 +45,13 @@ same verdict the merged commit gets.
    job's result, and shows it as the run's summary.
 
 The build and image jobs log in to ghcr.io, GitHub's container registry,
-before they build. They use the job's own token with `packages: read` alone,
-so a test or a `Dockerfile` may pull a private package your repository can
-read, and nothing can push. When you build another repository the two jobs
-skip that login, so that repository's code never runs beside your token.
+before any of your code runs, your `setup` command included. They use the
+job's own token with `packages: read` alone, so a test or a `Dockerfile` may
+pull a private package your repository can read, and nothing can push. Each
+job logs out again once your code has run, however it ended, because a
+self-hosted runner keeps the folder docker stores the login in. When you build
+another repository the two jobs skip that login, so that repository's code
+never runs beside your token and cannot read a private package.
 
 Each tool the template runs is fixed by version and sha256 in block-kit's
 `security/tools.pin`, and every other file under `security/` named on this

@@ -66,7 +66,7 @@ on:
         type: number
         default: 0
       repository:
-        description: The repository to build, as <owner>/<name>; empty builds the caller's own
+        description: The repository to build, as <owner>/<name>; empty builds the caller's own. A named repository's build logs in to no registry, so it reads no private package
         type: string
         default: ''
       ref:
@@ -206,11 +206,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Run the caller's setup command
-        if: inputs.setup != ''
-        env:
-          SETUP: ${{ inputs.setup }}
-        run: bash -eo pipefail -c "$SETUP"
       # A named repository's code never runs beside the token, which would read the caller's own packages.
       - name: Log in to ghcr.io with the job's token
         if: inputs.repository == ''
@@ -218,12 +213,21 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+      - name: Run the caller's setup command
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -eo pipefail -c "$SETUP"
       - name: Build, vet, lint and test every module against the coverage floor
         id: build
         env:
           FLOOR: ${{ inputs.coverage-floor }}
           RACE: ${{ inputs.race }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/build-go.sh" . "$FLOOR" "$RUNNER_TEMP/build"
+      # A self-hosted runner keeps the home folder docker stores the login in.
+      - name: Log out of ghcr.io
+        if: always() && inputs.repository == ''
+        run: docker logout ghcr.io
 
   govulncheck:
     name: govulncheck
@@ -363,6 +367,9 @@ jobs:
           done
           echo "base-images=$base" >> "$GITHUB_OUTPUT"
           exit "$status"
+      - name: Log out of ghcr.io
+        if: always() && inputs.repository == ''
+        run: docker logout ghcr.io
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-go-images
