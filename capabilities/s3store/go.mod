@@ -3,10 +3,7 @@ module github.com/mitstack-eu/block-kit/capabilities/s3store
 
 go 1.26.0
 
-replace (
-	github.com/mitstack-eu/block-kit => ../..
-	github.com/mitstack-eu/block-kit/helpers/egressnames => ../../helpers/egressnames
-)
+replace github.com/mitstack-eu/block-kit => ../..
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.48.0

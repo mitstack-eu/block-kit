@@ -312,13 +312,10 @@ runs the toolsimage tests for the tools image and the guardimage tests in
 `cmd/egress-guard` for the guard. It fails on any other name, so a new image
 cannot pass with no check run on it.
 
-The egressnames module, `helpers/egressnames`, is released by its own tags,
-such as `helpers/egressnames/v0.1.0`. The kit's main module requires it, so
-its first tag is cut by hand before the next kit tag. Until that first tag
-exists, a block resolving the next kit tag cannot find the module. After it,
-the release job runs `scripts/release-block-kit.sh --module
-helpers/egressnames`, and the pull request runs the same script's dry run for
-that path.
+The names a copy, its cluster and the guard share sit in `helpers/egressnames`,
+a package of the kit's main module. Every kit tag carries them, so they need
+no release of their own and no kit tag waits on one. A test in `scripts/`
+fails when the kit's `go.mod` requires a module nested in the kit.
 
 The rescuessh module is released by its own tags, such as
 `capabilities/hetzner/robot/rescuessh/v0.1.0`, the form Go resolves for a

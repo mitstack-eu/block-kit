@@ -7,7 +7,6 @@ toolchain go1.27.5
 
 require (
 	github.com/mitstack-eu/block-kit v0.101.1
-	github.com/mitstack-eu/block-kit/helpers/egressnames v0.1.0
 	github.com/sirupsen/logrus v1.10.1
 	github.com/stripe/goproxy v0.0.0-20260922184237-948457f542a3
 	github.com/stripe/smokescreen v1.0.1
@@ -36,7 +35,5 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-replace (
-	github.com/mitstack-eu/block-kit => ../..
-	github.com/mitstack-eu/block-kit/helpers/egressnames => ../../helpers/egressnames
-)
+// The guard builds against the kit in the same commit, so the version above is never resolved and never needs raising.
+replace github.com/mitstack-eu/block-kit => ../..

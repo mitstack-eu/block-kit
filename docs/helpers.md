@@ -1914,9 +1914,9 @@ your block names that host in `NO_PROXY`.
 ### The names the copy, its cluster and the guard share
 
 `helpers/egressnames` holds every name the three parties must agree on, so no
-repository types its own copy. It is a module of its own, released by tags
-such as `helpers/egressnames/v0.1.0`, and needs nothing beyond Go's standard
-library.
+repository types its own copy. It is a package of the kit's own module, so the
+kit tag a repository already requires carries it, and it needs nothing beyond
+Go's standard library.
 
 | Name | Value | What it marks |
 |---|---|---|
