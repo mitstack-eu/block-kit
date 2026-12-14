@@ -164,17 +164,52 @@ func goSetups(all map[string]string) map[string]string {
 	return got
 }
 
+// callerGoMod is the go.mod of the built tree naming the newest Go, which the go-mod step finds wherever the tree's modules sit.
+const callerGoMod = "${{ steps.go-mod.outputs.file }}"
+
 // The caller's code builds and is scanned with the Go its own go.mod names, so govulncheck reports the standard library the build used, and the template's tools build with the Go the kit's go.mod names.
 func TestGoTemplate_EveryGoSetupReadsItsGoFromAGoMod(t *testing.T) {
 	const kitMoved = "${{ runner.temp }}/block-kit/go.mod"
 	for file, want := range map[string]map[string]string{
-		"ci-go.yml":    {"build": "go.mod", "govulncheck": "go.mod", "image": kitMoved, "report": "go.mod"},
+		"ci-go.yml":    {"build": callerGoMod, "govulncheck": callerGoMod, "image": kitMoved, "report": "go.mod"},
 		"security.yml": {"policy": kitMoved, "scan": kitMoved, "report": "go.mod"},
 	} {
 		if got := goSetups(templateFields(t, file)); !maps.Equal(got, want) {
 			t.Errorf("%s sets up Go from %q; want %q", file, got, want)
 		}
 	}
+}
+
+// A tree whose modules all sit in subfolders has no go.mod at its root, so the build and govulncheck jobs name the go.mod to read once the tree is in place.
+func TestGoTemplate_NamesTheCallersGoModOnceItsTreeIsInPlaceAndBeforeGoIsSetUp(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	for _, job := range []string{"build", "govulncheck"} {
+		steps := jobSteps(all, job)
+		find := slices.IndexFunc(steps, withID("go-mod"))
+		tree := max(slices.IndexFunc(steps, runs("source.tar")), slices.IndexFunc(steps, func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" }))
+		setup := slices.IndexFunc(steps, uses("actions/setup-go"))
+		if find < 0 || !strings.Contains(steps[find]["run"], `scripts/go-version-file.sh" .`) || find < tree || find > setup {
+			t.Errorf("ci-go.yml %s names its go.mod at step %d, after the tree at %d and before setup-go at %d; want go-version-file.sh run on the caller's tree between them", job, find, tree, setup)
+		}
+	}
+}
+
+// The build job builds each frontend the caller's Go code embeds after the setup command and before the Go build, on the Node the frontend declares, with no package cache a later run could read.
+func TestGoTemplate_BuildsEachFrontendTheGoCodeEmbedsBeforeTheGoBuild(t *testing.T) {
+	all := templateFields(t, "ci-go.yml")
+	steps := jobSteps(all, "build")
+	const found = "steps.frontends.outputs.found == 'true'"
+	at := func(match func(map[string]string) bool) int { return slices.IndexFunc(steps, match) }
+	order := []int{at(uses("actions/setup-go")), at(func(s map[string]string) bool { return s["env.SETUP"] != "" }), at(withID("frontends")), at(uses("actions/setup-node")), at(runs(`embedded-frontends.sh" build .`)), at(runs("scripts/build-go.sh"))}
+	node, build := stepWhere(all, "build", uses("actions/setup-node")), stepWhere(all, "build", runs(`embedded-frontends.sh" build .`))
+	checkFields(t, "ci-go.yml", "", []struct{ name, got, want string }{
+		{"build sets up Go, runs the setup command, finds the frontends, sets up Node, builds them, then builds the Go, in that order", fmt.Sprint(slices.IsSorted(order), !slices.Contains(order, -1)), "true true"},
+		{"the find step lists the frontends of the caller's tree", fmt.Sprint(strings.Contains(stepWhere(all, "build", withID("frontends"))["run"], `embedded-frontends.sh" list .`)), "true"},
+		{"Node is set up only when a frontend was found", node["if"], found},
+		{"Node is set up from the version file or the default the find step named", node["with.node-version-file"] + " " + node["with.node-version"], "${{ steps.frontends.outputs.node-version-file }} ${{ steps.frontends.outputs.node-version }}"},
+		{"Node keeps no package cache between runs", node["with.package-manager-cache"], "false"},
+		{"the frontends are built only when one was found", build["if"], found},
+	})
 }
 
 func TestScanSBOMWorkflow_ScansAStoredSBOMWithTheTemplatesGate(t *testing.T) {
@@ -386,7 +421,7 @@ func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
 func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJobsOwnToken(t *testing.T) {
 	all := templateFields(t, "ci-go.yml")
 	// The caller's setup command may pull an image too, so the build job logs in before it.
-	callerCode := map[string][]string{"build": {`"$SETUP"`, "scripts/build-go.sh"}, "image": {"scripts/image-gates.sh"}}
+	callerCode := map[string][]string{"build": {`"$SETUP"`, `embedded-frontends.sh" build`, "scripts/build-go.sh"}, "image": {"scripts/image-gates.sh"}}
 	// Each job's packages and id-token grants: only source, push and sign mint an identity, and none of them runs the caller's code.
 	grants := map[string]string{"build": "read <absent>", "image": "read <absent>", "source": "<absent> write", "push": "write write", "sign": "write write"}
 	type field = struct{ name, got, want string }
