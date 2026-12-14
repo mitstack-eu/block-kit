@@ -4,16 +4,15 @@ package egressforward_test
 import (
 	"bufio"
 	"bytes"
-	"context"
-	"crypto/x509"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,241 +21,160 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
-const target = "example.com"
+const target = "example.com:443"
 
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+// standIn plays the guard: it notes each request with its token, then refuses it or echoes the tunnel's bytes, and it keeps the forwarder's log.
+type standIn struct {
+	refuse, down bool
+	mu           sync.Mutex
+	asked        []string
+	log          bytes.Buffer
 }
 
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// standInGuard answers every CONNECT, recording what it asked, and either refuses it or tunnels it to the vendor.
-type standInGuard struct {
-	addr   string
-	vendor string
-	refuse bool
-
-	mu     sync.Mutex
-	asked  []string
-	tokens []string
-}
-
-func newStandInGuard(t *testing.T, vendor string) *standInGuard {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	g := &standInGuard{addr: ln.Addr().String(), vendor: vendor}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go g.serve(conn)
-		}
-	}()
-	return g
-}
-
-func (g *standInGuard) serve(conn net.Conn) {
-	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	req, err := http.ReadRequest(reader)
-	if err != nil {
-		return
-	}
+func (g *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	g.asked = append(g.asked, req.Method+" "+req.Host)
-	g.tokens = append(g.tokens, req.Header.Get("Proxy-Authorization"))
-	refuse := g.refuse
+	g.asked = append(g.asked, r.Method+" "+r.Host+" "+r.Header.Get("Proxy-Authorization"))
 	g.mu.Unlock()
-	if refuse {
-		_, _ = io.WriteString(conn, "HTTP/1.1 407 Request rejected by proxy\r\nContent-Length: 0\r\n\r\n")
+	if g.refuse {
+		w.WriteHeader(http.StatusProxyAuthRequired)
 		return
 	}
-	upstream, err := net.Dial("tcp", g.vendor)
+	conn, buffered, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		return
 	}
-	defer upstream.Close()
+	defer conn.Close()
 	_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n")
-	go func() { _, _ = io.Copy(upstream, reader) }()
-	_, _ = io.Copy(conn, upstream)
+	_, _ = io.Copy(conn, buffered)
 }
 
-func (g *standInGuard) seen() (asked, tokens []string) {
+func (g *standIn) Write(p []byte) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return append([]string(nil), g.asked...), append([]string(nil), g.tokens...)
+	return g.log.Write(p)
 }
 
-type copyUnderTest struct {
-	vendor    *httptest.Server
-	guard     *standInGuard
-	tokenFile string
-	log       *syncBuffer
-	proxy     string
+func (g *standIn) seen() (asked []string, logged string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asked), g.log.String()
 }
 
-// startCopy stands up a vendor and a guard, names them in the copy's settings and starts the forwarder.
-func startCopy(t *testing.T, token string) *copyUnderTest {
+// startCopy names the stand-in guard and a token file in the copy's settings, writes token there unless it is empty, and starts the forwarder.
+func startCopy(t *testing.T, guard *standIn, token string) (proxyAddr, tokenFile string) {
 	t.Helper()
-	vendor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "vendor")
-	}))
-	t.Cleanup(vendor.Close)
-	c := &copyUnderTest{vendor: vendor, guard: newStandInGuard(t, vendor.Listener.Addr().String()),
-		tokenFile: filepath.Join(t.TempDir(), "token"), log: &syncBuffer{}}
+	server := httptest.NewServer(guard)
+	t.Cleanup(server.Close)
+	tokenFile = filepath.Join(t.TempDir(), "token")
 	if token != "" {
-		c.writeToken(t, token)
+		writeToken(t, tokenFile, token)
 	}
-	t.Setenv(egressnames.GuardAddressSetting, c.guard.addr)
-	t.Setenv(egressnames.TokenFileSetting, c.tokenFile)
+	t.Setenv(egressnames.GuardAddressSetting, server.Listener.Addr().String())
+	t.Setenv(egressnames.TokenFileSetting, tokenFile)
 	t.Setenv("HTTPS_PROXY", "")
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	proxy, err := egressforward.Start(ctx, log.New(c.log, "", 0))
-	if err != nil {
-		t.Fatalf("Start = %v; want the forwarder serving", err)
+	if guard.down {
+		server.Close()
 	}
-	c.proxy = proxy
-	return c
+	proxy, err := egressforward.Start(t.Context(), log.New(guard, "", 0))
+	if err != nil || !strings.HasPrefix(proxy, "http://127.0.0.1:") || os.Getenv("HTTPS_PROXY") != proxy {
+		t.Fatalf("Start = %q, %v with HTTPS_PROXY %q; want HTTPS_PROXY naming a forwarder on a loopback address", proxy, err, os.Getenv("HTTPS_PROXY"))
+	}
+	return strings.TrimPrefix(proxy, "http://"), tokenFile
 }
 
-func (c *copyUnderTest) writeToken(t *testing.T, token string) {
+func writeToken(t *testing.T, file, token string) {
 	t.Helper()
-	if err := os.WriteFile(c.tokenFile, []byte(token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// call asks the vendor for its page through the forwarder on a tunnel of its own.
-func (c *copyUnderTest) call(t *testing.T) (string, error) {
+// tunnel sends a request line to the forwarder as a copy's client does and, once answered 200, sends ping through the tunnel and reads its echo.
+func tunnel(t *testing.T, proxyAddr, requestLine string) (status, echoed string) {
 	t.Helper()
-	proxy, err := url.Parse(c.proxy)
+	conn, err := net.Dial("tcp", proxyAddr)
 	if err != nil {
-		t.Fatalf("Start answered %q, which is no URL: %v", c.proxy, err)
+		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(c.vendor.Certificate())
-	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
-	transport.TLSClientConfig = c.vendor.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	transport.TLSClientConfig.RootCAs = roots
-	resp, err := (&http.Client{Transport: transport}).Get("https://" + target + "/")
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	_, _ = fmt.Fprintf(conn, "%s HTTP/1.1\r\nHost: %s\r\n\r\n", requestLine, target)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
 	if err != nil {
-		return "", err
+		t.Fatalf("the forwarder gave no answer to %s: %v", requestLine, err)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	return string(body), err
+	if resp.StatusCode != http.StatusOK {
+		return resp.Status, ""
+	}
+	_, _ = io.WriteString(conn, "ping")
+	echo := make([]byte, len("ping"))
+	_, _ = io.ReadFull(reader, echo)
+	return resp.Status, string(echo)
 }
 
-func TestStart_StartsNothingAndLeavesHTTPSProxyUnsetWhenNoGuardIsNamed(t *testing.T) {
-	t.Setenv(egressnames.GuardAddressSetting, "")
-	t.Setenv(egressnames.TokenFileSetting, "")
-	t.Setenv("HTTPS_PROXY", "")
-
-	proxy, err := egressforward.Start(t.Context(), log.New(io.Discard, "", 0))
-
-	if proxy != "" || err != nil || os.Getenv("HTTPS_PROXY") != "" {
-		t.Fatalf("Start = %q, %v with HTTPS_PROXY %q; want nothing started and the copy calling directly", proxy, err, os.Getenv("HTTPS_PROXY"))
+func TestStart_StartsNothingWithoutAGuardAndRefusesSettingsNoTunnelCouldUse(t *testing.T) {
+	cases := []struct{ name, guard, tokenFile, wantErr string }{
+		{"no guard named starts nothing, so the copy calls directly as on AWS today", "", "", ""},
+		{"a guard named with no token file is refused", "127.0.0.1:1", "", egressnames.TokenFileSetting + " names no token file"},
+		{"a guard address that is no host:port is refused", "guard", "token", "no host:port"},
 	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(egressnames.GuardAddressSetting, tc.guard)
+			t.Setenv(egressnames.TokenFileSetting, tc.tokenFile)
+			t.Setenv("HTTPS_PROXY", "")
 
-func TestStart_RefusesAGuardNamedWithNoTokenFile(t *testing.T) {
-	t.Setenv(egressnames.GuardAddressSetting, "127.0.0.1:1")
-	t.Setenv(egressnames.TokenFileSetting, "")
+			proxy, err := egressforward.Start(t.Context(), log.New(io.Discard, "", 0))
 
-	_, err := egressforward.Start(t.Context(), log.New(io.Discard, "", 0))
-
-	if err == nil || !strings.Contains(err.Error(), egressnames.TokenFileSetting) {
-		t.Fatalf("Start = %v; want a refusal naming %s", err, egressnames.TokenFileSetting)
-	}
-}
-
-func TestStart_PointsHTTPSProxyAtALoopbackForwarderWhenAGuardIsNamed(t *testing.T) {
-	c := startCopy(t, "token-one")
-
-	proxy, err := url.Parse(c.proxy)
-
-	if err != nil || os.Getenv("HTTPS_PROXY") != c.proxy || !net.ParseIP(proxy.Hostname()).IsLoopback() {
-		t.Fatalf("Start = %q with HTTPS_PROXY %q; want HTTPS_PROXY naming the forwarder on a loopback address", c.proxy, os.Getenv("HTTPS_PROXY"))
+			if proxy != "" || os.Getenv("HTTPS_PROXY") != "" || (err == nil) != (tc.wantErr == "") || !strings.Contains(fmt.Sprint(err), tc.wantErr) {
+				t.Fatalf("Start = %q, %v with HTTPS_PROXY %q; want no forwarder and an error holding %q", proxy, err, os.Getenv("HTTPS_PROXY"), tc.wantErr)
+			}
+		})
 	}
 }
 
-func TestForwarder_OpensEachTunnelAtTheGuardWithTheCopysToken(t *testing.T) {
-	c := startCopy(t, "token-one")
-
-	body, err := c.call(t)
-
-	asked, tokens := c.guard.seen()
-	if err != nil || body != "vendor" {
-		t.Fatalf("the call answered %q, %v; want the vendor's page through the guard", body, err)
+func TestForwarder_OpensEachTunnelAtTheGuardWithTheCopysCurrentTokenAndNeverShowsIt(t *testing.T) {
+	const connect = "CONNECT " + target
+	cases := []struct {
+		name, token, renewTo, request, wantStatus, wantLogged string
+		guard                                                 *standIn
+		wantAsked                                             []string
+	}{
+		{name: "a named guard is asked for the tunnel with the copy's token, and the tunnel carries the call", guard: &standIn{},
+			token: "token-one", request: connect, wantStatus: "200 OK", wantAsked: []string{connect + " Bearer token-one"}},
+		{name: "a token file the kubelet renewed is read afresh for the next tunnel", guard: &standIn{}, token: "token-one", renewTo: "token-two",
+			request: connect, wantStatus: "200 OK", wantAsked: []string{connect + " Bearer token-one", connect + " Bearer token-two"}},
+		{name: "a missing token file fails the call with an error naming the setting, and the guard is asked nothing", guard: &standIn{},
+			request: connect, wantStatus: egressnames.TokenFileSetting, wantLogged: egressnames.TokenFileSetting},
+		{name: "a token file holding only blanks fails the call as a missing one does", guard: &standIn{},
+			token: " ", request: connect, wantStatus: egressnames.TokenFileSetting, wantLogged: egressnames.TokenFileSetting},
+		{name: "a tunnel the guard refuses fails and is logged, and neither the log nor the answer holds the token", guard: &standIn{refuse: true},
+			token: "token-secret-one", request: connect, wantStatus: "407", wantLogged: "407", wantAsked: []string{connect + " Bearer token-secret-one"}},
+		{name: "a request that is not CONNECT is refused before the guard is asked", guard: &standIn{},
+			token: "token-one", request: "GET http://example.com/", wantStatus: "405"},
+		{name: "a guard that cannot be reached fails the call and is logged", guard: &standIn{down: true},
+			token: "token-one", request: connect, wantStatus: "cannot be reached", wantLogged: "cannot be reached"},
 	}
-	if len(asked) != 1 || asked[0] != "CONNECT "+target+":443" || tokens[0] != "Bearer token-one" {
-		t.Fatalf("the guard was asked %q with %q; want one CONNECT %s:443 carrying Bearer token-one", asked, tokens, target)
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxyAddr, tokenFile := startCopy(t, tc.guard, tc.token)
+			if tc.renewTo != "" {
+				tunnel(t, proxyAddr, tc.request)
+				writeToken(t, tokenFile, tc.renewTo)
+			}
 
-func TestForwarder_ReadsTheTokenFileAfreshForEveryTunnel(t *testing.T) {
-	c := startCopy(t, "token-one")
-	if _, err := c.call(t); err != nil {
-		t.Fatalf("the first call: %v", err)
-	}
-	c.writeToken(t, "token-two")
+			status, echoed := tunnel(t, proxyAddr, tc.request)
 
-	_, err := c.call(t)
-
-	_, tokens := c.guard.seen()
-	if err != nil || len(tokens) != 2 || tokens[1] != "Bearer token-two" {
-		t.Fatalf("the second call answered %v with the guard seeing %q; want the renewed token on the second tunnel", err, tokens)
-	}
-}
-
-func TestForwarder_FailsACallWithAnErrorNamingTheTokenSettingWhenTheFileIsMissing(t *testing.T) {
-	c := startCopy(t, "")
-
-	_, err := c.call(t)
-
-	asked, _ := c.guard.seen()
-	if err == nil || !strings.Contains(err.Error(), egressnames.TokenFileSetting) {
-		t.Fatalf("the call answered %v; want an error naming %s", err, egressnames.TokenFileSetting)
-	}
-	if len(asked) != 0 {
-		t.Fatalf("the guard was asked %q; want no tunnel opened without a token", asked)
-	}
-}
-
-func TestForwarder_LogsARefusedTunnelAndNeverTheToken(t *testing.T) {
-	c := startCopy(t, "token-secret-one")
-	if _, err := c.call(t); err != nil {
-		t.Fatalf("the admitted call: %v", err)
-	}
-	c.guard.mu.Lock()
-	c.guard.refuse = true
-	c.guard.mu.Unlock()
-
-	_, err := c.call(t)
-
-	logged := c.log.String()
-	if err == nil || !strings.Contains(logged, "407") {
-		t.Fatalf("the refused call answered %v and the log holds %q; want the call failing and the guard's 407 logged", err, logged)
-	}
-	if strings.Contains(logged, "token-secret-one") || strings.Contains(err.Error(), "token-secret-one") {
-		t.Fatalf("the log %q or the call's error %q holds the token", logged, err)
+			asked, logged := tc.guard.seen()
+			if !strings.Contains(status, tc.wantStatus) || (status == "200 OK" && echoed != "ping") {
+				t.Errorf("%s answered %q and echoed %q; want an answer holding %q and ping echoed through an open tunnel", tc.request, status, echoed, tc.wantStatus)
+			}
+			if !slices.Equal(asked, tc.wantAsked) {
+				t.Errorf("the guard was asked %q; want %q", asked, tc.wantAsked)
+			}
+			if !strings.Contains(logged, tc.wantLogged) || (strings.TrimSpace(tc.token) != "" && strings.Contains(status+logged, tc.token)) {
+				t.Errorf("the answer %q and the log %q; want the log holding %q and neither holding the token %q", status, logged, tc.wantLogged, tc.token)
+			}
+		})
 	}
 }
