@@ -663,6 +663,8 @@ func TestParseManifest_V1BetaRefusesAReachesEntryNamingItsPath(t *testing.T) {
 		{"an empty host", reachesOf(t, "    - \"\"\n"), []string{"spec.reaches[0]"}},
 		{"an entry written twice", reachesOf(t, "    - api.example.com\n    - api.example.com\n"),
 			[]string{"spec.reaches[1]", `"api.example.com"`, "spec.reaches[0]"}},
+		{"an entry written again with its default port", reachesOf(t, "    - api.example.com\n    - api.example.com:443\n"),
+			[]string{"spec.reaches[1]", `"api.example.com:443"`, "spec.reaches[0]"}},
 		{"a section that is not a list", edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  reaches: api.example.com\n"),
 			[]string{"spec.reaches", "list"}},
 		{"an entry that is a mapping", reachesOf(t, "    - host: api.example.com\n"), []string{"spec.reaches[0]"}},

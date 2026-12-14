@@ -70,6 +70,14 @@ func TestParseReachTemplate_RefusesAnEntryThatNamesNoExactHost(t *testing.T) {
 		{"port 0", "api.example.com:0", []string{"port", "1 to 65535"}},
 		{"a port past 65535", "api.example.com:65536", []string{"port", "1 to 65535"}},
 		{"a port that is a name", "api.example.com:https", []string{"port"}},
+		{"a port with a plus sign", "api.example.com:+443", []string{`"+443"`, "plain digits"}},
+		{"a port with a leading zero", "api.example.com:0443", []string{`"0443"`, "plain digits"}},
+		{"IPv4 shorthand of two numbers", "127.1", []string{`"1"`, "start with a letter"}},
+		{"IPv4 shorthand of one number", "1.1", []string{`"1"`, "start with a letter"}},
+		{"IPv4 shorthand in hexadecimal", "0x7f.1", []string{`"1"`, "start with a letter"}},
+		{"IPv4 in octal", "0177.0.0.1", []string{`"1"`, "start with a letter"}},
+		{"a brace closing no placeholder", "a}.example.com", []string{"never opened"}},
+		{"a placeholder closed twice", "{a}}.example.com", []string{"never opened"}},
 		{"a placeholder inside a label", "api-{region}.example.com", []string{"whole label"}},
 		{"a placeholder in the second-level label", "api.{region}.com", []string{"two labels"}},
 		{"a placeholder in the top-level label", "api.example.{tld}", []string{"two labels"}},
@@ -137,6 +145,8 @@ func TestIsReachHost_AdmitsAnExactNameOnAPortOtherThan22(t *testing.T) {
 		{"API.example.com", 443, false},
 		{"api.example.com.", 443, false},
 		{"api.example.123", 443, false},
+		{strings.Repeat("abcdefghi.", 24) + "example.com", 443, true},
+		{strings.Repeat("abcdefghi.", 25) + "example.com", 443, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.host, func(t *testing.T) {
