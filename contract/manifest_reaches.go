@@ -28,6 +28,7 @@ var (
 	reachLabelPattern       = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reachHostPattern        = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reachPlaceholderPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
+	reachPortPattern        = regexp.MustCompile(`^[1-9][0-9]*$`)
 )
 
 // ReachTemplate is one parsed spec.reaches entry, whose Labels are nil for a whole-name template.
@@ -128,8 +129,8 @@ func splitReachPort(entry string) (string, int, error) {
 	}
 	port, err := strconv.Atoi(text)
 	switch {
-	case err != nil:
-		return "", 0, fmt.Errorf("%q names port %q, which is not a number from 1 to 65535", entry, text)
+	case err != nil || !reachPortPattern.MatchString(text):
+		return "", 0, fmt.Errorf("%q names port %q, which is not a number from 1 to 65535 in plain digits without a leading zero", entry, text)
 	case port == reachForbiddenPort:
 		return "", 0, fmt.Errorf("%q names port 22, which is never admitted, since an operator opens no SSH connection", entry)
 	case port < 1 || port > reachMaxPort:
@@ -238,16 +239,19 @@ func parseReachLabel(host, label string) (ReachLabel, error) {
 	return ReachLabel{Literal: label}, nil
 }
 
+// checkReaches refuses an entry naming a host and port an earlier entry names, however each writes its port.
 func checkReaches(entries []string) error {
 	seen := make(map[string]int, len(entries))
 	for i, entry := range entries {
 		if _, err := ParseReachTemplate(entry); err != nil {
 			return fmt.Errorf("spec.reaches[%d]: %w", i, err)
 		}
-		if j, ok := seen[entry]; ok {
-			return fmt.Errorf("spec.reaches[%d]: %q is spec.reaches[%d] too, and a host appears once in a block", i, entry, j)
+		host, port, _ := splitReachPort(entry)
+		key := host + ":" + strconv.Itoa(port)
+		if j, ok := seen[key]; ok {
+			return fmt.Errorf("spec.reaches[%d]: %q names the host and port of spec.reaches[%d], and a host appears once in a block", i, entry, j)
 		}
-		seen[entry] = i
+		seen[key] = i
 	}
 	return nil
 }
