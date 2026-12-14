@@ -122,40 +122,10 @@ or else its `go` line. When your repository holds several modules, such as
 install the newest Go any of them asks for, which builds the others too. A
 `go.mod` under a `testdata` or `vendor` folder is left out. A `go.mod` holding
 `go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5. The image, report and
-scan jobs run only the kit's own tools, so they install the Go of the kit's
-`go.mod` at the release you call. `scripts/go-version-file.sh` names the
-`go.mod` the two jobs read.
-
-## Building a frontend your Go code embeds
-
-A Go program that serves its own web pages often embeds the folder its
-frontend build writes, such as `//go:embed all:ui/dist`. Your commit leaves
-that folder out, so the Go build would fail on a missing pattern. The build
-job therefore builds each such frontend before any Go step runs, with no
-input to set.
-
-1. The job reads the `//go:embed` lines of your Go files, leaving out those
-   under `testdata` and `vendor`.
-2. For each embedded folder your tree lacks, it looks for a `package.json` in
-   the folder above it, then each folder further up, and stops at the root of
-   the Go module holding the embedding file. The first `package.json` it finds
-   is that folder's frontend. For `plain/main.go` embedding `all:ui/dist`, the
-   frontend is `plain/ui`.
-3. It sets up Node from the first frontend's `.nvmrc` or `.node-version`, then
-   from one at your repository's root, then from the `volta.node`,
-   `engines.node` or `devEngines.runtime` entry of its `package.json`. With
-   none of those it uses Node 24. Node keeps no package cache between runs.
-4. In each frontend it runs `npm ci` when a `package-lock.json` or
-   `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
-   `npm run build`.
-5. It fails, naming the folder and the Go file that embeds it, when the
-   `package.json` has no `build` script, when the install or build fails, or
-   when the build did not write the embedded folder.
-
-An embedded folder your commit already holds is never rebuilt, and neither is
-one your `setup` command wrote. `scripts/embedded-frontends.sh` does the
-finding and the building. The image job builds from your commit alone, so a
-`Dockerfile` that serves the frontend builds it in a stage of its own.
+security jobs run only the kit's own tools, so they install the Go of the
+kit's `go.mod` at the release you call. `scripts/go-version-file.sh` names the
+one `go.mod` asking for the newest Go, which the build and govulncheck jobs
+read.
 
 Each entry of `images` may add four keys of its own.
 
@@ -219,6 +189,42 @@ Every repository is linted with the kit's settings in
 No input loosens a scan. A run that should report a finding always fails until
 the code is fixed or the finding is accepted as "Accepting a finding you cannot
 fix yet" below shows.
+
+## Building a frontend your Go code embeds
+
+A Go program that serves its own web pages often embeds the folder its
+frontend build writes, such as `//go:embed all:ui/dist`. That folder is build
+output, so your commit leaves it out, and the Go build would fail on a pattern
+matching no files. The build job therefore builds each such frontend after
+your `setup` command and before the Go build, with no input to set.
+
+1. The job reads the `//go:embed` lines of your Go files, leaving out those
+   under `testdata` and `vendor`.
+2. For each embedded folder your tree lacks, it looks for a `package.json` in
+   the embedded folder's parent, then in each folder further up, and stops at
+   the root of the Go module holding the embedding file. The first
+   `package.json` it finds marks that folder's frontend. For `plain/main.go`
+   embedding `all:ui/dist`, the frontend is `plain/ui`.
+3. It sets up Node for the frontend the Go files name first, in the order git
+   lists them. It reads that frontend's `.nvmrc` or `.node-version`, then one
+   at your repository's root, then the `volta.node`, `engines.node` or
+   `devEngines.runtime` entry of its `package.json`. With none of those it
+   uses Node 24. Node keeps no package cache between runs.
+4. In each frontend it runs `npm ci` when a `package-lock.json` or
+   `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
+   `npm run build`.
+5. It fails, naming the folder and the Go file that embeds it, when the
+   `package.json` is not valid JSON or has no `build` script, when the install
+   or build fails, or when the build left the embedded folder without a file
+   go:embed takes.
+
+A folder holding only files whose names start with `.` or `_`, such as a
+placeholder `.gitkeep`, counts as lacking, since go:embed leaves those files
+out. An embedded folder your commit already holds is never rebuilt, and
+neither is one your `setup` command wrote. `scripts/embedded-frontends.sh`
+does the finding and the building. The image job builds from your commit
+alone, so a `Dockerfile` that serves the frontend builds it in a stage of its
+own.
 
 ## Building another repository
 
