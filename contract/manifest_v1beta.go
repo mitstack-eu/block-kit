@@ -18,7 +18,7 @@ var (
 // v1betaDecoder refuses every null, and every plain scalar YAML reads as a number or a boolean where a string is declared.
 var v1betaDecoder = manifestDecoder{version: ManifestAPIVersion, tag: "json"}
 
-// decodeBlockManifest also holds what the types cannot say: type is block or capability, names and references are unique, no resource name holds a slash, and every provides entry names a resource not marked many.
+// decodeBlockManifest also holds what the types cannot say: type is block or capability, names and references are unique, no resource name holds a slash, every provides entry names a resource not marked many, and every reaches entry names one exact host.
 func decodeBlockManifest(root *yamlNode) (*BlockManifest, error) {
 	b := &BlockManifest{}
 	if err := v1betaDecoder.decode(root, reflect.ValueOf(b).Elem(), ""); err != nil {
@@ -65,6 +65,9 @@ func decodeBlockManifest(root *yamlNode) (*BlockManifest, error) {
 		}
 	}
 	if err := checkContinuity(b.Spec.Continuity); err != nil {
+		return nil, err
+	}
+	if err := checkReaches(b.Spec.Reaches); err != nil {
 		return nil, err
 	}
 	return b, nil
