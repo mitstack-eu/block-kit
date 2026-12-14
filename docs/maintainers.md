@@ -324,6 +324,55 @@ the same dry run:
 bash scripts/release-block-kit.sh --dry-run --base origin/main --head HEAD
 ```
 
+### How a release reaches the blocks
+
+A kit tag changes nothing in a block until the block's `go.mod` requires it.
+So once the `release` job cuts a kit tag, the `bump` job opens that change in
+every repository that needs it. It calls the reusable workflow
+`.github/workflows/open-kit-bumps.yml`, which runs `scripts/open-kit-bumps.sh`.
+talos-cluster-kit's release job calls the same workflow for its own tags.
+
+For a release such as v0.104.0, the script takes these steps in each
+repository the kit bump App is installed on:
+
+1. It reads the repository's `go.mod`. A repository that requires no
+   `github.com/mitstack-eu/block-kit`, or already requires v0.104.0 or later,
+   gets nothing.
+2. It refuses a repository whose `main` requires no status check, or whose
+   auto-merge is off, and names it in the run's summary. Auto-merge on a
+   branch with no required check would merge an untested change.
+3. It clones the repository and commits on the branch
+   `kit-bump/block-kit-v0.104.0`. The commit runs `go get` and `go mod tidy`,
+   raises the patch level of `spec.version` in `manifest.yaml`, sets
+   `releaseClass` to `correctness-fix`, and writes a release note naming the
+   kit release. It also moves each workflow call into block-kit, and the
+   `kit-ref` beside it, to v0.104.0.
+4. It opens the pull request and arms auto-merge, so it merges once every
+   check the repository requires passes. A red check keeps it open, and the
+   red check is the signal a person reads.
+5. It closes any open bump for an older block-kit release in that
+   repository, naming the pull request that replaces it.
+
+A run of the same release again finds the bump it opened earlier and leaves
+it alone. The run fails when a repository cannot be read or bumped, after it
+has judged every other repository.
+
+The job mints a token of the kit bump App, a GitHub App the owner installs
+on the kit and block repositories only. The token lives one hour and holds
+contents, pull requests and workflows write, which a bump needs, since it
+edits `.github/workflows/ci.yml`. The App's ID comes from the repository
+variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
+`MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment, which
+only `main` may use. While the variable is unset, the `bump` job is skipped.
+No step of the job builds or runs a block's code.
+
+The script's test, `scripts/open-kit-bumps_test.sh`, runs in the `test` job
+against bare git repositories and a fake `gh`. To run it yourself:
+
+```sh
+bash scripts/open-kit-bumps_test.sh
+```
+
 ## Gating and recording a pull request's board keys
 
 The `block / delivery` and `record delivery` jobs run `pr-delivery` and

@@ -85,6 +85,7 @@ jobs:
       - name: Scan the s3store module's dependencies for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -C capabilities/s3store -scan package ./...
       - run: bash scripts/release-block-kit_test.sh
+      - run: bash scripts/open-kit-bumps_test.sh
       # The release job runs only after a merge, so a line it would refuse has
       # to fail here, in a check main requires, before it reaches main.
       - name: Dry-run the kit release over the pull request's commits
@@ -213,6 +214,9 @@ jobs:
     concurrency:
       group: kit-release
       cancel-in-progress: false
+    # Empty when the push cut no kit tag.
+    outputs:
+      released: ${{ steps.plan.outputs.planned }}
     env:
       TOOLS_PACKAGE: ghcr.io/mitstack-eu/block-kit-tools
     steps:
@@ -300,6 +304,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-block-kit.sh --module capabilities/s3store | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A kit tag reaches a block only once the block requires it, so each
+  # release opens that pull request in every repository requiring an older one.
+  bump:
+    needs: [release]
+    if: needs.release.outputs.released != ''
+    uses: ./.github/workflows/open-kit-bumps.yml
+    permissions:
+      contents: read
+    with:
+      module: github.com/mitstack-eu/block-kit
+      version: ${{ needs.release.outputs.released }}
+      kit-ref: ${{ needs.release.outputs.released }}
 
   # This repository has no other mechanism that reaches the board, so a
   # ticket delivered here never reached Done. needs: [test, release] only
