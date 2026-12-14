@@ -546,6 +546,71 @@ func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	assertNothingLeft(t, h, true)
 }
 
+func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	ctx := context.Background()
+	pending, err := h.helper.Begin(ctx, h.target, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused atomic.Bool
+	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
+		if !refused.Load() && resp.Request.Method == http.MethodDelete && strings.HasPrefix(resp.Request.URL.Path, "/boot/") {
+			refused.Store(true)
+			_ = resp.Body.Close()
+			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
+			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
+			resp.ContentLength = -1
+			resp.Header.Del("Content-Length")
+		}
+		return nil
+	})
+	direct := h.helper.Robot
+	h.helper.Robot = h.robot.ClientAt(proxy.URL)
+
+	err = h.helper.Abandon(ctx, h.target, pending)
+
+	var cleanUp *robot.CleanUpFailed
+	if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted {
+		t.Fatalf("Abandon answered %v with the rescue clear refused %v, want a clean-up that leaves the reset owed", err, refused.Load())
+	}
+	if resets := len(h.robot.FirewallsAtReset(number)); resets != 1 {
+		t.Errorf("the server was reset %d times, want only Begin's, since a reset with the rescue boot still armed boots the rescue system again", resets)
+	}
+	h.helper.Robot = direct
+	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFirewallAlone(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	ctx := context.Background()
+	other := h.robot.Client()
+	var renamed int
+	h.cloud.onCreate = func() {
+		if err := other.SetServerName(ctx, number, "mitstack-sub_other"); err != nil {
+			t.Fatal(err)
+		}
+		renamed = len(h.robot.Writes())
+	}
+
+	_, err := h.helper.Begin(ctx, h.target, "read")
+
+	if got := refusedClass(err); got != "server-taken" {
+		t.Fatalf("Begin refused with class %q (%v), want server-taken", got, err)
+	}
+	for _, w := range h.robot.Writes()[renamed:] {
+		if !strings.HasPrefix(w.Path, "/key") {
+			t.Errorf("Begin wrote %s %s to the server another subscription named, want only its own key deleted", w.Method, w.Path)
+		}
+	}
+	if keys := h.robot.Keys(); len(keys) != 0 {
+		t.Errorf("Robot still holds the keys %v, want the one-time rescue key deleted", keys)
+	}
+}
+
 func TestHelper_TheUserDataRetriesItsDepositUntilItLands(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	_, userData := beginAndRender(t, h, "read")
