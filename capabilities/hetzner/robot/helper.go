@@ -215,10 +215,12 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 	if !p.Prepared {
 		// A server another subscription named between Begin's refusals and its Adopt is that subscription's to boot.
 		server, err := h.Robot.GetServer(ctx, t.Server)
-		if err != nil {
+		switch {
+		case ErrorCode(err) == "SERVER_NOT_FOUND":
+			return p, errors.Join(errs...)
+		case err != nil:
 			return p, errors.Join(append(errs, fmt.Errorf("reading dedicated server %d: %w", t.Server, err))...)
-		}
-		if server.Name != t.Name && strings.HasPrefix(server.Name, NamePrefix) {
+		case server.Name != t.Name && strings.HasPrefix(server.Name, NamePrefix):
 			return p, errors.Join(errs...)
 		}
 	}
