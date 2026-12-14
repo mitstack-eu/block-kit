@@ -123,8 +123,8 @@ install the newest Go any of them asks for, which builds the others too. A
 `go.mod` at the root counts the same as one in a subfolder, so the newest Go
 among all of them wins. A `go.mod` under a `testdata` or `vendor` folder is
 left out. When no `go.mod` is left, the build and govulncheck jobs fail at
-the step that picks one. A repository with no Go calls the security workflow
-alone, as
+their step "Name the go.mod asking for the newest Go". A repository with no
+Go calls the security workflow alone, as
 [Scanning a repository with no Go](#scanning-a-repository-with-no-go) shows.
 A `go.mod` holding `go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5, since
 the `toolchain` line wins when both are present. The image, report and
@@ -209,18 +209,20 @@ command and before the Go build, with no input to set.
 
 1. The job reads the `//go:embed` lines of your Go files, leaving out those
    under `testdata` and `vendor`.
-2. For each embedded folder your commit lacks, it looks for a `package.json`
-   in the embedded folder's parent, then in each folder further up. The
-   search includes the root folder of the Go module holding the embedding
-   file, and goes no higher. The first `package.json` it finds marks that
-   folder's frontend. Say your repository
-   has a module in `web/` whose `web/main.go` embeds `all:ui/dist`, and
+2. For each embedded folder your commit lacks, or holds only as files whose
+   names start with `.` or `_`, it looks for a `package.json` in the
+   embedded folder's parent, then in each folder further up. The search
+   includes the root folder of the Go module holding the embedding file, and
+   goes no higher. The first `package.json` it finds marks that folder's
+   frontend. Say your repository has a module in `web/` whose `web/main.go`
+   embeds `all:ui/dist`, and
    `web/ui` holds a `package.json`: the frontend is `web/ui`. When no
    `package.json` sits between the embedded folder and the module root, the
    job logs the folder and skips it, and the Go build then fails on the embed
    that matches no files.
 3. It sets up one Node version for every frontend. The job takes the
-   frontends in the order git lists the Go files that embed them, and reads
+   frontends in the order git lists the Go files that embed them, which is
+   sorted by path, and reads
    the Node version from the first frontend only. The first of these that
    exists decides: the first frontend's `.nvmrc`, then its `.node-version`,
    then an `.nvmrc` at your repository's root, then a `.node-version` there,
@@ -232,10 +234,17 @@ command and before the Go build, with no input to set.
    `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
    `npm run build`. A `pnpm-lock.yaml` or `yarn.lock` does not count as a
    lockfile here, so a frontend holding only one of those gets `npm install`.
-5. It fails, naming the folder and the Go file that embeds it, when the
-   `package.json` is not valid JSON or has no `build` script, when the install
-   or build fails, or when the build left the embedded folder without a file
-   whose name starts with neither `.` nor `_`.
+5. It fails in these cases, and each message names the files it knows of.
+   - When the `package.json` is not valid JSON, the message names that
+     `package.json` and the frontend's folder.
+   - When the `package.json` has no `build` script, the message names it and
+     lists each embedded folder with the Go file that embeds it.
+   - When `npm ci` or `npm install` fails, the message names the frontend's
+     folder. When `npm run build` fails, it names the frontend's
+     `package.json`.
+   - When the build left an embedded folder without a file whose name starts
+     with neither `.` nor `_`, the message names that folder and the Go file
+     that embeds it.
 
 The job also builds a frontend whose folder your commit holds only as files
 whose names start with `.` or `_`, such as a placeholder `.gitkeep`. `all:`
@@ -243,11 +252,10 @@ would embed such a file, but the folder holds no built frontend to serve. The
 job never rebuilds an embedded folder that already holds a file whose name
 starts with neither `.` nor `_`, whether your commit holds it or your `setup`
 command wrote it. The script `scripts/embedded-frontends.sh`, in block-kit's
-repository, does the finding and the building. The
-frontend the build job builds never reaches your image, since the image job
-builds from your commit alone. A `Dockerfile` that serves the frontend
-therefore builds it itself, usually in an earlier `FROM node` stage whose
-output a later stage copies.
+repository, does the finding and the building. The frontend the build job
+builds never reaches your image, since the image job builds from your commit
+alone. A `Dockerfile` that serves the frontend therefore builds it itself,
+usually in an earlier `FROM node` stage whose output a later stage copies.
 
 ## Building another repository
 
