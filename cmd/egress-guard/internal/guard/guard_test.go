@@ -407,12 +407,14 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 	cases := map[string]struct {
 		helloTimeout time.Duration
 		dropOnDial   bool
+		ageOnDial    bool
 		speak        func(conn net.Conn, v *vendor)
 	}{
 		"no server name":      {speak: handshake("203.0.113.10")},
 		"another server name": {speak: handshake("other.example.org")},
-		"a host the set dropped while the tunnel was dialled": {dropOnDial: true, speak: handshake("api.example.com")},
-		"no hello within the hello timeout":                   {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
+		"a host the set dropped while the tunnel was dialled":            {dropOnDial: true, speak: handshake("api.example.com")},
+		"a set that passed its maximum age while the tunnel was dialled": {ageOnDial: true, speak: handshake("api.example.com")},
+		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
 		"an encrypted client hello whose outer name is the host": {speak: func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "api.example.com", RootCAs: v.roots, MinVersion: tls.VersionTLS13,
 				EncryptedClientHelloConfigList: ech}).Handshake()
@@ -434,9 +436,13 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var r *rig
-			r = newRig(t, func(o *guard.Options) { o.HelloTimeout = cmp.Or(tc.helloTimeout, time.Hour) }, onDial(func(conn net.Conn) net.Conn {
+			clk := newClock()
+			r = newRig(t, measuredBy(clk, time.Hour), func(o *guard.Options) { o.HelloTimeout = cmp.Or(tc.helloTimeout, time.Hour) }, onDial(func(conn net.Conn) net.Conn {
 				if tc.dropOnDial {
 					r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")}))
+				}
+				if tc.ageOnDial {
+					clk.set(clk.now().Add(2 * time.Hour))
 				}
 				return conn
 			}))
