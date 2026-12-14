@@ -333,23 +333,28 @@ every repository that needs it. It calls the reusable workflow
 The workflow takes the released module and its tag as inputs, so another
 kit's release job can call it for that kit's own tags.
 
-For a release such as v0.104.0, the script takes these steps in each
-repository the kit bump App is installed on:
+The script works through a GitHub App, the kit bump App, which the owner
+installs only on the block repositories a bump may open in. For a release such
+as v0.104.0, the script takes these steps in each repository the App is
+installed on:
 
 1. It reads the `go.mod` at the repository's root. A repository that requires
    no `github.com/mitstack-eu/block-kit` there, or already requires v0.104.0
    or later, gets nothing. A pseudo-version, the version Go gives an untagged
    commit, counts as older than the release it leads up to. A module in a
    subfolder is not read, so it keeps the release it requires.
-2. It refuses a repository whose `main` requires no status check, or whose
-   auto-merge is off, and names it in the run's summary. Auto-merge on a
+2. It refuses a repository whose `main` requires no status check, through
+   branch protection or a ruleset, or whose auto-merge is off, and names it in the run's summary. Auto-merge on a
    branch with no required check would merge an untested change.
 3. It clones the repository and commits on the branch
    `kit-bump/block-kit-v0.104.0`. The commit runs `go get` and `go mod tidy`,
-   and moves each workflow call into block-kit, and the `kit-ref` beside it,
-   to v0.104.0. In a block, a repository with a root `manifest.yaml`, it also
-   raises the patch level of `spec.version`, sets `releaseClass` to
-   `correctness-fix`, and writes a release note naming the kit release.
+   and moves each workflow call into block-kit to v0.104.0. It moves the
+   `kit-ref` beside each call with it, the input naming the kit release whose
+   tools the call builds. In a block, a repository with a root
+   `manifest.yaml`, it also raises the patch level of `spec.version`. It sets
+   `releaseClass`, the manifest field saying whether a version fixes, adds or
+   breaks behaviour, to `correctness-fix`, and writes a release note naming
+   the kit release.
 4. It opens the pull request and arms auto-merge, so it merges once every
    check the repository requires passes. A red check keeps it open, and the
    red check is the signal a person reads.
@@ -363,8 +368,7 @@ after it has judged every other repository. The `bump` job runs once the
 kit tag is pushed, even when a later step of the `release` job fails, since a
 rerun of that job finds the tag already cut and plans nothing.
 
-The job mints a token of the kit bump App, a GitHub App the owner installs
-only on the block repositories a bump may open in. Neither kit needs it,
+The job mints a token of the kit bump App. Neither kit needs the App,
 since the job reads block-kit through a public checkout, and the platform
 repository never holds it. The token lives one hour and holds
 contents, pull requests and workflows write, which a bump needs, since it
@@ -372,7 +376,8 @@ edits `.github/workflows/ci.yml`. The App's ID comes from the repository
 variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
 `MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment, which
 only `main` may use. While the variable is unset, the `bump` job is skipped.
-No step of the job builds or runs a block's code.
+In each clone the job runs `go get` and `go mod tidy`, which fetch modules
+without building them, and it runs none of the block's own code or tests.
 
 The script's test, `scripts/open-kit-bumps_test.sh`, runs in the `test` job
 against bare git repositories and a fake `gh`. To run it yourself:
