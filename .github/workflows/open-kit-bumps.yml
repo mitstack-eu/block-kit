@@ -56,6 +56,10 @@ jobs:
           MITSTACK_KIT_BUMP_REPOSITORIES: ${{ vars.MITSTACK_KIT_BUMP_REPOSITORIES }}
         run: |
           list=$(bash scripts/open-kit-bumps.sh --token-repositories)
+          if [ -z "$list" ]; then
+            echo "::error::The list of repositories the token may reach is empty, so no token is minted."
+            exit 1
+          fi
           echo "list=$list" >>"$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

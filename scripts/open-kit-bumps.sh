@@ -18,7 +18,8 @@
 #   --token-repositories  print the repository names MITSTACK_KIT_BUMP_REPOSITORIES
 #                     lists, comma-joined, for the token's repositories input,
 #                     and refuse a list naming none or holding anything but
-#                     bare repository names.
+#                     bare repository names, which never start with a hyphen
+#                     and are never . or ..
 #
 # GH_TOKEN holds an installation token of the GitHub App that
 # open-kit-bumps.yml mints, and the repositories that installation reaches are
@@ -29,9 +30,10 @@
 # Only a candidate's root go.mod is read. A repository whose default branch
 # requires no status check is named as refused, since auto-merge there would
 # merge an unchecked change, and so is one whose auto-merge is off, since its
-# bump would wait for a person.
+# bump would wait for a person. An archived candidate is named as skipped.
 #
 #   exit 0  every candidate was bumped, is up to date, or was named as refused
+#           or skipped
 #   exit 1  a candidate could not be read or bumped, each named on stderr
 #   exit 2  a bad argument, or a refused list of repositories
 #
@@ -43,7 +45,7 @@ set -uo pipefail
 readonly MODULE_SHAPE='^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~-]+)+$'
 readonly VERSION_SHAPE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly REPO_SHAPE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
-readonly REPO_NAME_SHAPE='^[A-Za-z0-9._-]+$'
+readonly REPO_NAME_SHAPE='^[A-Za-z0-9._][A-Za-z0-9._-]*$'
 readonly BRANCH_SHAPE='^[A-Za-z0-9._/-]+$'
 readonly BUMP_PREFIX=kit-bump
 readonly RELEASE_CLASS=correctness-fix
@@ -55,6 +57,7 @@ VERSION=""
 SIBLINGS=()
 opened=0
 refused=0
+skipped=0
 current=0
 failed=0
 
@@ -82,17 +85,22 @@ parse_args() {
   [ -n "${GH_TOKEN:-}" ] || usage_error "GH_TOKEN must hold the App's installation token"
 }
 
+# bare_repository_name <name> succeeds for a repository name with no owner, which never starts with a hyphen and is never . or ..
+bare_repository_name() {
+  [[ "$1" =~ $REPO_NAME_SHAPE && "$1" != . && "$1" != .. ]]
+}
+
 # The token action mints for every repository of the installation when it gets no names, so a list naming none is refused.
 token_repositories() {
   local names=() name joined=""
   IFS=$', \t\r\n' read -r -d '' -a names <<<"${MITSTACK_KIT_BUMP_REPOSITORIES:-}"
   for name in "${names[@]}"; do
     [ -n "$name" ] || continue
-    [[ "$name" =~ $REPO_NAME_SHAPE ]] || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES: '$name' is not a bare repository name, such as first-block"
+    bare_repository_name "$name" || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES: '$name' is not a bare repository name, such as first-block"
     joined+="${joined:+,}$name"
   done
   [ -n "$joined" ] || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES names no repository, so no token is minted. Set it to the comma-separated names of the repositories this kit bumps."
-  echo "$joined"
+  printf '%s\n' "$joined"
 }
 
 kit_repository() { local rest=${MODULE#*/}; echo "${rest%%/*}/$(cut -d/ -f2 <<<"$rest")"; }
@@ -129,9 +137,10 @@ required_version() {
   return $status
 }
 
+# list_candidates prints each repository the installation reaches as its name, default branch and whether it is archived.
 list_candidates() {
   gh api --paginate /installation/repositories \
-    --jq '.repositories[] | select(.archived | not) | "\(.full_name) \(.default_branch)"'
+    --jq '.repositories[] | "\(.full_name) \(.default_branch) \(.archived == true)"'
 }
 
 # read_go_mod <repo> <branch> prints go.mod, prints nothing when the repository has none, and fails on any other error.
@@ -358,15 +367,20 @@ main() {
     return
   fi
   parse_args "$@"
-  local candidates repo base
+  local candidates repo base archived
   candidates=$(list_candidates) || { echo "open-kit-bumps: the installation's repositories could not be listed" >&2; exit 1; }
   [ -n "${candidates//[[:space:]]/}" ] || { echo "open-kit-bumps: the installation reaches no repository" >&2; exit 1; }
-  while read -r repo base; do
+  while read -r repo base archived; do
     [ -n "$repo" ] || continue
+    if [ "$archived" = true ]; then
+      echo "skipped (archived): $repo"
+      skipped=$((skipped + 1))
+      continue
+    fi
     # git, go and gh run inside, and none of them may read the candidate list.
     bump_repository "$repo" "$base" </dev/null
   done <<<"$candidates"
-  echo "open-kit-bumps: $(kit_label) $VERSION: $opened opened, $current up to date, $refused refused, $failed failed"
+  echo "open-kit-bumps: $(kit_label) $VERSION: $opened opened, $current up to date, $refused refused, $skipped skipped, $failed failed"
   [ "$failed" -eq 0 ]
 }
 
