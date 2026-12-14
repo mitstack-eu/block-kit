@@ -113,9 +113,7 @@ func (f *forwarder) open(ctx context.Context, target string) (net.Conn, *bufio.R
 		Header: http.Header{"Proxy-Authorization": {"Bearer " + token}}}
 	reader := bufio.NewReader(conn)
 	resp, err := asked(connect, conn, reader)
-	if !stop() && err == nil {
-		err = errors.New("the answer came after the dial timeout")
-	}
+	stop()
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, fmt.Errorf("the egress guard at %s gave no answer for %s: %w", f.guard, target, err)
