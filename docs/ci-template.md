@@ -108,7 +108,7 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
-| `setup` | A shell command the build job runs from your repository's root after Go is installed and before the frontends and the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
+| `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
 | `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience, the name of the intended receiver that GitHub writes into the identity token, so that only a route expecting that name accepts it. Both are required once `repository` is set | Empty |
@@ -120,13 +120,18 @@ that your repository's `go.mod` files ask for, on each one's `toolchain` line
 or else its `go` line. When your repository holds several modules, such as
 `api/go.mod` and `worker/go.mod` with no `go.mod` at the root, the jobs
 install the newest Go any of them asks for, which builds the others too. A
-`go.mod` under a `testdata` or `vendor` folder is left out. A `go.mod` holding
-`go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5, since the `toolchain`
-line wins when both are present. The image, report and security jobs compile
-none of your Go code, only the kit's own tools, so they install the Go named
-in the kit's own `go.mod` at the release tag you call. The kit's
-`scripts/go-version-file.sh` makes that choice among your repository's own
-`go.mod` files.
+`go.mod` at the root counts the same as one in a subfolder, so the newest Go
+among all of them wins. A `go.mod` under a `testdata` or `vendor` folder is
+left out. When no `go.mod` is left, the build and govulncheck jobs fail at
+the step that picks one. A repository with no Go calls the security workflow
+alone, as
+[Scanning a repository with no Go](#scanning-a-repository-with-no-go) shows.
+A `go.mod` holding `go 1.26.0` and `toolchain go1.27.5` gets Go 1.27.5, since
+the `toolchain` line wins when both are present. The image, report and
+security jobs compile none of your Go code, only the kit's own tools, so they
+install the Go named in the kit's own `go.mod` at the release tag you call.
+The script `scripts/go-version-file.sh`, in block-kit's repository, makes the
+choice among your repository's own `go.mod` files.
 
 Each entry of `images` may add four keys of its own.
 
@@ -205,9 +210,10 @@ command and before the Go build, with no input to set.
 1. The job reads the `//go:embed` lines of your Go files, leaving out those
    under `testdata` and `vendor`.
 2. For each embedded folder your commit lacks, it looks for a `package.json`
-   in the embedded folder's parent, then in each folder further up, and stops
-   at the root of the Go module holding the embedding file. The first
-   `package.json` it finds marks that folder's frontend. Say your repository
+   in the embedded folder's parent, then in each folder further up. The
+   search includes the root folder of the Go module holding the embedding
+   file, and goes no higher. The first `package.json` it finds marks that
+   folder's frontend. Say your repository
    has a module in `web/` whose `web/main.go` embeds `all:ui/dist`, and
    `web/ui` holds a `package.json`: the frontend is `web/ui`. When no
    `package.json` sits between the embedded folder and the module root, the
@@ -215,16 +221,17 @@ command and before the Go build, with no input to set.
    that matches no files.
 3. It sets up one Node version for every frontend. The job takes the
    frontends in the order git lists the Go files that embed them, and reads
-   the Node version from the first. The first of these that exists decides:
-   that frontend's `.nvmrc` or `.node-version`, then an `.nvmrc` or
-   `.node-version` at your repository's root, then the Node version its
-   `package.json` names under `volta.node`, `engines.node` or
-   `devEngines.runtime`. With none of those it uses Node 24. The job turns off the package cache
-   that Node's setup step offers, so each run downloads the frontend's
-   packages afresh.
+   the Node version from the first frontend only. The first of these that
+   exists decides: the first frontend's `.nvmrc`, then its `.node-version`,
+   then an `.nvmrc` at your repository's root, then a `.node-version` there,
+   then the Node version the first frontend's `package.json` names under
+   `volta.node`, `engines.node` or `devEngines.runtime`. With none of those
+   it uses Node 24. The job turns off the package cache that Node's setup
+   step offers, so each run downloads the frontend's packages afresh.
 4. In each frontend it runs `npm ci` when a `package-lock.json` or
    `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
-   `npm run build`.
+   `npm run build`. A `pnpm-lock.yaml` or `yarn.lock` does not count as a
+   lockfile here, so a frontend holding only one of those gets `npm install`.
 5. It fails, naming the folder and the Go file that embeds it, when the
    `package.json` is not valid JSON or has no `build` script, when the install
    or build fails, or when the build left the embedded folder without a file
@@ -232,10 +239,11 @@ command and before the Go build, with no input to set.
 
 The job also builds a frontend whose folder your commit holds only as files
 whose names start with `.` or `_`, such as a placeholder `.gitkeep`. `all:`
-would embed such a file, but the folder holds no built frontend to serve. An
-embedded folder your commit already holds is never rebuilt, and neither is one
-your `setup` command wrote.
-`scripts/embedded-frontends.sh` does the finding and the building. The
+would embed such a file, but the folder holds no built frontend to serve. The
+job never rebuilds an embedded folder that already holds a file whose name
+starts with neither `.` nor `_`, whether your commit holds it or your `setup`
+command wrote it. The script `scripts/embedded-frontends.sh`, in block-kit's
+repository, does the finding and the building. The
 frontend the build job builds never reaches your image, since the image job
 builds from your commit alone. A `Dockerfile` that serves the frontend
 therefore builds it itself, usually in an earlier `FROM node` stage whose
