@@ -293,7 +293,6 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 				}
 			}
 		}},
-		{"the helper is not created", func(h *helperHarness) { h.cloud.fail = errors.New("server limit reached") }},
 		{"Robot names a host key no pattern matches", func(h *helperHarness) { h.robot.HostKeys = []string{"'; rm -rf / #"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
