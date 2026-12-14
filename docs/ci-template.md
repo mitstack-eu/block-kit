@@ -44,6 +44,12 @@ same verdict the merged commit gets.
 8. The report job writes `security-report.json` with every finding and every
    job's result, and shows it as the run's summary.
 
+The build and image jobs log in to ghcr.io, GitHub's container registry,
+before they build. They use the job's own token with `packages: read` alone,
+so a test or a `Dockerfile` may pull a private package your repository can
+read, and nothing can push. When you build another repository the two jobs
+skip that login, so that repository's code never runs beside your token.
+
 Each tool the template runs is fixed by version and sha256 in block-kit's
 `security/tools.pin`, and every other file under `security/` named on this
 page is the kit's too, except your own `security/exceptions.yaml`. A tool that
