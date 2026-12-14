@@ -109,7 +109,7 @@ jobs:
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
 | `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
-| `third-party-files` | A shell command, run in the base commit's files, that prints one per line the settings files your repository takes from another project, such as rendered Helm charts | Empty |
+| `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
@@ -351,30 +351,54 @@ vulnerable function.
 
 A repository that ships another project's binaries or settings cannot fix
 their findings itself. For such a repository the image gates and the settings
-scan can stop a change only when it makes things worse. Both read the base
-commit from the pull request, merge queue entry or push that started the run.
-A manual run, or one building a named repository or ref, has no base commit,
-so every finding stops as usual.
+scan can stop a change only when it makes things worse. They compare the
+change with its base commit, the commit the change starts from:
+
+| Event | Base commit |
+|---|---|
+| Pull request | The pull request's base commit |
+| Merge queue entry | The queue's base commit |
+| Push to the default branch | The commit the branch pointed at before the push |
+
+Any other run has no base commit, so every finding stops as usual. That covers
+a manual run, a run building a named repository or ref, and a push to any other
+branch, whose author chose the commit it moved from.
+
+A finding names a rule, such as a CVE ID or a Trivy check ID, and the artifact
+it sits in: a binary in the image, the operating system's packages, or a
+settings file. A finding is carried when the base commit's scan held the same
+rule in the same artifact. A carried finding is recorded and does not stop the
+run. Every other finding stops as before, which is what "strict" means below.
 
 With `judge-images-against-base` set, the image job also builds each image
-from the base commit's files and scans it the same way. A vulnerability in a
-binary or in the operating system's packages is recorded without stopping when
-the same binary path, or the operating system, held the same ID at the base. A
-raised binary stops on each ID its predecessor did not hold, and an added
-binary stops on every fixable finding. A binary whose Go module is declared in
-any `go.mod` your repository tracks, at the head or the base, stays strict.
-Licences and secrets always stop.
+from the base commit's files and scans it the same way. A vulnerability is
+carried when the same package of the same binary path, or of the operating
+system, held the same ID at the base. A raised binary therefore stops on each
+ID the version it replaces did not hold, and an added binary stops on every
+fixable finding. These stay strict:
+
+- a binary whose Go module is declared in any `go.mod` your repository tracks,
+  at the head or the base
+- a binary whose report names no Go module it was built from
+- an image with `build-args`, since those come from your workflow at the head
+  and the base build would take them too
+- a prebuilt image, and every licence and secret
 
 With `third-party-files` set, the settings scan also scans the base commit's
-files. The command runs in those files, so a change cannot widen its own list.
-A finding in a listed file is recorded without stopping when that file held
-the same ID at the base. A file the command does not list stays strict, and so
-does a listed file added by the change, since a misconfiguration has no fixed
-version to wait for.
+files. The command runs in the base commit's files, from their root, and
+prints paths relative to that root. A finding in a listed file is carried when
+that file held the same ID at the base. A file the command does not list stays
+strict. So does a listed file the change adds, since a settings finding is
+fixed by editing the file, not by waiting for a release.
 
-Each recorded finding stays in the findings file with `carried` set, and
-`security-report.json` counts it per severity. When the base cannot be built,
-scanned or listed, the job log says so and every finding stops.
+Both inputs live in your workflow file, which the change itself may edit. Keep
+that file under review, for example through a code owner, since a change to
+either input changes what may carry.
+
+Each carried finding stays in the findings file with `carried` set, the job log
+names it on a `carried:` line, and `security-report.json` counts it per
+severity. When the base cannot be built, scanned or listed, the job log says so
+and every finding stops.
 
 ## Accepting a finding you cannot fix yet
 
