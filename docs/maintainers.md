@@ -73,7 +73,11 @@ Regenerate it with `go run ./cmd/manifest-schema > contract/manifest.schema.json
 
 `scripts/scan-image.sh` accepts the advisory GO-2026-5932 in an OpenTofu
 provider binary that holds no openpgp code, as the header of
-`scripts/go-2026-5932-exception.sh` describes. No block's workflow runs it,
+`scripts/go-2026-5932-exception.sh` describes. A caller may name base images
+after the image, the ones the base commit ran in the same place. The scan then
+records without stopping every vulnerability ID a base image carried, and stops
+on a new ID. A base image Trivy cannot scan carries nothing, so the scan
+stays strict. No block's workflow runs it,
 since a block's image passes the Go template's image gates, as
 [How the image gates judge the image](block-checks.md#how-the-image-gates-judge-the-image)
 describes. The tests of that exception, in

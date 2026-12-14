@@ -108,6 +108,8 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
+| `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
+| `third-party-files` | A shell command, run in the base commit's files, that prints one per line the settings files your repository takes from another project, such as rendered Helm charts | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
@@ -345,6 +347,35 @@ osv-scanner reports every vulnerable module your Go modules require, whether
 or not your code calls it. govulncheck alone judges whether a call reaches the
 vulnerable function.
 
+### Judging a finding against the base commit
+
+A repository that ships another project's binaries or settings cannot fix
+their findings itself. For such a repository the image gates and the settings
+scan can stop a change only when it makes things worse. Both read the base
+commit from the pull request, merge queue entry or push that started the run.
+A manual run, or one building a named repository or ref, has no base commit,
+so every finding stops as usual.
+
+With `judge-images-against-base` set, the image job also builds each image
+from the base commit's files and scans it the same way. A vulnerability in a
+binary or in the operating system's packages is recorded without stopping when
+the same binary path, or the operating system, held the same ID at the base. A
+raised binary stops on each ID its predecessor did not hold, and an added
+binary stops on every fixable finding. A binary whose Go module is declared in
+any `go.mod` your repository tracks, at the head or the base, stays strict.
+Licences and secrets always stop.
+
+With `third-party-files` set, the settings scan also scans the base commit's
+files. The command runs in those files, so a change cannot widen its own list.
+A finding in a listed file is recorded without stopping when that file held
+the same ID at the base. A file the command does not list stays strict, and so
+does a listed file added by the change, since a misconfiguration has no fixed
+version to wait for.
+
+Each recorded finding stays in the findings file with `carried` set, and
+`security-report.json` counts it per severity. When the base cannot be built,
+scanned or listed, the job log says so and every finding stops.
+
 ## Accepting a finding you cannot fix yet
 
 The scanners read ignore files and inline ignore comments from the tree they
@@ -399,6 +430,7 @@ It takes these inputs.
 | `source-artifact` | An artifact of the same run holding `source.tar`, a checkout packed with its whole git history as `scripts/fetch-source.sh` writes it, scanned in place of your repository. `ci-go.yml` hands its `ci-go-source` artifact over this way | Empty |
 | `runs-on` | The runner labels of every job, as a JSON list | `["ubuntu-latest"]` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability that would stop the run once a released version fixes it | `false` |
+| `third-party-files` | A shell command, run in the base commit's files, that prints one per line the settings files your repository takes from another project | Empty |
 
 ```yaml
 jobs:
