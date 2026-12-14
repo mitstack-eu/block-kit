@@ -1979,10 +1979,14 @@ The guard serves its set only while the route's newest answer is younger than
 the maximum age its `-max-set-age` flag sets, ten minutes by default. Ten
 minutes is the longest a copy's token lives. Every answer counts, including
 one that repeats the version the guard holds when the route's hold limit runs
-out, so a set the platform leaves unchanged never ages out. Past the maximum
-age, a failing route may be hiding a removed host or a rotated key. So the
-guard refuses every tunnel, and logs each refusal with the set's age, until
-its next good fetch. A refusal reads like this:
+out, so a set the platform leaves unchanged never ages out. The guard refuses
+to start with a maximum age no longer than one held fetch may last, the route's
+hold limit plus fifteen seconds. A shorter age would make a quiet route look
+stale. Past the maximum age, a failing route may be hiding a removed host or a
+rotated key. So the guard refuses every new tunnel, and logs each refusal with
+the set's age, until its next good fetch. A tunnel opened before the set aged
+stays open until the next set that removes its host. A refusal reads like
+this:
 
 ```text
 the guard's set is 10m3s old, past its maximum age of 10m0s, so it may hold a removed host or a rotated key

@@ -98,8 +98,9 @@ func New(opts Options) (*Guard, error) {
 			return nil, fmt.Errorf("%s is set, and Smokescreen would send tunnels through it past the guard's checks; unset it for the guard", setting)
 		}
 	}
-	if opts.MaxSetAge <= 0 {
-		return nil, fmt.Errorf("the set's maximum age is %s, and it must be positive", opts.MaxSetAge)
+	if opts.MaxSetAge <= fetchLimit {
+		return nil, fmt.Errorf("the set's maximum age is %s, and it must be longer than the %s a held fetch of the reach route may last, "+
+			"since the guard learns the set is unchanged only when that fetch ends", opts.MaxSetAge, fetchLimit)
 	}
 	logger := logrus.New()
 	logger.SetFormatter(&logrus.JSONFormatter{TimestampFormat: time.RFC3339Nano})
