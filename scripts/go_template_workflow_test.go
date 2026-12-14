@@ -3,6 +3,7 @@ package scripts_test
 // The Go CI template and its security workflows push only what every gate passed, sign in a job that runs no caller code, and give a caller no input or file that loosens a scan.
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -107,26 +108,16 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 }
 
 func TestGoTemplate_SignsInAJobThatChecksOutOnlyTheKit(t *testing.T) {
-	all := templateFields(t, "ci-go.yml")
-	if v := fieldOf(all, "jobs.sign.permissions.id-token"); v != "write" {
-		t.Errorf("ci-go.yml sign permissions.id-token = %q; want write, for the keyless signature", v)
-	}
-	for _, job := range jobsOf(all) {
-		if !slices.Contains([]string{"source", "push", "sign"}, job) && fieldOf(all, "jobs."+job+".permissions.id-token") == "write" {
-			t.Errorf("ci-go.yml %s grants id-token: write; want it on source, push and sign alone, none of which runs the caller's code", job)
-		}
-	}
-	var signs bool
-	for i, step := range jobSteps(all, "sign") {
-		if strings.HasPrefix(step["uses"], "actions/checkout@") && step["with.repository"] != "mitstack-eu/block-kit" {
+	steps := jobSteps(templateFields(t, "ci-go.yml"), "sign")
+	for i, step := range steps {
+		if uses("actions/checkout")(step) && step["with.repository"] != "mitstack-eu/block-kit" {
 			t.Errorf("ci-go.yml sign step %d checks out %q; want the kit alone, so no caller code runs beside the signing token", i, step["with.repository"])
 		}
-		if strings.HasPrefix(step["uses"], "actions/download-artifact@") || strings.Contains(step["run"], "EXTRA_CHECK") {
+		if uses("actions/download-artifact")(step) || runs("EXTRA_CHECK")(step) {
 			t.Errorf("ci-go.yml sign step %d runs caller material: %v", i, step)
 		}
-		signs = signs || strings.Contains(step["run"], "scripts/sign-images.sh")
 	}
-	if !signs {
+	if !slices.ContainsFunc(steps, runs("scripts/sign-images.sh")) {
 		t.Error("ci-go.yml sign job never runs scripts/sign-images.sh, which signs and verifies")
 	}
 }
@@ -146,30 +137,16 @@ func TestGoTemplate_RefusesAnImageTheTemplateDidNotBuild(t *testing.T) {
 func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForADay(t *testing.T) {
 	all := templateFields(t, "security.yml")
 	tools := fieldOf(all, "jobs.scan.strategy.matrix.tool")
-	for _, tool := range []string{"gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"} {
-		if !strings.Contains(tools, tool) {
-			t.Errorf("security.yml scan matrix = %q; want %s", tools, tool)
-		}
+	daily := func(s map[string]string) bool {
+		return uses("actions/cache")(s) && strings.Contains(s["with.key"], "-db-") && strings.Contains(s["with.key"], "steps.day.outputs.day")
 	}
-	if v := fieldOf(all, "jobs.scan.strategy.fail-fast"); v != "false" {
-		t.Errorf("security.yml fail-fast = %q; want false, so every scanner reports", v)
-	}
-	if !slices.Contains(needsOf(all, "scan"), "policy") {
-		t.Errorf("security.yml scan needs %q; want policy, which refuses a silencing file first", needsOf(all, "scan"))
-	}
-	var policy, cache bool
-	for _, step := range jobSteps(all, "policy") {
-		policy = policy || strings.Contains(step["run"], "scripts/refuse-silencers.sh")
-	}
-	for _, step := range jobSteps(all, "scan") {
-		cache = cache || strings.HasPrefix(step["uses"], "actions/cache@") && strings.Contains(step["with.key"], "-db-") && strings.Contains(step["with.key"], "steps.day.outputs.day")
-	}
-	if !policy {
-		t.Error("security.yml policy job never runs scripts/refuse-silencers.sh")
-	}
-	if !cache {
-		t.Error("security.yml scan job caches no scanner database under a daily key")
-	}
+	checkFields(t, "security.yml", "", []struct{ name, got, want string }{
+		{"the scan matrix leaves out no scanner", fmt.Sprint(slices.DeleteFunc([]string{"gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"}, func(tool string) bool { return strings.Contains(tools, tool) })), "[]"},
+		{"every scanner reports, whichever fails first", fieldOf(all, "jobs.scan.strategy.fail-fast"), "false"},
+		{"the scan waits for the policy job, which refuses a silencing file first", fmt.Sprint(slices.Contains(needsOf(all, "scan"), "policy")), "true"},
+		{"the policy job runs refuse-silencers.sh", fmt.Sprint(slices.ContainsFunc(jobSteps(all, "policy"), runs("scripts/refuse-silencers.sh"))), "true"},
+		{"the scan job caches a scanner database under a daily key", fmt.Sprint(slices.ContainsFunc(jobSteps(all, "scan"), daily)), "true"},
+	})
 }
 
 // goSetups maps each job of all that sets up Go to the go.mod its setup-go steps read, or to "typed <version>" for a step given a version.
@@ -202,18 +179,11 @@ func TestGoTemplate_EveryGoSetupReadsItsGoFromAGoMod(t *testing.T) {
 
 func TestScanSBOMWorkflow_ScansAStoredSBOMWithTheTemplatesGate(t *testing.T) {
 	all := templateFields(t, "scan-sbom.yml")
-	if v := fieldOf(all, "on.workflow_call.inputs.sbom.required"); v != "true" {
-		t.Errorf("scan-sbom.yml sbom input required = %q; want true", v)
-	}
-	var scans bool
-	for _, job := range jobsOf(all) {
-		for _, step := range jobSteps(all, job) {
-			scans = scans || strings.Contains(step["run"], "scripts/scan-sbom.sh")
-		}
-	}
-	if !scans {
-		t.Error("scan-sbom.yml never runs scripts/scan-sbom.sh")
-	}
+	scans := slices.ContainsFunc(jobsOf(all), func(job string) bool { return slices.ContainsFunc(jobSteps(all, job), runs("scripts/scan-sbom.sh")) })
+	checkFields(t, "scan-sbom.yml", "", []struct{ name, got, want string }{
+		{"a caller must name the stored SBOM", fieldOf(all, "on.workflow_call.inputs.sbom.required"), "true"},
+		{"a job runs scripts/scan-sbom.sh", fmt.Sprint(scans), "true"},
+	})
 }
 
 func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
@@ -231,13 +201,8 @@ func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
 
 			wantNaming(t, "scan-sbom.sh", text, exit, c.exit)
 			args := g.args("trivy")
-			if args[0] != "sbom" || !slices.Contains(args, sbom) {
-				t.Errorf("trivy args = %q; want trivy sbom on the stored file", args)
-			}
-			for _, flag := range []string{"--config", "--ignorefile"} {
-				if !emptyFlag(args, flag) {
-					t.Errorf("trivy sbom args %q; want %s \"\", so no file where the rescan runs is read", args, flag)
-				}
+			if args[0] != "sbom" || !slices.Contains(args, sbom) || !emptyFlag(args, "--config") || !emptyFlag(args, "--ignorefile") {
+				t.Errorf("trivy args = %q; want trivy sbom on the stored file with --config \"\" and --ignorefile \"\", so no file where the rescan runs is read", args)
 			}
 		})
 	}
@@ -417,49 +382,34 @@ func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
 	}
 }
 
-// The build and image jobs build the caller's images, so each reads packages and logs in to ghcr.io with the job's own token before its build, and only for the caller's own code, since a named repository's code must never run beside the token.
+// Only the build and image jobs, which build the caller's images, read packages and log in to ghcr.io, with the job's own token and only for the caller's own code, since a named repository's code must never run beside the token.
 func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJobsOwnToken(t *testing.T) {
 	all := templateFields(t, "ci-go.yml")
-	builders := map[string]string{"build": "scripts/build-go.sh", "image": "scripts/image-gates.sh"}
-	writers := []string{"push", "sign"}
-	const login = `printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin`
+	// The caller's setup command may pull an image too, so the build job logs in before it.
+	callerCode := map[string][]string{"build": {`"$SETUP"`, "scripts/build-go.sh"}, "image": {"scripts/image-gates.sh"}}
+	// Each job's packages and id-token grants: only source, push and sign mint an identity, and none of them runs the caller's code.
+	grants := map[string]string{"build": "read <absent>", "image": "read <absent>", "source": "<absent> write", "push": "write write", "sign": "write write"}
 	type field = struct{ name, got, want string }
-
 	var cases []field
 	for _, job := range jobsOf(all) {
-		want := "<absent>"
-		switch {
-		case builders[job] != "":
-			want = "read"
-		case slices.Contains(writers, job):
-			want = "write"
-		}
-		cases = append(cases, field{job + " reads packages only to build the caller's images, and writes them only to push and sign", fieldOf(all, "jobs."+job+".permissions.packages"), want})
-		if builders[job] == "" {
-			cases = append(cases, field{job + " runs no docker login", strconv.FormatBool(slices.ContainsFunc(jobSteps(all, job), runs("docker login"))), "false"})
-		}
-	}
-	// The caller's setup command may pull an image too, so the build job logs in before it.
-	callerCode := map[string][]string{"build": {`"$SETUP"`, builders["build"]}, "image": {builders["image"]}}
-	for _, job := range slices.Sorted(maps.Keys(builders)) {
+		cases = append(cases, field{job + " reads packages only to build the caller's images, and writes them and mints an identity only to push and sign", fieldOf(all, "jobs."+job+".permissions.packages") + " " + fieldOf(all, "jobs."+job+".permissions.id-token"), cmp.Or(grants[job], "<absent> <absent>")})
 		steps := jobSteps(all, job)
-		at, out := slices.IndexFunc(steps, runs("docker login ghcr.io")), slices.IndexFunc(steps, runs("docker logout ghcr.io"))
+		in, out := slices.IndexFunc(steps, runs("docker login")), slices.IndexFunc(steps, runs("docker logout ghcr.io"))
+		if callerCode[job] == nil {
+			cases = append(cases, field{job + " runs no docker login", strconv.Itoa(in), "-1"})
+			continue
+		}
 		first, last := len(steps), -1
 		for _, script := range callerCode[job] {
 			i := slices.IndexFunc(steps, runs(script))
 			first, last = min(first, i), max(last, i)
 		}
-		step := stepWhere(all, job, runs("docker login ghcr.io"))
-		cases = append(cases,
-			field{job + " logs in with the token on standard input", step["run"], login},
-			field{job + " logs in with the job's own token and actor", step["env.GHCR_TOKEN"] + " " + step["env.GHCR_USER"], "${{ github.token }} ${{ github.actor }}"},
-			field{job + " logs in only for the caller's own code", step["if"], "inputs.repository == ''"},
-			field{job + " logs in before any of the caller's code runs", strconv.FormatBool(at >= 0 && first >= 0 && at < first), "true"},
-			// A self-hosted runner keeps its home folder, where docker stores the login, between runs.
-			field{job + " logs out after the caller's code, however it ended", strconv.FormatBool(out > last), "true"},
-			field{job + " logs out whenever it logged in", stepWhere(all, job, runs("docker logout ghcr.io"))["if"], "always() && inputs.repository == ''"},
-		)
+		login := stepWhere(all, job, runs("docker login"))
+		cases = append(cases, field{job + " logs in to ghcr.io with the job's own token on standard input, only for the caller's own code", login["run"] + " " + login["env.GHCR_TOKEN"] + " " + login["env.GHCR_USER"] + " " + login["if"],
+			`printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin ${{ github.token }} ${{ github.actor }} inputs.repository == ''`})
+		// A self-hosted runner keeps its home folder, where docker stores the login, between runs.
+		cases = append(cases, field{job + " logs in before any of the caller's code runs, and out after it however it ended, whenever it logged in",
+			fmt.Sprint(in >= 0 && first >= 0 && in < first, out > last, " ", stepWhere(all, job, runs("docker logout ghcr.io"))["if"]), "true true always() && inputs.repository == ''"})
 	}
-
 	checkFields(t, "ci-go.yml", "", cases)
 }
