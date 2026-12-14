@@ -160,6 +160,18 @@ func TestEmbeddedFrontends_BuildsEachFrontendSoTheTemplatesBuildAndTestPassesIts
 	}
 }
 
+func TestEmbeddedFrontends_BuildsEveryFrontendWhenAnEarlierBuildReadsItsInput(t *testing.T) {
+	readsInput := `{"scripts":{"build":"cat >/dev/null; mkdir -p dist && echo '<html></html>' > dist/index.html"}}`
+	f := newFrontendRun(t, writes("go.mod", rootModule), embeddingPackage("admin.go", "all:admin/dist"), embeddingPackage("ui/ui.go", "all:dist"), writes("admin/package.json", readsInput), writes("ui/package.json", builtFrontend))
+
+	text, exit := f.run("build", f.repo)
+
+	wantNaming(t, "embedded-frontends.sh build", text, exit, 0, "admin", "ui")
+	if calls := readLog(t, filepath.Join(f.log, "npm.calls")); calls != "admin install\nadmin run build\nui install\nui run build\n" {
+		t.Errorf("npm calls = %q; want both frontends installed and built", calls)
+	}
+}
+
 func TestEmbeddedFrontends_InstallsWithoutALockfileAndFailsAFrontendThatDoesNotBuildTheEmbeddedFolder(t *testing.T) {
 	app := []change{writes("go.mod", rootModule), embeddingPackage("ui.go", "all:ui/dist")}
 	cases := []struct {
