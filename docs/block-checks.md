@@ -260,14 +260,15 @@ block-kit tag the workflow builds blockverify and `blockprov` from. The scans
 and image gates come from the release your `uses:` line names, so name the
 same release in `uses:` and in `kit-ref`.
 
-Pin `uses:` to that release's tag, the same tag `kit-ref` names. The platform
-records a block's release only when publish-block.yml ran at a release tag,
-so a call pinned by commit SHA fails at its publish step. The template's
-zizmor scan reads your repository's own workflows too. It accepts a call to
-block-kit at a release tag, because a rule on the kit's repository stops
-anyone moving or deleting one. It fails a call to block-kit at a branch, and a
-call to any other repository at anything but a full commit SHA. A mitstack
-maintainer creates that ECR repository and a publish role in the platform
+Pin `uses:` to that release's tag. The platform records a block's release
+only when publish-block.yml ran at a release tag, so a call pinned by commit
+SHA fails at its publish step. The template's zizmor scan reads your
+repository's own workflows too. It accepts a call to block-kit at a release
+tag, because a rule on the kit's repository stops anyone moving or deleting
+one. It fails a call to block-kit at a branch, and a call to any other
+repository at anything but a full commit SHA.
+
+A mitstack maintainer creates that ECR repository and a publish role in the platform
 repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `deploy/tofu/block_publish.tf`. The maintainer then sets the
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,

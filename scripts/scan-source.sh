@@ -103,7 +103,8 @@ scan_zizmor() {
   run_zizmor "$bin" zizmor-config.yml "$repo" > "$report" || return $?
   kit_calls=$(mktemp) || return 2
   run_zizmor "$bin" zizmor-kit-refs.yml "$repo" > "$kit_calls" || return $?
-  add_untagged_kit_calls "$report" "$kit_calls"
+  add_untagged_kit_calls "$report" "$kit_calls" || return $?
+  rm -f "$kit_calls"
 }
 
 add_untagged_kit_calls() {
