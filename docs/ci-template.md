@@ -375,13 +375,28 @@ from the base commit's files and scans it the same way. A vulnerability is
 carried when the same package of the same binary path, or of the operating
 system, held the same ID at the base. A raised binary therefore stops on each
 ID the version it replaces did not hold, and an added binary stops on every
-fixable finding. These stay strict:
+fixable finding.
+
+A package in any language is also carried when it sits in the layers of the
+base image the final image starts from, and that image comes from another
+project. The `FROM` line must pin it by its digest, as in
+`FROM node:22@sha256:<digest>`, and its owner must differ from your
+repository's owner. Such a package is carried when the image built from the
+base commit held the same ID in the same package, also within the layers of
+its own pinned base image. A raise of the pin therefore stops on each ID the
+old base image did not hold.
+
+These stay strict:
 
 - a binary whose Go module is declared in any `go.mod` your repository tracks,
-  at the head or the base
-- a binary whose report names no Go module it was built from, which covers
-  every binary in another language, since only a `go.mod` tells the gate which
-  code your repository writes itself
+  at the head or the base, wherever it sits
+- a package of no shown origin: a binary whose report names no Go module it
+  was built from, outside the base image's layers, which covers every binary in
+  another language your `Dockerfile` adds, since only a `go.mod` tells the gate
+  which code your repository writes itself
+- every package in the layers of a base image named by its tag alone, since the
+  base commit's build would pull whatever that tag names on the day, or of a
+  base image your repository's owner publishes
 - an image with `build-args`, since those come from your workflow at the head
   and the base build would take them too
 - a prebuilt image, and every licence and secret
@@ -400,7 +415,8 @@ Both inputs live in your workflow file, which the change itself may edit. Keep
 that file under review, for example through a code owner, since a change to
 either input changes what may carry.
 
-Each carried finding stays in the findings file with `carried` set, the job log
+Each image finding names in the findings file the `layer` that added it. Each
+carried finding stays in the findings file with `carried` set, the job log
 names it on a `carried:` line, and `security-report.json` counts it per
 severity. When the base cannot be built, scanned or listed, the job log says so
 and every finding stops.
