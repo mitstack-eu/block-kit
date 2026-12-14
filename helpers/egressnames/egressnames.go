@@ -1,0 +1,26 @@
+// Package egressnames holds the names an operator copy, the cluster that runs it and the egress guard must agree on, and CheckBlockID, which accepts a block id only as a lowercase DNS label that a label value and an account name both carry.
+package egressnames
+
+import (
+	"fmt"
+	"regexp"
+)
+
+const (
+	CopyBlockLabel          = "mitstack.dev/copy-of-block"
+	GuardOnlyNamespaceLabel = "mitstack.dev/egress-guard-only"
+	GuardOnlyNamespaceValue = "true"
+	GuardAudience           = "mitstack-egress-guard"
+	GuardAddressSetting     = "MITSTACK_EGRESS_GUARD"
+	TokenFileSetting        = "MITSTACK_EGRESS_TOKEN_FILE"
+	CopyAccountPrefix       = "mitstack-copy-"
+)
+
+var blockID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func CheckBlockID(id string) error {
+	if !blockID.MatchString(id) {
+		return fmt.Errorf("block id %q is not a lowercase DNS label of at most 63 letters, digits and inner dashes", id)
+	}
+	return nil
+}

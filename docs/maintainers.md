@@ -139,9 +139,9 @@ the same way. A kit workflow step that still names a release with
 `go-version`, as the `test` job in `ci.yml` does, names this one. The
 `go-version` input of `scan-sbom.yml` is the one place left that takes a typed
 release from its caller. A Dockerfile cannot read `go.mod`, so the
-`FROM docker.io/library/golang:` lines of the two Dockerfiles that compile
-Go, `helpers/tools/Dockerfile` and `examples/hetzner-firewall/Dockerfile`,
-name the release as well.
+`FROM docker.io/library/golang:` lines of the three Dockerfiles that compile
+Go, `helpers/tools/Dockerfile`, `cmd/egress-guard/Dockerfile` and
+`examples/hetzner-firewall/Dockerfile`, name the release as well.
 
 `scripts/go_release_agreement_test.go` reads the `toolchain` line and fails
 each place that names another release, the `test` job in `ci.yml` among them.
@@ -163,7 +163,7 @@ Each failure names one place by file and line, as in this one:
 
 To move the kit to a new release, such as 1.27.6, change the `toolchain` line
 of `go.mod`, run the
-suite, and change each line it prints. For both Dockerfiles, run
+suite, and change each line it prints. For each Dockerfile, run
 `docker buildx imagetools inspect golang:1.27.6-alpine` and copy the value of
 its `Digest:` line after the tag, as `golang:1.27.6-alpine@sha256:...`. Docker
 builds from the digest and ignores a tag that disagrees with it, so a stale
@@ -185,7 +185,7 @@ Then read the `FixedVersion` of each standard-library finding in the Trivy
 report it writes:
 
 ```sh
-EXTRA_CHECK=scripts/check-tools-image.sh bash scripts/image-gates.sh . \
+EXTRA_CHECK=scripts/check-kit-image.sh bash scripts/image-gates.sh . \
   '{"name":"block-kit-tools","dockerfile":"helpers/tools/Dockerfile","context":".","platform":"linux/amd64"}' out
 jq -r '.Results[]?.Vulnerabilities[]? | select(.PkgName == "stdlib") | "\(.VulnerabilityID) \(.FixedVersion)"' \
   out/block-kit-tools.trivy.json | sort -u
@@ -296,6 +296,29 @@ finds its base from that tag, since the tag's commit has `main`'s commit as
 its parent. A block depends on a kit tag, never on a pseudo-version of a `main`
 commit, since Go derives that version from an older tag and its `tools.Image`
 is empty.
+
+Each kit tag also publishes the egress guard's image,
+`ghcr.io/mitstack-eu/egress-guard`, which `cmd/egress-guard/Dockerfile`
+builds. The template builds, scans, checks, pushes and signs it beside the
+tools image. The `release` job's tag step then runs `scripts/tag-image.sh`
+again, which tags the guard's signed digest with the same planned version. The
+guard's module carries no tags of its own, since nothing imports it. Like the
+tools image, a new guard package starts private, and an owner makes it public
+once in its settings.
+
+`scripts/check-kit-image.sh` is the extra check the template runs on each
+image it builds. It reads the image's name from the reference it is given. It
+runs the toolsimage tests for the tools image and the guardimage tests in
+`cmd/egress-guard` for the guard. It fails on any other name, so a new image
+cannot pass with no check run on it.
+
+The egressnames module, `helpers/egressnames`, is released by its own tags,
+such as `helpers/egressnames/v0.1.0`. The kit's main module requires it, so
+its first tag is cut by hand before the next kit tag. Until that first tag
+exists, a block resolving the next kit tag cannot find the module. After it,
+the release job runs `scripts/release-block-kit.sh --module
+helpers/egressnames`, and the pull request runs the same script's dry run for
+that path.
 
 The rescuessh module is released by its own tags, such as
 `capabilities/hetzner/robot/rescuessh/v0.1.0`, the form Go resolves for a

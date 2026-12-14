@@ -23,6 +23,8 @@ package has [a page of its own](gitops.md).
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
+| `helpers/egressforward` | Calls out from a cluster copy, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
+| `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
@@ -1858,6 +1860,98 @@ The handler answers 200 with the body `ok`. It is the Go module
 such as `helpers/healthz/v0.1.0`. A block requires it beside whatever kit
 release it builds on, so taking it moves no other pin.
 
+## Calling out through the egress guard
+
+This section is for the author of a block whose operator runs as a copy on a
+hosting cluster and calls services outside it. On such a cluster the copy
+reaches the outside only through the egress guard. The guard is a proxy that
+admits each block to the exact host names its manifest lists under `reaches`,
+and refuses everything else. It admits no wildcard, suffix or pattern, so a
+block lists each host it calls in full.
+
+### What the block does
+
+Your operator calls `egressforward.Start` once, at the top of `main`, before
+it makes any call out:
+
+```go
+if _, err := egressforward.Start(ctx, log.Default()); err != nil {
+	log.Fatal(err)
+}
+```
+
+`Start` reads two settings from the environment, which the cluster writes
+into the copy's pod:
+
+| Setting | What it holds |
+|---|---|
+| `MITSTACK_EGRESS_GUARD`, the constant `egressnames.GuardAddressSetting` | The guard's address as `host:port`, such as `egress-guard.mitstack-egress:4750` |
+| `MITSTACK_EGRESS_TOKEN_FILE`, the constant `egressnames.TokenFileSetting` | The path of the copy's token for the guard, such as `/var/run/secrets/mitstack-egress/token` |
+
+When the first setting is empty, as on a host with no guard, `Start` starts
+nothing and returns an empty string, and every call goes out directly. When it
+names a guard, `Start` serves a small forwarder on a loopback address and
+points `HTTPS_PROXY` at it. Go's standard HTTP client reads `HTTPS_PROXY` once,
+at its first call through a proxy, which is why `Start` comes first. `Start`
+fails when the guard's address is no `host:port` or no token file is named.
+
+### What the forwarder does for each call
+
+For each tunnel the client asks for, the forwarder reads the token file
+afresh. The cluster renews that token in place every few minutes, so a
+renewed token reaches the next tunnel. The forwarder then asks the guard for
+the same tunnel, carrying the token in the `Proxy-Authorization` header. When
+the guard refuses, the client gets a 502 whose reason names the host and the
+guard's answer. Neither that answer nor the forwarder's log line holds the
+token. A missing or empty token file fails the call with an error naming
+`MITSTACK_EGRESS_TOKEN_FILE`.
+
+`Start` sets `HTTPS_PROXY` alone, so the forwarder carries HTTPS calls and a
+plain HTTP call never reaches it. An HTTPS call to a service inside the
+cluster goes through the forwarder as well, and the guard refuses it, unless
+your block names that host in `NO_PROXY`.
+
+### The names the copy, its cluster and the guard share
+
+`helpers/egressnames` holds every name the three parties must agree on, so no
+repository types its own copy. It is a module of its own, released by tags
+such as `helpers/egressnames/v0.1.0`, and needs nothing beyond Go's standard
+library.
+
+| Name | Value | What it marks |
+|---|---|---|
+| `CopyBlockLabel` | `mitstack.dev/copy-of-block` | A service account as one block's copy. Its value is the block's id |
+| `GuardOnlyNamespaceLabel` and `GuardOnlyNamespaceValue` | `mitstack.dev/egress-guard-only` set to `true` | A namespace whose pods reach the outside only through the guard |
+| `GuardAudience` | `mitstack-egress-guard` | The audience a copy's token names for the guard |
+| `CopyAccountPrefix` | `mitstack-copy-` | The start of a block's own service account name, such as `mitstack-copy-hetzner-firewall` |
+
+`CheckBlockID(id)` answers nil when a block id is a lowercase DNS label of at
+most 63 characters. That form fits a label value and an account name, so a
+cluster checks each id with it before writing either.
+
+### How the guard decides
+
+The guard is the program in `cmd/egress-guard`, a module of its own so that no
+block building on the kit takes in Smokescreen, the proxy library it is built
+on. The kit publishes it as the image `ghcr.io/mitstack-eu/egress-guard`.
+It fetches its host sets from the platform's reach route and holds the newest
+one. Until the first set lands, it refuses every call. It admits a tunnel when
+all of these hold:
+
+1. The request is a CONNECT, names no onward proxy, and asks for a port other
+   than 22.
+2. The token verifies against the cluster's key set, names
+   `mitstack-egress-guard` as its audience and has not expired, and its
+   subject is the account the set maps to one block.
+3. That block's hosts hold the exact host name and port asked for.
+4. The name resolves to a public address. The guard refuses a private,
+   loopback, link-local or carrier-grade NAT address, and any address in the
+   ranges its `-deny` flag names, such as the cluster's own.
+5. The copy's TLS hello names that same host as its server name and carries
+   no encrypted hello. The host receives no byte before this check passes.
+
+When a new set drops a host, the guard closes every open tunnel to it.
+
 ## Signing a node report
 
 This section is for the author of a block whose machines report to mitstack,
@@ -1963,6 +2057,11 @@ such as `the proof was minted for another body`:
 5. `exp` is present and not past, `nbf` if present has come, and `exp` is no
    more than ten minutes away. Each time allows `reportproof.Leeway`, one
    minute, for clocks that drift.
+
+`reportproof.VerifySubject(token, keySet, audience, now)` runs the same
+checks on a token that signs no body, such as a copy's token for the egress
+guard. It requires `aud` to hold the one audience given and returns the
+token's `sub`, refusing a token that names no subject.
 
 ## Copying a tool out of an image by digest
 

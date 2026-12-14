@@ -9,5 +9,8 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-// This line builds the example against the kit beside it; a copy deletes it and runs go mod tidy.
-replace github.com/mitstack-eu/block-kit => ../..
+// These lines build the example against the kit beside it; a copy deletes them and runs go mod tidy.
+replace (
+	github.com/mitstack-eu/block-kit => ../..
+	github.com/mitstack-eu/block-kit/helpers/egressnames => ../../helpers/egressnames
+)

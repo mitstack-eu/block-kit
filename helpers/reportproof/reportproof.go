@@ -34,8 +34,6 @@ var TokenRequestScript string
 //go:embed scripts/sign.sh
 var SignScript string
 
-var errNotSigned = errors.New("the proof is not signed by a key in the recorded set")
-
 func Audience(body []byte) string {
 	return fmt.Sprintf("report-sha256:%x", sha256.Sum256(body))
 }
@@ -67,7 +65,7 @@ func KeySet(kid string, key ed25519.PublicKey) []byte {
 
 // Verify returns nil when a key of keySet signs proof for platformOrigin and body at now, or an error saying why not.
 func Verify(proof string, body, keySet []byte, platformOrigin string, now time.Time) error {
-	payload, err := verifiedPayload(proof, keySet)
+	payload, err := verifiedPayload("proof", proof, keySet)
 	if err != nil {
 		return err
 	}
@@ -84,23 +82,56 @@ func Verify(proof string, body, keySet []byte, platformOrigin string, now time.T
 		return errors.New("the proof does not name the platform's audience")
 	case !slices.Contains(claims.Audience, Audience(body)):
 		return errors.New("the proof was minted for another body")
-	case claims.ExpiresAt == nil:
-		return errors.New("the proof carries no expiry")
-	case now.After(time.Unix(*claims.ExpiresAt, 0).Add(Leeway)):
-		return errors.New("the proof has expired")
-	case claims.NotBefore != nil && now.Before(time.Unix(*claims.NotBefore, 0).Add(-Leeway)):
-		return errors.New("the proof is not valid yet")
-	case time.Unix(*claims.ExpiresAt, 0).After(now.Add(lifetime + Leeway)):
-		return errors.New("the proof expires more than ten minutes from now")
+	}
+	return checkTimes("proof", claims.ExpiresAt, claims.NotBefore, now)
+}
+
+// VerifySubject returns the subject of a token a key of keySet signed for audienceName, valid at now for ten minutes at most, or an error saying why not.
+func VerifySubject(token string, keySet []byte, audienceName string, now time.Time) (string, error) {
+	payload, err := verifiedPayload("token", token, keySet)
+	if err != nil {
+		return "", err
+	}
+	var claims struct {
+		Audience  audience `json:"aud"`
+		Subject   string   `json:"sub"`
+		ExpiresAt *int64   `json:"exp"`
+		NotBefore *int64   `json:"nbf"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", errors.New("the token's claims cannot be read")
+	}
+	if !slices.Contains(claims.Audience, audienceName) {
+		return "", errors.New("the token does not name the audience")
+	}
+	if err := checkTimes("token", claims.ExpiresAt, claims.NotBefore, now); err != nil {
+		return "", err
+	}
+	if claims.Subject == "" {
+		return "", errors.New("the token names no subject")
+	}
+	return claims.Subject, nil
+}
+
+func checkTimes(what string, expiresAt, notBefore *int64, now time.Time) error {
+	switch {
+	case expiresAt == nil:
+		return fmt.Errorf("the %s carries no expiry", what)
+	case now.After(time.Unix(*expiresAt, 0).Add(Leeway)):
+		return fmt.Errorf("the %s has expired", what)
+	case notBefore != nil && now.Before(time.Unix(*notBefore, 0).Add(-Leeway)):
+		return fmt.Errorf("the %s is not valid yet", what)
+	case time.Unix(*expiresAt, 0).After(now.Add(lifetime + Leeway)):
+		return fmt.Errorf("the %s expires more than ten minutes from now", what)
 	}
 	return nil
 }
 
-func verifiedPayload(proof string, keySet []byte) ([]byte, error) {
-	parts := strings.Split(proof, ".")
+func verifiedPayload(what, jws string, keySet []byte) ([]byte, error) {
+	parts := strings.Split(jws, ".")
 	var header struct{ Alg, Kid string }
 	if len(parts) != 3 || decodeSegment(parts[0], &header) != nil {
-		return nil, errors.New("the proof is not a compact JWS")
+		return nil, fmt.Errorf("the %s is not a compact JWS", what)
 	}
 	keys, err := publicKeys(keySet)
 	if err != nil {
@@ -109,11 +140,11 @@ func verifiedPayload(proof string, keySet []byte) ([]byte, error) {
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	key, held := keys[header.Kid]
 	if err != nil || !held || !verifies(header.Alg, key, []byte(parts[0]+"."+parts[1]), signature) {
-		return nil, errNotSigned
+		return nil, fmt.Errorf("the %s is not signed by a key in the recorded set", what)
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, errors.New("the proof's claims cannot be read")
+		return nil, fmt.Errorf("the %s's claims cannot be read", what)
 	}
 	return payload, nil
 }
