@@ -1,17 +1,6 @@
-# Reusable workflow a kit's bump job calls once the release job pushed its tag. It opens
-# a pull request taking the release in every repository the kit bump App is
-# installed on whose go.mod requires an older one, and arms auto-merge on it.
-# scripts/open-kit-bumps.sh does the work, and docs/maintainers.md, "Release",
-# explains the route.
-#
-# The App's installation token is minted here alone, lives one hour, and is
-# narrowed to the three permissions a bump uses. No step runs a block's code:
-# the script edits go.mod, go.sum, manifest.yaml and workflow references, and
-# `go get` and `go mod tidy` fetch modules without building them.
-#
-# The job reads the App's private key from the caller repository's `kit-bump`
-# environment, which an owner restricts to main. It runs only where the
-# caller's MITSTACK_KIT_BUMP_APP_ID variable is set, and is skipped elsewhere.
+# Opens the kit bumps through scripts/open-kit-bumps.sh once a kit's release job pushed its tag.
+# The App's token is minted here alone, narrowed to the permissions a bump uses, and no step runs a block's code.
+# The private key comes from the caller's `kit-bump` environment, which an owner restricts to main.
 name: open kit bumps
 
 on:
