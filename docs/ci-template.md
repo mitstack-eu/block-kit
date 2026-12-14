@@ -45,13 +45,25 @@ same verdict the merged commit gets.
    job's result, and shows it as the run's summary.
 
 The build and image jobs log in to ghcr.io, GitHub's container registry,
-before any of your code runs, your `setup` command included. They use the
-job's own token with `packages: read` alone, so a test or a `Dockerfile` may
-pull a private package your repository can read, and nothing can push. Each
-job logs out again once your code has run, however it ended, because a
-self-hosted runner keeps the folder docker stores the login in. When you build
-another repository the two jobs skip that login, so that repository's code
-never runs beside your token and cannot read a private package.
+before any of your code runs, the `setup` command from the inputs below
+included. Each of the two jobs grants its token `packages: read` alone, so a
+test or a `Dockerfile` may pull a private package your repository can read,
+and neither job can push. The login runs docker, so the runners the `runs-on`
+input names must have it, as GitHub's own Ubuntu runners do. Your calling job
+still grants `packages: write`, as the example below shows, because the push
+and sign jobs ask for it.
+
+A package your repository published with its own workflow can be read from
+the start. Any other private package must list your repository with the Read
+role under "Manage Actions access" in the package's settings, as
+[GitHub's guide](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#ensuring-workflow-access-to-your-package)
+shows. Without it the pull fails with "failed to authorize".
+
+Docker keeps the login in `~/.docker/config.json`. A runner you host yourself
+keeps that folder between runs, so each job logs out again once your code has
+run, however it ended. When you build another repository the two jobs skip
+the login, so that repository's code never runs beside your token and cannot
+read a private package.
 
 Each tool the template runs is fixed by version and sha256 in block-kit's
 `security/tools.pin`, and every other file under `security/` named on this
