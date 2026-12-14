@@ -136,7 +136,7 @@ func join(ctx context.Context, c *Client, t Target) (VSwitch, error) {
 	return vs, nil
 }
 
-// inspect makes every refusal prepare makes, writing nothing.
+// inspect makes the refusals prepare makes before any write, writing nothing.
 func inspect(ctx context.Context, c *Client, t Target) (Server, error) {
 	server, err := c.Adoptable(ctx, t.Server, t.Name)
 	if err != nil {

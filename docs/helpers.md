@@ -3677,7 +3677,7 @@ recorded in the workspace note
 |---|---|
 | `Name(subscriptionID)` | Gives the name a block adopts a server under: `robot.NamePrefix` and the whole subscription id, lowered, with any character outside a-z and 0-9 written as a hyphen, such as `mitstack-sub-0123456789ab` |
 | `Adopt(ctx, number, name)` | Names a ready server, whose name begins with `robot.NamePrefix`, and refuses one that is cancelled, absent, without a firewall or named by another subscription, before any write |
-| `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes and writes nothing, so a caller can refuse a server before its first write of another kind |
+| `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes before its write and writes nothing, so a caller can refuse a server before its first write of another kind |
 | `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name` |
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
 | `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | Takes the server off and waits until Robot stops listing it, which took 152 seconds, then cancels the vSwitch |
@@ -3913,7 +3913,11 @@ When a clean-up fails, `Begin`, `Finish` and `Abandon` return a
 `*robot.CleanUpFailed`, whose `Left` is the step as the clean-up left it.
 The block records `Left` and calls `Abandon` with it again. `Left` owes no
 reset once the clean-up's own reset landed, so the retry never resets a
-server that already booted its disk, such as a worker just written. `Begin`
+server that already booted its disk, such as one whose new system was just
+written. A clean-up that cannot clear the rescue boot resets nothing, since
+the reset would boot the rescue system again, and `Left` still owes it. A
+step that never adopted its server leaves the boot and firewall of a server
+another subscription named since alone, and deletes only its own key. `Begin`
 also returns `Left` as its `Pending`, and `Finish` still returns what the
 step printed.
 

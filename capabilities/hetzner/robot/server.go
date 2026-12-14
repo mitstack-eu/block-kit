@@ -41,7 +41,7 @@ func (c *Client) Adopt(ctx context.Context, number int64, name string) (Server, 
 	return server, nil
 }
 
-// Adoptable reads the server and makes every refusal of Adopt, writing nothing.
+// Adoptable reads the server and makes every refusal Adopt makes before its write, writing nothing.
 func (c *Client) Adoptable(ctx context.Context, number int64, name string) (Server, error) {
 	if !strings.HasPrefix(name, NamePrefix) {
 		return Server{}, fmt.Errorf("the name %q does not begin with %s", name, NamePrefix)

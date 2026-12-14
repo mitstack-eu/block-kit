@@ -82,8 +82,8 @@ func (e *StepFailed) Error() string {
 	return withOutput(fmt.Errorf("the rescue step exited %d", e.Status), strings.TrimSpace(e.Output)).Error()
 }
 
-// Begin leaves no helper, mailbox, key or rescue window behind when it fails, and touches the server only once its
-// helper stands, so a helper the Cloud refuses leaves the server as it stood.
+// Begin leaves no helper, mailbox, key or rescue window behind when it fails, and adopts, couples and resets the server
+// only once its helper stands, so a helper the Cloud refuses leaves the server running as it stood.
 func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, error) {
 	for _, a := range args {
 		if !stepArgRe.MatchString(a) {
@@ -211,10 +211,21 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 	if p.Mailbox != "" {
 		errs = append(errs, h.Mailboxes.Close(ctx, p.Mailbox))
 	}
-	if err := h.Robot.DeactivateRescue(ctx, t.Server); err != nil {
-		errs = append(errs, fmt.Errorf("clearing the rescue activation of server %d: %w", t.Server, err))
-	}
 	errs = append(errs, h.Robot.DeleteKeys(ctx, rescueKeyName(t)))
+	if !p.Prepared {
+		// A server another subscription named between Begin's refusals and its Adopt is that subscription's to boot.
+		server, err := h.Robot.GetServer(ctx, t.Server)
+		if err != nil {
+			return p, errors.Join(append(errs, fmt.Errorf("reading dedicated server %d: %w", t.Server, err))...)
+		}
+		if server.Name != t.Name && strings.HasPrefix(server.Name, NamePrefix) {
+			return p, errors.Join(errs...)
+		}
+	}
+	if err := h.Robot.DeactivateRescue(ctx, t.Server); err != nil {
+		// A reset now would boot the rescue system again, so the reset stays owed.
+		return p, errors.Join(append(errs, fmt.Errorf("clearing the rescue activation of server %d: %w", t.Server, err))...)
+	}
 	if p.Prepared {
 		if err := h.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
 			errs = append(errs, fmt.Errorf("restoring the firewall of server %d: %w", t.Server, err))
