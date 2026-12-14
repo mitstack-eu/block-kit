@@ -382,7 +382,7 @@ func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
 	}
 }
 
-// Only the build and image jobs, which build the caller's images, read packages and log in to ghcr.io, with the job's own token and only for the caller's own code, since a named repository's code must never run beside the token.
+// Only the build and image jobs, which build the caller's images, read packages alone and run docker login, with the job's own token and only for the caller's own code, since a named repository's code must never run beside the token.
 func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJobsOwnToken(t *testing.T) {
 	all := templateFields(t, "ci-go.yml")
 	// The caller's setup command may pull an image too, so the build job logs in before it.
