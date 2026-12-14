@@ -216,8 +216,9 @@ command and before the Go build, with no input to set.
    that frontend's `.nvmrc` or `.node-version`, then an `.nvmrc` or
    `.node-version` at your repository's root, then the Node version its
    `package.json` declares for Volta, under `engines` or under `devEngines`.
-   With none of those it uses Node 24. Node keeps no package
-   cache between runs, so each run downloads the frontend's packages afresh.
+   With none of those it uses Node 24. The job turns off the package cache
+   that Node's setup step offers, so each run downloads the frontend's
+   packages afresh.
 4. In each frontend it runs `npm ci` when a `package-lock.json` or
    `npm-shrinkwrap.json` is there, and `npm install` otherwise, then
    `npm run build`.
@@ -226,9 +227,9 @@ command and before the Go build, with no input to set.
    or build fails, or when the build left the embedded folder without a file
    whose name starts with neither `.` nor `_`.
 
-A folder holding only files whose names start with `.` or `_`, such as a
-placeholder `.gitkeep`, counts as lacking even under `all:`, since such a
-folder holds no frontend to serve. An embedded folder your commit already
+The job also builds a frontend whose folder your commit holds only as files
+whose names start with `.` or `_`, such as a placeholder `.gitkeep`. `all:`
+would embed such a file, but the folder holds no built frontend to serve. An embedded folder your commit already
 holds is never rebuilt, and neither is one your `setup` command wrote.
 `scripts/embedded-frontends.sh` does the finding and the building. The
 frontend the build job builds never reaches your image, since the image job
