@@ -29,8 +29,7 @@ permissions: {}
 jobs:
   bump:
     name: open kit bumps
-    # The action mints a token for every repository of the installation when the list is empty, so an unset list skips the job.
-    if: vars.MITSTACK_KIT_BUMP_APP_ID != '' && vars.MITSTACK_KIT_BUMP_REPOSITORIES != ''
+    if: vars.MITSTACK_KIT_BUMP_APP_ID != ''
     runs-on: ubuntu-latest
     # A hung clone or fetch would otherwise hold the next release's bumps in the queue below for six hours.
     timeout-minutes: 60
@@ -49,6 +48,16 @@ jobs:
           ref: ${{ inputs.kit-ref }}
           persist-credentials: false
 
+      # The token action mints for every repository of the installation when it gets no names, so a list naming none fails the job here.
+      - name: Check the repositories the token may reach
+        id: repositories
+        shell: bash
+        env:
+          MITSTACK_KIT_BUMP_REPOSITORIES: ${{ vars.MITSTACK_KIT_BUMP_REPOSITORIES }}
+        run: |
+          list=$(bash scripts/open-kit-bumps.sh --token-repositories)
+          echo "list=$list" >>"$GITHUB_OUTPUT"
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.27.5'
@@ -60,7 +69,7 @@ jobs:
           app-id: ${{ vars.MITSTACK_KIT_BUMP_APP_ID }}
           private-key: ${{ secrets.MITSTACK_KIT_BUMP_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ vars.MITSTACK_KIT_BUMP_REPOSITORIES }}
+          repositories: ${{ steps.repositories.outputs.list }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write

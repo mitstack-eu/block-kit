@@ -8,12 +8,17 @@
 # Usage:
 #   scripts/open-kit-bumps.sh --module <module path> --version <vX.Y.Z>
 #                             [--sibling <module path>]...
+#   scripts/open-kit-bumps.sh --token-repositories
 #
 #   --module <path>   the released module, as go.mod names it.
 #   --version <tag>   its release tag.
 #   --sibling <path>  a nested module the same release tags at the same
 #                     version, raised alongside wherever a bumped repository
 #                     requires it. Repeat for each.
+#   --token-repositories  print the repository names MITSTACK_KIT_BUMP_REPOSITORIES
+#                     lists, comma-joined, for the token's repositories input,
+#                     and refuse a list naming none or holding anything but
+#                     bare repository names.
 #
 # GH_TOKEN holds an installation token of the GitHub App that
 # open-kit-bumps.yml mints, and the repositories that installation reaches are
@@ -28,7 +33,7 @@
 #
 #   exit 0  every candidate was bumped, is up to date, or was named as refused
 #   exit 1  a candidate could not be read or bumped, each named on stderr
-#   exit 2  a bad argument
+#   exit 2  a bad argument, or a refused list of repositories
 #
 # It exists because a kit fix reaches a block only when the block requires
 # the new release, and a person opening each of those pull requests by hand
@@ -38,6 +43,7 @@ set -uo pipefail
 readonly MODULE_SHAPE='^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~-]+)+$'
 readonly VERSION_SHAPE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly REPO_SHAPE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+readonly REPO_NAME_SHAPE='^[A-Za-z0-9._-]+$'
 readonly BRANCH_SHAPE='^[A-Za-z0-9._/-]+$'
 readonly BUMP_PREFIX=kit-bump
 readonly RELEASE_CLASS=correctness-fix
@@ -74,6 +80,19 @@ parse_args() {
     [[ "$sibling" =~ $MODULE_SHAPE ]] || usage_error "--sibling $sibling is not a module path"
   done
   [ -n "${GH_TOKEN:-}" ] || usage_error "GH_TOKEN must hold the App's installation token"
+}
+
+# The token action mints for every repository of the installation when it gets no names, so a list naming none is refused.
+token_repositories() {
+  local names=() name joined=""
+  IFS=$', \t\r\n' read -r -d '' -a names <<<"${MITSTACK_KIT_BUMP_REPOSITORIES:-}"
+  for name in "${names[@]}"; do
+    [ -n "$name" ] || continue
+    [[ "$name" =~ $REPO_NAME_SHAPE ]] || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES: '$name' is not a bare repository name, such as first-block"
+    joined+="${joined:+,}$name"
+  done
+  [ -n "$joined" ] || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES names no repository, so no token is minted. Set it to the comma-separated names of the repositories this kit bumps."
+  echo "$joined"
 }
 
 kit_repository() { local rest=${MODULE#*/}; echo "${rest%%/*}/$(cut -d/ -f2 <<<"$rest")"; }
@@ -333,6 +352,11 @@ bump_repository() {
 }
 
 main() {
+  if [ "${1:-}" = --token-repositories ]; then
+    [ "$#" -eq 1 ] || usage_error "--token-repositories takes no other argument"
+    token_repositories
+    return
+  fi
   parse_args "$@"
   local candidates repo base
   candidates=$(list_candidates) || { echo "open-kit-bumps: the installation's repositories could not be listed" >&2; exit 1; }
