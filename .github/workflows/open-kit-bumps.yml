@@ -1,5 +1,6 @@
 # Opens the kit bumps through scripts/open-kit-bumps.sh once a kit's release job pushed its tag.
-# The App's token is minted here alone, narrowed to the permissions a bump uses, and no step runs a block's code.
+# The App's tokens are minted here alone: a read-only one across the installation for the plan, and a write one
+# naming only the repositories the plan found owed a bump. No step runs a block's code.
 # The private key comes from the caller's `kit-bump` environment, which an owner restricts to main.
 name: open kit bumps
 
@@ -48,32 +49,49 @@ jobs:
           ref: ${{ inputs.kit-ref }}
           persist-credentials: false
 
-      # The token action mints for every repository of the installation when it gets no names, so a list naming none fails the job here.
-      - name: Check the repositories the token may reach
-        id: repositories
-        shell: bash
-        env:
-          MITSTACK_KIT_BUMP_REPOSITORIES: ${{ vars.MITSTACK_KIT_BUMP_REPOSITORIES }}
-        run: |
-          list=$(bash scripts/open-kit-bumps.sh --token-repositories)
-          if [ -z "$list" ]; then
-            echo "::error::The list of repositories the token may reach is empty, so no token is minted."
-            exit 1
-          fi
-          echo "list=$list" >>"$GITHUB_OUTPUT"
-
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.27.5'
 
-      - name: Mint the kit bump App's installation token
-        id: token
+      # Only a token across the whole installation lists every repository the App is installed on, and a token
+      # narrowed to some repositories lists those alone, so this one reads and writes nothing.
+      - name: Mint a read-only token across the App's installation
+        id: read-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           app-id: ${{ vars.MITSTACK_KIT_BUMP_APP_ID }}
           private-key: ${{ secrets.MITSTACK_KIT_BUMP_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.repositories.outputs.list }}
+          permission-contents: read
+          permission-metadata: read
+
+      - name: Plan the bump each installed repository is owed
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+          MODULE: ${{ inputs.module }}
+          VERSION: ${{ inputs.version }}
+          SIBLINGS: ${{ inputs.siblings }}
+        run: |
+          set -euo pipefail
+          args=(--module "$MODULE" --version "$VERSION")
+          read -ra nested <<<"$SIBLINGS"
+          for sibling in "${nested[@]}"; do
+            args+=(--sibling "$sibling")
+          done
+          bash scripts/open-kit-bumps.sh --plan "$RUNNER_TEMP/kit-bumps" "${args[@]}"
+
+      # A plan that failed to read some repositories still bumps the others, and a plan naming none mints nothing.
+      - name: Mint the write token for the repositories the plan names
+        id: write-token
+        if: ${{ !cancelled() && steps.plan.outputs.repositories != '' }}
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.MITSTACK_KIT_BUMP_APP_ID }}
+          private-key: ${{ secrets.MITSTACK_KIT_BUMP_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.plan.outputs.repositories }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
@@ -82,18 +100,19 @@ jobs:
       # answers with the GH_TOKEN of the step that runs git, so no token sits
       # in a checkout.
       - name: Let git read its credential from the step that runs it
+        if: ${{ !cancelled() && steps.plan.outputs.repositories != '' }}
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ steps.write-token.outputs.token }}
         run: gh auth setup-git --hostname github.com
 
-      - name: Open a bump in every repository requiring an older release
+      - name: Open the planned bumps
+        id: bump
+        if: ${{ !cancelled() && steps.plan.outputs.repositories != '' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          APP_SLUG: ${{ steps.token.outputs.app-slug }}
-          MODULE: ${{ inputs.module }}
-          VERSION: ${{ inputs.version }}
-          SIBLINGS: ${{ inputs.siblings }}
+          GH_TOKEN: ${{ steps.write-token.outputs.token }}
+          MODULE_READ_TOKEN: ${{ steps.read-token.outputs.token }}
+          APP_SLUG: ${{ steps.write-token.outputs.app-slug }}
           # Private modules are fetched over git with the App's credential, never through the public proxy.
           GOPRIVATE: github.com/mitstack-eu/*
         run: |
@@ -102,9 +121,4 @@ jobs:
           export GIT_AUTHOR_NAME="${APP_SLUG}[bot]" GIT_COMMITTER_NAME="${APP_SLUG}[bot]"
           export GIT_AUTHOR_EMAIL="${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          args=(--module "$MODULE" --version "$VERSION")
-          read -ra nested <<<"$SIBLINGS"
-          for sibling in "${nested[@]}"; do
-            args+=(--sibling "$sibling")
-          done
-          bash scripts/open-kit-bumps.sh "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash scripts/open-kit-bumps.sh --bump "$RUNNER_TEMP/kit-bumps"

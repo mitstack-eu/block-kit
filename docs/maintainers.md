@@ -388,50 +388,92 @@ after it has judged every other repository. The `bump` job runs once the
 kit tag is pushed, even when a later step of the `release` job fails, since a
 rerun of that job finds the tag already cut and plans nothing.
 
-An archived repository gets no bump. The run names it in its summary as
-`skipped (archived): mitstack-eu/first-block`, as it names a refused one, and
-its closing line counts the repositories opened, up to date, refused, skipped
-and failed. When the App reaches only archived repositories, the run names
-each one as skipped and ends with exit 0, since nothing failed.
+An archived repository gets no bump. The run names it as
+`skipped (archived): repository 4101`, as it names a refused one. When the App
+reaches only archived repositories, the run names each one as skipped and
+ends with exit 0, since nothing failed. When the installation lists no
+repository at all, the plan fails with `the installation reaches no
+repository`, since an App removed from every repository would otherwise
+leave every release green and unbumped.
 
-The job mints a token of the kit bump App. Neither kit needs the App,
-since the job reads block-kit through a public checkout, and the platform
-repository never holds it. The token lives one hour and holds
-contents, pull requests and workflows write, which a bump needs, since it
-edits `.github/workflows/ci.yml`. The App's ID comes from the repository
-variable `MITSTACK_KIT_BUMP_APP_ID`. Its private key is the secret
-`MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment, which
-only `main` may use.
+#### Which repositories a release reaches
 
-The token reaches only the repositories named in the variable
-`MITSTACK_KIT_BUMP_REPOSITORIES`, a comma-separated list of names such as
-`first-block,second-block`. Each kit sets its own list, which holds every
-repository its release should bump and every private module those
-repositories require, since `go get` fetches a private module with the same
-token. A repository the App can reach but the list leaves out gets no bump.
-The variable lives in the kit's own repository, as a repository variable
-beside the App's ID. You set it under the repository's Settings, in
-Secrets and variables, Actions, on the Variables tab.
+The App's installation is the one list of repositories a release reaches. A
+repository joins when the owner installs the App on it, and leaves when the
+owner removes it. Nothing in the kit names a repository, so no kit change is
+needed when a block joins, and no block waits on a person to take a release.
+A repository the App is not installed on is never reached, since the run sees
+only what the installation lists. A repository installed by mistake is judged
+like any other, and gets a bump only where its `main` requires a check and
+auto-merge is on.
 
-The job mints the token through the token action,
-`actions/create-github-app-token`, which mints a token for every repository
-the App can reach when it gets no names. So before the token is minted,
-`scripts/open-kit-bumps.sh --token-repositories` checks the list. Commas,
-spaces and line breaks all separate names. The job fails with a message when
-the list names no repository, or when an entry is anything but a bare
-repository name, such as a wildcard or `mitstack-eu/first-block`. A bare name
-never starts with a hyphen and is never `.` or `..`, though it may start with
-a dot, as `.github` does. The step that runs the check also fails when the
-list it gets back is empty, so a later change to the script cannot hand the
-token action an empty list. The `bump` job is skipped only while
-`MITSTACK_KIT_BUMP_APP_ID` is unset, so an App set up without its list fails
-the release run and nobody misses the gap.
+The job mints two tokens of the kit bump App through the token action,
+`actions/create-github-app-token`. Each lives one hour. The App's ID comes from
+the repository variable `MITSTACK_KIT_BUMP_APP_ID`, and its private key is the
+secret `MITSTACK_KIT_BUMP_APP_PRIVATE_KEY` in the `kit-bump` environment,
+which only `main` may use. The job is skipped while the App's ID is unset. The
+key reaches the two token steps alone, and no step running `go` or `git`
+holds it.
+
+1. The first token reaches every repository of the installation and holds
+   contents read and metadata read alone. GitHub lists an installation's
+   repositories only to a token minted without named repositories: a token
+   narrowed to some repositories lists those alone. With it,
+   `scripts/open-kit-bumps.sh --plan` lists the installation, reads each
+   root `go.mod`, and writes the bumps owed into a plan under the runner's
+   temporary folder.
+2. The second token names only the repositories the plan found owed a bump,
+   and holds contents, pull requests and workflows write, which a bump needs,
+   since it edits `.github/workflows/ci.yml`. A repository that needs no bump
+   is never in it. When the plan finds no bump owed, no write token is minted
+   and the job ends green.
+3. `scripts/open-kit-bumps.sh --bump` opens the planned bumps with the second
+   token. Every `go get` and `go mod tidy` fetches modules with the first,
+   read-only token, so a block requiring another private module still
+   builds, and the write token reaches nothing the bump does not write.
+
+When the plan cannot read one repository, the job still bumps the others and
+then fails, naming the one it could not read.
+
+zizmor, the workflow scanner, flags the first token for reaching every
+repository of the installation. `security/exceptions.yaml` records that
+finding as an exception on `.github/workflows/open-kit-bumps.yml`, with
+GitHub's documentation of installation tokens as its proof. The exception
+covers the whole file, so the scanner would also pass a second token across
+the installation there. The Go test
+`TestOpenKitBumpsWorkflow_MintsOneReadOnlyTokenAcrossTheInstallationAndWriteTokensOnlyForPlannedRepositories`
+in `scripts/open_kit_bumps_workflow_test.go` is what refuses that: it fails
+unless the file mints exactly one token without named repositories, holding
+contents read and metadata read alone.
+
+#### What the run prints
+
+The kit is public, so its run log is public, and no line of it names a block
+repository. Before it prints anything else, the plan masks the name of every
+repository the installation lists, except the released kit's own, so the
+runner hides each name in every later line of the job. Every line the script
+prints itself names a repository by its numeric id. That covers the log, the
+step summary and each refused, skipped, failed or opened repository:
+
+```text
+refused: repository 4102: auto-merge is switched off, so a bump would wait for a person
+opened: repository 4103, pull request #12
+```
+
+The plan's closing line counts the repositories listed, to bump, up to date,
+skipped and failed. The bump's closing line counts those opened, already
+open, refused and failed. A member of the organisation reads an id's name
+with `gh api repositories/4102 --jq .full_name`.
 
 In each clone the job runs `go get` and `go mod tidy`, which fetch modules
 without building them, and it runs none of the block's own code or tests.
 
 The script's test, `scripts/open-kit-bumps_test.sh`, runs in the `test` job
-against bare git repositories and a fake `gh`. To run it yourself:
+against bare git repositories and a fake `gh`. It builds its fixture modules
+with the `go` first on your `PATH`, which must be the Go toolchain itself at
+the version `ci.yml` pins. A distribution's gccgo package reports an older Go
+and fails the fixture's `go mod tidy` before any case runs. To run it
+yourself:
 
 ```sh
 bash scripts/open-kit-bumps_test.sh

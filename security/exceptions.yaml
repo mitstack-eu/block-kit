@@ -29,3 +29,8 @@ exceptions:
     reason: scripts/testdata/fixture-provider pins this x/crypto on purpose, as the fixture the reachability script's tests run against, and the fixture is never built into anything shipped.
     proof: https://github.com/mitstack-eu/block-kit/blob/main/scripts/go-2026-5932-exception.sh
     expires: 2027-06-01
+  - rule: zizmor:github-app
+    object: .github/workflows/open-kit-bumps.yml
+    reason: The bump job finds the repositories it may bump by listing the App's installation, which a token narrowed to named repositories lists only those of, so its one token across the installation is minted with contents and metadata read alone, and the token that writes names only the repositories the listing showed are owed a bump.
+    proof: https://docs.github.com/en/rest/apps/apps?apiVersion=2022-11-28#create-an-installation-access-token-for-an-app
+    expires: 2027-06-01
