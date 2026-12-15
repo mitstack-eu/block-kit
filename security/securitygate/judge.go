@@ -447,6 +447,9 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		return nil
 	})
 	fs.Func("own-module", "a Go module the repository builds, whose binaries -baseline never carries; repeatable", func(m string) error {
+		if m == "" {
+			return errors.New("an empty module path names no binary, so it would keep none strict")
+		}
 		ownModules = append(ownModules, m)
 		return nil
 	})

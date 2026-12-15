@@ -380,8 +380,10 @@ fixable finding.
 A package in any language is also carried when it sits in the layers of the
 base image the final image starts from, and that image comes from another
 project. The `FROM` line must pin it by its digest, as in
-`FROM node:22@sha256:<digest>`, and its owner must differ from your
-repository's owner. Such a package is carried when the image built from the
+`FROM node:22@sha256:<digest>`, and no part of its image path may be your
+repository's owner. A mirror or proxy path such as
+`harbor.example.net/proxy/ghcr.io/<owner>/base` therefore counts as your
+owner's own image. Such a package is carried when the image built from the
 base commit held the same ID in the same package, also within the layers of
 its own pinned base image. A raise of the pin therefore stops on each ID the
 old base image did not hold.
@@ -399,6 +401,8 @@ These stay strict:
   base image your repository's owner publishes
 - an image with `build-args`, since those come from your workflow at the head
   and the base build would take them too
+- every image of a repository that declares no Go module, since nothing then
+  tells its own binaries from another project's
 - a prebuilt image, and every licence and secret
 
 With `third-party-files` set, the settings scan also scans the base commit's

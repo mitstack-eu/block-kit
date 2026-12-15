@@ -99,6 +99,8 @@ go_modules() {
     case "$path" in
       go.mod | */go.mod)
         content=$(git -C "$1" show "$2:$path") || return 1
+        # Go reads a carriage return as a space, so a go.mod with Windows line endings declares the same module.
+        content=${content//$'\r'/}
         # A module path may be quoted, a raw string or the one line of a module ( ) block.
         module=$(awk '
           $1 ~ /^\/\// { next }
@@ -108,7 +110,7 @@ go_modules() {
           $1 == "module" { print $2; exit }
         ' <<<"$content" | tr -d '"`')
         case "$module" in
-          "" | *[\(\)]*)
+          "" | *[\(\)]* | *[[:space:][:cntrl:]]*)
             echo "$path at $2 declares no module this script can read" >&2
             return 1
             ;;

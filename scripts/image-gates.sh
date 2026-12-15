@@ -102,11 +102,22 @@ record_base_images() {
   echo "$resolved"
 }
 
+# names_owner succeeds when any part of the image path <repo> is <owner>, since a mirror or proxy path keeps the
+# owner's name somewhere after its own prefix.
+names_owner() {
+  local part parts
+  IFS=/ read -ra parts <<<"${1,,}"
+  for part in "${parts[@]}"; do
+    [ "$part" != "$2" ] || return 0
+  done
+  return 1
+}
+
 # third_party_layers sets LAYERS to the layers the image <ref> starts with that come from a base image in the
 # record <list> another project publishes, pinned by its digest, the longest such when several do. Any base
 # image of the repository's owner, named by a tag alone, or whose layers cannot be read adds none.
 third_party_layers() {
-  local name="$1" ref="$2" list="$3" image layers reference digest repo first best='[]' from=""
+  local name="$1" ref="$2" list="$3" image layers reference digest repo best='[]' from=""
   local owner="${GITHUB_REPOSITORY_OWNER:-}"
   owner="${owner,,}"
   LAYERS=()
@@ -126,17 +137,14 @@ third_party_layers() {
     fi
     repo="${reference%%@*}"
     [[ "${repo##*/}" == *:* ]] && repo="${repo%:*}"
-    first="${repo%%/*}"
-    # A first part holding a dot or a colon, or localhost, names a registry rather than an owner.
-    if [[ "$repo" == */* && ( "$first" == *.* || "$first" == *:* || "$first" == localhost ) ]]; then
-      first="${repo#*/}"
-      first="${first%%/*}"
-    fi
-    if [[ "$repo" == */* && "${first,,}" == "$owner" ]]; then
+    if [[ "$repo" == */* ]] && names_owner "$repo" "$owner"; then
       echo "$name: $reference is the repository owner's own, so its layers stay strict"
       continue
     fi
-    layers=$(docker image inspect "$repo@$digest" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null) || continue
+    if ! layers=$(docker image inspect "$repo@$digest" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null); then
+      echo "$name: the layers of $reference cannot be read, so they stay strict"
+      continue
+    fi
     if jq -en --argjson image "$image" --argjson base "$layers" --argjson best "$best" \
       '$image[:($base | length)] == $base and ($base | length) > ($best | length)' > /dev/null 2>&1; then
       best=$layers from=$reference
@@ -193,6 +201,12 @@ against_base() {
     echo "$name: the Go modules the repository builds cannot be read, so every finding is judged as new"
     return 0
   fi
+  # Without a go.mod nothing tells the repository's own binaries from another project's.
+  if [ -z "$modules" ]; then
+    echo "$name: the repository declares no Go module, so every finding is judged as new"
+    return 0
+  fi
+  modules=$(sort -u <<<"$modules")
   BASELINE=(-baseline "$work/base.findings.json")
   while IFS= read -r module; do
     [ -z "$module" ] || BASELINE+=(-own-module "$module")
