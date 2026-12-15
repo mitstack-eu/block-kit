@@ -11,13 +11,14 @@ import (
 const ReachHoldLimit = 50 * time.Second
 
 const (
-	CopyBlockLabel          = "mitstack.dev/copy-of-block"
-	GuardOnlyNamespaceLabel = "mitstack.dev/egress-guard-only"
-	GuardOnlyNamespaceValue = "true"
-	GuardAudience           = "mitstack-egress-guard"
-	GuardAddressSetting     = "MITSTACK_EGRESS_GUARD"
-	TokenFileSetting        = "MITSTACK_EGRESS_TOKEN_FILE"
-	CopyAccountPrefix       = "mitstack-copy-"
+	CopyBlockLabel           = "mitstack.dev/copy-of-block"
+	GuardOnlyNamespaceLabel  = "mitstack.dev/egress-guard-only"
+	GuardOnlyNamespaceValue  = "true"
+	GuardAudience            = "mitstack-egress-guard"
+	GuardAddressSetting      = "MITSTACK_EGRESS_GUARD"
+	TokenFileSetting         = "MITSTACK_EGRESS_TOKEN_FILE"
+	CopyAccountPrefix        = "mitstack-copy-"
+	GuardAuthorizationPrefix = "Bearer "
 )
 
 const (

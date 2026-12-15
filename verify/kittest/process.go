@@ -17,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
-
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
@@ -68,8 +66,10 @@ func refuseLookup(file string) func(context.Context, string, string) (net.Conn, 
 func noteLookup(conn net.Conn, file string) {
 	defer func() { _ = conn.Close() }()
 	name := "a name whose query could not be read"
-	if question, err := readQuestion(conn); err == nil {
-		name = strings.TrimSuffix(question.Name.String(), ".")
+	if query, err := readQuery(conn); err == nil {
+		if asked, err := questionName(query); err == nil {
+			name = asked
+		}
 	}
 	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, tokenFileMode)
 	if err != nil {
@@ -82,20 +82,42 @@ func noteLookup(conn net.Conn, file string) {
 	}
 }
 
-func readQuestion(conn net.Conn) (dnsmessage.Question, error) {
+// readQuery reads one query as Go's resolver writes it over a stream: its length in two bytes, then the query.
+func readQuery(conn net.Conn) ([]byte, error) {
 	var size [2]byte
 	if _, err := io.ReadFull(conn, size[:]); err != nil {
-		return dnsmessage.Question{}, err
+		return nil, err
 	}
 	query := make([]byte, binary.BigEndian.Uint16(size[:]))
-	if _, err := io.ReadFull(conn, query); err != nil {
-		return dnsmessage.Question{}, err
+	_, err := io.ReadFull(conn, query)
+	return query, err
+}
+
+const (
+	dnsHeaderSize  = 12
+	dnsMaxLabelLen = 63
+)
+
+// questionName reads the name of a DNS query's first question, label by label after the 12-byte header (RFC 1035 section 4.1).
+func questionName(query []byte) (string, error) {
+	if len(query) < dnsHeaderSize || binary.BigEndian.Uint16(query[4:6]) == 0 {
+		return "", errors.New("the query holds no question")
 	}
-	var parser dnsmessage.Parser
-	if _, err := parser.Start(query); err != nil {
-		return dnsmessage.Question{}, err
+	var labels []string
+	for rest := query[dnsHeaderSize:]; ; {
+		if len(rest) == 0 {
+			return "", errors.New("the question's name has no end")
+		}
+		size := int(rest[0])
+		if size == 0 {
+			return strings.Join(labels, "."), nil
+		}
+		if size > dnsMaxLabelLen || size >= len(rest) {
+			return "", fmt.Errorf("the question's name holds a label of %d bytes, past what the query or a label allows", size)
+		}
+		labels = append(labels, string(rest[1:1+size]))
+		rest = rest[1+size:]
 	}
-	return parser.Question()
 }
 
 type egressRoutes struct {
@@ -156,7 +178,7 @@ func checkGuarded(tb testing.TB, routes egressRoutes) {
 		tb.Errorf("with a guard named, the calls to %v went out through HTTPS_PROXY past the guard", targetsOf(routes.direct))
 	}
 	for _, tunnel := range routes.guard {
-		if tunnel.ProxyAuthorization != "Bearer "+egressTestToken {
+		if tunnel.ProxyAuthorization != egressnames.GuardAuthorizationPrefix+egressTestToken {
 			tb.Errorf("with a guard named, the tunnel to %s reached the guard without the token its settings name", tunnel.Target)
 		}
 	}

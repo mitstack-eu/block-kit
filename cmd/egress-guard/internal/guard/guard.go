@@ -338,7 +338,7 @@ func (g *Guard) roleFromRequest(req *http.Request) (string, error) {
 		note(req, reasonNoSet)
 		return "", errors.New("the guard holds no set yet")
 	}
-	token, found := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), "Bearer ")
+	token, found := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), egressnames.GuardAuthorizationPrefix)
 	if !found || token == "" {
 		note(req, reasonNoToken)
 		return "", errors.New("the request carries no bearer token in Proxy-Authorization")
