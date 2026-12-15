@@ -378,6 +378,7 @@ func TestSender_EndsEachRunAsTheRefusalOfItsEnrolmentSays(t *testing.T) {
 		{"a 429 with no Retry-After", []answer{{status: http.StatusTooManyRequests}, ok}, retry, 2, 1, "answered 429", false},
 		{"a 503 with no Retry-After", []answer{{status: http.StatusServiceUnavailable}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 503 whose Retry-After is not a time", []answer{{status: http.StatusServiceUnavailable, retryAfter: "soon"}, ok}, retry, 2, 1, "answered 503", false},
+		{"a 503 whose Retry-After is 5000 zeros", []answer{{status: http.StatusServiceUnavailable, retryAfter: strings.Repeat("0", 5000)}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 500", []answer{{status: http.StatusInternalServerError}, ok}, retry, 2, 1, "answered 500", false},
 		{"a connection closed with no answer", []answer{{hangUp: true}, ok}, retry, 2, 1, "not reached", false},
 		{"a 200 holding no usable report token, then the 409 of a spent token", []answer{{status: http.StatusOK, body: `{"reportToken": "short"}`}, {status: http.StatusConflict}},
@@ -429,6 +430,7 @@ func TestSender_CallsNoMoreUntilTheWaitARefusalAskedForEndsAtMostTheLongestWaitA
 			retryAfter: time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)}, false, 2 * time.Minute},
 		{"a 503 asking for a day", answer{status: http.StatusServiceUnavailable, retryAfter: "86400"}, false, 0},
 		{"a 429 asking for more seconds than a number holds", answer{status: http.StatusTooManyRequests, retryAfter: strings.Repeat("9", 5000)}, false, 0},
+		{"a 429 asking for 7 seconds behind 5000 zeros", answer{status: http.StatusTooManyRequests, retryAfter: strings.Repeat("0", 5000) + "7"}, false, 7 * time.Second},
 		{"a recorded time a day ahead, as a clock set back leaves", answer{status: http.StatusOK}, true, 0},
 	}
 	for _, tc := range cases {
