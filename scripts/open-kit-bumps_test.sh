@@ -581,6 +581,21 @@ if grep -qF 'odd;name' <<<"$OUT"; then bad "a name of an unexpected shape reache
 assert_out_contains "the name of an unexpected shape is named as failed by its id" "failed: repository 4900: the installation listed it with an unexpected name or branch"
 assert_names_hidden "a run listing a name of an unexpected shape"
 
+# --- a listed repository whose fields read in the wrong places ---
+# An empty default branch shifts the archived flag into the branch, which would read an archived repository as live.
+printf '{"total_count":1,"repositories":[{"id":4901,"full_name":"mitstack-eu/archived-block","name":"archived-block","default_branch":"","archived":true}]}\n' >"$API/installation.json"
+INSTALLED=(archived-block)
+release_run --module github.com/mitstack-eu/block-kit --version v0.102.0
+check "a run listing a repository with no default branch exits 1" 1 "$STATUS"
+assert_out_contains "the repository with no default branch is named as failed by its id" "failed: repository 4901: the installation listed it in an unexpected shape"
+assert_gh_not_called "a repository with no default branch has no go.mod read" "contents/go.mod"
+
+# --- a plan whose repositories output cannot be written ---
+install_app_on requires-kit
+OUT="$(GITHUB_OUTPUT="$ROOT/no-such-folder/output" GH_TOKEN=fake-read-token bash "$SCRIPT" --plan "$ROOT/plan" --module github.com/mitstack-eu/block-kit --version v0.102.0 2>&1)"
+check "a plan whose repositories output cannot be written exits 1" 1 $?
+assert_out_contains "the plan says its repositories output could not be written" "open-kit-bumps: the repositories output could not be written"
+
 # --- input refused where it enters ---
 refused() { # refused <desc> <argument>... runs the script with the read-only token and wants exit 2
   local desc=$1; shift
