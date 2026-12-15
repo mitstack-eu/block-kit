@@ -193,6 +193,7 @@ func TestCheckReaches_RefusesAManifestItCannotParse(t *testing.T) {
 func fakeOperator(env ...string) kittest.OperatorProcess {
 	return kittest.OperatorProcess{
 		ListenSetting: kittest.FakeOperatorListenSetting,
+		Manifest:      []byte(reachingManifest),
 		Env:           env,
 		CallOut: func(tb testing.TB, base string) {
 			tb.Helper()
@@ -201,7 +202,61 @@ func fakeOperator(env ...string) kittest.OperatorProcess {
 				tb.Fatalf("GET %s/ = %v; want the fake operator to answer", base, err)
 			}
 			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				tb.Errorf("GET %s/ answered %d; want 204 from the fake operator", base, resp.StatusCode)
+			}
 		},
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_FailsAMainThatNeverWritesTheAddressItListensOn(t *testing.T) {
+	t.Parallel()
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorNamesNoAddressSetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "did not write the address") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main that listens without writing its address failed %v, logging %q; want it failed saying main did not write the address", rec.failed, logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_FailsAMainThatLooksUpAHostItself(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorAlsoDialsItselfSetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "looked up") || !strings.Contains(logged, "api.example.com") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main that also dials past every proxy failed %v, logging %q; want it failed naming the host main looked up", rec.failed, logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_FailsACallToAHostSpecReachesLacks(t *testing.T) {
+	process := fakeOperator()
+	process.Manifest = []byte(strings.Replace(reachingManifest, "- api.example.com", "- api.example.net", 1))
+
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, process)
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "spec.reaches") || !strings.Contains(logged, "api.example.com:443") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main calling a host its manifest lacks failed %v, logging %q; want it failed naming the host and spec.reaches", rec.failed, logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_RefusesAProcessWithNoManifest(t *testing.T) {
+	process := fakeOperator()
+	process.Manifest = nil
+
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, process)
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "Manifest") {
+		t.Errorf("AssertCallsOutThroughTheGuard with no manifest failed %v, logging %q; want it refused naming the missing Manifest", rec.failed, logged)
 	}
 }
 
