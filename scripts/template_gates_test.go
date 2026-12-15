@@ -360,6 +360,10 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 		return writes(".github/workflows/call.yml", "name: call\non: push\npermissions: {}\njobs:\n  a:\n    uses: "+ref+"\n")
 	}
 	const publish = "mitstack-eu/block-kit/.github/workflows/publish-block.yml@"
+	excepting := func(object string) string {
+		return "exceptions:\n  - rule: zizmor:unpinned-uses\n    object: " + object +
+			"\n    reason: a test exception\n    proof: https://example.com/proof\n    expires: 2099-01-01\n"
+	}
 	for _, c := range []struct {
 		name   string
 		repo   []change
@@ -382,6 +386,10 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 			writes(".github/workflows/ci.yml", strings.Replace(clean, "run: echo", "uses: actions/checkout@v4", 1))}, 1, []string{"unpinned-uses", "artipacked", "ci.yml"}},
 		{"a caller's own zizmor config turning the rule off is not read", []change{writes(".github/workflows/ci.yml", unpinned),
 			writes(".github/zizmor.yml", "rules:\n  unpinned-uses:\n    disable: true\n")}, 1, []string{"unpinned-uses", "ci.yml"}},
+		{"a finding the repository excepts on its own path passes", []change{writes(".github/workflows/ci.yml", unpinned),
+			writes("security/exceptions.yaml", excepting(".github/workflows/ci.yml"))}, 0, []string{"1 finding(s), none stopping the run"}},
+		{"an exception on another path leaves the finding stopping the run", []change{writes(".github/workflows/ci.yml", unpinned),
+			writes("security/exceptions.yaml", excepting(".github/workflows/other.yml"))}, 1, []string{"unpinned-uses on .github/workflows/ci.yml"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo, _ := gitRepo(t, c.repo...)

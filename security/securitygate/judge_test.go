@@ -159,6 +159,20 @@ func TestJudge_ZizmorStopsOnAMediumOrHigherFinding(t *testing.T) {
 	})
 }
 
+// zizmor names a file as the path it was handed, so the object is cleaned to the repository-relative path an exception names.
+func TestJudge_ZizmorNamesAFileByItsRepositoryRelativePath(t *testing.T) {
+	const report = `[
+	  {"ident":"unpinned-uses","determinations":{"severity":"High","confidence":"High"},"ignored":false,"locations":[{"symbolic":{"key":{"Local":{"verbatim_path":"./.github/workflows/ci.yml"}}}}]},
+	  {"ident":"unpinned-uses","determinations":{"severity":"High","confidence":"High"},"ignored":false,"locations":[{"symbolic":{"key":{"Local":{"verbatim_path":"./setup/action.yml"}}}}]}]`
+
+	got := findingsOf(t, "zizmor", report)
+
+	sameFindings(t, "zizmor", got, []judged{
+		{"zizmor:unpinned-uses", ".github/workflows/ci.yml", "high", true},
+		{"zizmor:unpinned-uses", "setup/action.yml", "high", true},
+	})
+}
+
 func TestJudge_ZizmorStopsOnASeverityItDoesNotKnow(t *testing.T) {
 	const report = `[
 	  {"ident":"new-audit","determinations":{"severity":"Unknown","confidence":"High"},"ignored":false,"locations":[{"symbolic":{"key":{"Local":{"verbatim_path":".github/workflows/ci.yml"}}}}]},

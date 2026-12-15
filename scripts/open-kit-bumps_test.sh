@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A kit release opens a bump in each checked repository requiring an older release, and names every other one as refused, up to date or failed.
+# A kit release plans with a read-only token the bump each installed repository owes, opens it with a write token reaching only those repositories, and names none of them in its output.
 set -uo pipefail
 
 # A runner redirects git's object and config storage, so every scratch repository is isolated from the ambient environment.
@@ -19,9 +19,11 @@ ORG="$ROOT/org"   # one bare remote per repository, where the rewritten github U
 API="$ROOT/api"   # the fake gh's answers, one folder per repository
 BIN="$ROOT/bin"
 LOG="$ROOT/gh.log"
+GO_LOG="$ROOT/go.log"
 WORK="$ROOT/work"
 mkdir -p "$ORG" "$API" "$BIN" "$WORK"
 : >"$LOG"
+: >"$GO_LOG"
 
 # Every clone, push and go module fetch of github.com/mitstack-eu reaches the bare remotes instead.
 export GIT_CONFIG_COUNT=1
@@ -31,85 +33,67 @@ export GIT_ALLOW_PROTOCOL=file:https
 export GOPROXY=direct GOSUMDB=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-modcacherw
 export GOMODCACHE="$ROOT/modcache"
 export FAKE_GH_LOG="$LOG" FAKE_GH_API="$API" FAKE_GH_ORG="$ORG"
+REAL_GO="$(command -v go)"
+export REAL_GO GO_LOG
 export PATH="$BIN:$PATH"
-export GH_TOKEN=fake-installation-token
 
 # shellcheck source=scripts/testlib-assert.sh
 . "$HERE/testlib-assert.sh"
 
-# log_has_line <needle>... succeeds when one gh call holds every needle.
+# log_has_line <file> <needle>... succeeds when one line of file holds every needle.
 log_has_line() {
-  local line needle
+  local file=$1 line needle; shift
   while IFS= read -r line; do
     for needle in "$@"; do
       [[ "$line" == *"$needle"* ]] || continue 2
     done
     return 0
-  done <"$LOG"
+  done <"$file"
   return 1
 }
 
-assert_gh_called() { # assert_gh_called <desc> <needle>...
-  local desc=$1; shift
-  if log_has_line "$@"; then ok; else
-    bad "$desc: no gh call holds $*"
-    indent <"$LOG"
+# assert_log <file> held|absent <desc> <needle>... succeeds when a line of file holds every needle, or when none does.
+assert_log() {
+  local file=$1 want=$2 desc=$3 got=absent; shift 3
+  if log_has_line "$file" "$@"; then got=held; fi
+  if [ "$got" = "$want" ]; then ok; else
+    bad "$desc: the line holding $* is $got from ${file##*/}"
+    indent <"$file"
   fi
 }
-
-assert_gh_not_called() { # assert_gh_not_called <desc> <needle>...
-  local desc=$1; shift
-  if log_has_line "$@"; then
-    bad "$desc: a gh call holds $*"
-    indent <"$LOG"
-  else ok; fi
-}
+assert_gh_called() { assert_log "$LOG" held "$@"; }
+assert_gh_not_called() { assert_log "$LOG" absent "$@"; }
 
 # branch_file <repo> <branch> <path> prints the file as the pushed branch holds it.
 branch_file() {
   git --git-dir="$ORG/$1" show "$2:$3" 2>/dev/null
 }
 
-assert_branch_file_has() { # assert_branch_file_has <desc> <repo> <branch> <path> <exact line>
-  local body
+# assert_branch_file has|contains|lacks <desc> <repo> <branch> <path> <text> checks the pushed file for text as an exact line, anywhere, or nowhere.
+assert_branch_file() {
+  local how=$1 body found=contains; shift
   body="$(branch_file "$2" "$3" "$4")"
-  if grep -qxF -- "$5" <<<"$body"; then ok; else
-    bad "$1: $2 $3:$4 lacks the line '$5'"
+  if [ "$how" = has ]; then grep -qxF -- "$5" <<<"$body" && found=has; else grep -qF -- "$5" <<<"$body" || found=lacks; fi
+  if [ "$found" = "$how" ]; then ok; else
+    bad "$1: $2 $3:$4 does not satisfy $how '$5'"
     indent <<<"$body"
   fi
 }
-
-assert_branch_file_contains() { # assert_branch_file_contains <desc> <repo> <branch> <path> <needle>
-  local body
-  body="$(branch_file "$2" "$3" "$4")"
-  if grep -qF -- "$5" <<<"$body"; then ok; else
-    bad "$1: $2 $3:$4 does not contain '$5'"
-    indent <<<"$body"
-  fi
-}
-
-assert_branch_file_lacks() { # assert_branch_file_lacks <desc> <repo> <branch> <path> <needle>
-  local body
-  body="$(branch_file "$2" "$3" "$4")"
-  if grep -qF -- "$5" <<<"$body"; then
-    bad "$1: $2 $3:$4 still contains '$5'"
-    indent <<<"$body"
-  else ok; fi
-}
+assert_branch_file_has() { assert_branch_file has "$@"; }
+assert_branch_file_contains() { assert_branch_file contains "$@"; }
+assert_branch_file_lacks() { assert_branch_file lacks "$@"; }
 
 assert_no_bump_branch() { # assert_no_bump_branch <desc> <repo>
   local branches
   branches="$(git --git-dir="$ORG/$2" for-each-ref --format='%(refname:short)' refs/heads/kit-bump)"
-  if [ -z "$branches" ]; then ok; else
-    bad "$1: $2 holds bump branches: $branches"
-  fi
+  if [ -z "$branches" ]; then ok; else bad "$1: $2 holds bump branches: $branches"; fi
 }
 
-# The fake gh logs each call and answers from $FAKE_GH_API, reading go.mod from the bare remote as the contents API would.
+# The fake gh logs each call after the token it holds and answers from $FAKE_GH_API, reading go.mod from the bare remote as the contents API would.
 cat >"$BIN/gh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >>"$FAKE_GH_LOG"
+printf '%s %s\n' "${GH_TOKEN:-<no token>}" "$*" >>"$FAKE_GH_LOG"
 filter="" repo="" args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -125,9 +109,12 @@ missing() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 api() {
   local path=${1#/} name
   case "$path" in
-    installation/repositories) cat "$FAKE_GH_API/installation.json" ;;
+    installation/repositories)
+      [ -f "$FAKE_GH_API/installation.json" ] || { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
+      cat "$FAKE_GH_API/installation.json" ;;
     repos/mitstack-eu/*/contents/go.mod\?ref=*)
       name=${path#repos/mitstack-eu/}; name=${name%%/*}
+      [ ! -f "$FAKE_GH_API/$name/contents-fails" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }
       git --git-dir="$FAKE_GH_ORG/$name" show "${path##*ref=}:go.mod" >/dev/null 2>&1 || missing
       jq -n --arg c "$(git --git-dir="$FAKE_GH_ORG/$name" show "${path##*ref=}:go.mod" | base64 -w0)" '{content: $c, encoding: "base64"}' ;;
     repos/mitstack-eu/*/rules/branches/*)
@@ -135,6 +122,7 @@ api() {
       if [ -f "$FAKE_GH_API/$name/rules.json" ]; then cat "$FAKE_GH_API/$name/rules.json"; else echo '[]'; fi ;;
     repos/mitstack-eu/*/branches/*)
       name=${path#repos/mitstack-eu/}; name=${name%%/*}
+      [ -f "$FAKE_GH_API/$name/branch.json" ] || missing
       cat "$FAKE_GH_API/$name/branch.json" ;;
     repos/mitstack-eu/*)
       name=${path#repos/mitstack-eu/}
@@ -149,13 +137,23 @@ case "${args[0]}" in
     case "${args[1]}" in
       list) cat "$FAKE_GH_API/${repo#mitstack-eu/}/prs.json" | answer ;;
       create) echo "https://github.com/$repo/pull/100" ;;
-      merge|close) ;;
+      # gh names the pull request's repository on stderr when it arms auto-merge.
+      merge) echo "! Pull request ${repo:-${args[2]}} will be automatically merged" >&2 ;;
+      close) ;;
       *) echo "fake gh: no answer for pr ${args[1]}" >&2; exit 3 ;;
     esac ;;
   *) echo "fake gh: no answer for ${args[0]}" >&2; exit 3 ;;
 esac
 FAKE
 chmod +x "$BIN/gh"
+
+# The go wrapper logs the token each go command holds, since go fetches a private module with the credential of the command running it.
+cat >"$BIN/go" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s %s\n' "${GH_TOKEN:-<no token>}" "$*" >>"$GO_LOG"
+exec "$REAL_GO" "$@"
+FAKE
+chmod +x "$BIN/go"
 
 # new_kit <name> <tag>... publishes a kit module whose every tag holds the package kit.
 new_kit() {
@@ -170,6 +168,8 @@ new_kit() {
     git -C "$w" tag "$tag"
   done
   git clone -q --bare "$w" "$ORG/$name"
+  mkdir -p "$API/$name"
+  printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' "$name" >"$API/$name/repo.json"
 }
 
 # add_nested_module <kit> <dir> <version>... adds a module under dir, tagged dir/version for each version.
@@ -258,10 +258,86 @@ no_required_check() {
   echo '{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}' >"$API/$1/branch.json"
 }
 
+# install_app_on <name>... writes the installation's listing, giving each repository the numeric id ID holds for it and the archived flag its repo.json holds.
+declare -A ID
+NEXT_ID=4100
+INSTALLED=()
+install_app_on() {
+  local name sep="" archived
+  {
+    printf '{"total_count":%d,"repositories":[' "$#"
+    for name in "$@"; do
+      [ -n "${ID[$name]:-}" ] || { NEXT_ID=$((NEXT_ID + 1)); ID[$name]=$NEXT_ID; }
+      archived=$(jq -r '.archived' "$API/$name/repo.json")
+      printf '%s{"id":%d,"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":%s,"private":true}' "$sep" "${ID[$name]}" "$name" "$name" "$archived"
+      sep=","
+    done
+    printf ']}\n'
+  } >"$API/installation.json"
+  INSTALLED=("$@")
+}
+
+# release_run <argument>... plans the release with the read-only token and, when the plan names repositories, bumps them with the write token, as open-kit-bumps.yml does.
+# It leaves both steps' streams in OUT, the plan's alone in PLAN_OUT, the job's exit in STATUS, the write token's repositories in REACH, the step summary in SUMMARY, and the released kit's repository in KIT.
+release_run() {
+  local plan="$ROOT/plan" output="$ROOT/github-output" summary="$ROOT/step-summary" plan_status bump_status=0 bump_out="" prev=""
+  for arg in "$@"; do
+    if [ "$prev" = --module ]; then KIT=${arg#github.com/mitstack-eu/}; KIT=${KIT%%/*}; fi
+    prev=$arg
+  done
+  rm -rf "$plan"
+  : >"$output"
+  : >"$summary"
+  : >"$LOG"
+  : >"$GO_LOG"
+  PLAN_OUT="$(GITHUB_OUTPUT="$output" GITHUB_STEP_SUMMARY="$summary" GH_TOKEN=fake-read-token bash "$SCRIPT" --plan "$plan" "$@" 2>&1)"
+  plan_status=$?
+  REACH="$(sed -n 's/^repositories=//p' "$output")"
+  if [ -n "$REACH" ]; then
+    bump_out="$(GITHUB_STEP_SUMMARY="$summary" GH_TOKEN=fake-write-token MODULE_READ_TOKEN=fake-read-token bash "$SCRIPT" --bump "$plan" 2>&1)"
+    bump_status=$?
+  fi
+  OUT="$PLAN_OUT"$'\n'"$bump_out"
+  STATUS=$((plan_status > bump_status ? plan_status : bump_status))
+  SUMMARY="$(cat "$summary")"
+}
+
+assert_reach() { # assert_reach <desc> <comma-joined names, sorted>
+  local got
+  got="$(tr , '\n' <<<"$REACH" | sort | paste -sd, -)"
+  if [ "$got" = "$2" ]; then ok; else bad "$1: the write token's repositories are '$got', want '$2'"; fi
+}
+
+# assert_names_hidden <desc> succeeds when the plan masks every listed name but the released kit's own before any other line, and no other output line or step summary line names one.
+assert_names_hidden() {
+  local name leaks=""
+  for name in "${INSTALLED[@]}"; do
+    [ "$name" != "$KIT" ] || continue
+    grep -qxF -- "::add-mask::$name" <<<"$PLAN_OUT" || leaks+=" $name (unmasked)"
+    if grep -v '^::add-mask::' <<<"$OUT" | grep -qF -- "$name"; then leaks+=" $name"; fi
+    if grep -qF -- "$name" <<<"$SUMMARY"; then leaks+=" $name (in the summary)"; fi
+  done
+  awk '!/^::add-mask::/ { other = 1 } /^::add-mask::/ && other { late = 1 } END { exit late }' <<<"$PLAN_OUT" || leaks+=" a name masked after another line"
+  if [ -z "$leaks" ]; then ok; else
+    bad "$1: the run leaks$leaks"
+    indent <<<"$OUT"
+  fi
+}
+
+# assert_only_installed_asked <desc> succeeds when every repository gh is asked about is one the installation lists.
+assert_only_installed_asked() {
+  local asked name strays=""
+  asked="$(grep -oE '(repos/|--repo )mitstack-eu/[A-Za-z0-9._-]+' "$LOG" | sed 's#.*mitstack-eu/##' | sort -u)"
+  for name in $asked; do
+    [[ " ${INSTALLED[*]} " == *" $name "* ]] || strays+=" $name"
+  done
+  if [ -z "$strays" ]; then ok; else bad "$1: gh was asked about$strays"; indent <"$LOG"; fi
+}
+
 new_kit block-kit v0.101.0 v0.102.0 v0.103.0
 add_nested_module block-kit helpers/healthz v0.1.0
-new_kit talos-cluster-kit v0.238.0 v0.239.0
-add_nested_module talos-cluster-kit operator v0.238.0 v0.239.0
+new_kit other-kit v0.238.0 v0.239.0
+add_nested_module other-kit operator v0.238.0 v0.239.0
 
 new_block requires-kit github.com/mitstack-eu/block-kit@v0.101.0 github.com/mitstack-eu/block-kit/helpers/healthz@v0.1.0
 new_block requires-only-healthz github.com/mitstack-eu/block-kit/helpers/healthz@v0.1.0
@@ -279,7 +355,7 @@ new_block auto-merge-off github.com/mitstack-eu/block-kit@v0.101.0
 printf '{"full_name":"mitstack-eu/auto-merge-off","default_branch":"main","allow_auto_merge":false,"archived":false}\n' >"$API/auto-merge-off/repo.json"
 new_block holds-older-bump github.com/mitstack-eu/block-kit@v0.101.0
 echo '[{"number":7,"headRefName":"kit-bump/block-kit-v0.101.5"},{"number":8,"headRefName":"feature/MIT-1-unrelated"},{"number":9,"headRefName":"kit-bump/block-kit-0x-v0.1.0"}]' >"$API/holds-older-bump/prs.json"
-new_block talos-block github.com/mitstack-eu/block-kit@v0.102.0 github.com/mitstack-eu/talos-cluster-kit@v0.238.0 github.com/mitstack-eu/talos-cluster-kit/operator@v0.238.0
+new_block other-kit-block github.com/mitstack-eu/block-kit@v0.102.0 github.com/mitstack-eu/other-kit@v0.238.0 github.com/mitstack-eu/other-kit/operator@v0.238.0
 new_block no-go-mod-requirement
 new_block archived-block github.com/mitstack-eu/block-kit@v0.101.0
 printf '{"full_name":"mitstack-eu/archived-block","default_branch":"main","allow_auto_merge":true,"archived":true}\n' >"$API/archived-block/repo.json"
@@ -305,27 +381,33 @@ git -C "$WORK/block-kit" tag v0.103.1
 git -C "$WORK/block-kit" push -q "$ORG/block-kit" --tags main
 new_block on-pseudo-version "github.com/mitstack-eu/block-kit@$PSEUDO"
 
-mkdir -p "$API/block-kit" "$API/talos-cluster-kit"
-printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' block-kit >"$API/block-kit/repo.json"
-printf '{"full_name":"mitstack-eu/%s","default_branch":"main","allow_auto_merge":false,"archived":false}\n' talos-cluster-kit >"$API/talos-cluster-kit/repo.json"
-
-{
-  printf '{"total_count":15,"repositories":['
-  sep=""
-  for name in block-kit talos-cluster-kit requires-kit requires-only-healthz already-past no-required-check ruleset-check ruleset-without-check auto-merge-off holds-older-bump talos-block no-go-mod-requirement no-manifest on-pseudo-version archived-block; do
-    archived=false
-    [ "$name" != archived-block ] || archived=true
-    printf '%s{"full_name":"mitstack-eu/%s","name":"%s","default_branch":"main","archived":%s}' "$sep" "$name" "$name" "$archived"
-    sep=","
-  done
-  printf ']}\n'
-} >"$API/installation.json"
+install_app_on block-kit other-kit requires-kit requires-only-healthz already-past no-required-check ruleset-check ruleset-without-check auto-merge-off holds-older-bump other-kit-block no-go-mod-requirement no-manifest on-pseudo-version archived-block
 
 BUMP="kit-bump/block-kit-v0.102.0"
 
 # --- a block-kit release ---------------------------------------------------
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.102.0 2>&1)"
-check "a block-kit release that opens bumps and names refusals exits 0" 0 $?
+release_run --module github.com/mitstack-eu/block-kit --version v0.102.0
+check "a block-kit release that opens bumps and names refusals exits 0" 0 "$STATUS"
+
+# The write token reaches each repository requiring an older release, and no other.
+assert_reach "the write token reaches exactly the repositories requiring an older release" "auto-merge-off,holds-older-bump,no-manifest,no-required-check,requires-kit,ruleset-check,ruleset-without-check"
+
+# The plan reads with the read-only token, the bump writes with the write token, and go fetches with the read-only one.
+assert_gh_called "the plan lists the installation with the read-only token" "fake-read-token api" "installation/repositories"
+assert_gh_called "the plan reads each go.mod with the read-only token" "fake-read-token api" "repos/mitstack-eu/requires-kit/contents/go.mod"
+assert_gh_called "the bump opens its pull request with the write token" "fake-write-token pr create"
+assert_gh_not_called "no pull request is read or touched through the read-only token" "fake-read-token pr "
+assert_gh_not_called "the bump never lists the installation again" "fake-write-token" "installation/repositories"
+assert_log "$GO_LOG" held "go get runs with the read-only token, which reaches every private module of the installation" "fake-read-token" "get github.com/mitstack-eu/block-kit@v0.102.0"
+assert_log "$GO_LOG" absent "no go command holds the write token" "fake-write-token"
+assert_only_installed_asked "the run asks gh about no repository the installation does not list"
+
+# No repository's name reaches the run log or the step summary; a member reads each one's numeric id.
+assert_names_hidden "a block-kit release"
+OUT="$SUMMARY" assert_out_contains "the step summary carries the plan's closing line" "open-kit-bumps: block-kit v0.102.0: 15 listed, 7 to bump, 3 up to date, 1 skipped, 0 failed"
+OUT="$SUMMARY" assert_out_contains "the step summary carries the bump's closing line" "open-kit-bumps: block-kit v0.102.0: 4 opened, 0 already open, 3 refused, 0 failed"
+OUT="$SUMMARY" assert_out_contains "the step summary names a refused repository by its id" "refused: repository ${ID[auto-merge-off]}:"
+if grep -qF '::add-mask::' <<<"$SUMMARY"; then bad "the step summary carries no mask command"; else ok; fi
 
 # A block repository requiring block-kit v0.101.0 gets one bump with auto-merge armed.
 assert_branch_file_has "the bump raises the kit requirement" requires-kit "$BUMP" go.mod $'\tgithub.com/mitstack-eu/block-kit v0.102.0'
@@ -343,7 +425,7 @@ assert_branch_file_has "the bump moves kit-ref with it" requires-kit "$BUMP" .gi
 assert_branch_file_lacks "no workflow line names the old kit release" requires-kit "$BUMP" .github/workflows/ci.yml "v0.101.0"
 assert_gh_called "a pull request opens from the bump branch onto main" "pr create" "mitstack-eu/requires-kit" "--head $BUMP" "--base main"
 assert_gh_called "auto-merge is armed on it as a squash" "pr merge" "https://github.com/mitstack-eu/requires-kit/pull/100" "--auto" "--squash"
-assert_out_contains "the run names the pull request it opened" "opened https://github.com/mitstack-eu/requires-kit/pull/100"
+assert_out_contains "the run names the pull request it opened by its repository's id and its number" "opened: repository ${ID[requires-kit]}, pull request #100"
 
 # A repository requiring only block-kit/helpers/healthz gets no pull request when the main kit module releases.
 assert_no_bump_branch "a repository requiring only another module of the kit gets no branch" requires-only-healthz
@@ -352,22 +434,21 @@ assert_gh_not_called "a repository requiring only another module of the kit gets
 # A repository already past the release gets no pull request.
 assert_no_bump_branch "a repository already past the release gets no branch" already-past
 assert_gh_not_called "a repository already past the release gets no pull request" "pr create" "mitstack-eu/already-past"
-assert_out_contains "the run says the repository is already past the release" "up to date: mitstack-eu/already-past requires github.com/mitstack-eu/block-kit v0.103.0"
+assert_out_contains "the run says the repository is already past the release" "up to date: repository ${ID[already-past]} requires github.com/mitstack-eu/block-kit v0.103.0"
 
 # A repository whose main requires no status check gets no pull request, and the job names it.
 assert_no_bump_branch "a repository whose main requires no check gets no branch" no-required-check
 assert_gh_not_called "a repository whose main requires no check gets no pull request" "pr create" "mitstack-eu/no-required-check"
-assert_out_contains "the run names the repository whose main requires no check as refused" "refused: mitstack-eu/no-required-check"
-assert_out_contains "the refusal says why" "requires no status check"
+assert_out_contains "the run names the repository whose main requires no check as refused, saying why" "refused: repository ${ID[no-required-check]}: its main branch requires no status check"
 
 # A ruleset's required check counts like branch protection's, and a ruleset requiring none leaves the branch unchecked.
 assert_gh_called "a repository whose only required check comes from a ruleset gets its pull request" "pr create" "mitstack-eu/ruleset-check" "--head $BUMP"
 assert_no_bump_branch "a repository whose ruleset requires no check gets no branch" ruleset-without-check
-assert_out_contains "the run names the repository whose ruleset requires no check as refused" "refused: mitstack-eu/ruleset-without-check"
+assert_out_contains "the run names the repository whose ruleset requires no check as refused" "refused: repository ${ID[ruleset-without-check]}:"
 
 # A repository with auto-merge switched off gets no pull request, and the job names it.
 assert_no_bump_branch "a repository with auto-merge off gets no branch" auto-merge-off
-assert_out_contains "the run names the repository with auto-merge off as refused" "refused: mitstack-eu/auto-merge-off"
+assert_out_contains "the run names the repository with auto-merge off as refused" "refused: repository ${ID[auto-merge-off]}: auto-merge is switched off"
 
 # A repository holding an open bump for an older kit release has it closed, and one for the newer release replaces it.
 assert_gh_called "the older bump is closed" "pr close 7" "mitstack-eu/holds-older-bump"
@@ -386,42 +467,41 @@ if branch_file no-manifest "$BUMP" manifest.yaml >/dev/null; then bad "a reposit
 # An archived repository gets nothing, and the run names it as skipped.
 assert_no_bump_branch "an archived repository gets no branch" archived-block
 assert_gh_not_called "an archived repository gets no pull request" "pr create" "mitstack-eu/archived-block"
-assert_out_contains "the run names the archived repository as skipped" "skipped (archived): mitstack-eu/archived-block"
-assert_out_contains "the run's closing line counts the archived repository as skipped" "1 skipped"
+assert_out_contains "the run names the archived repository as skipped" "skipped (archived): repository ${ID[archived-block]}"
 
-# A repository already on the release and a repository requiring no kit get nothing.
-assert_gh_not_called "the talos block, already on v0.102.0, gets no block-kit bump" "pr create" "mitstack-eu/talos-block"
+# A repository already on the release, one requiring no kit and the kits themselves get nothing.
+assert_gh_not_called "the block already on v0.102.0 gets no block-kit bump" "pr create" "mitstack-eu/other-kit-block"
 assert_gh_not_called "a repository requiring no kit gets no pull request" "pr create" "mitstack-eu/no-go-mod-requirement"
-assert_gh_not_called "the run never asks a repository outside the installation" "repos/mitstack-eu/mitstack/"
+assert_no_bump_branch "the released kit's own repository gets no branch" block-kit
 
-# --- a talos-cluster-kit release, whose operator module is tagged with it ---
-TBUMP="kit-bump/talos-cluster-kit-v0.239.0"
-: >"$LOG"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/talos-cluster-kit --sibling github.com/mitstack-eu/talos-cluster-kit/operator --version v0.239.0 2>&1)"
-check "a talos-cluster-kit release exits 0" 0 $?
-assert_branch_file_has "the bump raises talos-cluster-kit" talos-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/talos-cluster-kit v0.239.0'
-assert_branch_file_has "the bump raises the operator module released with it" talos-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/talos-cluster-kit/operator v0.239.0'
-assert_branch_file_has "the bump leaves block-kit where it was" talos-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/block-kit v0.102.0'
-assert_branch_file_contains "the block-kit workflow ref stays, since block-kit did not release" talos-block "$TBUMP" .github/workflows/ci.yml "publish-block.yml@v0.101.0"
-assert_branch_file_contains "the release note names the talos-cluster-kit release" talos-block "$TBUMP" manifest.yaml "1.4.3: the block builds on talos-cluster-kit v0.239.0"
-assert_gh_called "a talos-cluster-kit bump opens in the talos block" "pr create" "mitstack-eu/talos-block" "--head $TBUMP"
-assert_gh_not_called "no block-kit repository gets a talos-cluster-kit bump" "pr create" "mitstack-eu/requires-kit"
+# --- another kit's release, whose operator module is tagged with it ---------
+TBUMP="kit-bump/other-kit-v0.239.0"
+release_run --module github.com/mitstack-eu/other-kit --sibling github.com/mitstack-eu/other-kit/operator --version v0.239.0
+check "another kit's release exits 0" 0 "$STATUS"
+assert_reach "another kit's write token reaches only the block requiring it" "other-kit-block"
+assert_branch_file_has "the bump raises the other kit" other-kit-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/other-kit v0.239.0'
+assert_branch_file_has "the bump raises the operator module released with it" other-kit-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/other-kit/operator v0.239.0'
+assert_branch_file_has "the bump leaves block-kit where it was" other-kit-block "$TBUMP" go.mod $'\tgithub.com/mitstack-eu/block-kit v0.102.0'
+assert_branch_file_contains "the block-kit workflow ref stays, since block-kit did not release" other-kit-block "$TBUMP" .github/workflows/ci.yml "publish-block.yml@v0.101.0"
+assert_branch_file_contains "the release note names the other kit's release" other-kit-block "$TBUMP" manifest.yaml "1.4.3: the block builds on other-kit v0.239.0"
+assert_gh_called "the other kit's bump opens in the block requiring it" "pr create" "mitstack-eu/other-kit-block" "--head $TBUMP"
+assert_gh_not_called "no block-kit repository gets the other kit's bump" "pr create" "mitstack-eu/requires-kit"
+assert_names_hidden "another kit's release"
 
 # --- the same block-kit release run again, with one repository unreadable ---
-: >"$LOG"
 echo "[{\"number\":100,\"headRefName\":\"$BUMP\",\"url\":\"https://github.com/mitstack-eu/requires-kit/pull/100\"}]" >"$API/requires-kit/prs.json"
 rm "$API/no-required-check/branch.json"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.102.0 2>&1)"
-check "a run where one repository cannot be read exits 1" 1 $?
-assert_out_contains "the run names the bump an earlier run of the release opened" "already open: https://github.com/mitstack-eu/requires-kit/pull/100"
+release_run --module github.com/mitstack-eu/block-kit --version v0.102.0
+check "a run where one repository cannot be read exits 1" 1 "$STATUS"
+assert_out_contains "the run names the bump an earlier run of the release opened" "already open: repository ${ID[requires-kit]}, pull request #100"
 assert_gh_not_called "a repository holding this release's bump gets no second pull request" "pr create" "mitstack-eu/requires-kit"
 assert_gh_called "auto-merge is armed again on the bump an earlier run opened" "pr merge" "https://github.com/mitstack-eu/requires-kit/pull/100" "--auto"
-assert_out_contains "the run names the repository whose protection could not be read as failed" "failed: mitstack-eu/no-required-check"
-assert_out_contains "the repositories after the failure are still judged" "refused: mitstack-eu/auto-merge-off"
+assert_out_contains "the run names the repository whose protection could not be read as failed" "failed: repository ${ID[no-required-check]}: its required checks or auto-merge setting could not be read"
+assert_out_contains "the repositories after the failure are still judged" "refused: repository ${ID[auto-merge-off]}:"
+assert_names_hidden "a run with a failure"
 
 # --- a release whose version an untagged commit's pseudo-version sorts below ---
-: >"$LOG"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
 assert_branch_file_has "a block on a pseudo-version below the release is bumped" on-pseudo-version "kit-bump/block-kit-v0.103.1" go.mod "require github.com/mitstack-eu/block-kit v0.103.1"
 
 # --- failures a run must not read as success ---
@@ -430,105 +510,72 @@ sed -i 's/^  version: 1.4.2$/  version: 1.4/' "$WORK/bad-manifest-version/manife
 commit_fixture bad-manifest-version "a spec.version with no patch level"
 new_block unreadable-protection github.com/mitstack-eu/block-kit@v0.101.0
 echo '{"name":"main","protected":true}' >"$API/unreadable-protection/branch.json"
-{
-  printf '{"total_count":2,"repositories":['
-  printf '{"full_name":"mitstack-eu/bad-manifest-version","name":"bad-manifest-version","default_branch":"main","archived":false},'
-  printf '{"full_name":"mitstack-eu/unreadable-protection","name":"unreadable-protection","default_branch":"main","archived":false}'
-  printf ']}\n'
-} >"$API/installation.json"
-: >"$LOG"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
-check "a run where a block's manifest cannot be raised exits 1" 1 $?
-assert_out_contains "the block whose manifest could not be raised is named as failed" "failed: mitstack-eu/bad-manifest-version"
+install_app_on bad-manifest-version unreadable-protection
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+check "a run where a block's manifest cannot be raised exits 1" 1 "$STATUS"
+assert_out_contains "the block whose manifest could not be raised is named as failed" "failed: repository ${ID[bad-manifest-version]}:"
 assert_gh_not_called "a block whose manifest could not be raised gets no pull request" "pr create" "mitstack-eu/bad-manifest-version"
-assert_out_contains "a branch read that carries no protection is named as failed" "failed: mitstack-eu/unreadable-protection"
-if grep -qF "refused: mitstack-eu/unreadable-protection" <<<"$OUT"; then
-  bad "a branch read that carries no protection is not taken for a branch requiring no check"
-else ok; fi
+assert_out_contains "a branch read that carries no protection is named as failed" "failed: repository ${ID[unreadable-protection]}:"
+if grep -qF "refused: repository ${ID[unreadable-protection]}" <<<"$OUT"; then bad "a branch read that carries no protection is not taken for a branch requiring no check"; else ok; fi
+assert_names_hidden "a run whose bumps fail"
 
-echo '{"total_count":0,"repositories":[]}' >"$API/installation.json"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
-check "a run whose installation reaches no repository exits 1" 1 $?
-assert_out_contains "the run says the installation reaches no repository" "the installation reaches no repository"
+# A go.mod the plan cannot read fails the run, and the others still get their bump.
+new_block unreadable-go-mod github.com/mitstack-eu/block-kit@v0.101.0
+touch "$API/unreadable-go-mod/contents-fails"
+echo '[]' >"$API/requires-kit/prs.json"
+install_app_on unreadable-go-mod requires-kit
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+check "a run where one go.mod cannot be read exits 1" 1 "$STATUS"
+assert_out_contains "the repository whose go.mod could not be read is named as failed" "failed: repository ${ID[unreadable-go-mod]}: its go.mod could not be read"
+assert_reach "the write token still reaches the repository the plan could read" "requires-kit"
+assert_gh_called "the readable repository still gets its bump" "pr create" "mitstack-eu/requires-kit" "--head kit-bump/block-kit-v0.103.1"
+assert_names_hidden "a run with an unreadable go.mod"
+
+# --- installations the plan finds nothing in ---------------------------------
+rm "$API/installation.json"
+INSTALLED=()
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+check "a run whose installation cannot be listed exits 1" 1 "$STATUS"
+assert_out_contains "the run says the installation could not be listed" "the installation's repositories could not be listed"
+if [ -z "$REACH" ]; then ok; else bad "a listing that failed hands the write token no repository: got '$REACH'"; fi
+
+install_app_on
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+check "a run whose installation reaches no repository exits 0" 0 "$STATUS"
+if [ -z "$REACH" ]; then ok; else bad "an installation reaching no repository mints no write token: got '$REACH'"; fi
+assert_out_contains "the closing line counts nothing" "open-kit-bumps: block-kit v0.103.1: 0 listed, 0 to bump, 0 up to date, 0 skipped, 0 failed"
+assert_gh_not_called "an installation reaching no repository opens nothing" "pr create"
 
 # --- an installation reaching only archived repositories ---
-{
-  printf '{"total_count":2,"repositories":['
-  printf '{"full_name":"mitstack-eu/archived-block","name":"archived-block","default_branch":"main","archived":true},'
-  printf '{"full_name":"mitstack-eu/second-archived","name":"second-archived","default_branch":"main","archived":true}'
-  printf ']}\n'
-} >"$API/installation.json"
-: >"$LOG"
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version v0.103.1 2>&1)"
-check "a run whose installation reaches only archived repositories exits 0" 0 $?
-assert_out_contains "the run names the first archived repository as skipped" "skipped (archived): mitstack-eu/archived-block"
-assert_out_contains "the run names the second archived repository as skipped" "skipped (archived): mitstack-eu/second-archived"
-assert_out_contains "the closing line counts both as skipped and nothing else" "open-kit-bumps: block-kit v0.103.1: 0 opened, 0 up to date, 0 refused, 2 skipped, 0 failed"
+mkdir -p "$API/second-archived"
+printf '{"full_name":"mitstack-eu/second-archived","default_branch":"main","allow_auto_merge":true,"archived":true}\n' >"$API/second-archived/repo.json"
+install_app_on archived-block second-archived
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+check "a run whose installation reaches only archived repositories exits 0" 0 "$STATUS"
+assert_out_contains "the run names the first archived repository as skipped" "skipped (archived): repository ${ID[archived-block]}"
+assert_out_contains "the run names the second archived repository as skipped" "skipped (archived): repository ${ID[second-archived]}"
+assert_out_contains "the closing line counts both as skipped and nothing else" "open-kit-bumps: block-kit v0.103.1: 2 listed, 0 to bump, 0 up to date, 2 skipped, 0 failed"
 assert_gh_not_called "an archived repository's go.mod is never read" "contents/go.mod"
+assert_names_hidden "a run over archived repositories"
 
 # --- input refused where it enters ---
-OUT="$(bash "$SCRIPT" --module github.com/mitstack-eu/block-kit --version 0.102.0 2>&1)"
-check "a version without its v is refused" 2 $?
-assert_out_contains "the refusal names the version" "0.102.0"
-
-OUT="$(bash "$SCRIPT" --version v0.102.0 2>&1)"
-check "a run naming no module is refused" 2 $?
-
-OUT="$(bash "$SCRIPT" --module 'github.com/mitstack-eu/block-kit;rm' --version v0.102.0 2>&1)"
-check "a module path outside the module path shape is refused" 2 $?
-
-# --- the repositories the App's token may reach ---
-# token_list <list> runs --token-repositories on list, leaving the printed list in LIST, both streams in OUT and the exit status in STATUS.
-token_list() {
-  local err="$ROOT/token-list.err"
-  LIST="$(MITSTACK_KIT_BUMP_REPOSITORIES="$1" bash "$SCRIPT" --token-repositories 2>"$err")"
-  STATUS=$?
-  OUT="$LIST"$'\n'"$(cat "$err")"
+refused() { # refused <desc> <argument>... runs the script with the read-only token and wants exit 2
+  local desc=$1; shift
+  OUT="$(GH_TOKEN=fake-read-token bash "$SCRIPT" "$@" 2>&1)"
+  check "$desc" 2 $?
 }
+refused "a version without its v is refused" --plan "$ROOT/refused" --module github.com/mitstack-eu/block-kit --version 0.102.0
+assert_out_contains "the refusal names the version" "0.102.0"
+refused "a plan naming no module is refused" --plan "$ROOT/refused" --version v0.102.0
+refused "a module path outside the module path shape is refused" --plan "$ROOT/refused" --module 'github.com/mitstack-eu/block-kit;rm' --version v0.102.0
+refused "a run naming neither a plan nor a bump is refused" --module github.com/mitstack-eu/block-kit --version v0.102.0
+assert_out_contains "the refusal names the first argument as unknown" "unknown argument --module"
 
-OUT="$(env -u MITSTACK_KIT_BUMP_REPOSITORIES bash "$SCRIPT" --token-repositories 2>&1)"
-check "an unset list of repositories is refused" 2 $?
-assert_out_contains "the refusal of an unset list says it names no repository" "MITSTACK_KIT_BUMP_REPOSITORIES names no repository"
-
-OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES=$' , ,\n ,' bash "$SCRIPT" --token-repositories 2>&1)"
-check "a list of only spaces and commas is refused" 2 $?
-assert_out_contains "the refusal of a blank list says it names no repository" "MITSTACK_KIT_BUMP_REPOSITORIES names no repository"
-
-OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES='first-block,*' bash "$SCRIPT" --token-repositories 2>&1)"
-check "a wildcard in the list is refused" 2 $?
-assert_out_contains "the refusal names the wildcard as no bare repository name" "'*' is not a bare repository name"
-
-OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES='mitstack-eu/first-block' bash "$SCRIPT" --token-repositories 2>&1)"
-check "a name carrying its owner is refused" 2 $?
-assert_out_contains "the refusal names the name with a slash" "'mitstack-eu/first-block' is not a bare repository name"
-
-OUT="$(MITSTACK_KIT_BUMP_REPOSITORIES=$'first-block, second-block\nthird_block  fourth.block,' bash "$SCRIPT" --token-repositories 2>&1)"
-check "a list in mixed separators is accepted" 0 $?
-if [ "$OUT" = "first-block,second-block,third_block,fourth.block" ]; then ok; else
-  bad "a list in mixed separators is printed comma-joined: got '$OUT'"
-fi
-
-# A name bash's echo reads as an option would print nothing and hand the token action an empty list.
-for entry in -n -e -E -ne; do
-  token_list "$entry"
-  check "a list of only $entry is refused" 2 "$STATUS"
-  assert_out_contains "the refusal names $entry as no bare repository name" "'$entry' is not a bare repository name"
-  if [ -z "$LIST" ]; then ok; else bad "a list of only $entry prints no list: got '$LIST'"; fi
-done
-
-token_list -block
-check "a name starting with a hyphen is refused" 2 "$STATUS"
-assert_out_contains "the refusal names the name starting with a hyphen" "'-block' is not a bare repository name"
-
-for entry in . ..; do
-  token_list "$entry"
-  check "the name $entry is refused" 2 "$STATUS"
-  assert_out_contains "the refusal names $entry as no bare repository name" "'$entry' is not a bare repository name"
-done
-
-token_list .github
-check "a name starting with a dot, such as .github, is accepted" 0 "$STATUS"
-if [ "$LIST" = .github ]; then ok; else bad "the list .github is printed as it is: got '$LIST'"; fi
+install_app_on
+release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
+OUT="$(GH_TOKEN=fake-write-token bash "$SCRIPT" --bump "$ROOT/plan" 2>&1)"
+check "a bump with no read-only token for go is refused" 2 $?
+assert_out_contains "the refusal names the missing token" "MODULE_READ_TOKEN"
 
 echo "open-kit-bumps_test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
