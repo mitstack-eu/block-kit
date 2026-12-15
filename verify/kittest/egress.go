@@ -148,8 +148,7 @@ func (r *EgressRecorder) reachAnswer(target string) error {
 	return conn.Close()
 }
 
-// relayEach asks who answers for each request the tunnel carries, so a test that swaps its server between two calls
-// over one kept tunnel reaches the new one. A request it cannot relay ends the tunnel, as a dead host would.
+// relayEach asks who answers for each request the tunnel carries, so a test that swaps its server over a kept tunnel reaches the new one.
 func (r *EgressRecorder) relayEach(conn net.Conn, target string) {
 	defer func() { _ = conn.Close() }()
 	reader := bufio.NewReader(conn)
@@ -315,10 +314,7 @@ func CheckReaches(manifest []byte, targets []string) (ReachesCheck, error) {
 	if err != nil {
 		return ReachesCheck{}, fmt.Errorf("reading the manifest's spec.reaches: %w", err)
 	}
-	var entries []string
-	if parsed.Block != nil {
-		entries = parsed.Block.Spec.Reaches
-	}
+	entries := parsed.Block.Spec.Reaches
 	templates := make([]contract.ReachTemplate, len(entries))
 	for i, entry := range entries {
 		if templates[i], err = contract.ParseReachTemplate(entry); err != nil {
@@ -340,7 +336,6 @@ func CheckReaches(manifest []byte, targets []string) (ReachesCheck, error) {
 	return check, nil
 }
 
-// admitAll marks every template admitting target as reached and reports whether any did.
 func admitAll(templates []contract.ReachTemplate, target string, reached []bool) bool {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -359,9 +354,7 @@ func admitAll(templates []contract.ReachTemplate, target string, reached []bool)
 	return admitted
 }
 
-// RunRecordingEgress runs the tests with HTTPS_PROXY at an EgressRecorder answering through answer, and NO_PROXY
-// cleared so no call skips it. It then fails the run for each host the tests reached that spec.reaches in manifest
-// lacks and, after a whole run that passed, for each entry the tests never reached. TestMain returns its result.
+// RunRecordingEgress runs the tests through an EgressRecorder and fails the run for each host spec.reaches lacks, and after a whole passing run for each entry no test reached.
 func RunRecordingEgress(m *testing.M, manifest []byte, answer func(target string) (string, error)) int {
 	recorder, err := StartEgressRecorder(answer)
 	if err != nil {

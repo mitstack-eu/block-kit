@@ -1,16 +1,23 @@
 package kittest
 
 import (
-	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
@@ -18,68 +25,116 @@ import (
 const (
 	runMainSetting  = "KITTEST_RUN_MAIN"
 	runMainValue    = "1"
+	lookupsSetting  = "KITTEST_LOOKUPS_FILE"
 	egressTestToken = "kittest-egress-token"
-	mainListenLimit = 10 * time.Second
-	mainListenProbe = 20 * time.Millisecond
 	tokenFileMode   = 0o600
 )
 
+var mainListenLimit = 10 * time.Second
+
 // clearedSettings never pass from the test process to the block's, so each run names its own route out.
-var clearedSettings = []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", egressnames.GuardAddressSetting, egressnames.TokenFileSetting}
+var clearedSettings = []string{
+	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+	egressnames.GuardAddressSetting, egressnames.TokenFileSetting,
+}
 
 // OperatorProcess says how AssertCallsOutThroughTheGuard runs a block's own main and makes it call out.
 type OperatorProcess struct {
-	// ListenSetting names the setting main reads its listen address from, such as LISTEN_ADDR.
 	ListenSetting string
-	// Env holds every further setting main needs, each as NAME=value.
-	Env []string
-	// CallOut sends the process serving at base, such as http://127.0.0.1:8080, a request that makes it call out, and
-	// returns once the process has answered.
-	CallOut func(tb testing.TB, base string)
+	Manifest      []byte
+	Env           []string
+	CallOut       func(tb testing.TB, base string)
 }
 
-// RunMainWhenAsked runs main in place of the tests when AssertCallsOutThroughTheGuard started this test binary as the
-// block's own process, so TestMain calls it before anything else.
+// RunMainWhenAsked runs main in place of the tests when AssertCallsOutThroughTheGuard started this test binary as the block's process.
 func RunMainWhenAsked(main func()) {
 	if os.Getenv(runMainSetting) != runMainValue {
 		return
 	}
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: refuseLookup(os.Getenv(lookupsSetting))}
 	main()
 	os.Exit(0)
 }
 
-type egressRoutes struct {
-	guard, direct []EgressTunnel
+// refuseLookup fails each name main resolves itself, since a call through a proxy leaves the name to the proxy.
+func refuseLookup(file string) func(context.Context, string, string) (net.Conn, error) {
+	return func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go noteLookup(server, file)
+		return client, nil
+	}
 }
 
-// AssertCallsOutThroughTheGuard runs the block's main twice from this test binary, whose TestMain must call
-// RunMainWhenAsked. With the egress guard's settings named, every call out must reach the guard carrying the copy's
-// token. With none named, the calls must go out through HTTPS_PROXY as before, carrying no token.
+func noteLookup(conn net.Conn, file string) {
+	defer func() { _ = conn.Close() }()
+	name := "a name whose query could not be read"
+	if question, err := readQuestion(conn); err == nil {
+		name = strings.TrimSuffix(question.Name.String(), ".")
+	}
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, tokenFileMode)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kittest: noting the lookup of %s: %v\n", name, err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := fmt.Fprintln(f, name); err != nil {
+		fmt.Fprintf(os.Stderr, "kittest: noting the lookup of %s: %v\n", name, err)
+	}
+}
+
+func readQuestion(conn net.Conn) (dnsmessage.Question, error) {
+	var size [2]byte
+	if _, err := io.ReadFull(conn, size[:]); err != nil {
+		return dnsmessage.Question{}, err
+	}
+	query := make([]byte, binary.BigEndian.Uint16(size[:]))
+	if _, err := io.ReadFull(conn, query); err != nil {
+		return dnsmessage.Question{}, err
+	}
+	var parser dnsmessage.Parser
+	if _, err := parser.Start(query); err != nil {
+		return dnsmessage.Question{}, err
+	}
+	return parser.Question()
+}
+
+type egressRoutes struct {
+	guard, direct []EgressTunnel
+	lookups       []string
+	output        string
+}
+
+// AssertCallsOutThroughTheGuard runs the block's main with the egress guard's settings and without them, and fails unless every call out takes the route each run names to a host spec.reaches admits.
 func AssertCallsOutThroughTheGuard(tb testing.TB, p OperatorProcess) {
 	tb.Helper()
-	tokenDir, err := os.MkdirTemp("", "kittest-egress-")
-	if err != nil {
-		tb.Fatalf("making a folder for the copy's token: %v", err)
+	if len(p.Manifest) == 0 {
+		tb.Fatal("OperatorProcess.Manifest is empty; pass the block's manifest so each call out is held against spec.reaches")
 	}
-	defer func() { _ = os.RemoveAll(tokenDir) }()
-	tokenFile := filepath.Join(tokenDir, "token")
+	dir, err := os.MkdirTemp("", "kittest-egress-")
+	if err != nil {
+		tb.Fatalf("making a folder for the guard's token: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	tokenFile := filepath.Join(dir, "token")
 	if err := os.WriteFile(tokenFile, []byte(egressTestToken), tokenFileMode); err != nil {
-		tb.Fatalf("writing the copy's token: %v", err)
+		tb.Fatalf("writing the guard's token: %v", err)
 	}
 
-	guarded, err := callsOut(tb, p, func(guard string) []string {
+	guarded, err := callsOut(tb, p, filepath.Join(dir, "guarded-lookups"), func(guard string) []string {
 		return []string{egressnames.GuardAddressSetting + "=" + guard, egressnames.TokenFileSetting + "=" + tokenFile}
 	})
 	if err != nil {
 		tb.Fatalf("with a guard named: %v", err)
 	}
 	checkGuarded(tb, guarded)
+	checkProcess(tb, p.Manifest, "with a guard named", guarded)
 
-	unguarded, err := callsOut(tb, p, func(string) []string { return nil })
+	unguarded, err := callsOut(tb, p, filepath.Join(dir, "unguarded-lookups"), func(string) []string { return nil })
 	if err != nil {
 		tb.Fatalf("with no guard named: %v", err)
 	}
 	checkUnguarded(tb, unguarded)
+	checkProcess(tb, p.Manifest, "with no guard named", unguarded)
 }
 
 func checkGuarded(tb testing.TB, routes egressRoutes) {
@@ -93,7 +148,7 @@ func checkGuarded(tb testing.TB, routes egressRoutes) {
 	}
 	for _, tunnel := range routes.guard {
 		if tunnel.ProxyAuthorization != "Bearer "+egressTestToken {
-			tb.Errorf("with a guard named, the tunnel to %s reached the guard without the copy's token", tunnel.Target)
+			tb.Errorf("with a guard named, the tunnel to %s reached the guard without the token its settings name", tunnel.Target)
 		}
 	}
 }
@@ -101,12 +156,28 @@ func checkGuarded(tb testing.TB, routes egressRoutes) {
 func checkUnguarded(tb testing.TB, routes egressRoutes) {
 	tb.Helper()
 	if len(routes.direct) == 0 {
-		tb.Error("with no guard named, no call out went through HTTPS_PROXY, where it went before the guard")
+		tb.Error("with no guard named, no call out went through HTTPS_PROXY")
 	}
 	for _, tunnel := range routes.direct {
 		if tunnel.ProxyAuthorization != "" {
 			tb.Errorf("with no guard named, the tunnel to %s carried a Proxy-Authorization meant for a guard", tunnel.Target)
 		}
+	}
+}
+
+func checkProcess(tb testing.TB, manifest []byte, run string, routes egressRoutes) {
+	tb.Helper()
+	tb.Logf("%s, the block's main wrote: %s", run, routes.output)
+	if len(routes.lookups) > 0 {
+		tb.Errorf("%s, main looked up %v itself, so those calls went past every proxy", run, routes.lookups)
+	}
+	check, err := CheckReaches(manifest, append(targetsOf(routes.guard), targetsOf(routes.direct)...))
+	if err != nil {
+		tb.Errorf("%s: %v", run, err)
+		return
+	}
+	for _, problem := range unlistedProblems(check) {
+		tb.Errorf("%s, spec.reaches check: %s", run, problem)
 	}
 }
 
@@ -118,9 +189,8 @@ func targetsOf(tunnels []EgressTunnel) []string {
 	return targets
 }
 
-// callsOut runs main with the settings guardSettings gives for a stand-in guard, and HTTPS_PROXY at a stand-in for the
-// route out a copy takes without one, then reports which of the two each call out reached.
-func callsOut(tb testing.TB, p OperatorProcess, guardSettings func(guardAddress string) []string) (egressRoutes, error) {
+// callsOut runs main with guardSettings for a stand-in guard and HTTPS_PROXY at a second recorder, and reports which of the two each call out reached.
+func callsOut(tb testing.TB, p OperatorProcess, lookupsFile string, guardSettings func(guardAddress string) []string) (egressRoutes, error) {
 	tb.Helper()
 	guard, err := StartEgressRecorder(nil)
 	if err != nil {
@@ -137,14 +207,30 @@ func callsOut(tb testing.TB, p OperatorProcess, guardSettings func(guardAddress 
 		return egressRoutes{}, err
 	}
 	settings := append(slices.Clone(p.Env), guardSettings(guard.Address())...)
-	settings = append(settings, p.ListenSetting+"="+addr, "HTTPS_PROXY="+direct.ProxyURL(), runMainSetting+"="+runMainValue)
-	stop, err := startMain(addr, settings)
+	settings = append(settings, p.ListenSetting+"="+addr, "HTTPS_PROXY="+direct.ProxyURL(),
+		runMainSetting+"="+runMainValue, lookupsSetting+"="+lookupsFile)
+	process, err := startMain(addr, settings)
 	if err != nil {
 		return egressRoutes{}, err
 	}
-	defer stop()
+	defer process.stop()
 	p.CallOut(tb, "http://"+addr)
-	return egressRoutes{guard: guard.Tunnels(), direct: direct.Tunnels()}, nil
+	process.stop()
+	lookups, err := readLookups(lookupsFile)
+	return egressRoutes{guard: guard.Tunnels(), direct: direct.Tunnels(), lookups: lookups, output: process.output.String()}, err
+}
+
+func readLookups(file string) ([]string, error) {
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the names the block's main looked up: %w", err)
+	}
+	names := strings.Fields(string(raw))
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 func freeLoopbackAddress() (string, error) {
@@ -156,37 +242,67 @@ func freeLoopbackAddress() (string, error) {
 	return addr, listener.Close()
 }
 
-// startMain starts this test binary as the block's process and returns once it listens on addr, with the stop that
-// ends it.
-func startMain(addr string, settings []string) (func(), error) {
-	var output bytes.Buffer
+// namedOutput keeps what main writes and closes named once that holds the address main was told to listen on.
+type namedOutput struct {
+	mu      sync.Mutex
+	text    strings.Builder
+	address string
+	named   chan struct{}
+}
+
+func (o *namedOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.text.Write(p)
+	if o.address != "" && strings.Contains(o.text.String(), o.address) {
+		close(o.named)
+		o.address = ""
+	}
+	return len(p), nil
+}
+
+func (o *namedOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
+}
+
+type mainProcess struct {
+	output *namedOutput
+	stop   func()
+}
+
+// startMain starts this test binary as the block's process and returns once main has written addr, the signal that it listens there.
+func startMain(addr string, settings []string) (mainProcess, error) {
+	output := &namedOutput{address: addr, named: make(chan struct{})}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = settingsOver(os.Environ(), settings)
-	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting the block's main: %w", err)
+		return mainProcess{}, fmt.Errorf("starting the block's main: %w", err)
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	stop := func() { _ = cmd.Process.Kill(); <-exited }
-	deadline := time.NewTimer(mainListenLimit)
-	defer deadline.Stop()
-	probe := time.NewTicker(mainListenProbe)
-	defer probe.Stop()
-	for {
-		if conn, err := net.DialTimeout("tcp", addr, mainListenProbe); err == nil {
-			_ = conn.Close()
-			return stop, nil
-		}
-		select {
-		case <-exited:
-			return nil, fmt.Errorf("the block's main ended before it listened on %s, writing: %s", addr, output.String())
-		case <-deadline.C:
-			stop()
-			return nil, fmt.Errorf("the block's main did not listen on %s within %s, writing: %s", addr, mainListenLimit, output.String())
-		case <-probe.C:
-		}
+	var once sync.Once
+	process := mainProcess{output: output, stop: func() { once.Do(func() { _ = cmd.Process.Kill(); <-exited }) }}
+	limit := time.NewTimer(mainListenLimit)
+	defer limit.Stop()
+	select {
+	case <-output.named:
+	case <-exited:
+		return mainProcess{}, fmt.Errorf("the block's main ended before it wrote the address %s it listens on, writing: %s", addr, output.String())
+	case <-limit.C:
+		process.stop()
+		return mainProcess{}, fmt.Errorf("the block's main did not write the address %s it listens on within %s; log it once main listens there. It wrote: %s",
+			addr, mainListenLimit, output.String())
 	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		process.stop()
+		return mainProcess{}, fmt.Errorf("the block's main wrote the address %s before it listened there; log it once main listens: %w", addr, err)
+	}
+	_ = conn.Close()
+	return process, nil
 }
 
 // settingsOver drops from environ every setting the block's process gets afresh, then adds settings.

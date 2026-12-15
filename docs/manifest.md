@@ -531,9 +531,9 @@ the platform, which is to fill and admit hosts with them.
 labels, placeholders and port. `contract.IsReachLabel` and
 `contract.IsReachHost` judge a filled value and a filled host by the same
 rules the parser holds. `ReachTemplate.Admits` reports whether one entry
-names a given host and port. The kit's test check in
+names a given host and port. The test check in
 [Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
-uses it, so a block's tests reach it through that check.
+uses it to judge each host a block's tests call.
 
 ## The sections of a capability manifest
 
