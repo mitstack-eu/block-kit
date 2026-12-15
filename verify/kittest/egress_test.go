@@ -270,6 +270,45 @@ func TestAssertCallsOutThroughTheGuard_PassesAMainThatStartsTheForwarderFirst(t 
 	}
 }
 
+func TestAssertCallsOutThroughTheGuard_RefusesToRunInsideTheProcessItStarted(t *testing.T) {
+	t.Setenv(kittest.RunMainSetting, kittest.RunMainValue)
+
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator())
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "RunMainWhenAsked") {
+		t.Errorf("AssertCallsOutThroughTheGuard inside the process it started failed %v, logging %q; want it refused naming RunMainWhenAsked, so a TestMain without it starts no further process", rec.failed, logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_RefusesAProcessMissingItsListenSettingOrCallOut(t *testing.T) {
+	noListen := fakeOperator()
+	noListen.ListenSetting = ""
+	noCallOut := fakeOperator()
+	noCallOut.CallOut = nil
+	for _, tc := range []struct {
+		name    string
+		process kittest.OperatorProcess
+		want    string
+	}{
+		{"no listen setting", noListen, "ListenSetting"},
+		{"no call out", noCallOut, "CallOut"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := runAndCollect(func(tb testing.TB) {
+				kittest.AssertCallsOutThroughTheGuard(tb, tc.process)
+			})
+
+			logged := strings.Join(rec.logs, "\n")
+			if !rec.failed || !strings.Contains(logged, tc.want) {
+				t.Errorf("AssertCallsOutThroughTheGuard with %s failed %v, logging %q; want it refused naming %s", tc.name, rec.failed, logged, tc.want)
+			}
+		})
+	}
+}
+
 func TestAssertCallsOutThroughTheGuard_FailsAMainThatCallsOutDirectly(t *testing.T) {
 	rec := runAndCollect(func(tb testing.TB) {
 		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorSkipsForwarderSetting+"=1"))

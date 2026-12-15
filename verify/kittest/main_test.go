@@ -20,6 +20,12 @@ const (
 	FakeOperatorAlsoDialsItselfSetting = "KITTEST_FAKE_OPERATOR_ALSO_DIALS_ITSELF"
 )
 
+// The setting that marks the process AssertCallsOutThroughTheGuard started, exported so the external tests can set it.
+const (
+	RunMainSetting = runMainSetting
+	RunMainValue   = runMainValue
+)
+
 const fakeOperatorCallsOutTo = "https://api.example.com/"
 
 func TestMain(m *testing.M) {
