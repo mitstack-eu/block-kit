@@ -2796,6 +2796,18 @@ Its `BuiltCommit` answer carries the commit and tree SHAs, and `Unchanged`
 reports that the changes left the parent's tree as it was, so no commit was
 made.
 
+You pass `BuildCommit` and `CommitChanges` your changes as a map from path to
+content, and a nil or empty map means there is nothing to change. GitHub
+refuses to create a tree with no entries, so neither function sends GitHub a
+tree or a commit for an empty map. `BuildCommit` reads the parent's tree and
+answers the parent and that tree with `Unchanged` set. `CommitChanges` answers
+the parent's SHA and moves no ref.
+
+The parent `""` stands for a repository with no commit yet. With that parent
+and an empty map, both functions fail before any request, with an error that
+reads `ghapi: an empty change set has no tree to build on owner/name, which
+has no commit`.
+
 A block that follows a repository's releases reads them through four more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 

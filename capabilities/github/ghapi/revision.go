@@ -169,7 +169,7 @@ type BuiltCommit struct {
 	Unchanged bool
 }
 
-// BuildCommit builds one commit of changes on parent, a root commit for a parent of "", and moves no ref, so the caller lands it on a ref of its choosing.
+// BuildCommit builds one commit of changes on parent, a root commit for a parent of "", and moves no ref, so the caller lands it on a ref of its choosing; with a parent, an empty change set or one that leaves the tree as it was comes back Unchanged.
 func (c *Client) BuildCommit(ctx context.Context, repoFullName, parent, message string, changes map[string]*string) (BuiltCommit, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
@@ -184,6 +184,9 @@ func (c *Client) BuildCommit(ctx context.Context, repoFullName, parent, message 
 }
 
 func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, changes map[string]*string) (BuiltCommit, error) {
+	if len(changes) == 0 {
+		return c.unchangedParent(ctx, repo, parent)
+	}
 	tree := map[string]any{"tree": changeEntries(changes)}
 	parents := []string{}
 	var baseTree string
@@ -207,6 +210,18 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 		return BuiltCommit{}, err
 	}
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
+}
+
+// unchangedParent answers an empty change set with parent and its tree, since GitHub refuses a tree with no entries, and fails for a repository with no commit, which has no tree to keep.
+func (c *Client) unchangedParent(ctx context.Context, repo, parent string) (BuiltCommit, error) {
+	if parent == "" {
+		return BuiltCommit{}, fmt.Errorf("ghapi: an empty change set has no tree to build on %s, which has no commit", repo)
+	}
+	baseTree, err := c.commitTree(ctx, repo, parent)
+	if err != nil {
+		return BuiltCommit{}, err
+	}
+	return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 }
 
 // CommitParentAndPaths returns revision's first parent, "" for a root commit, and the sorted paths it touched, with a rename naming both.
