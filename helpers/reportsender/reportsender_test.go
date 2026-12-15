@@ -428,6 +428,7 @@ func TestSender_CallsNoMoreUntilTheWaitARefusalAskedForEndsAtMostTheLongestWaitA
 		{"a 503 asking for a time two minutes ahead", answer{status: http.StatusServiceUnavailable,
 			retryAfter: time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)}, false, 2 * time.Minute},
 		{"a 503 asking for a day", answer{status: http.StatusServiceUnavailable, retryAfter: "86400"}, false, 0},
+		{"a 429 asking for more seconds than a number holds", answer{status: http.StatusTooManyRequests, retryAfter: strings.Repeat("9", 5000)}, false, 0},
 		{"a recorded time a day ahead, as a clock set back leaves", answer{status: http.StatusOK}, true, 0},
 	}
 	for _, tc := range cases {
@@ -554,8 +555,8 @@ func TestRender_RunsTheSenderOnATimerItsStartCommandEnablesWithItsConfigRootOnly
 	timer, service, config := unitSettings(timerUnit), unitSettings(serviceUnit), s.config(t, nil)
 
 	every, err := time.ParseDuration(timer["Timer.OnUnitActiveSec"])
-	if err != nil || every != reportsender.ReportInterval || timer["Install.WantedBy"] != "timers.target" {
-		t.Errorf("the timer runs the sender every %q (%v), wanted by %q, want ReportInterval, wanted by timers.target", timer["Timer.OnUnitActiveSec"], err, timer["Install.WantedBy"])
+	if err != nil || every != reportsender.ReportInterval || reportsender.ReportInterval != 5*time.Minute || timer["Install.WantedBy"] != "timers.target" {
+		t.Errorf("the timer runs the sender every %q (%v), wanted by %q, want ReportInterval, 5m0s, wanted by timers.target", timer["Timer.OnUnitActiveSec"], err, timer["Install.WantedBy"])
 	}
 	limit, err := time.ParseDuration(service["Service.TimeoutStartSec"])
 	if calls := seconds(config, "callTimeoutSeconds"); err != nil || calls == 0 || limit < seconds(config, "checkTimeoutSeconds")+2*calls {
