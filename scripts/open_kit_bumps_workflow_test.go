@@ -83,7 +83,8 @@ func TestOpenKitBumpsWorkflow_ReadsOnlyTheAppsIdAndHandsTheKeyOnlyToTheMints(t *
 				t.Errorf("open-kit-bumps.yml %s reads a variable other than vars.MITSTACK_KIT_BUMP_APP_ID: %q", path, value)
 			}
 		}
-		if strings.Contains(value, "secrets.") && !(strings.HasSuffix(path, ".with.private-key") && all[strings.TrimSuffix(path, "with.private-key")+"uses"] == createAppToken) {
+		keyForTokenMint := strings.HasSuffix(path, ".with.private-key") && all[strings.TrimSuffix(path, "with.private-key")+"uses"] == createAppToken
+		if strings.Contains(value, "secrets.") && !keyForTokenMint {
 			t.Errorf("open-kit-bumps.yml %s reads a secret, want the private key handed to a token mint alone", path)
 		}
 	}
