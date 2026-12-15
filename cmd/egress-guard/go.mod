@@ -7,6 +7,8 @@ toolchain go1.27.5
 
 require (
 	github.com/mitstack-eu/block-kit v0.101.1
+	github.com/prometheus/client_golang v1.24.1
+	github.com/prometheus/common v0.70.1
 	github.com/sirupsen/logrus v1.10.1
 	github.com/stripe/goproxy v0.0.0-20260922184237-948457f542a3
 	github.com/stripe/smokescreen v1.0.1
@@ -20,9 +22,7 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/patrickmn/go-cache v2.1.0+incompatible // indirect
 	github.com/pires/go-proxyproto v0.14.0 // indirect
-	github.com/prometheus/client_golang v1.24.1 // indirect
 	github.com/prometheus/client_model v0.6.2 // indirect
-	github.com/prometheus/common v0.70.1 // indirect
 	github.com/prometheus/procfs v0.21.1 // indirect
 	github.com/rs/xid v1.6.1-0.20260724084550-40a728ce78a4 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect

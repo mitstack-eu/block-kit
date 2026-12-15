@@ -1952,12 +1952,53 @@ all of these hold:
    with a digit. It applies the rest of the set.
 4. The name resolves to a public address. The guard refuses a private,
    loopback, link-local or carrier-grade NAT address, and any address in the
-   ranges its `-deny` flag names, such as the cluster's own.
+   ranges its `-deny` flag names, such as the cluster's own. The guard
+   refuses to start without that flag.
 5. The copy's TLS hello names that same host as its server name and carries
    no encrypted hello. The host receives no byte before this check passes.
 
+A block whose entry names hosts and no account has no copy that can reach
+them. The guard logs that block once for each set it applies.
+
 When a new set drops a host, the guard closes every open tunnel to it. A
 tunnel whose copy sends no TLS hello within ten seconds is closed as well.
+When a close fails, the guard counts that tunnel in the field
+`tunnels_still_open` of its line for the applied set. It closes the tunnel
+again when it applies its next set.
+
+### How the guard counts the tunnels it refuses
+
+The guard serves its metrics in the Prometheus text format on the address its
+`-metrics-listen` flag names, `:4751` by default. It refuses to start when it
+cannot listen there. The counter `egressnames.RefusedTunnelsMetric` counts
+each tunnel it refuses, with the label `egressnames.RefusedTunnelsReasonLabel`
+naming why. A monitoring system imports those two names from the kit rather
+than typing them. The guard serves every reason from its start, each at zero
+until it refuses a tunnel for that reason, so an alert on a rising count
+needs no first refusal to see the series. The reasons are these:
+
+| Reason | The guard refused the tunnel because |
+|---|---|
+| `no_set` | No set has landed yet |
+| `no_token` | The request carries no bearer token |
+| `token_refused` | The token fails to verify, has expired or names another audience |
+| `account_unmapped` | The set maps the token's account to no block |
+| `not_connect` | The request is no CONNECT |
+| `onward_proxy` | The request names an onward proxy |
+| `no_host_port` | The request names no host and port the guard can read |
+| `stale_set` | The set is past its maximum age |
+| `host_not_reached` | The block reaches no such exact host and port |
+| `address_refused` | The name resolves to an address the guard refuses |
+| `request_unreadable` | The proxy library refused the request before the guard judged it, as with an IPv6 literal |
+| `hello_refused` | The TLS hello names another host, or the set dropped the host meanwhile |
+| `hello_timeout` | No TLS hello arrived within ten seconds |
+| `tunnel_host_unknown` | The dial reached the guard without the tunnel's host, so the guard does not dial it |
+
+A sample line of the metrics:
+
+```text
+egress_guard_refused_tunnels_total{reason="host_not_reached"} 3
+```
 
 ### How the guard follows its reach route
 
@@ -1974,6 +2015,20 @@ failure, such as a 5xx answer, a network error or an answer it cannot read,
 may pass. The guard logs it, keeps the set it holds, and asks again after a
 wait that doubles from one second up to thirty. A `Retry-After` header on the
 answer sets that wait, capped at thirty seconds.
+
+A set whose key set fails its check is refused. The guard logs the refusal as
+an error naming the set's version, and keeps the set it holds, keys included.
+The refused set can still only narrow what the guard holds. A host or account
+it no longer names is dropped at once and its open tunnels close, while a host
+it adds stays refused. The narrowed set is no longer the version it carries,
+so the guard's next fetch names no version, and the route answers its current
+set at once. That fetch still waits the same doubling wait, so a route that
+keeps serving the refused set is not asked in a tight loop. Once the route
+serves a set whose key set passes, even the version the guard held before,
+the guard applies it in full and names its version in the next fetch, which
+the route holds again until the set changes. A refused answer does not count
+as an answer for the maximum age below, so a route that serves only refused
+sets still ages the guard into refusing every tunnel.
 
 The guard serves its set only while the route's newest answer is younger than
 the maximum age its `-max-set-age` flag sets, ten minutes by default. Ten

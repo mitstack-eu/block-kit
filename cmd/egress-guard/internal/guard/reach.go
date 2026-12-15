@@ -53,6 +53,14 @@ func (g *Guard) Follow(ctx context.Context, route ReachRoute) error {
 	for {
 		asked := time.Now()
 		job, retryAfter, err := route.fetch(ctx, client, endpoint, after)
+		message := "egress guard could not fetch its set"
+		if err == nil && job.Version != after {
+			message = "egress guard refused the set it fetched"
+			if err = g.Apply(job); err != nil {
+				// The held set is narrowed now, so it no longer is the version after names, and the route must answer its current set at once.
+				after = ""
+			}
+		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -63,7 +71,7 @@ func (g *Guard) Follow(ctx context.Context, route ReachRoute) error {
 			if retryAfter > 0 {
 				wait = retryAfter
 			}
-			g.log.WithFields(logrus.Fields{"after": after, "retry_in": wait.String(), "error": err.Error()}).Error("egress guard could not fetch its set")
+			g.log.WithFields(logrus.Fields{"after": after, "version": job.Version, "retry_in": wait.String(), "error": err.Error()}).Error(message)
 			if err := waitFor(ctx, wait); err != nil {
 				return err
 			}
@@ -72,7 +80,6 @@ func (g *Guard) Follow(ctx context.Context, route ReachRoute) error {
 		}
 		backoff = firstBackoff
 		if job.Version != after {
-			g.Apply(job)
 			after = job.Version
 			continue
 		}

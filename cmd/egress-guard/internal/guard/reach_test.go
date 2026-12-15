@@ -205,7 +205,94 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 			if resp.StatusCode != http.StatusProxyAuthRequired {
 				t.Fatalf("CONNECT answered %s; want 407, since no set was applied", resp.Status)
 			}
+			if got, want := r.refusals(t), map[string]float64{"no_set": 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
+			}
 		})
+	}
+}
+
+func TestFollow_KeepsTheWorkingKeySetWhenAFetchedOneFailsItsCheckAndAsksAgainAfterABackoff(t *testing.T) {
+	c, r, route := newCluster(t), newRig(t), newReachRoute(t)
+	working := twoBlocks(c)
+	broken := job(c, "broken keys", working.Blocks...)
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+	route.replies <- reply{job: working}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	sent := time.Now()
+	route.replies <- reply{job: broken}
+	again := route.nextFetch(t)
+	route.replies <- reply{job: broken}
+	third := route.nextFetch(t)
+
+	var failures []logged
+	for _, line := range logLines(t, r.log) {
+		if line.Level == "error" && strings.Contains(line.Error, "cannot be used") && line.Version == broken.Version {
+			failures = append(failures, line)
+		}
+	}
+	if len(failures) != 2 || strings.Count(r.log.String(), "egress guard applied a set") != 1 {
+		t.Fatalf("the guard logged %q; want two errors naming the key set that cannot be used and its version %s, with one set applied", r.log.String(), broken.Version)
+	}
+	if again.Get("after") != "" || third.Get("after") != "" {
+		t.Fatalf("the guard asked after %q, then %q; want no after, so the route answers its current set at once", again.Get("after"), third.Get("after"))
+	}
+	if first, second := again.at.Sub(sent), third.at.Sub(again.at); first < guard.FirstBackoff || second < 2*guard.FirstBackoff {
+		t.Fatalf("the guard asked again %s, then %s after each set it refused; want at least %s, then %s", first, second, guard.FirstBackoff, 2*guard.FirstBackoff)
+	}
+	r.open(t, c, "api.example.com:443")
+
+	route.replies <- reply{job: working}
+	good := route.nextFetch(t)
+	route.replies <- reply{job: broken}
+	if gap := route.nextFetch(t).at.Sub(good.at); gap < guard.FirstBackoff || gap >= 2*guard.FirstBackoff {
+		t.Fatalf("the guard asked again %s after a set it refused following a good one; want the backoff reset to %s", gap, guard.FirstBackoff)
+	}
+}
+
+func TestFollow_AppliesInFullTheSetItHeldOnceTheRouteServesItAgainAfterARefusedSet(t *testing.T) {
+	c, r, route := newCluster(t), newRig(t), newReachRoute(t)
+	working := twoBlocks(c)
+	broken := job(c, "broken keys", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+	route.replies <- reply{job: working}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	route.replies <- reply{job: broken}
+	route.nextFetch(t)
+	route.replies <- reply{job: working}
+	held := route.nextFetch(t)
+
+	if held.Get("after") != working.Version {
+		t.Fatalf("the guard asked after %q once it applied the set again; want its version %s, so the route holds the fetch", held.Get("after"), working.Version)
+	}
+	r.open(t, c, "old.example.net:443")
+}
+
+func TestFollow_RefusesEveryTunnelOnceItsNewestGoodAnswerIsOlderThanTheMaxAgeThoughTheRouteServesARefusedSet(t *testing.T) {
+	const maxAge = 2 * time.Minute
+	c, r, route := newCluster(t), newRig(t, func(o *guard.Options) { o.MaxSetAge = maxAge }), newReachRoute(t)
+	working := twoBlocks(c)
+	broken := job(c, "broken keys", working.Blocks...)
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+	route.replies <- reply{job: working}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	r.elapsed.Store(int64(maxAge / 2))
+	route.replies <- reply{job: broken}
+	route.nextFetch(t)
+	r.elapsed.Store(int64(maxAge + time.Second))
+
+	stale, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
+	if got, want := r.refusals(t), map[string]float64{"stale_set": 1}; stale.StatusCode != http.StatusProxyAuthRequired || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("a set last answered well 2m1s ago, refused once since, answered CONNECT %s and counted %v; want 407 and %v", stale.Status, got, want)
 	}
 }
 
@@ -226,6 +313,9 @@ func TestFollow_RefusesEveryTunnelOnceItsNewestAnswerIsOlderThanTheMaxAgeUntilAG
 	stale, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
 	if logged := r.log.String(); stale.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(logged, "2m1s old") || !strings.Contains(logged, "maximum age of 2m0s") {
 		t.Fatalf("a set answered 2m1s ago answered CONNECT %s and logged %q; want 407 and a refusal naming its age 2m1s and the maximum age 2m0s", stale.Status, logged)
+	}
+	if got, want := r.refusals(t), map[string]float64{"stale_set": 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the guard counted the refusals %v; want %v", got, want)
 	}
 
 	route.replies <- reply{job: twoBlocks(c)}

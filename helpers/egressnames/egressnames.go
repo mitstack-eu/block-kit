@@ -20,6 +20,11 @@ const (
 	CopyAccountPrefix       = "mitstack-copy-"
 )
 
+const (
+	RefusedTunnelsMetric      = "egress_guard_refused_tunnels_total"
+	RefusedTunnelsReasonLabel = "reason"
+)
+
 var blockID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func CheckBlockID(id string) error {

@@ -35,6 +35,8 @@ import (
 
 	"github.com/mitstack-eu/block-kit/cmd/egress-guard/internal/guard"
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 const (
@@ -334,6 +336,14 @@ func (r *rig) open(t *testing.T, c cluster, target string) tunnel {
 	return conn
 }
 
+// apply applies j and fails the test when the guard refuses it.
+func (r *rig) apply(t *testing.T, j guard.Job) {
+	t.Helper()
+	if err := r.guard.Apply(j); err != nil {
+		t.Fatalf("applying the set %s returned %v; want it applied", j.Version, err)
+	}
+}
+
 func onDial(wrap func(net.Conn) net.Conn) func(*guard.Options) {
 	return func(o *guard.Options) {
 		dial := o.Dial
@@ -359,29 +369,30 @@ func TestGuard_RefusesBeforeDiallingWhatNoBlockMayReach(t *testing.T) {
 	a, upstream := bearer(token(subjectA, egressnames.GuardAudience, now)), bearer(token(subjectA, egressnames.GuardAudience, now))
 	upstream.Set("X-Upstream-Https-Proxy", "https://proxy.example.com:443")
 	cases := []struct {
-		name, method, target, logged string
-		header                       http.Header
+		name, method, target, logged, reason string
+		header                               http.Header
 	}{
-		{"a request that is not CONNECT", http.MethodGet, "api.example.com:80", "", a},
-		{"a host outside the set", http.MethodConnect, "nowhere.example.com:443", "", a},
-		{"a host only another block may reach", http.MethodConnect, "other.example.org:443", "", a},
-		{"an address literal in place of a name", http.MethodConnect, "203.0.113.10:443", "", a},
-		{"a host resolving to a private address", http.MethodConnect, "private.example.com:443", "", a},
-		{"a host resolving to a loopback address", http.MethodConnect, "loopback.example.com:443", "", a},
-		{"a host resolving to a link-local address", http.MethodConnect, "linklocal.example.com:443", "", a},
-		{"a host resolving to an in-cluster address", http.MethodConnect, "incluster.example.com:443", "", a},
-		{"no token", http.MethodConnect, "api.example.com:443", "", http.Header{}},
-		{"a token without the Bearer scheme", http.MethodConnect, "api.example.com:443", "", http.Header{"Proxy-Authorization": {token(subjectA, egressnames.GuardAudience, now)}}},
-		{"an expired token", http.MethodConnect, "api.example.com:443", "", bearer(token(subjectA, egressnames.GuardAudience, now.Add(-time.Hour)))},
-		{"a token naming an account no block maps", http.MethodConnect, "api.example.com:443", stranger, bearer(token(stranger, egressnames.GuardAudience, now))},
-		{"a token for another audience", http.MethodConnect, "api.example.com:443", "", bearer(token(subjectA, "https://platform.example", now))},
-		{"a token signed by a key outside the cluster's set", http.MethodConnect, "api.example.com:443", "", bearer(cluster{foreignKey}.token(t, subjectA, egressnames.GuardAudience, now))},
-		{"an onward proxy named in X-Upstream-Https-Proxy", http.MethodConnect, "api.example.com:443", "", upstream},
+		{"a request that is not CONNECT", http.MethodGet, "api.example.com:80", "", "not_connect", a},
+		{"a host outside the set", http.MethodConnect, "nowhere.example.com:443", "", "host_not_reached", a},
+		{"a host only another block may reach", http.MethodConnect, "other.example.org:443", "", "host_not_reached", a},
+		{"an address literal in place of a name", http.MethodConnect, "203.0.113.10:443", "", "host_not_reached", a},
+		{"an IPv6 literal the proxy cannot read as a host", http.MethodConnect, "[2001:db8::1]:443", "", "request_unreadable", a},
+		{"a host resolving to a private address", http.MethodConnect, "private.example.com:443", "", "address_refused", a},
+		{"a host resolving to a loopback address", http.MethodConnect, "loopback.example.com:443", "", "address_refused", a},
+		{"a host resolving to a link-local address", http.MethodConnect, "linklocal.example.com:443", "", "address_refused", a},
+		{"a host resolving to an in-cluster address", http.MethodConnect, "incluster.example.com:443", "", "address_refused", a},
+		{"no token", http.MethodConnect, "api.example.com:443", "", "no_token", http.Header{}},
+		{"a token without the Bearer scheme", http.MethodConnect, "api.example.com:443", "", "no_token", http.Header{"Proxy-Authorization": {token(subjectA, egressnames.GuardAudience, now)}}},
+		{"an expired token", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(token(subjectA, egressnames.GuardAudience, now.Add(-time.Hour)))},
+		{"a token naming an account no block maps", http.MethodConnect, "api.example.com:443", stranger, "account_unmapped", bearer(token(stranger, egressnames.GuardAudience, now))},
+		{"a token for another audience", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(token(subjectA, "https://platform.example", now))},
+		{"a token signed by a key outside the cluster's set", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(cluster{foreignKey}.token(t, subjectA, egressnames.GuardAudience, now))},
+		{"an onward proxy named in X-Upstream-Https-Proxy", http.MethodConnect, "api.example.com:443", "", "onward_proxy", upstream},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			r.guard.Apply(twoBlocks(c))
+			r.apply(t, twoBlocks(c))
 
 			resp, _ := r.ask(t, tc.method, tc.target, tc.header)
 
@@ -392,8 +403,31 @@ func TestGuard_RefusesBeforeDiallingWhatNoBlockMayReach(t *testing.T) {
 			if (token != "" && strings.Contains(logged, token)) || !strings.Contains(logged, tc.logged) {
 				t.Fatalf("the guard logged %q; want %q named and the copy's token absent", logged, tc.logged)
 			}
+			if got, want := r.refusals(t), map[string]float64{tc.reason: 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
+			}
 		})
 	}
+}
+
+func (r *rig) refusals(t *testing.T) map[string]float64 {
+	t.Helper()
+	served := httptest.NewRecorder()
+	r.guard.Metrics().ServeHTTP(served, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(served.Body)
+	if err != nil {
+		t.Fatalf("the guard's metrics are no Prometheus text: %v", err)
+	}
+	counts := map[string]float64{}
+	for _, metric := range families[egressnames.RefusedTunnelsMetric].GetMetric() {
+		for _, label := range metric.GetLabel() {
+			if label.GetName() == egressnames.RefusedTunnelsReasonLabel && metric.GetCounter().GetValue() > 0 {
+				counts[label.GetValue()] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return counts
 }
 
 func (c cluster) bearerA(t *testing.T) http.Header {
@@ -411,13 +445,14 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 		helloTimeout time.Duration
 		dropOnDial   bool
 		ageOnDial    bool
+		reason       string
 		speak        func(conn net.Conn, v *vendor)
 	}{
 		"no server name":      {speak: handshake("203.0.113.10")},
 		"another server name": {speak: handshake("other.example.org")},
 		"a host the set dropped while the tunnel was dialled":            {dropOnDial: true, speak: handshake("api.example.com")},
 		"a set that passed its maximum age while the tunnel was dialled": {ageOnDial: true, speak: handshake("api.example.com")},
-		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
+		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, reason: "hello_timeout", speak: func(net.Conn, *vendor) {}},
 		"an encrypted client hello whose outer name is the host": {speak: func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "api.example.com", RootCAs: v.roots, MinVersion: tls.VersionTLS13,
 				EncryptedClientHelloConfigList: ech}).Handshake()
@@ -441,20 +476,25 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 			var r *rig
 			r = newRig(t, func(o *guard.Options) { o.HelloTimeout = cmp.Or(tc.helloTimeout, time.Hour) }, onDial(func(conn net.Conn) net.Conn {
 				if tc.dropOnDial {
-					r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")}))
+					if err := r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")})); err != nil {
+						t.Errorf("applying the trimmed set returned %v; want it applied", err)
+					}
 				}
 				if tc.ageOnDial {
 					r.elapsed.Add(int64(2 * time.Hour))
 				}
 				return conn
 			}))
-			r.guard.Apply(twoBlocks(c))
+			r.apply(t, twoBlocks(c))
 			v := r.vendors["203.0.113.10:443"]
 
 			tc.speak(r.open(t, c, "api.example.com:443"), v)
 
 			if n := v.carriedIn(t); n != 0 {
 				t.Fatalf("the vendor received %d bytes; want none before a hello naming api.example.com", n)
+			}
+			if got, want := r.refusals(t), map[string]float64{cmp.Or(tc.reason, "hello_refused"): 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
 			}
 		})
 	}
@@ -467,13 +507,135 @@ func (keptOpen) Close() error { return errors.New("close refused") }
 func TestApply_CountsATunnelItCouldNotCloseAsOpenAndLogsWhy(t *testing.T) {
 	c := newCluster(t)
 	r := newRig(t, onDial(func(conn net.Conn) net.Conn { return keptOpen{conn} }))
-	r.guard.Apply(twoBlocks(c))
+	r.apply(t, twoBlocks(c))
 	r.open(t, c, "old.example.net:443")
 
-	r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
+	r.apply(t, job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
 
 	if logged := r.log.String(); strings.Count(logged, `"tunnels_closed":0`) != 2 || !strings.Contains(logged, "close refused") {
 		t.Fatalf("the guard logged %q; want no tunnel counted closed and the close's error named", logged)
+	}
+}
+
+type refusesFirstClose struct {
+	net.Conn
+	closes atomic.Int32
+	second error
+}
+
+func (c *refusesFirstClose) Close() error {
+	if c.closes.Add(1) == 1 {
+		return errors.New("close refused")
+	}
+	return cmp.Or(c.second, c.Conn.Close())
+}
+
+type logged struct {
+	Level     string `json:"level"`
+	Msg       string `json:"msg"`
+	Version   string `json:"version"`
+	Block     string `json:"block"`
+	Closed    int    `json:"tunnels_closed"`
+	StillOpen int    `json:"tunnels_still_open"`
+	Error     string `json:"error"`
+}
+
+func logLines(t *testing.T, log *syncBuffer) []logged {
+	t.Helper()
+	var lines []logged
+	for _, raw := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+		var line logged
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("the guard logged %q, which is no JSON line: %v", raw, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func applied(t *testing.T, log *syncBuffer, version string) logged {
+	t.Helper()
+	for _, line := range logLines(t, log) {
+		if line.Msg == "egress guard applied a set" && line.Version == version {
+			return line
+		}
+	}
+	t.Fatalf("the guard logged %q; want a line saying it applied the set %s", log.String(), version)
+	return logged{}
+}
+
+func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUntilThen(t *testing.T) {
+	for name, second := range map[string]error{
+		"the second close succeeds":                    nil,
+		"the second close finds the connection closed": fmt.Errorf("close tcp: %w", net.ErrClosed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t)
+			r := newRig(t, onDial(func(conn net.Conn) net.Conn { return &refusesFirstClose{Conn: conn, second: second} }))
+			r.apply(t, twoBlocks(c))
+			old := r.vendors["203.0.113.11:443"]
+			client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
+			if err := client.Handshake(); err != nil {
+				t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
+			}
+			trimmed := job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+			again := job(c, "trimmed again", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+
+			r.apply(t, trimmed)
+			r.apply(t, again)
+
+			first, next := applied(t, r.log, trimmed.Version), applied(t, r.log, again.Version)
+			if first.Closed != 0 || first.StillOpen != 1 || next.Closed != 1 || next.StillOpen != 0 {
+				t.Fatalf("the guard logged closed %d and still open %d, then closed %d and still open %d; want 0 and 1, then 1 and 0",
+					first.Closed, first.StillOpen, next.Closed, next.StillOpen)
+			}
+			old.carriedIn(t)
+		})
+	}
+}
+
+func TestApply_NarrowsTheHeldSetToASetWhoseKeySetItRefusesKeepingTheHeldKeys(t *testing.T) {
+	c, r := newCluster(t), newRig(t)
+	r.apply(t, twoBlocks(c))
+	old := r.vendors["203.0.113.11:443"]
+	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
+	}
+	broken := job(c, "broken keys", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com", "added.example.com")})
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+
+	if err := r.guard.Apply(broken); err == nil || !strings.Contains(err.Error(), broken.Version) {
+		t.Fatalf("applying a set whose key set fails its check returned %v; want an error naming its version %s", err, broken.Version)
+	}
+
+	old.carriedIn(t)
+	for _, target := range []string{"old.example.net:443", "added.example.com:443"} {
+		if resp, _ := r.ask(t, http.MethodConnect, target, c.bearerA(t)); resp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("CONNECT %s answered %s after a refused set that does not admit it beside the held set; want 407", target, resp.Status)
+		}
+	}
+	r.open(t, c, "api.example.com:443")
+}
+
+func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
+	c, r := newCluster(t), newRig(t)
+	versions := []string{job(c, "first").Version, job(c, "second").Version}
+
+	for _, version := range []string{"first", "second"} {
+		r.apply(t, job(c, version, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")},
+			guard.Block{Block: "unbound-block", Hosts: hosts("other.example.org")}, guard.Block{Block: "hostless-block"}))
+	}
+
+	named := map[string]int{}
+	for _, line := range logLines(t, r.log) {
+		if line.Block == "unbound-block" || line.Block == "hostless-block" {
+			named[line.Block+" "+line.Version]++
+		}
+	}
+	want := map[string]int{"unbound-block " + versions[0]: 1, "unbound-block " + versions[1]: 1}
+	if fmt.Sprint(named) != fmt.Sprint(want) {
+		t.Fatalf("the guard logged lines naming %v; want one line naming unbound-block for each set and none naming hostless-block", named)
 	}
 }
 
@@ -489,7 +651,6 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 		}
 	}
 	cases := []row{
-		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
 		{"a last label starting with a digit", noExactHost, func(j *guard.Job) { j.Blocks[0].Hosts = append(hosts("example.1a"), j.Blocks[0].Hosts...) }},
 		{"the pattern *.example.com", noExactHost, entry("first-block", subjectA, "*.example.com")},
 		{"a block id that is no DNS label", "is not a lowercase DNS label", entry("Second_Block", subjectB, "other.example.org")},
@@ -501,7 +662,7 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 			j := job(c, tc.name, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 			tc.edit(&j)
 
-			r.guard.Apply(j)
+			r.apply(t, j)
 
 			if logged := r.log.String(); !strings.Contains(logged, "dropped an entry of the set") || !strings.Contains(logged, tc.want) {
 				t.Fatalf("applying the set logged %q; want an entry dropped since %q", logged, tc.want)
@@ -530,7 +691,7 @@ func TestNew_RefusesToStartWithAProxyInItsEnvironment(t *testing.T) {
 func TestGuard_LogsGoproxysWarningAboutAClosedTunnelAsJSONAndNothingOnTheErrorOutput(t *testing.T) {
 	stderr := captureStderr(t)
 	c, r := newCluster(t), newRig(t)
-	r.guard.Apply(twoBlocks(c))
+	r.apply(t, twoBlocks(c))
 
 	_ = tls.Client(r.open(t, c, "api.example.com:443"), &tls.Config{ServerName: "other.example.org", MinVersion: tls.VersionTLS12}).Handshake()
 

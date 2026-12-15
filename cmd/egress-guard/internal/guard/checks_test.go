@@ -27,7 +27,7 @@ func SetFetchLimit(t *testing.T, limit time.Duration) {
 	t.Cleanup(func() { fetchLimit = before })
 }
 
-func TestChecks_RefuseAnUnreadableHostAnUnverifiedTokenAndADialWithNoTunnelHost(t *testing.T) {
+func TestChecks_RefuseAnUnreadableHostAnUnverifiedTokenAndADialWithNoTunnelHostCountingOnlyThoseDials(t *testing.T) {
 	g, err := New(Options{Log: io.Discard, MaxSetAge: time.Hour, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dialled") }})
 	if err != nil {
 		t.Fatal(err)
@@ -47,9 +47,28 @@ func TestChecks_RefuseAnUnreadableHostAnUnverifiedTokenAndADialWithNoTunnelHost(
 		"a dial with no proxy context":           {fmt.Sprint(noProxy), "no proxy context"},
 		"a dial with no decision":                {fmt.Sprint(dial(nil)), "no Smokescreen decision"},
 		"a dial whose tunnel host has no port":   {fmt.Sprint(dial(&smokescreen.ACLDecision{OutboundHost: "no-port"})), "cannot be read"},
+		"a dial that fails upstream":             {fmt.Sprint(dial(&smokescreen.ACLDecision{OutboundHost: "api.example.com:443"})), "dialled"},
 	} {
 		if !strings.Contains(check.got, check.want) {
 			t.Errorf("%s answered %q; want it refused, naming %q", name, check.got, check.want)
 		}
+	}
+
+	families, err := g.registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := map[string]float64{}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if value := metric.GetCounter().GetValue(); value > 0 {
+					counted[label.GetValue()] += value
+				}
+			}
+		}
+	}
+	if want := map[string]float64{"tunnel_host_unknown": 3}; fmt.Sprint(counted) != fmt.Sprint(want) {
+		t.Fatalf("the guard counted the refusals %v; want %v, and no count for the dial that failed upstream", counted, want)
 	}
 }

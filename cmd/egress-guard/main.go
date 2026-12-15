@@ -19,7 +19,10 @@ import (
 	"github.com/mitstack-eu/block-kit/cmd/egress-guard/internal/guard"
 )
 
-const shutdownGrace = 10 * time.Second
+const (
+	shutdownGrace   = 10 * time.Second
+	readHeaderLimit = 10 * time.Second
+)
 
 // defaultMaxSetAge is the ceiling of a caller token's life, so no token outlives the key set that last vouched for it.
 const defaultMaxSetAge = 10 * time.Minute
@@ -45,6 +48,7 @@ func run(args []string, out io.Writer) error {
 	tokenFile := flags.String("token-file", "", "the file holding the guard's bearer token for the reach route")
 	caller := flags.String("caller", "", "the name the guard gives the reach route, such as its pod's name")
 	listen := flags.String("listen", ":4750", "the address the proxy serves on")
+	metricsListen := flags.String("metrics-listen", ":4751", "the address the guard serves its metrics on")
 	deny := flags.String("deny", "", "comma-separated CIDR ranges no tunnel reaches, such as the cluster's pod and service ranges")
 	maxSetAge := flags.Duration("max-set-age", defaultMaxSetAge, "how long after the reach route last answered the guard still serves its set, refusing every tunnel past it")
 	if err := flags.Parse(args); err != nil {
@@ -55,23 +59,29 @@ func run(args []string, out io.Writer) error {
 			return fmt.Errorf("%s is required, since the guard admits nothing without the set its reach route serves", required.name)
 		}
 	}
-	var denyRanges []string
-	if *deny != "" {
-		denyRanges = strings.Split(*deny, ",")
+	if *deny == "" {
+		return errors.New("-deny is required, since without it a tunnel may reach the cluster's own pod, service, node or control-plane addresses")
 	}
-	g, err := guard.New(guard.Options{DenyRanges: denyRanges, Log: out, MaxSetAge: *maxSetAge})
+	g, err := guard.New(guard.Options{DenyRanges: strings.Split(*deny, ","), Log: out, MaxSetAge: *maxSetAge})
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	metricsListener, err := net.Listen("tcp", *metricsListen)
+	if err != nil {
+		return fmt.Errorf("listening for metrics on %s: %w", *metricsListen, err)
+	}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
+		_ = metricsListener.Close()
 		return fmt.Errorf("listening on %s: %w", *listen, err)
 	}
-	server := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: g.ErrorLog("http")}
-	served := make(chan error, 1)
+	server := &http.Server{Handler: g.Handler(), ReadHeaderTimeout: readHeaderLimit, ErrorLog: g.ErrorLog("http")}
+	metricsServer := &http.Server{Handler: g.Metrics(), ReadHeaderTimeout: readHeaderLimit, ErrorLog: g.ErrorLog("metrics")}
+	served, metricsServed := make(chan error, 1), make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
+	go func() { metricsServed <- metricsServer.Serve(metricsListener) }()
 	followed := make(chan error, 1)
 	go func() {
 		followed <- g.Follow(ctx, guard.ReachRoute{Origin: *origin, Subscription: *subscription, Caller: *caller, TokenFile: *tokenFile})
@@ -81,6 +91,8 @@ func run(args []string, out io.Writer) error {
 	case <-ctx.Done():
 	case err := <-served:
 		cause = fmt.Errorf("the proxy stopped serving: %w", err)
+	case err := <-metricsServed:
+		cause = fmt.Errorf("the metrics stopped serving: %w", err)
 	case err := <-followed:
 		cause = fmt.Errorf("the guard stopped following its reach route: %w", err)
 	}
@@ -89,6 +101,9 @@ func run(args []string, out io.Writer) error {
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		cause = errors.Join(cause, fmt.Errorf("shutting the proxy down: %w", err))
+	}
+	if err := metricsServer.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		cause = errors.Join(cause, fmt.Errorf("shutting the metrics down: %w", err))
 	}
 	return cause
 }
