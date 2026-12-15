@@ -25,7 +25,7 @@ type helloInfo struct {
 type helloGate struct {
 	net.Conn
 	check  func(helloInfo) error
-	refuse func(reason string)
+	refuse func(reason)
 	log    *logrus.Entry
 	expiry *time.Timer
 

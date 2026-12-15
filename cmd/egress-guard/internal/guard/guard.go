@@ -359,9 +359,9 @@ func (g *Guard) roleFromRequest(req *http.Request) (string, error) {
 type decider struct{ g *Guard }
 
 func (d decider) Decide(args acl.DecideArgs) (acl.Decision, error) {
-	deny := func(counted, reason string) (acl.Decision, error) {
+	deny := func(counted reason, why string) (acl.Decision, error) {
 		note(args.Req, counted)
-		return acl.Decision{Result: acl.Deny, Reason: reason}, nil
+		return acl.Decision{Result: acl.Deny, Reason: why}, nil
 	}
 	switch {
 	case args.Req == nil || args.Req.Method != http.MethodConnect:

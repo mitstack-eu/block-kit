@@ -1973,7 +1973,9 @@ The guard serves its metrics in the Prometheus text format on the address its
 cannot listen there. The counter `egressnames.RefusedTunnelsMetric` counts
 each tunnel it refuses, with the label `egressnames.RefusedTunnelsReasonLabel`
 naming why. A monitoring system imports those two names from the kit rather
-than typing them. The reasons are these:
+than typing them. The guard serves every reason from its start, each at zero
+until it refuses a tunnel for that reason, so an alert on a rising count
+needs no first refusal to see the series. The reasons are these:
 
 | Reason | The guard refused the tunnel because |
 |---|---|

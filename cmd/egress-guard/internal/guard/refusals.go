@@ -10,33 +10,57 @@ import (
 	"github.com/stripe/smokescreen/pkg/smokescreen"
 )
 
+// reason indexes reasonNames, which the counter is registered from, so a reason with no name there is served under an empty label.
+type reason uint8
+
 const (
-	reasonNoSet             = "no_set"
-	reasonNoToken           = "no_token"
-	reasonTokenRefused      = "token_refused"
-	reasonAccountUnmapped   = "account_unmapped"
-	reasonNotConnect        = "not_connect"
-	reasonOnwardProxy       = "onward_proxy"
-	reasonNoHostPort        = "no_host_port"
-	reasonStaleSet          = "stale_set"
-	reasonHostNotReached    = "host_not_reached"
-	reasonAddressRefused    = "address_refused"
-	reasonRequestUnreadable = "request_unreadable"
-	reasonHelloRefused      = "hello_refused"
-	reasonHelloTimeout      = "hello_timeout"
-	reasonTunnelHostUnknown = "tunnel_host_unknown"
+	reasonNoSet reason = iota + 1
+	reasonNoToken
+	reasonTokenRefused
+	reasonAccountUnmapped
+	reasonNotConnect
+	reasonOnwardProxy
+	reasonNoHostPort
+	reasonStaleSet
+	reasonHostNotReached
+	reasonAddressRefused
+	reasonRequestUnreadable
+	reasonHelloRefused
+	reasonHelloTimeout
+	reasonTunnelHostUnknown
+	reasonsEnd
 )
+
+var reasonNames = [reasonsEnd]string{
+	reasonNoSet:             "no_set",
+	reasonNoToken:           "no_token",
+	reasonTokenRefused:      "token_refused",
+	reasonAccountUnmapped:   "account_unmapped",
+	reasonNotConnect:        "not_connect",
+	reasonOnwardProxy:       "onward_proxy",
+	reasonNoHostPort:        "no_host_port",
+	reasonStaleSet:          "stale_set",
+	reasonHostNotReached:    "host_not_reached",
+	reasonAddressRefused:    "address_refused",
+	reasonRequestUnreadable: "request_unreadable",
+	reasonHelloRefused:      "hello_refused",
+	reasonHelloTimeout:      "hello_timeout",
+	reasonTunnelHostUnknown: "tunnel_host_unknown",
+}
 
 type verdictKey struct{}
 
 // verdict carries a request's counted reason to Smokescreen's refusal handler, whose own context holds only a free-text reason.
-type verdict struct{ reason string }
+type verdict struct{ counted reason }
 
 func newRefusedTunnels() (*prometheus.CounterVec, *prometheus.Registry) {
 	refused := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: egressnames.RefusedTunnelsMetric,
 		Help: "Tunnels the egress guard refused, by the reason it refused them.",
 	}, []string{egressnames.RefusedTunnelsReasonLabel})
+	for _, name := range reasonNames[reasonNoSet:] {
+		refused.WithLabelValues(name)
+	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(refused)
 	return refused, registry
@@ -52,12 +76,12 @@ func (g *Guard) Handler() http.Handler {
 	})
 }
 
-func note(req *http.Request, reason string) {
+func note(req *http.Request, counted reason) {
 	if req == nil {
 		return
 	}
 	if v, ok := req.Context().Value(verdictKey{}).(*verdict); ok {
-		v.reason = reason
+		v.counted = counted
 	}
 }
 
@@ -66,13 +90,13 @@ func (g *Guard) countRejection(_ *smokescreen.SmokescreenContext, resp *http.Res
 	if resp.StatusCode != http.StatusProxyAuthRequired {
 		return
 	}
-	reason := reasonRequestUnreadable
+	counted := reasonRequestUnreadable
 	if resp.Request != nil {
-		if v, ok := resp.Request.Context().Value(verdictKey{}).(*verdict); ok && v.reason != "" {
-			reason = v.reason
+		if v, ok := resp.Request.Context().Value(verdictKey{}).(*verdict); ok && v.counted != 0 {
+			counted = v.counted
 		}
 	}
-	g.countRefusal(reason)
+	g.countRefusal(counted)
 }
 
-func (g *Guard) countRefusal(reason string) { g.refused.WithLabelValues(reason).Inc() }
+func (g *Guard) countRefusal(counted reason) { g.refused.WithLabelValues(reasonNames[counted]).Inc() }
