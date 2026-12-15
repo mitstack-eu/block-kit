@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,8 +44,8 @@ func startRecorder(t *testing.T, answer func(target string) (string, error)) *ki
 	return recorder
 }
 
-// callThrough names the recorder as the client's proxy itself, since the test process read HTTPS_PROXY before the recorder started.
-func callThrough(t *testing.T, recorder *kittest.EgressRecorder, target, proxyAuthorization string) (string, error) {
+// clientThrough names the recorder as the client's proxy itself, since the test process read HTTPS_PROXY before the recorder started.
+func clientThrough(t *testing.T, recorder *kittest.EgressRecorder, proxyAuthorization string) *http.Client {
 	t.Helper()
 	proxy, err := url.Parse(recorder.ProxyURL())
 	if err != nil {
@@ -54,13 +55,47 @@ func callThrough(t *testing.T, recorder *kittest.EgressRecorder, target, proxyAu
 	transport.Proxy = http.ProxyURL(proxy)
 	transport.ProxyConnectHeader = http.Header{"Proxy-Authorization": {proxyAuthorization}}
 	t.Cleanup(transport.CloseIdleConnections)
-	resp, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get(target)
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+}
+
+func get(client *http.Client, target string) (string, error) {
+	resp, err := client.Get(target)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	return string(body), err
+}
+
+func callThrough(t *testing.T, recorder *kittest.EgressRecorder, target, proxyAuthorization string) (string, error) {
+	t.Helper()
+	return get(clientThrough(t, recorder, proxyAuthorization), target)
+}
+
+func answeringWith(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestEgressRecorder_AsksWhoAnswersAgainForEachRequestOverAKeptTunnel(t *testing.T) {
+	var answering atomic.Pointer[httptest.Server]
+	answering.Store(answeringWith(t, "first"))
+	recorder := startRecorder(t, func(string) (string, error) { return answering.Load().Listener.Addr().String(), nil })
+	client := clientThrough(t, recorder, "")
+
+	before, errBefore := get(client, "https://api.example.com/")
+	answering.Store(answeringWith(t, "second"))
+	after, errAfter := get(client, "https://api.example.com/")
+
+	if errBefore != nil || errAfter != nil || before != "first" || after != "second" {
+		t.Errorf("two GETs around a swap of the answering server = %q, %v then %q, %v; want first then second", before, errBefore, after, errAfter)
+	}
+	if got := len(recorder.Tunnels()); got != 1 {
+		t.Errorf("the two GETs opened %d tunnels; want them both over one kept tunnel", got)
+	}
 }
 
 func TestEgressRecorder_AnswersEachTunnelAsTheHostItNamesAndRecordsIt(t *testing.T) {
