@@ -1896,6 +1896,10 @@ points `HTTPS_PROXY` at it. Go's standard HTTP client reads `HTTPS_PROXY` once,
 at its first call through a proxy, which is why `Start` comes first. `Start`
 fails when the guard's address is no `host:port` or no token file is named.
 
+[Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
+shows how a test proves that `main` calls `Start` first and that `reaches`
+lists every host your code calls.
+
 ### What the forwarder does for each call
 
 For each tunnel the client asks for, the forwarder reads the token file

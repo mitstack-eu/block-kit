@@ -54,6 +54,27 @@ func IsReachHost(host string, port int) bool {
 		port >= 1 && port <= reachMaxPort && port != reachForbiddenPort
 }
 
+// Admits reports whether t names host on port: a whole-name placeholder takes any exact host, and otherwise each fixed
+// label must match and each placeholder take one DNS label, which IsReachHost already holds every label of host to.
+func (t ReachTemplate) Admits(host string, port int) bool {
+	if port != t.Port || !IsReachHost(host, port) {
+		return false
+	}
+	if t.WholeName != "" {
+		return true
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) != len(t.Labels) {
+		return false
+	}
+	for i, label := range t.Labels {
+		if label.Placeholder == "" && label.Literal != labels[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseReachTemplate reads entry as one exact host and optional port, refusing each form that names more or no host.
 func ParseReachTemplate(entry string) (ReachTemplate, error) {
 	if err := refuseNonHostForms(entry); err != nil {

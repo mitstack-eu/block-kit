@@ -467,6 +467,80 @@ The fake replaces your block's code, so this proves nothing about it. The
 functions you write against your own handler, described above, are the ones
 that judge your code.
 
+## Proving the hosts your block reaches
+
+On a cluster with an egress guard, your block reaches only the hosts its
+manifest lists under `reaches`, as
+[Calling out through the egress guard](helpers.md#calling-out-through-the-egress-guard)
+explains. Two checks prove that list from your tests: one records every host
+your tests call and holds the record against `reaches`, and one runs your
+block's own `main` to see where its calls go.
+
+### Recording the hosts your tests call
+
+`kittest.RunRecordingEgress` wraps your package's test run. It starts an
+egress recorder, a proxy that notes each host a call asks it for, and points
+`HTTPS_PROXY` at it, clearing `NO_PROXY` so no call goes past it. Each call your
+code makes through Go's default proxy setting then reaches the recorder under
+the real host name, such as `api.example.com:443`. When every test has run,
+the check fails the package for each of these:
+
+- a host your tests called that no `reaches` entry admits;
+- an entry no test called, judged only after a whole run that passed, since a
+  run filtered by `-run`, `-skip` or `-short` leaves calls out.
+
+```go
+func TestMain(m *testing.M) {
+	kittest.RunMainWhenAsked(main)
+	os.Exit(kittest.RunRecordingEgress(m, manifestYAML, answerAsTheVendor))
+}
+```
+
+The third argument answers each call. It takes the host and port the call
+asked for and returns the address of the plain HTTP test server that answers
+in its place, such as an `httptest.Server` your test started. The recorder
+answers the call as that host, with a certificate only
+`kittest.EgressTransport` trusts, then relays it to your server. So your code
+keeps its real base address and host name, and the test client builds its
+transport with `kittest.EgressTransport()` instead of the default one. A
+call the function refuses, or a nil function, is still recorded and fails
+with a 502.
+
+The check reads `reaches` from the manifest you pass. Pass the bytes of your
+`manifest.yaml`, not a list typed in the test, so the file the cluster reads
+is the one judged. `kittest.CheckReaches` runs the same comparison on any
+list of hosts, and `contract.ReachTemplate.Admits` judges one host against
+one entry.
+
+The recorder sees only HTTPS calls that follow `HTTPS_PROXY`. A plain HTTP
+call, or one through a transport that sets no proxy, never reaches it.
+
+### Proving main starts the forwarder first
+
+`kittest.AssertCallsOutThroughTheGuard` runs your block's `main` from the test
+binary twice, as a separate process each time, and sends it a request that
+makes it call out:
+
+1. With the egress guard's two settings named, every call must reach the
+   stand-in guard carrying the copy's token, and none may go out past it.
+2. With no guard named, the calls must go out through `HTTPS_PROXY` as
+   before, carrying no token.
+
+Your `TestMain` must call `kittest.RunMainWhenAsked(main)` first, which runs
+`main` in place of the tests when the check starts the binary.
+`OperatorProcess` names the setting `main` reads its listen address from, the
+further settings it needs, and the request that makes it call out:
+
+```go
+kittest.AssertCallsOutThroughTheGuard(t, kittest.OperatorProcess{
+	ListenSetting: "LISTEN_ADDR",
+	Env:           []string{"VENDOR_TOKEN=test"},
+	CallOut: func(tb testing.TB, base string) {
+		// Send base a request that makes the block call its vendor.
+	},
+})
+```
+
 ## Reading a manifest in a test
 
 `kittest.ReadManifest` parses a manifest file through `contract.ParseManifest`
