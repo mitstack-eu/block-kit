@@ -126,8 +126,9 @@ def retry_after_seconds(value, now):
     """Returns the wait a Retry-After of seconds or of an HTTP date asks for, or None for a header that asks for none."""
     value = (value or "").strip()
     if re.fullmatch(r"[0-9]+", value):
-        # Python refuses to convert more than 4300 digits, and any wait past 18 digits is past the cap anyway.
-        wait = int(value) if len(value.lstrip("0")) <= 18 else math.inf
+        # Python refuses to convert more than 4300 digits, so leading zeros go first; a wait past 18 digits is past the cap anyway.
+        digits = value.lstrip("0") or "0"
+        wait = int(digits) if len(digits) <= 18 else math.inf
     else:
         try:
             at = email.utils.parsedate_to_datetime(value)
