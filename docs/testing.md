@@ -469,19 +469,23 @@ that judge your code.
 
 ## Proving the hosts your block reaches
 
-A block's manifest lists under `reaches` every outside host its operator
-calls, such as `api.example.com`. On a hosting cluster, the operator reaches
-the outside only through the egress guard, a proxy that admits each block to
-the hosts its `reaches` names and refuses every other. A host missing from the
-list therefore fails on the cluster, and a host listed but never called
-widens what the guard lets through.
+A block's manifest lists under `spec.reaches` every outside host its operator
+calls, such as `api.example.com`, as
+[The hosts an operator calls](manifest.md#the-hosts-an-operator-calls)
+explains. On a hosting cluster, the operator reaches the outside only through
+the egress guard, a proxy that admits each block to the hosts its `reaches`
+names and refuses every other. A host missing from the list therefore fails
+on the cluster, and a host listed but never called widens what the guard lets
+through. The guard also admits the platform's own origin for every block, so
+a call to the platform, such as the fetch of its signing keys, needs no entry.
 [Calling out through the egress guard](helpers.md#calling-out-through-the-egress-guard)
 explains the guard and the forwarder your `main` starts to reach it.
 
 Two checks prove the list from your tests. The first records every host your
 tests call and holds that record against `reaches`. The second runs your
 block's own `main` and checks that it starts the forwarder before it calls
-out.
+out. blockverify requires neither yet. Add both when your operator calls any
+outside host.
 
 ### Recording the hosts your tests call
 
@@ -508,11 +512,15 @@ func TestMain(m *testing.M) {
 	os.Exit(kittest.RunRecordingEgress(m, manifestYAML, answerAsTheVendor))
 }
 
-// answerAsTheVendor sends every call to fakeVendor, the httptest.Server this package's tests start.
+var fakeVendor = httptest.NewServer(vendorRoutes())
+
+// answerAsTheVendor sends every call to fakeVendor, whatever host it names, so the reaches check judges the host.
 func answerAsTheVendor(target string) (string, error) {
 	return fakeVendor.Listener.Addr().String(), nil
 }
 ```
+
+`vendorRoutes` stands for your own handler that answers as the vendor's API.
 
 `kittest.RunMainWhenAsked` belongs to the second check, described below, and
 returns at once in an ordinary test run.
@@ -545,7 +553,9 @@ second check catches those in your `main`.
 
 `kittest.AssertCallsOutThroughTheGuard` starts your test binary twice as a
 separate process that runs your `main`, then sends it a request that makes it
-call out. It stands in for the guard with a second recorder:
+call out. It stands in for the guard with a second recorder, and both
+recorders note each call and then refuse it with a 502, so `main` sees its
+call out fail and answers as it does when a vendor is down:
 
 1. With the guard's two settings named, every call must reach the stand-in
    guard carrying the token the settings point to, and none may go out past
@@ -569,8 +579,10 @@ else. When the check starts the binary, that call runs `main` in place of the
 tests. Fill `OperatorProcess` with:
 
 - `ListenSetting`, the setting `main` reads its listen address from. The check
-  sets it to a free loopback address, and waits until `main` writes that
-  address to its output, so `main` must log the address once it listens there;
+  sets it to a free loopback address, such as `127.0.0.1:41234`, and waits
+  until that exact text appears on `main`'s standard output or standard
+  error, so `main` must log the address once it listens there, as
+  `log.Printf("listening on %s", addr)` after `net.Listen` does;
 - `Manifest`, the same manifest bytes;
 - `Env`, each further setting `main` needs, as `NAME=value`;
 - `CallOut`, which sends a request to `base`, the address `main` serves on,

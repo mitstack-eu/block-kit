@@ -107,8 +107,14 @@ type egressRoutes struct {
 // AssertCallsOutThroughTheGuard runs the block's main with the egress guard's settings and without them, and fails unless every call out takes the route each run names to a host spec.reaches admits.
 func AssertCallsOutThroughTheGuard(tb testing.TB, p OperatorProcess) {
 	tb.Helper()
+	if os.Getenv(runMainSetting) == runMainValue {
+		tb.Fatal("the check runs inside the block's process it started; call kittest.RunMainWhenAsked(main) first in TestMain")
+	}
 	if len(p.Manifest) == 0 {
 		tb.Fatal("OperatorProcess.Manifest is empty; pass the block's manifest so each call out is held against spec.reaches")
+	}
+	if p.ListenSetting == "" || p.CallOut == nil {
+		tb.Fatal("OperatorProcess needs ListenSetting, the setting main reads its listen address from, and CallOut, the request that makes it call out")
 	}
 	dir, err := os.MkdirTemp("", "kittest-egress-")
 	if err != nil {
