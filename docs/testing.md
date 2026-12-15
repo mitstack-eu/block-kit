@@ -506,6 +506,11 @@ transport with `kittest.EgressTransport()` instead of the default one. A
 call the function refuses, or a nil function, is still recorded and fails
 with a 502.
 
+The recorder calls the function again for each request, even over a
+connection the client keeps open. A test can therefore start a new server
+between two calls and point the function at it, and the next call reaches
+the new server.
+
 The check reads `reaches` from the manifest you pass. Pass the bytes of your
 `manifest.yaml`, not a list typed in the test, so the file the cluster reads
 is the one judged. `kittest.CheckReaches` runs the same comparison on any

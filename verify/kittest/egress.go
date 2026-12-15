@@ -1,6 +1,7 @@
 package kittest
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -37,14 +38,17 @@ type EgressTunnel struct {
 }
 
 // EgressRecorder is a CONNECT proxy that records every tunnel asked of it, then answers the tunnel as the host it names,
-// with a certificate EgressTransport trusts, by relaying it to the plain HTTP address its answer function gives.
+// with a certificate EgressTransport trusts, by relaying each request in it to the plain HTTP address its answer
+// function gives at that moment.
 type EgressRecorder struct {
 	listener net.Listener
 	server   *http.Server
+	upstream *http.Transport
 	answer   func(target string) (string, error)
 
 	mu      sync.Mutex
 	tunnels []EgressTunnel
+	open    map[net.Conn]struct{}
 }
 
 // StartEgressRecorder serves a recorder on a loopback port, and a nil answer refuses every tunnel once it is recorded.
@@ -53,7 +57,12 @@ func StartEgressRecorder(answer func(target string) (string, error)) (*EgressRec
 	if err != nil {
 		return nil, fmt.Errorf("listening on a loopback port for the egress recorder: %w", err)
 	}
-	r := &EgressRecorder{listener: listener, answer: answer}
+	r := &EgressRecorder{
+		listener: listener,
+		upstream: &http.Transport{DialContext: (&net.Dialer{Timeout: egressDialTimeout}).DialContext},
+		answer:   answer,
+		open:     map[net.Conn]struct{}{},
+	}
 	r.server = &http.Server{Handler: r, ReadHeaderTimeout: egressDialTimeout}
 	go func() { _ = r.server.Serve(listener) }()
 	return r, nil
@@ -65,7 +74,18 @@ func (r *EgressRecorder) Address() string { return r.listener.Addr().String() }
 // ProxyURL is the recorder's address as HTTPS_PROXY takes it.
 func (r *EgressRecorder) ProxyURL() string { return "http://" + r.Address() }
 
-func (r *EgressRecorder) Close() error { return r.server.Close() }
+// Close stops the recorder and ends every tunnel it still holds open.
+func (r *EgressRecorder) Close() error {
+	err := r.server.Close()
+	r.mu.Lock()
+	for conn := range r.open {
+		_ = conn.Close()
+	}
+	r.open = nil
+	r.mu.Unlock()
+	r.upstream.CloseIdleConnections()
+	return err
+}
 
 // Tunnels lists every tunnel asked of the recorder, in the order asked.
 func (r *EgressRecorder) Tunnels() []EgressTunnel {
@@ -93,38 +113,88 @@ func (r *EgressRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	r.tunnels = append(r.tunnels, EgressTunnel{Target: target, ProxyAuthorization: req.Header.Get("Proxy-Authorization")})
 	r.mu.Unlock()
-	upstream, err := r.dialAnswer(target)
-	if err != nil {
+	if err := r.reachAnswer(target); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	client, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		_ = upstream.Close()
+		return
+	}
+	if !r.track(client) {
+		return
+	}
+	defer r.untrack(client)
+	if _, err := io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
 		return
 	}
 	host, _, _ := net.SplitHostPort(target)
-	if _, err := io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
-		_ = client.Close()
-		_ = upstream.Close()
-		return
-	}
-	relay(tls.Server(readerConn{Conn: client, reader: buffered.Reader}, answeringAs(host)), upstream)
+	r.relayEach(tls.Server(readerConn{Conn: client, reader: buffered.Reader}, answeringAs(host)), target)
 }
 
-func (r *EgressRecorder) dialAnswer(target string) (net.Conn, error) {
+// reachAnswer refuses a tunnel no test server can answer, so the client sees the failure a dead host would give.
+func (r *EgressRecorder) reachAnswer(target string) error {
 	if r.answer == nil {
-		return nil, fmt.Errorf("the egress recorder answers no tunnel, so %s is refused once recorded", target)
+		return fmt.Errorf("the egress recorder answers no tunnel, so %s is refused once recorded", target)
 	}
 	addr, err := r.answer(target)
 	if err != nil {
-		return nil, fmt.Errorf("no test server answers for %s: %w", target, err)
+		return fmt.Errorf("no test server answers for %s: %w", target, err)
 	}
 	conn, err := net.DialTimeout("tcp", addr, egressDialTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("the test server at %s answering for %s cannot be reached: %w", addr, target, err)
+		return fmt.Errorf("the test server at %s answering for %s cannot be reached: %w", addr, target, err)
 	}
-	return conn, nil
+	return conn.Close()
+}
+
+// relayEach asks who answers for each request the tunnel carries, so a test that swaps its server between two calls
+// over one kept tunnel reaches the new one. A request it cannot relay ends the tunnel, as a dead host would.
+func (r *EgressRecorder) relayEach(conn net.Conn, target string) {
+	defer func() { _ = conn.Close() }()
+	reader := bufio.NewReader(conn)
+	for {
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		resp, err := r.relayOne(req, target)
+		if err != nil {
+			return
+		}
+		err = resp.Write(conn)
+		_ = resp.Body.Close()
+		if err != nil || req.Close || resp.Close {
+			return
+		}
+	}
+}
+
+func (r *EgressRecorder) relayOne(req *http.Request, target string) (*http.Response, error) {
+	addr, err := r.answer(target)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.Scheme, req.URL.Host, req.RequestURI = "http", addr, ""
+	return r.upstream.RoundTrip(req)
+}
+
+// track reports false, closing conn, once the recorder is closed, since Close ends only the tunnels already tracked.
+func (r *EgressRecorder) track(conn net.Conn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.open == nil {
+		_ = conn.Close()
+		return false
+	}
+	r.open[conn] = struct{}{}
+	return true
+}
+
+func (r *EgressRecorder) untrack(conn net.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.open, conn)
 }
 
 // readerConn reads through the buffer the hijack hands back, which may already hold the client's first bytes.
@@ -134,16 +204,6 @@ type readerConn struct {
 }
 
 func (c readerConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
-
-func relay(client, upstream net.Conn) {
-	ended := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(upstream, client); ended <- struct{}{} }()
-	go func() { _, _ = io.Copy(client, upstream); ended <- struct{}{} }()
-	<-ended
-	_ = client.Close()
-	_ = upstream.Close()
-	<-ended
-}
 
 func answeringAs(host string) *tls.Config {
 	return &tls.Config{
