@@ -560,12 +560,12 @@ call out. It stands in for the guard with a second recorder, and both
 recorders note each call and then refuse it with a 502, so `main` sees its
 call out fail and answers as it does when a vendor is down:
 
-1. With the guard's two settings named, every call must reach the stand-in
-   guard carrying the token the settings point to, and none may go out past
-   it. The settings are `egressnames.GuardAddressSetting` and
-   `egressnames.TokenFileSetting`.
-2. With no guard named, every call must go out through `HTTPS_PROXY`, carrying
-   no token.
+1. With the guard's two settings named, every call the check can see must
+   reach the stand-in guard carrying the token the settings point to, and
+   none may go out past it. The settings are
+   `egressnames.GuardAddressSetting` and `egressnames.TokenFileSetting`.
+2. With no guard named, every call the check can see must go out through
+   `HTTPS_PROXY`, carrying no token.
 
 A call reaches the stand-in guard only when `main` called
 `egressforward.Start` before it, since Go reads `HTTPS_PROXY` once, so the
@@ -586,7 +586,7 @@ literal, such as `http://203.0.113.9/`, or a name `main` looks up through a
 Such a call leaves the test process unseen, and the check passes. On a
 cluster, the network rule of a namespace labelled
 `mitstack.dev/egress-guard-only` is what stops it. The check logs this limit
-each time it runs.
+each time it runs, and a passing run shows that line only under `go test -v`.
 
 A call that a package-level initializer makes before `main` runs reads the
 proxy setting before `egressforward.Start` sets it. Go keeps that first
@@ -594,8 +594,9 @@ reading, so every later call skips the guard and the first run fails. The
 initializer's own call is not seen.
 
 The check prints everything `main` writes to its output, and `main` inherits
-the test process's settings. It holds back the stand-in guard's token, but
-any other secret `main` logs reaches the test log.
+the test process's settings. It holds back the stand-in guard's token
+wherever it prints that output, a failed start included, but any other
+secret `main` logs reaches the test log.
 
 Your `TestMain` must call `kittest.RunMainWhenAsked(main)` before anything
 else. When the check starts the binary, that call runs `main` in place of the

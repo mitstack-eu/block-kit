@@ -123,10 +123,10 @@ func questionName(query []byte) (string, error) {
 type egressRoutes struct {
 	guard, direct []EgressTunnel
 	lookups       []string
-	output        string
+	output        *namedOutput
 }
 
-// AssertCallsOutThroughTheGuard runs the block's main with the egress guard's settings and without them, and fails unless every call out takes the route each run names to a host spec.reaches admits.
+// AssertCallsOutThroughTheGuard runs the block's main with the egress guard's settings and without them, and fails unless every call out it can see takes the route each run names to a host spec.reaches admits.
 func AssertCallsOutThroughTheGuard(tb testing.TB, p OperatorProcess) {
 	tb.Helper()
 	if os.Getenv(runMainSetting) == runMainValue {
@@ -198,11 +198,10 @@ func checkUnguarded(tb testing.TB, routes egressRoutes) {
 
 func checkProcess(tb testing.TB, manifest []byte, run string, routes egressRoutes) {
 	tb.Helper()
-	token := guarded{label: "the egress guard's token", value: egressTestToken}
-	for _, problem := range leaks("main's output", routes.output, []guarded{token}) {
+	for _, problem := range routes.output.leaks() {
 		tb.Errorf("%s, %s; log no token", run, problem)
 	}
-	tb.Logf("%s, the block's main wrote: %s", run, strings.ReplaceAll(routes.output, token.value, "[the egress guard's token]"))
+	tb.Logf("%s, the block's main wrote: %s", run, routes.output)
 	if len(routes.lookups) > 0 {
 		tb.Errorf("%s, main looked up %v itself, so those calls went past every proxy", run, routes.lookups)
 	}
@@ -252,7 +251,7 @@ func callsOut(tb testing.TB, p OperatorProcess, lookupsFile string, guardSetting
 	p.CallOut(tb, "http://"+addr)
 	process.stop()
 	lookups, err := readLookups(lookupsFile)
-	return egressRoutes{guard: guard.Tunnels(), direct: direct.Tunnels(), lookups: lookups, output: process.output.String()}, err
+	return egressRoutes{guard: guard.Tunnels(), direct: direct.Tunnels(), lookups: lookups, output: process.output}, err
 }
 
 func readLookups(file string) ([]string, error) {
@@ -296,10 +295,21 @@ func (o *namedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+var guardToken = guarded{label: "the egress guard's token", value: egressTestToken}
+
+// String is the one way main's output reaches a log or an error, so the stand-in guard's token is always held back.
 func (o *namedOutput) String() string {
+	return strings.ReplaceAll(o.raw(), guardToken.value, "[the egress guard's token]")
+}
+
+func (o *namedOutput) raw() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.text.String()
+}
+
+func (o *namedOutput) leaks() []string {
+	return leaks("main's output", o.raw(), []guarded{guardToken})
 }
 
 type mainProcess struct {
