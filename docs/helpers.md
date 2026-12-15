@@ -2796,17 +2796,24 @@ Its `BuiltCommit` answer carries the commit and tree SHAs, and `Unchanged`
 reports that the changes left the parent's tree as it was, so no commit was
 made.
 
-You pass `BuildCommit` and `CommitChanges` your changes as a map from path to
-content, and a nil or empty map means there is nothing to change. GitHub
-refuses to create a tree with no entries, so neither function sends GitHub a
-tree or a commit for an empty map. `BuildCommit` reads the parent's tree and
-answers the parent and that tree with `Unchanged` set. `CommitChanges` answers
-the parent's SHA and moves no ref.
+You pass `BuildCommit` and `CommitChanges` your changes as a
+`map[string]*string` from path to content. A path whose value is `nil` is
+deleted. A map that is `nil` or holds no path means there is nothing to
+change, and never deletes anything. GitHub refuses to create a tree with no
+entries, so neither function sends GitHub a tree or a commit for such a map.
+`BuildCommit` reads the parent's tree and answers the parent and that tree
+with `Unchanged` set. `CommitChanges` moves no ref and answers the parent's
+SHA, so its caller tells a change that did nothing from a real commit by
+comparing the answer with the parent it passed.
 
-The parent `""` stands for a repository with no commit yet. With that parent
-and an empty map, both functions fail before any request, with an error that
-reads `ghapi: an empty change set has no tree to build on owner/name, which
-has no commit`.
+The parent you pass is the commit the new one builds on. For a new branch in
+a repository that has commits, pass main's head from `HeadCommit`, since the
+`""` that `BranchHead` answers for a missing branch is not a parent. The
+parent `""` means the repository has no commit yet. With a non-empty map it
+makes a root commit. With an empty map, both functions fail before any
+request, with an error that reads `ghapi: an empty change set has no tree to
+build on <owner>/<name>, which has no commit`, naming the repository you
+passed.
 
 A block that follows a repository's releases reads them through four more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.

@@ -19,7 +19,7 @@ type Landing struct {
 	Prior Record
 }
 
-// Land commits l.Files onto main in one commit and records each one, a path main already held recorded not created unless l.Prior created it; an empty l.Files commits nothing.
+// Land commits l.Files onto main in one commit and records each one, a path main already held recorded not created unless l.Prior created it; an empty l.Files commits nothing onto a main that has a head, and fails on a repository with no commit.
 func Land(ctx context.Context, c *ghapi.Client, l Landing) (Record, error) {
 	head, rec, err := record(ctx, c, l)
 	if err != nil {
