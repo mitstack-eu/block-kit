@@ -391,7 +391,10 @@ rerun of that job finds the tag already cut and plans nothing.
 An archived repository gets no bump. The run names it as
 `skipped (archived): repository 4101`, as it names a refused one. When the App
 reaches only archived repositories, the run names each one as skipped and
-ends with exit 0, since nothing failed.
+ends with exit 0, since nothing failed. When the installation lists no
+repository at all, the plan fails with `the installation reaches no
+repository`, since an App removed from every repository would otherwise
+leave every release green and unbumped.
 
 #### Which repositories a release reaches
 
@@ -399,9 +402,9 @@ The App's installation is the one list of repositories a release reaches. A
 repository joins when the owner installs the App on it, and leaves when the
 owner removes it. Nothing in the kit names a repository, so no kit change is
 needed when a block joins, and no block waits on a person to take a release.
-The platform repository is never reached, because the App is not installed
-there. Were it ever installed, the run would judge it like any other
-repository, and would open a bump only where its `main` requires a check and
+A repository the App is not installed on is never reached, since the run sees
+only what the installation lists. A repository installed by mistake is judged
+like any other, and gets a bump only where its `main` requires a check and
 auto-merge is on.
 
 The job mints two tokens of the kit bump App through the token action,
@@ -435,7 +438,13 @@ then fails, naming the one it could not read.
 zizmor, the workflow scanner, flags the first token for reaching every
 repository of the installation. `security/exceptions.yaml` records that
 finding as an exception on `.github/workflows/open-kit-bumps.yml`, with
-GitHub's documentation of installation tokens as its proof.
+GitHub's documentation of installation tokens as its proof. The exception
+covers the whole file, so the scanner would also pass a second token across
+the installation there. The Go test
+`TestOpenKitBumpsWorkflow_MintsOneReadOnlyTokenAcrossTheInstallationAndWriteTokensOnlyForPlannedRepositories`
+in `scripts/open_kit_bumps_workflow_test.go` is what refuses that: it fails
+unless the file mints exactly one token without named repositories, holding
+contents read and metadata read alone.
 
 #### What the run prints
 
@@ -460,7 +469,11 @@ In each clone the job runs `go get` and `go mod tidy`, which fetch modules
 without building them, and it runs none of the block's own code or tests.
 
 The script's test, `scripts/open-kit-bumps_test.sh`, runs in the `test` job
-against bare git repositories and a fake `gh`. To run it yourself:
+against bare git repositories and a fake `gh`. It builds its fixture modules
+with the `go` first on your `PATH`, which must be the Go toolchain itself at
+the version `ci.yml` pins. A distribution's gccgo package reports an older Go
+and fails the fixture's `go mod tidy` before any case runs. To run it
+yourself:
 
 ```sh
 bash scripts/open-kit-bumps_test.sh

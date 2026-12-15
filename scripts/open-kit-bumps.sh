@@ -38,8 +38,8 @@
 #
 #   exit 0  every repository was planned, bumped, up to date, or named as
 #           refused or skipped
-#   exit 1  the installation or a repository could not be read or bumped, each
-#           named on stderr
+#   exit 1  the installation lists no repository, or it or a repository could
+#           not be read or bumped, each named on stderr
 #   exit 2  a bad argument
 #
 # It exists because a kit fix reaches a block only when the block requires
@@ -361,6 +361,15 @@ plan_repository() {
   owed=$((owed + 1))
 }
 
+# mask_listed_names <candidates> masks the name of each listed repository but the released kit's own, once its shape is known, since the runner reads every printed line as a possible command.
+mask_listed_names() {
+  local id repo base archived
+  while read -r id repo base archived; do
+    [[ "$repo" =~ $REPO_SHAPE ]] && [ "$repo" != "$(kit_repository)" ] || continue
+    echo "::add-mask::${repo#*/}"
+  done <<<"$1"
+}
+
 # plan <dir> <argument>... lists the installation, masks each name, and writes into dir the bumps owed and to $GITHUB_OUTPUT their repositories.
 plan() {
   local dir=$1 candidates id repo base archived old names=""
@@ -368,11 +377,10 @@ plan() {
   parse_args "$@"
   { mkdir -p "$dir" && printf '%s\n' "$@" >"$dir/args" && : >"$dir/bumps"; } || usage_error "no plan can be written into $dir"
   candidates=$(list_candidates) || { echo "open-kit-bumps: the installation's repositories could not be listed" >&2; exit 1; }
+  # An App removed from every repository lists nothing, and a green run would hide that no release reaches a block.
+  [ -n "${candidates//[[:space:]]/}" ] || { echo "open-kit-bumps: the installation reaches no repository" >&2; exit 1; }
   # The runner hides a masked value in every later line of the job, so each name is masked before anything else is printed.
-  while read -r id repo base archived; do
-    [ -n "$repo" ] && [ "$repo" != "$(kit_repository)" ] || continue
-    echo "::add-mask::${repo#*/}"
-  done <<<"$candidates"
+  mask_listed_names "$candidates"
   while read -r id repo base archived; do
     [ -n "$id" ] || continue
     listed=$((listed + 1))
