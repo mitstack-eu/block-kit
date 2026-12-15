@@ -125,6 +125,9 @@ func AssertCallsOutThroughTheGuard(tb testing.TB, p OperatorProcess) {
 	if err := os.WriteFile(tokenFile, []byte(egressTestToken), tokenFileMode); err != nil {
 		tb.Fatalf("writing the guard's token: %v", err)
 	}
+	tb.Logf("this check sees each name main looks up through Go's default resolver and each call that reaches HTTPS_PROXY or the guard. "+
+		"It cannot see a call main dials to an address literal, or a name main looks up through a resolver of its own; "+
+		"on a cluster, the network rule of a namespace labelled %s=%s stops those", egressnames.GuardOnlyNamespaceLabel, egressnames.GuardOnlyNamespaceValue)
 
 	guarded, err := callsOut(tb, p, filepath.Join(dir, "guarded-lookups"), func(guard string) []string {
 		return []string{egressnames.GuardAddressSetting + "=" + guard, egressnames.TokenFileSetting + "=" + tokenFile}
@@ -173,7 +176,11 @@ func checkUnguarded(tb testing.TB, routes egressRoutes) {
 
 func checkProcess(tb testing.TB, manifest []byte, run string, routes egressRoutes) {
 	tb.Helper()
-	tb.Logf("%s, the block's main wrote: %s", run, routes.output)
+	token := guarded{label: "the egress guard's token", value: egressTestToken}
+	for _, problem := range leaks("main's output", routes.output, []guarded{token}) {
+		tb.Errorf("%s, %s; log no token", run, problem)
+	}
+	tb.Logf("%s, the block's main wrote: %s", run, strings.ReplaceAll(routes.output, token.value, "[the egress guard's token]"))
 	if len(routes.lookups) > 0 {
 		tb.Errorf("%s, main looked up %v itself, so those calls went past every proxy", run, routes.lookups)
 	}

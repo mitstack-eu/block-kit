@@ -543,11 +543,14 @@ the new server.
 Pass the bytes of your `manifest.yaml`, not a list typed in the test, so the
 file the cluster reads is the one judged. `kittest.CheckReaches` runs the same
 comparison on any list of hosts, and `contract.ReachTemplate.Admits` judges
-one host against one entry.
+one host against one entry. An entry that is one whole-name placeholder, such
+as `{appHost:name}`, admits every host on its port, so the check never reports
+a host as unlisted while such an entry is on that port.
 
 The recorder sees only HTTPS calls that follow `HTTPS_PROXY`. A plain HTTP
 call, or one through a transport that sets no proxy, never reaches it. The
-second check catches those in your `main`.
+second check catches such a call in your `main` only when `main` looks the
+host's name up itself, as the next section explains.
 
 ### Proving main starts the forwarder first
 
@@ -570,9 +573,29 @@ first run proves the order.
 
 In both runs the check also fails for each of these:
 
-- a host name `main` looked up itself, which shows a call that went past every
-  proxy, such as a plain HTTP call or one through a transport with no proxy;
-- a host `main` called that no `reaches` entry admits.
+- a host name `main` looked up through Go's default resolver, which shows a
+  call that went past every proxy, such as a plain HTTP call or one through a
+  transport with no proxy;
+- a host `main` called that no `reaches` entry admits;
+- the stand-in guard's token in `main`'s output.
+
+The check sees only what reaches its recorders and what `main` looks up
+through Go's default resolver. It cannot see a call `main` dials to an address
+literal, such as `http://203.0.113.9/`, or a name `main` looks up through a
+`net.Resolver` of its own, set directly or as a `net.Dialer`'s `Resolver`.
+Such a call leaves the test process unseen, and the check passes. On a
+cluster, the network rule of a namespace labelled
+`mitstack.dev/egress-guard-only` is what stops it. The check logs this limit
+each time it runs.
+
+A call that a package-level initializer makes before `main` runs reads the
+proxy setting before `egressforward.Start` sets it. Go keeps that first
+reading, so every later call skips the guard and the first run fails. The
+initializer's own call is not seen.
+
+The check prints everything `main` writes to its output, and `main` inherits
+the test process's settings. It holds back the stand-in guard's token, but
+any other secret `main` logs reaches the test log.
 
 Your `TestMain` must call `kittest.RunMainWhenAsked(main)` before anything
 else. When the check starts the binary, that call runs `main` in place of the
