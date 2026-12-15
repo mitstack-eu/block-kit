@@ -477,6 +477,126 @@ func TestApply_CountsATunnelItCouldNotCloseAsOpenAndLogsWhy(t *testing.T) {
 	}
 }
 
+type refusesFirstClose struct {
+	net.Conn
+	closes atomic.Int32
+	second error
+}
+
+func (c *refusesFirstClose) Close() error {
+	if c.closes.Add(1) == 1 {
+		return errors.New("close refused")
+	}
+	return cmp.Or(c.second, c.Conn.Close())
+}
+
+type logged struct {
+	Level     string `json:"level"`
+	Msg       string `json:"msg"`
+	Version   string `json:"version"`
+	Block     string `json:"block"`
+	Closed    int    `json:"tunnels_closed"`
+	StillOpen int    `json:"tunnels_still_open"`
+	Error     string `json:"error"`
+}
+
+func logLines(t *testing.T, log *syncBuffer) []logged {
+	t.Helper()
+	var lines []logged
+	for _, raw := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+		var line logged
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("the guard logged %q, which is no JSON line: %v", raw, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func applied(t *testing.T, log *syncBuffer, version string) logged {
+	t.Helper()
+	for _, line := range logLines(t, log) {
+		if line.Msg == "egress guard applied a set" && line.Version == version {
+			return line
+		}
+	}
+	t.Fatalf("the guard logged %q; want a line saying it applied the set %s", log.String(), version)
+	return logged{}
+}
+
+func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUntilThen(t *testing.T) {
+	for name, second := range map[string]error{
+		"the second close succeeds":                    nil,
+		"the second close finds the connection closed": fmt.Errorf("close tcp: %w", net.ErrClosed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t)
+			r := newRig(t, onDial(func(conn net.Conn) net.Conn { return &refusesFirstClose{Conn: conn, second: second} }))
+			r.guard.Apply(twoBlocks(c))
+			old := r.vendors["203.0.113.11:443"]
+			client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
+			if err := client.Handshake(); err != nil {
+				t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
+			}
+			trimmed := job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+			again := job(c, "trimmed again", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
+
+			r.guard.Apply(trimmed)
+			r.guard.Apply(again)
+
+			first, next := applied(t, r.log, trimmed.Version), applied(t, r.log, again.Version)
+			if first.Closed != 0 || first.StillOpen != 1 || next.Closed != 1 || next.StillOpen != 0 {
+				t.Fatalf("the guard logged closed %d and still open %d, then closed %d and still open %d; want 0 and 1, then 1 and 0",
+					first.Closed, first.StillOpen, next.Closed, next.StillOpen)
+			}
+			old.carriedIn(t)
+		})
+	}
+}
+
+func TestApply_NarrowsTheHeldSetToASetWhoseKeySetItRefusesKeepingTheHeldKeys(t *testing.T) {
+	c, r := newCluster(t), newRig(t)
+	r.guard.Apply(twoBlocks(c))
+	old := r.vendors["203.0.113.11:443"]
+	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
+	}
+	broken := job(c, "broken keys", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com", "added.example.com")})
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+
+	r.guard.Apply(broken)
+
+	old.carriedIn(t)
+	for _, target := range []string{"old.example.net:443", "added.example.com:443"} {
+		if resp, _ := r.ask(t, http.MethodConnect, target, c.bearerA(t)); resp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("CONNECT %s answered %s after a refused set that does not admit it beside the held set; want 407", target, resp.Status)
+		}
+	}
+	r.open(t, c, "api.example.com:443")
+}
+
+func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
+	c, r := newCluster(t), newRig(t)
+	versions := []string{job(c, "first").Version, job(c, "second").Version}
+
+	for _, version := range []string{"first", "second"} {
+		r.guard.Apply(job(c, version, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")},
+			guard.Block{Block: "unbound-block", Hosts: hosts("other.example.org")}, guard.Block{Block: "hostless-block"}))
+	}
+
+	named := map[string]int{}
+	for _, line := range logLines(t, r.log) {
+		if line.Block == "unbound-block" || line.Block == "hostless-block" {
+			named[line.Block+" "+line.Version]++
+		}
+	}
+	want := map[string]int{"unbound-block " + versions[0]: 1, "unbound-block " + versions[1]: 1}
+	if fmt.Sprint(named) != fmt.Sprint(want) {
+		t.Fatalf("the guard logged lines naming %v; want one line naming unbound-block for each set and none naming hostless-block", named)
+	}
+}
+
 func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	c := newCluster(t)
 	type row = struct {
@@ -489,7 +609,6 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 		}
 	}
 	cases := []row{
-		{"a key no signature verifies against", "cannot be used", func(j *guard.Job) { j.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`) }},
 		{"a last label starting with a digit", noExactHost, func(j *guard.Job) { j.Blocks[0].Hosts = append(hosts("example.1a"), j.Blocks[0].Hosts...) }},
 		{"the pattern *.example.com", noExactHost, entry("first-block", subjectA, "*.example.com")},
 		{"a block id that is no DNS label", "is not a lowercase DNS label", entry("Second_Block", subjectB, "other.example.org")},

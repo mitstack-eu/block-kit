@@ -209,6 +209,38 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 	}
 }
 
+func TestFollow_KeepsTheWorkingKeySetWhenAFetchedOneFailsItsCheckAndAsksAgainAfterABackoff(t *testing.T) {
+	c, r, route := newCluster(t), newRig(t), newReachRoute(t)
+	working := twoBlocks(c)
+	broken := job(c, "broken keys", working.Blocks...)
+	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
+	route.replies <- reply{job: working}
+	follow(t, r, route, reachToken)
+	route.nextFetch(t)
+	route.nextFetch(t)
+
+	sent := time.Now()
+	route.replies <- reply{job: broken}
+	again := route.nextFetch(t)
+
+	var failures []logged
+	for _, line := range logLines(t, r.log) {
+		if line.Level == "error" {
+			failures = append(failures, line)
+		}
+	}
+	if len(failures) != 1 || !strings.Contains(failures[0].Error, "cannot be used") || failures[0].Version != broken.Version {
+		t.Fatalf("the guard logged the errors %+v; want one, naming the key set that cannot be used and its version %s", failures, broken.Version)
+	}
+	if again.Get("after") != working.Version || strings.Count(r.log.String(), "egress guard applied a set") != 1 {
+		t.Fatalf("the guard asked after %q and logged %q; want it to ask after the working version %s, with one set applied", again.Get("after"), r.log.String(), working.Version)
+	}
+	if gap := again.at.Sub(sent); gap < guard.FirstBackoff {
+		t.Fatalf("the guard asked again %s after a set it refused; want at least %s", gap, guard.FirstBackoff)
+	}
+	r.open(t, c, "api.example.com:443")
+}
+
 func TestFollow_RefusesEveryTunnelOnceItsNewestAnswerIsOlderThanTheMaxAgeUntilAGoodFetch(t *testing.T) {
 	const maxAge = 2 * time.Minute
 	c, r, route := newCluster(t), newRig(t, func(o *guard.Options) { o.MaxSetAge = maxAge }), newReachRoute(t)
