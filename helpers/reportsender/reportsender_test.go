@@ -50,9 +50,9 @@ const (
 )
 
 type answer struct {
-	status                     int
-	retryAfter, location, body string
-	hangUp                     bool
+	status                                     int
+	retryAfter, location, body, raw, reportRaw string
+	hangUp                                     bool
 }
 
 type request struct {
@@ -61,7 +61,7 @@ type request struct {
 	body   []byte
 }
 
-// fakePlatform answers enrolments in the order given, repeating the last, and stores every report it is sent.
+// fakePlatform answers enrolments in the order given, repeating the last, and stores every report it is sent, answering it with the last answer's reportRaw if set.
 type fakePlatform struct {
 	*httptest.Server
 	mu                  sync.Mutex
@@ -89,10 +89,8 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	p.enrolments = append(p.enrolments, record(r))
 	next := p.answers[min(len(p.enrolments), len(p.answers))-1]
-	if next.hangUp {
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = conn.Close()
-		}
+	if next.hangUp || next.raw != "" {
+		answerRaw(w, next.raw)
 		return
 	}
 	for name, value := range map[string]string{"Retry-After": next.retryAfter, "Location": next.location} {
@@ -115,7 +113,17 @@ func (p *fakePlatform) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.reports = append(p.reports, record(r))
+	if raw := p.answers[len(p.answers)-1].reportRaw; raw != "" {
+		answerRaw(w, raw)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func answerRaw(w http.ResponseWriter, raw string) {
+	conn, _, _ := http.NewResponseController(w).Hijack()
+	_, _ = io.WriteString(conn, raw)
+	_ = conn.Close()
 }
 
 func (p *fakePlatform) seen() (enrolments, reports []request) {
@@ -382,6 +390,10 @@ func TestSender_EndsEachRunAsTheRefusalOfItsEnrolmentSays(t *testing.T) {
 		{"a 503 whose Retry-After is a date in a year of ten digits", []answer{{status: http.StatusServiceUnavailable, retryAfter: "Fri, 31 Dec 9999999999 23:59:59 GMT"}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 500", []answer{{status: http.StatusInternalServerError}, ok}, retry, 2, 1, "answered 500", false},
 		{"a connection closed with no answer", []answer{{hangUp: true}, ok}, retry, 2, 1, "not reached", false},
+		{"a status line that is not HTTP", []answer{{raw: "GARBAGE\r\n\r\n"}, ok}, retry, 2, 1, "not reached", false},
+		{"a 200 whose body ends short of its length", []answer{{raw: "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"rep"}, ok}, retry, 2, 1, "not reached", false},
+		{"a 200 whose JSON nests 100000 deep", []answer{{status: http.StatusOK, body: strings.Repeat("[", 100000)}, ok}, retry, 2, 1, "not reached", false},
+		{"a report answered by a header line past 65536 bytes", []answer{{status: http.StatusOK, reportRaw: "HTTP/1.1 204 No Content\r\nX: " + strings.Repeat("a", 70000) + "\r\n\r\n"}}, stop, 1, 2, "not reached", false},
 		{"a 200 holding no usable report token, then the 409 of a spent token", []answer{{status: http.StatusOK, body: `{"reportToken": "short"}`}, {status: http.StatusConflict}},
 			[2]int{retryOnTheNextRun, stoppedForGood}, 2, 0, "no report token", true},
 		{"a 400", []answer{{status: http.StatusBadRequest}, ok}, stop, 1, 0, "answered 400", true},
@@ -517,6 +529,7 @@ func TestSender_ReportsWhyTheStateIsUnreadableAndEndsTheCheckAtItsTimeout(t *tes
 		{name: "a check that fails", check: "echo starting; exit 3", reason: "exited 3"},
 		{name: "a check that prints no JSON", check: "echo ready", reason: "printed no JSON"},
 		{name: "a check that prints a list", check: "echo '[true]'", reason: "not an object"},
+		{name: "a check that prints 60000 opening brackets", check: `head -c 60000 /dev/zero | tr '\0' '['`, reason: "printed no JSON"},
 		{name: "a check that prints more than the sender reads", check: `head -c 70000 /dev/zero | tr '\0' x`, reason: "printed more than"},
 		{name: "a background process holding the output", check: `sleep 600 & echo $! > PIDFILE; printf '{"ready": true}'`, reason: "past 1 second", holderKilled: true},
 		{name: "a process in a session of its own holding the output", check: `setsid sh -c 'echo $$ > PIDFILE; exec sleep 600' & printf '{"ready": true}'`, reason: "past 1 second"},
