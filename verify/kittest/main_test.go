@@ -23,6 +23,8 @@ const (
 	FakeOperatorAlsoCallsAddressSetting = "KITTEST_FAKE_OPERATOR_ALSO_CALLS_ADDRESS"
 	FakeOperatorReadsProxyEarlySetting  = "KITTEST_FAKE_OPERATOR_READS_PROXY_EARLY"
 	FakeOperatorLogsTokenSetting        = "KITTEST_FAKE_OPERATOR_LOGS_TOKEN"
+	FakeOperatorLogsTokenAtStartSetting = "KITTEST_FAKE_OPERATOR_LOGS_TOKEN_AT_START"
+	FakeOperatorExitsAtStartSetting     = "KITTEST_FAKE_OPERATOR_EXITS_AT_START"
 )
 
 // The setting that marks the process AssertCallsOutThroughTheGuard started, and the token it hands the stand-in guard, exported for the external tests.
@@ -52,6 +54,14 @@ func TestMain(m *testing.M) {
 
 // fakeOperatorMain stands in for a block's main, which the egress tests run as a separate process.
 func fakeOperatorMain() {
+	if file := os.Getenv(egressnames.TokenFileSetting); file != "" && os.Getenv(FakeOperatorLogsTokenAtStartSetting) != "" {
+		if token, err := os.ReadFile(file); err == nil {
+			log.Printf("starting with token %s", token)
+		}
+	}
+	if os.Getenv(FakeOperatorExitsAtStartSetting) != "" {
+		os.Exit(1)
+	}
 	if os.Getenv(FakeOperatorSkipsForwarderSetting) == "" {
 		if _, err := egressforward.Start(context.Background(), log.Default()); err != nil {
 			log.Fatal(err)

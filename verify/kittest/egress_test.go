@@ -278,6 +278,29 @@ func TestAssertCallsOutThroughTheGuard_FailsAMainThatLogsTheGuardsToken(t *testi
 	}
 }
 
+func TestAssertCallsOutThroughTheGuard_HoldsBackTheTokenWhenMainFailsToStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting, want string
+	}{
+		{"main exits before it listens", kittest.FakeOperatorExitsAtStartSetting, "ended before it wrote the address"},
+		{"main never writes its address", kittest.FakeOperatorNamesNoAddressSetting, "did not write the address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := runAndCollect(func(tb testing.TB) {
+				kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorLogsTokenAtStartSetting+"=1", tc.setting+"=1"))
+			})
+
+			logged := strings.Join(rec.logs, "\n")
+			if !rec.failed || !strings.Contains(logged, tc.want) || !strings.Contains(logged, "starting with token") {
+				t.Errorf("AssertCallsOutThroughTheGuard when %s failed %v, logging %q; want it failed saying it %s, with main's output", tc.name, rec.failed, logged, tc.want)
+			}
+			if strings.Contains(logged, kittest.EgressTestToken) {
+				t.Errorf("AssertCallsOutThroughTheGuard when %s printed the guard's token in %q; want main's output printed with the token held back", tc.name, logged)
+			}
+		})
+	}
+}
+
 func TestAssertCallsOutThroughTheGuard_FailsACallToAHostSpecReachesLacks(t *testing.T) {
 	process := fakeOperator()
 	process.Manifest = []byte(strings.Replace(reachingManifest, "- api.example.com", "- api.example.net", 1))
