@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	// ReportInterval is how often the server posts its report.
+	// ReportInterval is how often the timer runs the sender, so it is also how soon a refused enrolment is tried again.
 	ReportInterval = 5 * time.Minute
-	// RefusedEnrolmentRetry is the wait after a 401, which a platform that does not yet admit a server with no repository answers until it is upgraded.
-	RefusedEnrolmentRetry = 5 * time.Minute
+	// ReadinessCheckTimeout is how long the readiness check, and every process it starts, may hold the check's output.
+	ReadinessCheckTimeout = time.Minute
 
 	// Kid names the server's own key in the key set its reports carry.
 	Kid = "server"
@@ -62,8 +62,6 @@ var (
 type Sender struct {
 	EnrolmentToken string
 	ReadinessCheck string
-	// RefusedRetry replaces RefusedEnrolmentRetry when set, at one second or more.
-	RefusedRetry time.Duration
 }
 
 // File is one file cloud-init writes, as a write_files entry with its permissions.
@@ -77,7 +75,7 @@ type senderConfig struct {
 	Origin              string `json:"origin"`
 	SubscriptionID      string `json:"subscriptionId"`
 	Kid                 string `json:"kid"`
-	RefusedRetrySeconds int    `json:"refusedRetrySeconds"`
+	CheckTimeoutSeconds int    `json:"checkTimeoutSeconds"`
 	EnrolmentTokenFile  string `json:"enrolmentTokenFile"`
 	ReportTokenFile     string `json:"reportTokenFile"`
 	KeyFile             string `json:"keyFile"`
@@ -92,12 +90,11 @@ func (s Sender) Render(ctx context.Context) ([]File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("report sender: %w", err)
 	}
-	retry, err := s.validated()
-	if err != nil {
+	if err := s.validate(); err != nil {
 		return nil, fmt.Errorf("report sender: %w", err)
 	}
 	config, err := json.MarshalIndent(senderConfig{
-		Origin: origin, SubscriptionID: subscription, Kid: Kid, RefusedRetrySeconds: int(retry / time.Second),
+		Origin: origin, SubscriptionID: subscription, Kid: Kid, CheckTimeoutSeconds: int(ReadinessCheckTimeout / time.Second),
 		EnrolmentTokenFile: EnrolmentTokenFile, ReportTokenFile: ReportTokenFile, KeyFile: KeyFile, StateDir: StateDir,
 		Sign: signScript, ReadinessCheck: checkScript,
 	}, "", "  ")
@@ -130,19 +127,15 @@ func platformOf(ctx context.Context) (origin, subscription string, err error) {
 	return origin, env.SubscriptionID, nil
 }
 
-// validated returns the wait after a 401, or names the field the sender cannot run with, never echoing the token.
-func (s Sender) validated() (time.Duration, error) {
+// validate names the field the sender cannot run with, never echoing the token.
+func (s Sender) validate() error {
 	switch {
 	case !tokenRe.MatchString(s.EnrolmentToken):
-		return 0, errors.New("the enrolment token is not 32 to 512 letters, digits and the characters ._~+/=-")
+		return errors.New("the enrolment token is not 32 to 512 letters, digits and the characters ._~+/=-")
 	case strings.TrimSpace(s.ReadinessCheck) == "" || strings.ContainsRune(s.ReadinessCheck, 0):
-		return 0, errors.New("the readiness check is empty or holds a NUL byte")
-	case s.RefusedRetry == 0:
-		return RefusedEnrolmentRetry, nil
-	case s.RefusedRetry < time.Second:
-		return 0, fmt.Errorf("the wait after a 401, %s, is under a second", s.RefusedRetry)
+		return errors.New("the readiness check is empty or holds a NUL byte")
 	}
-	return s.RefusedRetry, nil
+	return nil
 }
 
 func serviceUnit() string {
@@ -150,7 +143,7 @@ func serviceUnit() string {
 		"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I " + senderScript + " " + ConfigFile + "\n"
 }
 
-// timerUnit fires once the timer starts, on each boot too, and then ReportInterval after each run began.
+// timerUnit fires once the timer starts, on each boot too, and then ReportInterval after each run began, whether that run succeeded or failed.
 func timerUnit() string {
 	return fmt.Sprintf("[Unit]\nDescription=Send this server's signed report to mitstack on a timer\n\n"+
 		"[Timer]\nOnActiveSec=1s\nOnUnitActiveSec=%ds\n\n[Install]\nWantedBy=timers.target\n", int(ReportInterval/time.Second))

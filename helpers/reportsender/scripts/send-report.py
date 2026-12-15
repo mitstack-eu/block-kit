@@ -4,13 +4,14 @@
 Usage: send-report.py CONFIG_FILE, as the rendered service unit runs it.
 It exists so a server that runs no Kubernetes proves it is ready by a report it signs itself, with nobody logging in to it.
 """
-import email.utils
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -19,13 +20,17 @@ import urllib.request
 ROOT = os.environ.get("REPORT_SENDER_ROOT", "")
 # The platform answers a node within 20 seconds.
 TIMEOUT = 20
-FALLBACK_WAIT = 30
-LONGEST_WAIT = 300
-CHECK_TIMEOUT = 60
 CHECK_OUTPUT_LIMIT = 64 << 10
 REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 STOPPED = "enrolment-stopped"
 REPORT_CONTRACT = "node-report/v1"
+# EX_TEMPFAIL from sysexits.h: the enrolment met an answer time may change, and the timer's next run asks again.
+EXIT_RETRY_ON_NEXT_RUN = 75
+EXIT_FAILED = 1
+
+
+class RetryOnNextRun(Exception):
+    """The enrolment met an answer a later run may not meet, so this run ends and leaves it to the timer."""
 
 
 def log(line):
@@ -75,17 +80,6 @@ def post(config, route, bearer, body, headers=()):
         return resp.read()
 
 
-def retry_after(value):
-    try:
-        return min(max(0, int(value)), LONGEST_WAIT)
-    except (TypeError, ValueError):
-        pass
-    try:
-        return min(max(0, int(email.utils.parsedate_to_datetime(value).timestamp() - time.time())), LONGEST_WAIT)
-    except (TypeError, ValueError):
-        return FALLBACK_WAIT
-
-
 def ensure_state_dir(config):
     state = on_server(config["stateDir"])
     os.makedirs(state, mode=0o700, exist_ok=True)
@@ -107,18 +101,14 @@ def ensure_key(config):
     log("key: the server generated its own Ed25519 key")
 
 
-def wait_after(config, err):
-    """Returns the seconds to wait before enrolling again, or None when no retry changes the answer."""
-    code = err.code
+def refusal_time_may_change(code):
+    return code in (401, 429) or code >= 500
+
+
+def why_refused(code):
     if code == 401:
-        wait = config["refusedRetrySeconds"]
-        log("enrol: the platform answered 401, so it does not admit this server yet; asking again in %ds" % wait)
-        return wait
-    if code == 429 or code >= 500:
-        wait = retry_after(err.headers.get("Retry-After"))
-        log("enrol: the platform answered %d; asking again in %ds" % (code, wait))
-        return wait
-    return None
+        return "enrol: the platform answered 401, so it does not admit this server yet; the timer's next run asks again"
+    return "enrol: the platform answered %d; the timer's next run asks again" % code
 
 
 def stop_enrolling(config, code):
@@ -128,20 +118,17 @@ def stop_enrolling(config, code):
 
 
 def spend(config, token):
-    """Returns the platform's answer to the enrolment, or None once the sender stops for good."""
+    """Returns the platform's answer to this run's one enrolment, or None once the sender stops for good."""
     body = json.dumps({"subscriptionId": config["subscriptionId"]}).encode()
-    while True:
-        try:
-            return json.loads(post(config, "/v1/cluster-enrolments", token, body))
-        except urllib.error.HTTPError as e:
-            wait = wait_after(config, e)
-            if wait is None:
-                stop_enrolling(config, e.code)
-                return None
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            wait = FALLBACK_WAIT
-            log("enrol: the platform was not reached or its answer not read (%s); asking again in %ds" % (e, wait))
-        time.sleep(wait)
+    try:
+        return json.loads(post(config, "/v1/cluster-enrolments", token, body))
+    except urllib.error.HTTPError as e:
+        if refusal_time_may_change(e.code):
+            raise RetryOnNextRun(why_refused(e.code)) from e
+        stop_enrolling(config, e.code)
+        return None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise RetryOnNextRun("enrol: the platform was not reached or its answer not read (%s); the timer's next run asks again" % e) from e
 
 
 def enrolled(config):
@@ -162,8 +149,7 @@ def enrolled(config):
         return False
     kept = answer.get("reportToken") if isinstance(answer, dict) else None
     if not isinstance(kept, str) or not REPORT_TOKEN_RE.match(kept):
-        log("enrol: the platform's answer holds no report token of 64 lowercase hex characters")
-        return False
+        raise RetryOnNextRun("enrol: the platform's answer holds no report token of 64 lowercase hex characters; the timer's next run asks again")
     write_secret(report_token, kept + "\n")
     os.remove(token_file)
     log("enrol: the enrolment token is spent and removed, and the server holds its report token")
@@ -174,17 +160,57 @@ def unreadable(reason):
     return {"unreadable": reason}
 
 
-def readiness_state(config):
+def seconds(n):
+    return "1 second" if n == 1 else "%d seconds" % n
+
+
+def end_group(proc):
+    """Kills the check and every process it started, which share the session the check leads."""
+    if proc.returncode is not None:
+        return
     try:
-        done = subprocess.run([on_server(config["readinessCheck"])], capture_output=True, timeout=CHECK_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return unreadable("the readiness check ran past %d seconds" % CHECK_TIMEOUT)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run_check(path, timeout):
+    """Returns the check's exit status, its output up to one byte past the limit, and whether its output stayed open past the timeout."""
+    proc = subprocess.Popen([path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    timed_out = threading.Event()
+
+    def at_deadline():
+        timed_out.set()
+        end_group(proc)
+
+    deadline = threading.Timer(timeout, at_deadline)
+    deadline.start()
+    try:
+        with proc.stdout:
+            out = proc.stdout.read(CHECK_OUTPUT_LIMIT + 1)
+        if len(out) > CHECK_OUTPUT_LIMIT:
+            end_group(proc)
+        status = proc.wait()
+    finally:
+        deadline.cancel()
+    return status, out, timed_out.is_set()
+
+
+def readiness_state(config):
+    timeout = config["checkTimeoutSeconds"]
+    try:
+        status, out, timed_out = run_check(on_server(config["readinessCheck"]), timeout)
     except OSError as e:
         return unreadable("the readiness check did not start: %s" % e.strerror)
-    if done.returncode != 0:
-        return unreadable("the readiness check exited %d" % done.returncode)
+    if timed_out:
+        return unreadable("the readiness check, or a process it started, held its output open past %s" % seconds(timeout))
+    if len(out) > CHECK_OUTPUT_LIMIT:
+        return unreadable("the readiness check printed more than %d bytes" % CHECK_OUTPUT_LIMIT)
+    if status != 0:
+        return unreadable("the readiness check exited %d" % status)
     try:
-        state = json.loads(done.stdout[:CHECK_OUTPUT_LIMIT])
+        state = json.loads(out)
     except ValueError:
         return unreadable("the readiness check printed no JSON")
     if not isinstance(state, dict):
@@ -215,16 +241,16 @@ def send_report(config):
         raw, proof = signed_report(config)
     except subprocess.CalledProcessError as e:
         log("report: signing failed: %s" % (e.stderr or "").strip())
-        return 1
+        return EXIT_FAILED
     token = read_text(on_server(config["reportTokenFile"]))
     try:
         post(config, "/v1/cluster-reports", token, raw, [("Mitstack-Report-Proof", proof)])
     except urllib.error.HTTPError as e:
         log("report: the platform answered %d, so this report is lost and the timer sends the next" % e.code)
-        return 1
+        return EXIT_FAILED
     except (urllib.error.URLError, OSError) as e:
         log("report: the platform was not reached (%s), so the timer sends the next report" % e)
-        return 1
+        return EXIT_FAILED
     log("report: the platform took the report")
     return 0
 
@@ -240,9 +266,13 @@ def main(argv):
         ensure_key(config)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         log("the sender could not read its config or make its key: %s" % e)
-        return 1
-    if not enrolled(config):
-        return 1
+        return EXIT_FAILED
+    try:
+        if not enrolled(config):
+            return EXIT_FAILED
+    except RetryOnNextRun as e:
+        log(str(e))
+        return EXIT_RETRY_ON_NEXT_RUN
     return send_report(config)
 
 
