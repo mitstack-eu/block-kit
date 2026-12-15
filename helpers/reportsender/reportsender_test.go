@@ -43,6 +43,7 @@ const (
 	retryOnTheNextRun = 75
 	stoppedForGood    = 1
 	stoppedFile       = "enrolment-stopped"
+	notBeforeFile     = "enrolment-not-before"
 	enrolmentRoute    = "/v1/cluster-enrolments"
 )
 
@@ -210,6 +211,24 @@ func (s server) setConfig(t *testing.T, name string, value any) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// configSeconds reads a whole number of seconds from the config the server holds.
+func (s server) configSeconds(t *testing.T, name string) time.Duration {
+	t.Helper()
+	raw, err := os.ReadFile(s.path(reportsender.ConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := map[string]any{}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatalf("the rendered config %s is not a JSON object: %v", raw, err)
+	}
+	n, ok := config[name].(float64)
+	if !ok || n <= 0 {
+		t.Fatalf("the rendered config holds %s as %v, want a positive number of seconds", name, config[name])
+	}
+	return time.Duration(n) * time.Second
 }
 
 // run starts the sender as its rendered service unit's ExecStart does, trusting only the fake platform's certificate.
@@ -429,8 +448,9 @@ func TestSender_EndsTheRunOnARetryableAnswerAndEnrolsOnALaterRun(t *testing.T) {
 		logs   string
 	}{
 		{"a 401 from a platform that does not admit the server yet", answer{status: http.StatusUnauthorized}, "answered 401"},
-		{"a 429 asking for a wait", answer{status: http.StatusTooManyRequests, retryAfter: "30"}, "answered 429"},
-		{"a 503 asking for a wait", answer{status: http.StatusServiceUnavailable, retryAfter: "30"}, "answered 503"},
+		{"a 429 with no Retry-After", answer{status: http.StatusTooManyRequests}, "answered 429"},
+		{"a 503 with no Retry-After", answer{status: http.StatusServiceUnavailable}, "answered 503"},
+		{"a 503 whose Retry-After is not a time", answer{status: http.StatusServiceUnavailable, retryAfter: "soon"}, "answered 503"},
 		{"a 500 with no Retry-After", answer{status: http.StatusInternalServerError}, "answered 500"},
 		{"a connection closed with no answer", answer{hangUp: true}, "not reached"},
 	}
@@ -442,6 +462,9 @@ func TestSender_EndsTheRunOnARetryableAnswerAndEnrolsOnALaterRun(t *testing.T) {
 
 			first, err1 := s.run(t)
 			enrolmentsAfterFirst, reportsAfterFirst := p.seen()
+			if exists(t, s.path(filepath.Join(reportsender.StateDir, notBeforeFile))) {
+				t.Errorf("after %s the sender set a time before which it calls no more, want none", tc.name)
+			}
 			second, err2 := s.run(t)
 
 			if got := exitCode(err1); got != retryOnTheNextRun {
@@ -465,6 +488,86 @@ func TestSender_EndsTheRunOnARetryableAnswerAndEnrolsOnALaterRun(t *testing.T) {
 			}
 			if strings.Contains(first+second, enrolmentToken) {
 				t.Errorf("the sender logged the enrolment token:\n%s\n%s", first, second)
+			}
+		})
+	}
+}
+
+// Each case is a refusal asking for a wait, a run that comes before the wait is over, and a run after it.
+func TestSender_CallsNoMoreBeforeTheRetryAfterOfA429OrA503EndsAndCallsOnceItHas(t *testing.T) {
+	const twoMinutes = 2 * time.Minute
+	cases := []struct {
+		name       string
+		status     int
+		retryAfter func() string
+		wait       func(t *testing.T, s server) time.Duration
+	}{
+		{"a 429 asking for 120 seconds", http.StatusTooManyRequests,
+			func() string { return "120" }, func(*testing.T, server) time.Duration { return twoMinutes }},
+		{"a 503 asking for a time two minutes ahead", http.StatusServiceUnavailable,
+			func() string { return time.Now().Add(twoMinutes).UTC().Format(http.TimeFormat) }, func(*testing.T, server) time.Duration { return twoMinutes }},
+		{"a 503 asking for a day, past the longest wait", http.StatusServiceUnavailable,
+			func() string { return "86400" }, func(t *testing.T, s server) time.Duration { return s.configSeconds(t, "longestRetryAfterSeconds") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newFakePlatform(t, answer{status: tc.status, retryAfter: tc.retryAfter()}, answer{status: http.StatusOK})
+			s := render(t, p, senderWith(readyCheck))
+			notBefore := s.path(filepath.Join(reportsender.StateDir, notBeforeFile))
+
+			started := time.Now()
+			first, err1 := s.run(t)
+			ended := time.Now()
+
+			if got := exitCode(err1); got != retryOnTheNextRun {
+				t.Fatalf("after %s the run exited %d (%v), want %d:\n%s", tc.name, got, err1, retryOnTheNextRun, first)
+			}
+			if !exists(t, notBefore) {
+				t.Fatalf("after %s the sender set no time before which it calls no more, want %s in its state directory:\n%s", tc.name, notBeforeFile, first)
+			}
+			if got := mode(t, notBefore); got != 0o600 {
+				t.Errorf("the time before which the sender calls no more has mode %o, want 600", got)
+			}
+			raw, err := os.ReadFile(notBefore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := strings.TrimSpace(string(raw))
+			at, err := time.Parse(time.RFC3339, held)
+			if err != nil {
+				t.Fatalf("the sender holds %q as the time before which it calls no more, want an RFC 3339 time: %v", held, err)
+			}
+			wait := tc.wait(t, s)
+			if earliest, latest := started.Add(wait-2*time.Second), ended.Add(wait+2*time.Second); at.Before(earliest) || at.After(latest) {
+				t.Errorf("after %s the sender calls again from %s, want between %s and %s", tc.name, at, earliest, latest)
+			}
+
+			second, err2 := s.run(t)
+			if got := exitCode(err2); got != retryOnTheNextRun {
+				t.Errorf("a run before %s exited %d (%v), want %d:\n%s", held, got, err2, retryOnTheNextRun, second)
+			}
+			if enrolments, _ := p.seen(); len(enrolments) != 1 {
+				t.Errorf("a run before %s made %d enrolments in all, want the first run's 1 alone", held, len(enrolments))
+			}
+			if !strings.Contains(second, held) {
+				t.Errorf("a run before the wait ended logged %q, want a line naming %s", second, held)
+			}
+
+			past := time.Now().Add(-time.Second).UTC().Format(time.RFC3339)
+			if err := os.WriteFile(notBefore, []byte(past+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			third, err3 := s.run(t)
+			if err3 != nil {
+				t.Fatalf("the run after the wait ended failed (%v):\n%s", err3, third)
+			}
+			enrolments, reports := p.seen()
+			if len(enrolments) != 2 || len(reports) != 1 {
+				t.Errorf("the three runs sent %d enrolments and %d reports, want 2 and 1", len(enrolments), len(reports))
+			}
+			if exists(t, notBefore) {
+				t.Errorf("the run after the wait ended left %s in place, want it removed", notBeforeFile)
 			}
 		})
 	}
