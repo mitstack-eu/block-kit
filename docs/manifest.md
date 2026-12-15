@@ -537,6 +537,15 @@ names a given host and port. The test check in
 [Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
 uses it to judge each host a block's tests call.
 
+`contract.OnSharedProviderDomain` reports whether a host is or lies under a
+suffix a provider lists in the list's private section, such as
+`s3.amazonaws.com` or `github.io`. Each of that provider's customers may hold
+a name there, so a name an operator learns there may be another customer's.
+The platform is to let a host on such a domain join a block's hosts only when
+a value the subscription already holds fills it, such as a bucket's name the
+block reports as an output. An address, and a name under a top-level domain
+the list lacks, are never on a shared domain.
+
 ## The sections of a capability manifest
 
 A manifest whose `type` is `capability` and that connects an org to a vendor
