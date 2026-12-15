@@ -23,6 +23,8 @@ import urllib.request
 # A test runs the sender under a scratch root; on a server the variable is unset and every path is the server's own.
 ROOT = os.environ.get("REPORT_SENDER_ROOT", "")
 CHECK_OUTPUT_LIMIT = 64 << 10
+# mitstack's largest answer, an enrolment's four tokens, is a few hundred bytes; the bound leaves room for fields it adds.
+ANSWER_LIMIT = 64 << 10
 REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 STOPPED = "enrolment-stopped"
 NOT_BEFORE = "enrolment-not-before"
@@ -86,12 +88,16 @@ def post(config, route, bearer, body, headers=(), decode=bytes):
     req.add_header("Content-Type", "application/json")
     for name, value in headers:
         req.add_header(name, value)
+    timeout = config["callTimeoutSeconds"]
     try:
-        with OPENER.open(req, timeout=config["callTimeoutSeconds"]) as resp:
-            return decode(resp.read())
+        with OPENER.open(req, timeout=timeout) as resp:
+            raw = resp.read(ANSWER_LIMIT + 1)
+        if len(raw) > ANSWER_LIMIT:
+            raise ValueError("the answer is longer than %d bytes" % ANSWER_LIMIT)
+        return decode(raw)
     except urllib.error.HTTPError:
         raise
-    # Only the TLS, HTTP and JSON libraries run in this try, and they name no closed set of errors, so any error is an answer not read.
+    # Only the TLS, HTTP and JSON libraries and the bound run in this try; the libraries name no closed set of errors, so any is an answer not read.
     except Exception as e:
         raise Unreadable("%s: %.200r" % (type(e).__name__, str(e))) from e
 

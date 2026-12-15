@@ -2396,7 +2396,7 @@ report mitstack refuses, though the next run carries on as usual:
 | 429 or 503 with a `Retry-After` | Records when the wait ends, as the next section describes, and exits 75 |
 | 429 or 503 with no `Retry-After`, or one that is not a time | Logs the status and exits 75, and the next run asks again |
 | Any other 5xx | Logs the status and exits 75, and the next run asks again |
-| No answer, or one it cannot read, whether its status line, its headers, its length or its JSON | Logs why and exits 75, and the next run asks again |
+| No answer, or one it cannot read, whether its status line, its headers, its length or its JSON, or one longer than 64 KiB | Logs why and exits 75, and the next run asks again |
 | Any other status, such as 409 for a spent token, a redirect or a 404 | Writes the line it logs to `enrolment-stopped` in `/var/lib/mitstack-report` and exits 1 |
 | Any refusal of a later `POST /v1/cluster-reports`, no answer to it, or one it cannot read | Logs the status or why and exits 1. That report is lost, and the next run builds and sends a fresh one |
 
