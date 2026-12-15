@@ -198,7 +198,9 @@ case "$1" in
       if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
       prev=$a
     done ;;
-  create) case "${@: -2:1}" in *:base) echo base ;; *) echo head ;; esac ;;
+  create)
+    if [ -e "$STUB_LOG/create.fails" ]; then echo "no space left on device" >&2; exit 1; fi
+    case "${@: -2:1}" in *:base) echo base ;; *) echo head ;; esac ;;
   cp) tar -C "$STUB_LOG/files/${2%%:*}" -cf - "${2#*:/}" ;;
   image) [ "$2" != inspect ] || echo '[{"RootFS":{"Layers":["sha256:a1"]}}]' ;;
   save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
@@ -217,22 +219,32 @@ func hashingSha256sum(t *testing.T) string {
 }
 
 func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtBothCommits(t *testing.T) {
-	rust := func(ids ...string) string {
+	rustAt := func(extraTargets int, ids ...string) string {
 		var v []string
 		for _, id := range ids {
 			v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"openssl","InstalledVersion":"0.10.60","FixedVersion":"0.10.72","Severity":"HIGH"}`)
 		}
-		return `{"Results":[{"Target":"usr/local/bin/tool","Class":"lang-pkgs","Type":"rust-binary","Vulnerabilities":[` + strings.Join(v, ",") + `]}]}`
+		results := []string{`{"Target":"usr/local/bin/tool","Class":"lang-pkgs","Type":"rust-binary","Vulnerabilities":[` + strings.Join(v, ",") + `]}`}
+		for i := range extraTargets {
+			results = append(results, fmt.Sprintf(`{"Target":"app/lib-%03d.jar","Class":"lang-pkgs","Type":"jar"}`, i))
+		}
+		return `{"Results":[` + strings.Join(results, ",") + `]}`
 	}
+	rust := func(ids ...string) string { return rustAt(0, ids...) }
 	const v1, v2 = "tool v1\n", "tool v2\n"
+	const upstream = "https://downloads.upstream.test/tool-"
 	sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	add := func(content, url string) string {
 		return "FROM scratch\nADD --checksum=sha256:" + sum(content) + " " + url + " /usr/local/bin/tool\n"
 	}
-	metadata := `{"buildx.build.provenance":{"materials":[{"uri":"https://example.com/tool-1","digest":{"sha256":"` + sum(v1) + `"}},` +
-		`{"uri":"https://example.com/tool-2","digest":{"sha256":"` + sum(v2) + `"}}]}}`
+	provenance := func(url string) string {
+		return `{"buildx.build.provenance":{"materials":[{"uri":"` + url + `1","digest":{"sha256":"` + sum(v1) + `"}},` +
+			`{"uri":"` + url + `2","digest":{"sha256":"` + sum(v2) + `"}}]}}`
+	}
 	cases := []struct {
 		name, baseFile, headFile, headExtra, base, head string
+		url, metadata, owner                            string
+		createFails                                     bool
 		exit                                            int
 		naming                                          []string
 		notNaming                                       string
@@ -250,11 +262,36 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 		{name: "a Dockerfile fetching a URL with ADD and no checksum keeps every download strict, saying so", baseFile: v1, headFile: v2,
 			headExtra: "ADD \\\n  https://example.com/notes /usr/share/notes\n", base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "pins no checksum"}},
+		{name: "an ADD fetching a URL through a variable with no checksum keeps every download strict, saying so", baseFile: v1, headFile: v2,
+			headExtra: "ARG NOTES=https://downloads.upstream.test/notes\nADD ${NOTES} /usr/share/notes\n", base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "pins no checksum"}},
+		{name: "a download from a URL naming the repository's owner is the owner's own, so it stays strict", baseFile: v1, headFile: v2,
+			url: "https://github.com/Example/app/releases/download/tool-", base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "https://github.com/Example/app/releases/download/tool-2 names the repository owner"}},
+		{name: "with no repository owner set no download counts as another project's, saying so", baseFile: v1, headFile: v2, owner: "-",
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "GITHUB_REPOSITORY_OWNER is not set, so no download counts as another project's"}},
+		{name: "a build that recorded no provenance keeps every download strict, saying so", baseFile: v1, headFile: v2, metadata: `{}`,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "the build recorded no provenance, so no download counts as another project's"}},
+		{name: "an image no container can be made from keeps every download strict, saying why", baseFile: v1, headFile: v2, createFails: true,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "no space left on device"}},
+		{name: "a file that cannot be copied out of the head image stays strict, saying so", baseFile: v1,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "1 file(s) could not be copied out of"}},
+		{name: "a file past the number checked for a download stays strict, saying how many were left", baseFile: v1, headFile: v2,
+			base: rustAt(200, "CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "1 of the 201 files"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", add(v1, "https://example.com/tool-1")),
-				writes("Dockerfile", add(v2, "https://example.com/tool-2")+c.headExtra))
+			url := upstream
+			if c.url != "" {
+				url = c.url
+			}
+			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", add(v1, url+"1")),
+				writes("Dockerfile", add(v2, url+"2")+c.headExtra))
 			g := newGateRun(t, repo, []string{"trivy"})
 			writeFile(t, filepath.Join(g.bin, "docker"), downloadDocker)
 			writeFile(t, filepath.Join(g.bin, "sha256sum"), hashingSha256sum(t))
@@ -262,10 +299,23 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 			g.answer("trivy", c.head, "0")
 			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			metadata := provenance(url)
+			if c.metadata != "" {
+				metadata = c.metadata
+			}
 			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata)
 			writeFile(t, filepath.Join(g.log, "files", "base", "usr", "local", "bin", "tool"), c.baseFile)
-			writeFile(t, filepath.Join(g.log, "files", "head", "usr", "local", "bin", "tool"), c.headFile)
-			env := []string{"STUB_BASE=*:base", "SCAN_RANGE=" + shas[1] + ".." + shas[2], "JUDGE_AGAINST_BASE=true"}
+			if c.headFile != "" {
+				writeFile(t, filepath.Join(g.log, "files", "head", "usr", "local", "bin", "tool"), c.headFile)
+			}
+			if c.createFails {
+				writeFile(t, filepath.Join(g.log, "create.fails"), "")
+			}
+			owner := "GITHUB_REPOSITORY_OWNER=Example"
+			if c.owner == "-" {
+				owner = "GITHUB_REPOSITORY_OWNER="
+			}
+			env := []string{"STUB_BASE=*:base", "SCAN_RANGE=" + shas[1] + ".." + shas[2], "JUDGE_AGAINST_BASE=true", owner}
 
 			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
 
@@ -284,10 +334,13 @@ func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *
 	cases := []struct {
 		name, file, thirdParty string
 		exit                   int
+		naming                 []string
 	}{
 		{name: "a vendored chart carrying its base's finding passes", file: "charts/app.yaml", thirdParty: "printf 'charts/app.yaml\\n'"},
 		{name: "a file the repository writes stops on its base's finding", file: "deploy/pod.yaml", thirdParty: "printf 'charts/app.yaml\\n'", exit: 1},
 		{name: "with no third-party command every file stops on its base's finding", file: "charts/app.yaml", exit: 1},
+		{name: "a listing pipeline whose earlier stage fails lists nothing, saying so", file: "charts/app.yaml", thirdParty: "false | printf 'charts/app.yaml\\n'", exit: 1,
+			naming: []string{"the command naming the third-party settings files failed in the base commit"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -300,7 +353,7 @@ func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *
 
 			text, exit := g.run(env, "scan-source.sh", "trivy-config", repo, t.TempDir())
 
-			wantNaming(t, "scan-source.sh trivy-config", text, exit, c.exit)
+			wantNaming(t, "scan-source.sh trivy-config", text, exit, c.exit, c.naming...)
 			if c.exit == 1 && !strings.Contains(text, "KSV-0041 on "+c.file) {
 				t.Errorf("scan-source.sh does not name the stopping finding:\n%s", text)
 			}

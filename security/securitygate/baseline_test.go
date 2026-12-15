@@ -165,6 +165,17 @@ func TestRun_JudgeCarriesASettingsFindingOnlyInAFileTheRepositoryTakesFromAnothe
 	}
 }
 
+func TestRun_JudgeRefusesAThirdPartyListItCannotReadToTheEnd(t *testing.T) {
+	report := imageReport(`{"Target":"charts/app.yaml","Class":"config","Misconfigurations":[{"ID":"KSV-0041","Status":"FAIL","Severity":"HIGH"}]}`)
+	list := writeTemp(t, t.TempDir(), "third-party", strings.Repeat("x", 70_000)+"\ncharts/app.yaml\n")
+
+	code, out, _ := judgeAgainst(t, "trivy-config", report, report, "-third-party", list)
+
+	if code != 2 || !strings.Contains(out, "-third-party") {
+		t.Errorf("judge = %d; want 2 naming -third-party rather than judging with the files before an unreadable line\n%s", code, out)
+	}
+}
+
 func TestRun_JudgeRefusesABaselineForAScannerWithNoArtifactToMatch(t *testing.T) {
 	dir := t.TempDir()
 	report := writeTemp(t, dir, "report.json", `[]`)
