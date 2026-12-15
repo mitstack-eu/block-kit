@@ -38,8 +38,9 @@
 #
 #   exit 0  every repository was planned, bumped, up to date, or named as
 #           refused or skipped
-#   exit 1  the installation lists no repository, or it or a repository could
-#           not be read or bumped, each named on stderr
+#   exit 1  the installation lists no repository, it or a repository could
+#           not be read or bumped, or the plan's output could not be written,
+#           each named on stderr
 #   exit 2  a bad argument
 #
 # It exists because a kit fix reaches a block only when the block requires
@@ -361,7 +362,7 @@ plan_repository() {
   owed=$((owed + 1))
 }
 
-# mask_listed_names <candidates> masks the name of each listed repository but the released kit's own, once its shape is known, since the runner reads every printed line as a possible command.
+# mask_listed_names <candidates> leaves the released kit's public name unmasked, as the closing line prints it, and writes no name outside REPO_SHAPE into a runner command; the plan never prints such a name.
 mask_listed_names() {
   local id repo base archived
   while read -r id repo base archived; do
@@ -388,18 +389,30 @@ plan() {
       fail_repo "with no numeric id" "the installation listed it in an unexpected shape"
       continue
     fi
-    if [ "$archived" = true ]; then
-      say "skipped (archived): repository $id"
-      skipped=$((skipped + 1))
-      continue
-    fi
+    # A field the listing left empty shifts the later ones, so archived holds anything but true or false only then.
+    case "$archived" in
+      true)
+        say "skipped (archived): repository $id"
+        skipped=$((skipped + 1))
+        continue
+        ;;
+      false) ;;
+      *)
+        fail_repo "$id" "the installation listed it in an unexpected shape"
+        continue
+        ;;
+    esac
     # go and gh run inside, and none of them may read the candidate list.
     plan_repository "$dir" "$id" "$repo" "$base" </dev/null
   done <<<"$candidates"
   while read -r id repo base old; do
     [ -z "$repo" ] || names+="${names:+,}${repo#*/}"
   done <"$dir/bumps"
-  [ -z "${GITHUB_OUTPUT:-}" ] || echo "repositories=$names" >>"$GITHUB_OUTPUT"
+  # The workflow reads an unwritten output as a plan owing nothing, which would end the job green with nothing bumped.
+  if [ -n "${GITHUB_OUTPUT:-}" ] && ! echo "repositories=$names" >>"$GITHUB_OUTPUT"; then
+    echo "open-kit-bumps: the repositories output could not be written" >&2
+    failed=$((failed + 1))
+  fi
   say "open-kit-bumps: $(kit_label) $VERSION: $listed listed, $owed to bump, $current up to date, $skipped skipped, $failed failed"
   [ "$failed" -eq 0 ]
 }
