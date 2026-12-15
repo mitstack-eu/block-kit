@@ -379,6 +379,7 @@ func TestSender_EndsEachRunAsTheRefusalOfItsEnrolmentSays(t *testing.T) {
 		{"a 503 with no Retry-After", []answer{{status: http.StatusServiceUnavailable}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 503 whose Retry-After is not a time", []answer{{status: http.StatusServiceUnavailable, retryAfter: "soon"}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 503 whose Retry-After is 5000 zeros", []answer{{status: http.StatusServiceUnavailable, retryAfter: strings.Repeat("0", 5000)}, ok}, retry, 2, 1, "answered 503", false},
+		{"a 503 whose Retry-After is a date in a year of ten digits", []answer{{status: http.StatusServiceUnavailable, retryAfter: "Fri, 31 Dec 9999999999 23:59:59 GMT"}, ok}, retry, 2, 1, "answered 503", false},
 		{"a 500", []answer{{status: http.StatusInternalServerError}, ok}, retry, 2, 1, "answered 500", false},
 		{"a connection closed with no answer", []answer{{hangUp: true}, ok}, retry, 2, 1, "not reached", false},
 		{"a 200 holding no usable report token, then the 409 of a spent token", []answer{{status: http.StatusOK, body: `{"reportToken": "short"}`}, {status: http.StatusConflict}},
