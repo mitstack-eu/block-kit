@@ -227,6 +227,8 @@ func TestOnSharedProviderDomain_HoldsUnderASuffixOfThePublicSuffixListsPrivateSe
 		{"a shared host in punycode", "x.xn--gnstigbestellen-zvb.de", true},
 		{"the same shared host in Unicode, which is no ASCII DNS name", "x.günstigbestellen.de", true},
 		{"a name in Unicode on an ordinary domain, judged by its spelling alone", "bücher.example.com", true},
+		{"a name holding a capital I with a dot, which lowercasing would fold to ASCII", "x.exampİ.com", true},
+		{"a name holding the Kelvin sign, which lowercasing would fold to ASCII", "x.Kexample.com", true},
 		{"a name holding a character no DNS label holds", "bad_name.example.com", true},
 		{"a name ending in two dots, which holds an empty label", "x.github.io..", true},
 		{"a name under an ICANN suffix of two labels", "shop.example.co.uk", false},
