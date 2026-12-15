@@ -543,16 +543,19 @@ suffix a provider lists in the list's private section, such as
 a name there, so a name an operator learns there may be another customer's.
 The platform is to let a host on such a domain join a block's hosts only when
 a value the subscription already holds fills it, such as a bucket's name the
-block reports as an output. An address, the empty string, and a name under a
-top-level domain the list lacks are never on a shared domain.
+block reports as an output. An IPv4 or IPv6 address written without a zone,
+the empty string, and a name in the label form below under a top-level domain
+the list lacks are never on a shared domain.
 
 The function compares a host in its ASCII form, the one the list holds its
 suffixes in, so pass a name written in Unicode in its punycode form, such as
-`x.xn--gnstigbestellen-zvb.de`. A name with a label outside that form, such
-as one in Unicode, one holding `_` or one ending in two dots, reads as shared,
-so a caller refuses it rather than misjudge its spelling. The answer is only
-as complete as the list: a domain a provider shares between its customers
-without listing it reads as not shared.
+`x.xn--gnstigbestellen-zvb.de`. It lowercases the letters A to Z alone and
+then holds each label to lowercase ASCII letters, digits and inner hyphens. A
+name with any other character, such as one in Unicode, one holding `_` or
+`%`, or one ending in two dots, reads as shared, so a caller refuses it rather
+than misjudge its spelling. The answer is only as complete as the list: a
+domain a provider shares between its customers without listing it reads as not
+shared.
 
 ## The sections of a capability manifest
 

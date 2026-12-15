@@ -267,9 +267,9 @@ func icannSuffix(name string) string {
 	return suffix
 }
 
-// OnSharedProviderDomain reports whether host is or lies under a private-section suffix, failing closed on a non-DNS label.
+// OnSharedProviderDomain reports whether host is or lies under a private-section suffix, failing closed outside the kit's reach-label form.
 func OnSharedProviderDomain(host string) bool {
-	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	name := strings.Map(lowerASCII, strings.TrimSuffix(host, "."))
 	if name == "" || net.ParseIP(name) != nil {
 		return false
 	}
@@ -280,6 +280,13 @@ func OnSharedProviderDomain(host string) bool {
 	}
 	suffix, icann := publicsuffix.PublicSuffix(name)
 	return !icann && strings.Contains(suffix, ".")
+}
+
+func lowerASCII(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + 'a' - 'A'
+	}
+	return r
 }
 
 func parseReachLabel(host, label string) (ReachLabel, error) {
