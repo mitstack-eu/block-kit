@@ -232,6 +232,52 @@ func TestAssertCallsOutThroughTheGuard_FailsAMainThatLooksUpAHostItself(t *testi
 	}
 }
 
+func TestAssertCallsOutThroughTheGuard_SaysItCannotSeeACallToAnAddressLiteral(t *testing.T) {
+	var reached atomic.Int32
+	pastEveryProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(pastEveryProxy.Close)
+
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorAlsoCallsAddressSetting+"="+pastEveryProxy.URL))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if reached.Load() == 0 {
+		t.Fatalf("the fake main's call to %s never arrived, so this test shows nothing about what the check misses", pastEveryProxy.URL)
+	}
+	if !strings.Contains(logged, "cannot see a call main dials to an address literal") || !strings.Contains(logged, "a resolver of its own") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main that calls an address literal past every proxy logged %q; want it to say it cannot see such a call or a lookup through a resolver of main's own", logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_FailsAMainWhoseInitializerReadsTheProxySettingFirst(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorReadsProxyEarlySetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "no call out reached the guard") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main whose package initializer read the proxy setting before egressforward.Start failed %v, logging %q; want it failed, no call having reached the guard", rec.failed, logged)
+	}
+}
+
+func TestAssertCallsOutThroughTheGuard_FailsAMainThatLogsTheGuardsToken(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertCallsOutThroughTheGuard(tb, fakeOperator(kittest.FakeOperatorLogsTokenSetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "main's output carries the egress guard's token") {
+		t.Errorf("AssertCallsOutThroughTheGuard on a main that logs the guard's token failed %v, logging %q; want it failed naming the token", rec.failed, logged)
+	}
+	if strings.Contains(logged, kittest.EgressTestToken) {
+		t.Errorf("AssertCallsOutThroughTheGuard printed the guard's token in %q; want main's output printed with the token held back", logged)
+	}
+}
+
 func TestAssertCallsOutThroughTheGuard_FailsACallToAHostSpecReachesLacks(t *testing.T) {
 	process := fakeOperator()
 	process.Manifest = []byte(strings.Replace(reachingManifest, "- api.example.com", "- api.example.net", 1))
