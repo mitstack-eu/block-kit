@@ -26,6 +26,7 @@ package has [a page of its own](gitops.md).
 | `helpers/egressforward` | Calls out from a cluster copy, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
 | `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
+| `helpers/reportsender` | Builds a server with cloud-init and no Kubernetes that must enrol and send its own signed report, as [Sending a server's own report](#sending-a-servers-own-report) describes |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
 | `helpers/hostca` | Keeps a Docker host's own certificate authority, and issues and checks the certificates its apps serve over TLS, as [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network) describes |
@@ -2099,7 +2100,7 @@ report it posts. A node signs in one of two ways:
 |---|---|---|---|
 | A Kubernetes node | `reportproof.TokenRequestScript`, a Go string holding the script `scripts/token-request.sh`, written into the node's job, for example as an environment variable it runs with `bash -c`. Also a Role that grants the report's service account `create` on `serviceaccounts/token` for its own name alone | It runs the script, which asks the Kubernetes API server to mint a token through the TokenRequest API. The API server signs it with its own service-account key, so the node holds no private key | The API server's key set, read from `/openid/v1/jwks` |
 | A server with no Kubernetes that runs Go, such as an agent your block builds | An Ed25519 key it generates on the server and keeps there, with a `kid` you choose, such as the server's name | It calls `reportproof.Sign(key, kid, body, "https://api.mitstack.dev", time.Now())`, which returns the proof as a string | `reportproof.KeySet(kid, publicKey)` |
-| A server with no Kubernetes and no Go, such as a Docker host built from cloud-init | `reportproof.SignScript`, the script `scripts/sign.sh`, and a key the server generates with `openssl genpkey -algorithm ed25519` | It runs the script's `proof` mode, which prints byte for byte the proof `Sign` makes for that key and time | What the script's `keyset` mode prints, byte for byte what `KeySet` makes |
+| A server with no Kubernetes and no Go, such as a Docker host built from cloud-init | `reportproof.SignScript`, the script `scripts/sign.sh`, and a key the server generates with `openssl genpkey -algorithm ed25519`. `helpers/reportsender` writes both, with a sender that posts the reports, as [Sending a server's own report](#sending-a-servers-own-report) describes | It runs the script's `proof` mode, which prints byte for byte the proof `Sign` makes for that key and time | What the script's `keyset` mode prints, byte for byte what `KeySet` makes |
 
 The script takes the body file, the report URL, the namespace and the
 service account, in that order, and prints the token on its standard output:
@@ -2165,6 +2166,96 @@ such as `the proof was minted for another body`:
 checks on a token that signs no body, such as a copy's token for the egress
 guard. It requires `aud` to hold the one audience given and returns the
 token's `sub`, refusing a token that names no subject.
+
+## Sending a server's own report
+
+This section is for the author of a block that builds a server with cloud-init
+and runs no Kubernetes on it. Such a server proves it is ready by a report it
+signs and sends itself, so the block never logs in to it to look.
+`helpers/reportsender` renders every file that sender needs, and the block
+adds them to the server's cloud-init.
+
+### What the block gives the sender
+
+The block gives the sender two things of its own, and the request supplies the
+rest:
+
+| Value | Where it comes from |
+|---|---|
+| The enrolment token | The block mints it when it creates the server, and publishes only its digest as the `enrolmentTokenSha256` output |
+| The readiness check | A shell command of the block's own. Its standard output, a JSON object, becomes the report's `state` |
+| The platform's origin | The request's events callback, read through `events.PlatformFrom`, so no block types an address |
+| The subscription id | The request's envelope, so the server enrols for the subscription that created it |
+
+`Sender.Render(ctx)` returns the files as `reportsender.File` values, each a
+path, a mode and its content. The block writes each one as a cloud-init
+`write_files` entry, then runs `reportsender.StartCommand` from `runcmd`. That
+command enables the timer once every file is in place:
+
+```go
+files, err := reportsender.Sender{
+	EnrolmentToken: token,
+	ReadinessCheck: `printf '{"ready": %s}' "$(systemctl is-active -q app && echo true || echo false)"`,
+}.Render(ctx)
+```
+
+`Render` refuses a request with no events callback or no subscription id,
+and a platform origin that is not https. It also refuses an empty readiness
+check, and an enrolment token that is not 32 to 512 letters, digits and
+`._~+/=-`. Its error never holds the token.
+
+### What the server does
+
+The timer runs the sender at once, on every boot too, and then every
+`reportsender.ReportInterval`, five minutes after each run began. Each run
+takes these steps:
+
+1. It makes `/var/lib/mitstack-report` readable by root alone. On the first
+   run it generates the server's own Ed25519 key there with openssl, as
+   `report-key.pem` with mode 0600.
+2. Until the server holds a report token, it spends the enrolment token
+   through `POST /v1/cluster-enrolments`, with the token as its bearer and the
+   subscription id in the body.
+3. It keeps the report token the platform answers as `report-token`, mode
+   0600, and only then removes the enrolment token's file.
+4. It runs the readiness check and builds the report. The report carries
+   `madeAt`, the time taken before the check ran, the key set `sign.sh keyset`
+   prints as `jwks`, and the check's object as `state`.
+5. It signs the report's exact bytes with `sign.sh proof`, and posts them
+   through `POST /v1/cluster-reports` with the report token and the
+   `Mitstack-Report-Proof` header.
+
+A report from a server whose check printed `{"ready": true}` looks like this:
+
+```json
+{"checks":{"contract":"node-report/v1","names":[]},"jwks":{"keys":[{"alg":"EdDSA","crv":"Ed25519","kid":"server","kty":"OKP","use":"sig","x":"..."}]},"madeAt":"2026-12-15T10:05:00Z","state":{"ready":true}}
+```
+
+The `checks` member names no check, because a server runs none of the
+cluster checks the platform judges a report by. A check that exits non-zero,
+runs past 60 seconds, or prints anything but a JSON object gives a `state`
+whose `unreadable` member says why, such as
+`{"unreadable": "the readiness check exited 3"}`. The reason holds none of the
+check's output, so a repeated failure reads the same each time.
+
+### How the sender answers each enrolment status
+
+The platform answers some enrolments with a refusal that time may change, and
+others with one that no retry changes. The sender waits on the first kind and
+stops on the second:
+
+| Answer | What the sender does |
+|---|---|
+| 200 | Keeps the report token and removes the enrolment token |
+| 401 | Logs the refusal and asks again after `reportsender.RefusedEnrolmentRetry`, five minutes. A platform that does not yet admit a server with no repository answers 401 until it is upgraded, so the server enrols on the first ask after that |
+| 429 or any 5xx, such as 503 | Asks again after the answer's `Retry-After`, at most five minutes, or after 30 seconds when it carries none |
+| No answer, or one it cannot read | Asks again after 30 seconds |
+| Any other status | Logs that the sender stops for good, and records it, so later runs make no call |
+
+A block's test may set `Sender.RefusedRetry` to shorten the wait after a 401,
+to one second at the least. The sender follows no redirect, so its bearer never
+reaches another host. Each line it logs goes to the journal, prefixed
+`report-sender:`, and no line holds a token.
 
 ## Copying a tool out of an image by digest
 
