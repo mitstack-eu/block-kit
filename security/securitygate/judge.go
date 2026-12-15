@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -370,8 +371,8 @@ func judgeZizmor(raw []byte) (Result, error) {
 	var res Result
 	for _, f := range rep {
 		object := ""
-		if len(f.Locations) > 0 && f.Locations[0].Symbolic.Key.Local != nil {
-			object = f.Locations[0].Symbolic.Key.Local.Path
+		if len(f.Locations) > 0 && f.Locations[0].Symbolic.Key.Local != nil && f.Locations[0].Symbolic.Key.Local.Path != "" {
+			object = path.Clean(f.Locations[0].Symbolic.Key.Local.Path)
 		}
 		severity := strings.ToLower(f.Determinations.Severity)
 		res.Findings = append(res.Findings, Finding{Rule: "zizmor:" + f.Ident, Object: object, Severity: severity,

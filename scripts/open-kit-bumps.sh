@@ -3,39 +3,44 @@
 # release in every repository whose go.mod requires an older one, and arm
 # auto-merge on it.
 #
-# Explained in docs/maintainers.md, "Release".
+# Explained in docs/maintainers.md, "How a release reaches the blocks".
 #
 # Usage:
-#   scripts/open-kit-bumps.sh --module <module path> --version <vX.Y.Z>
+#   scripts/open-kit-bumps.sh --plan <dir> --module <module path> --version <vX.Y.Z>
 #                             [--sibling <module path>]...
-#   scripts/open-kit-bumps.sh --token-repositories
+#   scripts/open-kit-bumps.sh --bump <dir>
 #
+#   --plan <dir>      list the repositories the App's installation reaches,
+#                     judge each one's root go.mod, and write the bumps owed
+#                     into dir. GH_TOKEN holds a read-only installation token.
+#                     The names of the repositories owed a bump go comma-joined
+#                     to the repositories output in $GITHUB_OUTPUT, for the
+#                     write token's repositories input.
+#   --bump <dir>      open the bumps dir holds. GH_TOKEN holds the write token,
+#                     reaching only those repositories, and MODULE_READ_TOKEN
+#                     the read-only token every go command fetches modules with.
 #   --module <path>   the released module, as go.mod names it.
 #   --version <tag>   its release tag.
 #   --sibling <path>  a nested module the same release tags at the same
 #                     version, raised alongside wherever a bumped repository
 #                     requires it. Repeat for each.
-#   --token-repositories  print the repository names MITSTACK_KIT_BUMP_REPOSITORIES
-#                     lists, comma-joined, for the token's repositories input,
-#                     and refuse a list naming none or holding anything but
-#                     bare repository names, which never start with a hyphen
-#                     and are never . or ..
 #
-# GH_TOKEN holds an installation token of the GitHub App that
-# open-kit-bumps.yml mints, and the repositories that installation reaches are
-# the candidates.
+# The plan masks every listed repository's name but the released kit's own
+# before it prints anything, and every line either mode prints, to the log or
+# to $GITHUB_STEP_SUMMARY, names a repository by its numeric id alone.
 # git commits with the GIT_AUTHOR_* and GIT_COMMITTER_* identity the caller
 # exports.
 #
-# Only a candidate's root go.mod is read. A repository whose default branch
-# requires no status check is named as refused, since auto-merge there would
-# merge an unchecked change, and so is one whose auto-merge is off, since its
-# bump would wait for a person. An archived candidate is named as skipped.
+# A repository whose default branch requires no status check is named as
+# refused, since auto-merge there would merge an unchecked change, and so is
+# one whose auto-merge is off, since its bump would wait for a person. An
+# archived repository is named as skipped.
 #
-#   exit 0  every candidate was bumped, is up to date, or was named as refused
-#           or skipped
-#   exit 1  a candidate could not be read or bumped, each named on stderr
-#   exit 2  a bad argument, or a refused list of repositories
+#   exit 0  every repository was planned, bumped, up to date, or named as
+#           refused or skipped
+#   exit 1  the installation or a repository could not be read or bumped, each
+#           named on stderr
+#   exit 2  a bad argument
 #
 # It exists because a kit fix reaches a block only when the block requires
 # the new release, and a person opening each of those pull requests by hand
@@ -45,7 +50,7 @@ set -uo pipefail
 readonly MODULE_SHAPE='^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~-]+)+$'
 readonly VERSION_SHAPE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly REPO_SHAPE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
-readonly REPO_NAME_SHAPE='^[A-Za-z0-9._][A-Za-z0-9._-]*$'
+readonly ID_SHAPE='^[0-9]+$'
 readonly BRANCH_SHAPE='^[A-Za-z0-9._/-]+$'
 readonly BUMP_PREFIX=kit-bump
 readonly RELEASE_CLASS=correctness-fix
@@ -55,7 +60,10 @@ readonly PR_LIST_LIMIT=1000
 MODULE=""
 VERSION=""
 SIBLINGS=()
+listed=0
+owed=0
 opened=0
+already=0
 refused=0
 skipped=0
 current=0
@@ -85,22 +93,15 @@ parse_args() {
   [ -n "${GH_TOKEN:-}" ] || usage_error "GH_TOKEN must hold the App's installation token"
 }
 
-# bare_repository_name <name> succeeds for a repository name with no owner, which never starts with a hyphen and is never . or ..
-bare_repository_name() {
-  [[ "$1" =~ $REPO_NAME_SHAPE && "$1" != . && "$1" != .. ]]
+# say <line> prints a line of the run's own to the log and to the step summary.
+say() {
+  printf '%s\n' "$1"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$1" >>"$GITHUB_STEP_SUMMARY"
 }
 
-# The token action mints for every repository of the installation when it gets no names, so a list naming none is refused.
-token_repositories() {
-  local names=() name joined=""
-  IFS=$', \t\r\n' read -r -d '' -a names <<<"${MITSTACK_KIT_BUMP_REPOSITORIES:-}"
-  for name in "${names[@]}"; do
-    [ -n "$name" ] || continue
-    bare_repository_name "$name" || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES: '$name' is not a bare repository name, such as first-block"
-    joined+="${joined:+,}$name"
-  done
-  [ -n "$joined" ] || usage_error "MITSTACK_KIT_BUMP_REPOSITORIES names no repository, so no token is minted. Set it to the comma-separated names of the repositories this kit bumps."
-  printf '%s\n' "$joined"
+# Every go command fetches private modules with the read-only token, so the write token reaches no module the bump does not write.
+go() {
+  GH_TOKEN="${MODULE_READ_TOKEN:-$GH_TOKEN}" command go "$@"
 }
 
 kit_repository() { local rest=${MODULE#*/}; echo "${rest%%/*}/$(cut -d/ -f2 <<<"$rest")"; }
@@ -137,10 +138,10 @@ required_version() {
   return $status
 }
 
-# list_candidates prints each repository the installation reaches as its name, default branch and whether it is archived.
+# list_candidates prints each repository the installation reaches as its id, name, default branch and whether it is archived.
 list_candidates() {
   gh api --paginate /installation/repositories \
-    --jq '.repositories[] | "\(.full_name) \(.default_branch) \(.archived == true)"'
+    --jq '.repositories[] | "\(.id) \(.full_name) \(.default_branch) \(.archived == true)"'
 }
 
 # read_go_mod <repo> <branch> prints go.mod, prints nothing when the repository has none, and fails on any other error.
@@ -274,7 +275,7 @@ open_bump() {
   mapfile -t targets <<<"$raise"
   branch=$(bump_branch)
   dir=$(mktemp -d)
-  title="${repo#*/} takes $(kit_label) $VERSION"
+  title="Take $(kit_label) $VERSION"
   {
     git clone -q --depth 1 --branch "$base" "https://github.com/$repo" "$dir/repo" &&
       cd "$dir/repo" &&
@@ -282,7 +283,7 @@ open_bump() {
       go get "${targets[@]}" &&
       go mod tidy &&
       raise_workflow_refs . "$old" &&
-      { [ ! -f manifest.yaml ] || { new=$(raise_manifest manifest.yaml) && title="${repo#*/} $new takes $(kit_label) $VERSION"; }; } &&
+      { [ ! -f manifest.yaml ] || { new=$(raise_manifest manifest.yaml) && title="Release $new, taking $(kit_label) $VERSION"; }; } &&
       git add -A &&
       git commit -q -m "$title" &&
       git push -q --force origin "HEAD:refs/heads/$branch" &&
@@ -308,7 +309,7 @@ close_older_bumps() {
     [[ "$release" =~ $VERSION_SHAPE ]] || continue
     version_below "$release" "$VERSION" || continue
     gh pr close "$number" --repo "$repo" --delete-branch \
-      --comment "Replaced by $url, which takes $(kit_label) $VERSION." || return 1
+      --comment "Replaced by #${url##*/}, which takes $(kit_label) $VERSION." || return 1
   done <<<"$bumps"
 }
 
@@ -318,70 +319,136 @@ open_bump_url() {
     --jq ".[] | select(.headRefName == \"$(bump_branch)\") | .url"
 }
 
-# finish_bump <repo> <url> arms auto-merge on the bump and closes older ones, which a rerun repeats when an earlier run stopped between them.
+# finish_bump <id> <repo> <url> arms auto-merge on the bump and closes older ones, which a rerun repeats when an earlier run stopped between them.
 finish_bump() {
-  gh pr merge "$2" --auto --squash >&2 || { fail_repo "$1" "auto-merge could not be armed on $2"; return; }
-  close_older_bumps "$1" "$2" || fail_repo "$1" "an older bump could not be closed"
+  local err
+  err=$(mktemp)
+  # gh names the repository when it arms auto-merge, so its words reach the log only when it fails.
+  if ! gh pr merge "$3" --auto --squash >/dev/null 2>"$err"; then
+    cat "$err" >&2
+    rm -f "$err"
+    fail_repo "$1" "auto-merge could not be armed on pull request #${3##*/}"
+    return
+  fi
+  rm -f "$err"
+  close_older_bumps "$2" "$3" || fail_repo "$1" "an older bump could not be closed"
 }
 
+# fail_repo <id> <why> names a repository the run could not read or bump.
 fail_repo() {
-  echo "failed: $1: $2" >&2
+  echo "failed: repository $1: $2" >&2
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "failed: repository $1: $2" >>"$GITHUB_STEP_SUMMARY"
   failed=$((failed + 1))
 }
 
-# bump_repository <repo> <base> judges one candidate and opens its bump when one is owed.
-bump_repository() {
-  local repo=$1 base=$2 go_mod old why url
-  [[ "$repo" =~ $REPO_SHAPE && "$base" =~ $BRANCH_SHAPE ]] || { fail_repo "$repo" "the installation listed it with an unexpected name or branch"; return; }
-  go_mod=$(read_go_mod "$repo" "$base") || { fail_repo "$repo" "its go.mod could not be read"; return; }
+# plan_repository <dir> <id> <repo> <base> judges one listed repository and records in dir the bump it is owed.
+plan_repository() {
+  local dir=$1 id=$2 repo=$3 base=$4 go_mod old
+  [[ "$repo" =~ $REPO_SHAPE && "$base" =~ $BRANCH_SHAPE ]] || { fail_repo "$id" "the installation listed it with an unexpected name or branch"; return; }
+  go_mod=$(read_go_mod "$repo" "$base") || { fail_repo "$id" "its go.mod could not be read"; return; }
   [ -n "$go_mod" ] || return 0
-  old=$(required_version "$MODULE" "$go_mod") || { fail_repo "$repo" "its go.mod could not be parsed"; return; }
+  old=$(required_version "$MODULE" "$go_mod") || { fail_repo "$id" "its go.mod could not be parsed"; return; }
   [ -n "$old" ] || return 0
   if ! version_below "$old" "$VERSION"; then
-    echo "up to date: $repo requires $MODULE $old"
+    say "up to date: repository $id requires $MODULE $old"
     current=$((current + 1))
     return
   fi
-  why=$(refusal "$repo" "$base") || { fail_repo "$repo" "its required checks or auto-merge setting could not be read"; return; }
-  if [ -n "$why" ]; then
-    echo "refused: $repo: $why"
-    refused=$((refused + 1))
+  if ! { printf '%s\n' "$go_mod" >"$dir/$id.go.mod" && printf '%s %s %s %s\n' "$id" "$repo" "$base" "$old" >>"$dir/bumps"; }; then
+    fail_repo "$id" "its bump could not be written into the plan"
     return
   fi
-  url=$(open_bump_url "$repo") || { fail_repo "$repo" "its open pull requests could not be listed"; return; }
-  if [ -n "$url" ]; then
-    echo "already open: $url"
-    current=$((current + 1))
-  else
-    url=$(open_bump "$repo" "$base" "$old" "$go_mod") || { fail_repo "$repo" "the bump from $old to $VERSION could not be opened"; return; }
-    echo "opened $url"
-    opened=$((opened + 1))
-  fi
-  finish_bump "$repo" "$url"
+  owed=$((owed + 1))
 }
 
-main() {
-  if [ "${1:-}" = --token-repositories ]; then
-    [ "$#" -eq 1 ] || usage_error "--token-repositories takes no other argument"
-    token_repositories
-    return
-  fi
+# plan <dir> <argument>... lists the installation, masks each name, and writes into dir the bumps owed and to $GITHUB_OUTPUT their repositories.
+plan() {
+  local dir=$1 candidates id repo base archived old names=""
+  shift
   parse_args "$@"
-  local candidates repo base archived
+  { mkdir -p "$dir" && printf '%s\n' "$@" >"$dir/args" && : >"$dir/bumps"; } || usage_error "no plan can be written into $dir"
   candidates=$(list_candidates) || { echo "open-kit-bumps: the installation's repositories could not be listed" >&2; exit 1; }
-  [ -n "${candidates//[[:space:]]/}" ] || { echo "open-kit-bumps: the installation reaches no repository" >&2; exit 1; }
-  while read -r repo base archived; do
-    [ -n "$repo" ] || continue
+  # The runner hides a masked value in every later line of the job, so each name is masked before anything else is printed.
+  while read -r id repo base archived; do
+    [ -n "$repo" ] && [ "$repo" != "$(kit_repository)" ] || continue
+    echo "::add-mask::${repo#*/}"
+  done <<<"$candidates"
+  while read -r id repo base archived; do
+    [ -n "$id" ] || continue
+    listed=$((listed + 1))
+    if ! [[ "$id" =~ $ID_SHAPE ]]; then
+      fail_repo "with no numeric id" "the installation listed it in an unexpected shape"
+      continue
+    fi
     if [ "$archived" = true ]; then
-      echo "skipped (archived): $repo"
+      say "skipped (archived): repository $id"
       skipped=$((skipped + 1))
       continue
     fi
-    # git, go and gh run inside, and none of them may read the candidate list.
-    bump_repository "$repo" "$base" </dev/null
+    # go and gh run inside, and none of them may read the candidate list.
+    plan_repository "$dir" "$id" "$repo" "$base" </dev/null
   done <<<"$candidates"
-  echo "open-kit-bumps: $(kit_label) $VERSION: $opened opened, $current up to date, $refused refused, $skipped skipped, $failed failed"
+  while read -r id repo base old; do
+    [ -z "$repo" ] || names+="${names:+,}${repo#*/}"
+  done <"$dir/bumps"
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "repositories=$names" >>"$GITHUB_OUTPUT"
+  say "open-kit-bumps: $(kit_label) $VERSION: $listed listed, $owed to bump, $current up to date, $skipped skipped, $failed failed"
   [ "$failed" -eq 0 ]
+}
+
+# bump_repository <id> <repo> <base> <old> <go.mod> opens one planned bump unless the repository's settings refuse it.
+bump_repository() {
+  local id=$1 repo=$2 base=$3 old=$4 go_mod=$5 why url
+  why=$(refusal "$repo" "$base") || { fail_repo "$id" "its required checks or auto-merge setting could not be read"; return; }
+  if [ -n "$why" ]; then
+    say "refused: repository $id: $why"
+    refused=$((refused + 1))
+    return
+  fi
+  url=$(open_bump_url "$repo") || { fail_repo "$id" "its open pull requests could not be listed"; return; }
+  if [ -n "$url" ]; then
+    say "already open: repository $id, pull request #${url##*/}"
+    already=$((already + 1))
+  else
+    url=$(open_bump "$repo" "$base" "$old" "$go_mod") || { fail_repo "$id" "the bump from $old to $VERSION could not be opened"; return; }
+    say "opened: repository $id, pull request #${url##*/}"
+    opened=$((opened + 1))
+  fi
+  finish_bump "$id" "$repo" "$url"
+}
+
+# bump <dir> opens each bump the plan in dir records.
+bump() {
+  local dir=$1 args id repo base old go_mod
+  [ -f "$dir/args" ] && [ -f "$dir/bumps" ] || usage_error "$dir holds no plan"
+  mapfile -t args <"$dir/args"
+  parse_args "${args[@]}"
+  [ -n "${MODULE_READ_TOKEN:-}" ] || usage_error "MODULE_READ_TOKEN must hold the read-only token go fetches modules with"
+  while read -r id repo base old; do
+    [ -n "$id" ] || continue
+    if ! [[ "$id" =~ $ID_SHAPE && "$repo" =~ $REPO_SHAPE && "$base" =~ $BRANCH_SHAPE ]] || ! go_mod=$(cat "$dir/$id.go.mod"); then
+      fail_repo "${id//[^0-9]/}" "the plan recorded it in an unexpected shape"
+      continue
+    fi
+    # git, go and gh run inside, and none of them may read the plan.
+    bump_repository "$id" "$repo" "$base" "$old" "$go_mod" </dev/null
+  done <"$dir/bumps"
+  say "open-kit-bumps: $(kit_label) $VERSION: $opened opened, $already already open, $refused refused, $failed failed"
+  [ "$failed" -eq 0 ]
+}
+
+main() {
+  case "${1:-}" in
+    --plan)
+      [ "$#" -ge 2 ] || usage_error "--plan needs a directory"
+      plan "${@:2}"
+      ;;
+    --bump)
+      [ "$#" -eq 2 ] || usage_error "--bump takes the plan's directory alone"
+      bump "$2"
+      ;;
+    *) usage_error "unknown argument ${1:-<none>}; want --plan <dir> or --bump <dir>" ;;
+  esac
 }
 
 main "$@"

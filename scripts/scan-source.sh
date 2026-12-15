@@ -91,8 +91,9 @@ scan_osv() {
 run_zizmor() {
   local bin="$1" config="$2" repo="$3"
   # zizmor by default skips a file .gitignore hides and one it cannot parse, though GitHub may run both.
-  "$bin" --config "$TEMPLATE_KIT/security/$config" --no-ignores --collect=all --strict-collection --offline --format json \
-    --no-exit-codes "$repo"
+  # It names each file by the path it was handed, so it reads the repository as . for an exception's relative path to match.
+  (cd "$repo" && "$bin" --config "$TEMPLATE_KIT/security/$config" --no-ignores --collect=all --strict-collection --offline \
+    --format json --no-exit-codes .)
 }
 
 # zizmor's policies match no ref pattern, so its settings cannot tell a release tag from a branch.
