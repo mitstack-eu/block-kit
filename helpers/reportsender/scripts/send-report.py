@@ -4,7 +4,11 @@
 Usage: send-report.py CONFIG_FILE, as the rendered service unit runs it.
 It exists so a server that runs no Kubernetes proves it is ready by a report it signs itself, with nobody logging in to it.
 """
+import calendar
+import datetime
+import email.utils
 import json
+import math
 import os
 import re
 import signal
@@ -23,6 +27,8 @@ TIMEOUT = 20
 CHECK_OUTPUT_LIMIT = 64 << 10
 REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 STOPPED = "enrolment-stopped"
+NOT_BEFORE = "enrolment-not-before"
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 REPORT_CONTRACT = "node-report/v1"
 # EX_TEMPFAIL from sysexits.h: the enrolment met an answer time may change, and the timer's next run asks again.
 EXIT_RETRY_ON_NEXT_RUN = 75
@@ -117,12 +123,62 @@ def stop_enrolling(config, code):
     log(line)
 
 
+def retry_after_seconds(value, now):
+    """Returns the wait a Retry-After of seconds or of an HTTP date asks for, or None for a header that asks for none."""
+    value = (value or "").strip()
+    if re.fullmatch(r"[0-9]+", value):
+        wait = int(value)
+    else:
+        try:
+            at = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=datetime.timezone.utc)
+        wait = at.timestamp() - now
+    return wait if wait > 0 else None
+
+
+def not_before_path(config):
+    return os.path.join(on_server(config["stateDir"]), NOT_BEFORE)
+
+
+def hold_calls(config, code, retry_after):
+    """Records the time before which no run calls, capped at the longest wait, and returns the line that says so."""
+    now = time.time()
+    wait = retry_after_seconds(retry_after, now)
+    if wait is None:
+        return why_refused(code)
+    held = time.strftime(TIME_FORMAT, time.gmtime(math.ceil(now + min(wait, config["longestRetryAfterSeconds"]))))
+    write_secret(not_before_path(config), held + "\n")
+    return "enrol: the platform answered %d and asked for a wait, so no run calls before %s; the first timer run after it asks again" % (code, held)
+
+
+def wait_not_over(config):
+    """Returns the recorded time before which no run calls while it is still ahead, removing a time that has passed or cannot be read."""
+    path = not_before_path(config)
+    held = read_text(path)
+    if not held:
+        return None
+    try:
+        at = calendar.timegm(time.strptime(held, TIME_FORMAT))
+    except ValueError:
+        log("enrol: the recorded time before which no run calls is not a time, so this run ignores it")
+        at = 0
+    if time.time() < at:
+        return held
+    os.remove(path)
+    return None
+
+
 def spend(config, token):
     """Returns the platform's answer to this run's one enrolment, or None once the sender stops for good."""
     body = json.dumps({"subscriptionId": config["subscriptionId"]}).encode()
     try:
         return json.loads(post(config, "/v1/cluster-enrolments", token, body))
     except urllib.error.HTTPError as e:
+        if e.code in (429, 503):
+            raise RetryOnNextRun(hold_calls(config, e.code, e.headers.get("Retry-After"))) from e
         if refusal_time_may_change(e.code):
             raise RetryOnNextRun(why_refused(e.code)) from e
         stop_enrolling(config, e.code)
@@ -139,6 +195,9 @@ def enrolled(config):
     if stopped:
         log(stopped)
         return False
+    held = wait_not_over(config)
+    if held:
+        raise RetryOnNextRun("enrol: the platform asked for no call before %s, so this run makes none; the first timer run after it asks again" % held)
     token_file = on_server(config["enrolmentTokenFile"])
     token = read_text(token_file)
     if not token:

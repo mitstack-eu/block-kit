@@ -2263,7 +2263,8 @@ these steps:
 2. Until the server holds a report token, it makes one enrolment call,
    `POST /v1/cluster-enrolments`, with the enrolment token as its bearer and
    the subscription id in the body. It never waits inside a run and never
-   calls twice in one run.
+   calls twice in one run. It skips the call while a wait mitstack asked for
+   is still running.
 3. It keeps the report token mitstack answers as `report-token`, mode 0600,
    and only then removes the enrolment token's file.
 4. It runs the readiness check and builds the report. The report carries
@@ -2318,13 +2319,35 @@ the timer's next run asks again. A run left to the next one exits 75,
 |---|---|
 | 200 | Keeps the report token, removes the enrolment token, posts the report and exits 0 |
 | 401 | mitstack does not admit this server yet. The run logs it and exits 75, and the next run asks again |
-| 429 or any 5xx, such as 503 | Logs the status and exits 75. The next run, `ReportInterval` later, asks again, and the run reads no `Retry-After` |
+| 429 or 503 with a `Retry-After` | Records when the wait ends, as the next section describes, and exits 75 |
+| 429 or 503 with no `Retry-After`, or one that is not a time | Logs the status and exits 75, and the next run asks again |
+| Any other 5xx | Logs the status and exits 75, and the next run asks again |
 | No answer, or one it cannot read | Logs why and exits 75, and the next run asks again |
 | Any other status, a redirect included | Writes the line it logs to `enrolment-stopped` in `/var/lib/mitstack-report` and exits 1 |
 
 Once `enrolment-stopped` exists, every later run logs its line and exits 1
 without calling mitstack. Rebuilding the server is the only way back, since
 that brings a fresh enrolment token and an empty state directory.
+
+### How a run honours `Retry-After`
+
+A 429 or a 503 may carry a `Retry-After` header, which asks the server to wait
+before it calls again. The program never waits inside a run. It records when
+the wait ends and leaves the rest to the timer:
+
+1. The run reads the header as a number of seconds or as an HTTP date. It caps
+   the wait at `reportsender.LongestRetryAfter`, one hour, so a wrong header
+   cannot hold a server back for days.
+2. It writes the time the wait ends, as an RFC 3339 time in UTC such as
+   `2026-12-15T10:07:00Z`, to `enrolment-not-before` in
+   `/var/lib/mitstack-report`. The file has mode 0600 and replaces any earlier
+   one in a single step.
+3. A later run that starts before that time makes no call. It logs a line
+   naming the time and exits 75.
+4. The first run at or after that time removes the file and calls once.
+
+A wait shorter than `ReportInterval` ends before the timer's next run, so that
+run calls as usual. The file still counts when a reboot starts a run early.
 
 The program checks mitstack's TLS certificate against the server's trusted
 certificate authorities. It follows no redirect, so its bearer never reaches

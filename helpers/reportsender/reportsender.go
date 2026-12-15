@@ -21,6 +21,8 @@ const (
 	ReportInterval = 5 * time.Minute
 	// ReadinessCheckTimeout is how long the readiness check, and every process it starts, may hold the check's output.
 	ReadinessCheckTimeout = time.Minute
+	// LongestRetryAfter caps the wait a 429 or 503 may ask for, so a wrong Retry-After cannot hold a server back for days.
+	LongestRetryAfter = time.Hour
 
 	// Kid names the server's own key in the key set its reports carry.
 	Kid = "server"
@@ -72,16 +74,17 @@ type File struct {
 }
 
 type senderConfig struct {
-	Origin              string `json:"origin"`
-	SubscriptionID      string `json:"subscriptionId"`
-	Kid                 string `json:"kid"`
-	CheckTimeoutSeconds int    `json:"checkTimeoutSeconds"`
-	EnrolmentTokenFile  string `json:"enrolmentTokenFile"`
-	ReportTokenFile     string `json:"reportTokenFile"`
-	KeyFile             string `json:"keyFile"`
-	StateDir            string `json:"stateDir"`
-	Sign                string `json:"sign"`
-	ReadinessCheck      string `json:"readinessCheck"`
+	Origin                   string `json:"origin"`
+	SubscriptionID           string `json:"subscriptionId"`
+	Kid                      string `json:"kid"`
+	CheckTimeoutSeconds      int    `json:"checkTimeoutSeconds"`
+	LongestRetryAfterSeconds int    `json:"longestRetryAfterSeconds"`
+	EnrolmentTokenFile       string `json:"enrolmentTokenFile"`
+	ReportTokenFile          string `json:"reportTokenFile"`
+	KeyFile                  string `json:"keyFile"`
+	StateDir                 string `json:"stateDir"`
+	Sign                     string `json:"sign"`
+	ReadinessCheck           string `json:"readinessCheck"`
 }
 
 // Render returns the files the server's cloud-init writes, reading the platform's origin and the subscription from the request ctx carries.
@@ -94,7 +97,8 @@ func (s Sender) Render(ctx context.Context) ([]File, error) {
 		return nil, fmt.Errorf("report sender: %w", err)
 	}
 	config, err := json.MarshalIndent(senderConfig{
-		Origin: origin, SubscriptionID: subscription, Kid: Kid, CheckTimeoutSeconds: int(ReadinessCheckTimeout / time.Second),
+		Origin: origin, SubscriptionID: subscription, Kid: Kid,
+		CheckTimeoutSeconds: int(ReadinessCheckTimeout / time.Second), LongestRetryAfterSeconds: int(LongestRetryAfter / time.Second),
 		EnrolmentTokenFile: EnrolmentTokenFile, ReportTokenFile: ReportTokenFile, KeyFile: KeyFile, StateDir: StateDir,
 		Sign: signScript, ReadinessCheck: checkScript,
 	}, "", "  ")
