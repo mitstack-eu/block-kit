@@ -33,6 +33,17 @@ func TestStart_RefusesAMaxSetAgeNoLongerThanAHeldFetch(t *testing.T) {
 	}
 }
 
+func TestStart_RefusesToStartWhenItCannotServeItsMetrics(t *testing.T) {
+	var out strings.Builder
+
+	code := start([]string{"-origin", "https://platform.example", "-subscription", "example0123", "-token-file", "/token", "-deny", "10.0.0.0/8",
+		"-listen", "127.0.0.1:0", "-metrics-listen", "203.0.113.1:1"}, &out)
+
+	if code != 1 || !strings.Contains(out.String(), "metrics") || !strings.Contains(out.String(), "203.0.113.1:1") {
+		t.Fatalf("start with an address it cannot serve metrics on exited %d writing %q; want 1 and a refusal naming the metrics address", code, out.String())
+	}
+}
+
 func TestStart_RefusesToStartWithNoDenyListNamingTheMissingList(t *testing.T) {
 	var out strings.Builder
 

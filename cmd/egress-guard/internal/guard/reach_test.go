@@ -205,6 +205,9 @@ func TestFollow_LogsAnAnswerItCannotUseAppliesNothingAndRetries(t *testing.T) {
 			if resp.StatusCode != http.StatusProxyAuthRequired {
 				t.Fatalf("CONNECT answered %s; want 407, since no set was applied", resp.Status)
 			}
+			if got, want := r.refusals(t), map[string]float64{"no_set": 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
+			}
 		})
 	}
 }
@@ -258,6 +261,9 @@ func TestFollow_RefusesEveryTunnelOnceItsNewestAnswerIsOlderThanTheMaxAgeUntilAG
 	stale, _ := r.ask(t, http.MethodConnect, "api.example.com:443", c.bearerA(t))
 	if logged := r.log.String(); stale.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(logged, "2m1s old") || !strings.Contains(logged, "maximum age of 2m0s") {
 		t.Fatalf("a set answered 2m1s ago answered CONNECT %s and logged %q; want 407 and a refusal naming its age 2m1s and the maximum age 2m0s", stale.Status, logged)
+	}
+	if got, want := r.refusals(t), map[string]float64{"stale_set": 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the guard counted the refusals %v; want %v", got, want)
 	}
 
 	route.replies <- reply{job: twoBlocks(c)}

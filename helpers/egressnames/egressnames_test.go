@@ -8,15 +8,16 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
-func TestNames_ExportSevenDistinctNamesNoneEmpty(t *testing.T) {
+func TestNames_ExportNineDistinctNamesNoneEmpty(t *testing.T) {
 	names := map[string]bool{}
 	for _, name := range []string{egressnames.CopyBlockLabel, egressnames.GuardOnlyNamespaceLabel, egressnames.GuardOnlyNamespaceValue,
-		egressnames.GuardAudience, egressnames.GuardAddressSetting, egressnames.TokenFileSetting, egressnames.CopyAccountPrefix} {
+		egressnames.GuardAudience, egressnames.GuardAddressSetting, egressnames.TokenFileSetting, egressnames.CopyAccountPrefix,
+		egressnames.RefusedTunnelsMetric, egressnames.RefusedTunnelsReasonLabel} {
 		names[name] = true
 	}
 
-	if len(names) != 7 || names[""] {
-		t.Errorf("the shared names are %v; want seven distinct names, none empty", names)
+	if len(names) != 9 || names[""] {
+		t.Errorf("the shared names are %v; want nine distinct names, none empty", names)
 	}
 }
 

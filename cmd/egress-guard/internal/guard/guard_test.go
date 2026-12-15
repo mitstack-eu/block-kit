@@ -35,6 +35,8 @@ import (
 
 	"github.com/mitstack-eu/block-kit/cmd/egress-guard/internal/guard"
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 const (
@@ -359,24 +361,25 @@ func TestGuard_RefusesBeforeDiallingWhatNoBlockMayReach(t *testing.T) {
 	a, upstream := bearer(token(subjectA, egressnames.GuardAudience, now)), bearer(token(subjectA, egressnames.GuardAudience, now))
 	upstream.Set("X-Upstream-Https-Proxy", "https://proxy.example.com:443")
 	cases := []struct {
-		name, method, target, logged string
-		header                       http.Header
+		name, method, target, logged, reason string
+		header                               http.Header
 	}{
-		{"a request that is not CONNECT", http.MethodGet, "api.example.com:80", "", a},
-		{"a host outside the set", http.MethodConnect, "nowhere.example.com:443", "", a},
-		{"a host only another block may reach", http.MethodConnect, "other.example.org:443", "", a},
-		{"an address literal in place of a name", http.MethodConnect, "203.0.113.10:443", "", a},
-		{"a host resolving to a private address", http.MethodConnect, "private.example.com:443", "", a},
-		{"a host resolving to a loopback address", http.MethodConnect, "loopback.example.com:443", "", a},
-		{"a host resolving to a link-local address", http.MethodConnect, "linklocal.example.com:443", "", a},
-		{"a host resolving to an in-cluster address", http.MethodConnect, "incluster.example.com:443", "", a},
-		{"no token", http.MethodConnect, "api.example.com:443", "", http.Header{}},
-		{"a token without the Bearer scheme", http.MethodConnect, "api.example.com:443", "", http.Header{"Proxy-Authorization": {token(subjectA, egressnames.GuardAudience, now)}}},
-		{"an expired token", http.MethodConnect, "api.example.com:443", "", bearer(token(subjectA, egressnames.GuardAudience, now.Add(-time.Hour)))},
-		{"a token naming an account no block maps", http.MethodConnect, "api.example.com:443", stranger, bearer(token(stranger, egressnames.GuardAudience, now))},
-		{"a token for another audience", http.MethodConnect, "api.example.com:443", "", bearer(token(subjectA, "https://platform.example", now))},
-		{"a token signed by a key outside the cluster's set", http.MethodConnect, "api.example.com:443", "", bearer(cluster{foreignKey}.token(t, subjectA, egressnames.GuardAudience, now))},
-		{"an onward proxy named in X-Upstream-Https-Proxy", http.MethodConnect, "api.example.com:443", "", upstream},
+		{"a request that is not CONNECT", http.MethodGet, "api.example.com:80", "", "not_connect", a},
+		{"a host outside the set", http.MethodConnect, "nowhere.example.com:443", "", "host_not_reached", a},
+		{"a host only another block may reach", http.MethodConnect, "other.example.org:443", "", "host_not_reached", a},
+		{"an address literal in place of a name", http.MethodConnect, "203.0.113.10:443", "", "host_not_reached", a},
+		{"an IPv6 literal the proxy cannot read as a host", http.MethodConnect, "[2001:db8::1]:443", "", "request_unreadable", a},
+		{"a host resolving to a private address", http.MethodConnect, "private.example.com:443", "", "address_refused", a},
+		{"a host resolving to a loopback address", http.MethodConnect, "loopback.example.com:443", "", "address_refused", a},
+		{"a host resolving to a link-local address", http.MethodConnect, "linklocal.example.com:443", "", "address_refused", a},
+		{"a host resolving to an in-cluster address", http.MethodConnect, "incluster.example.com:443", "", "address_refused", a},
+		{"no token", http.MethodConnect, "api.example.com:443", "", "no_token", http.Header{}},
+		{"a token without the Bearer scheme", http.MethodConnect, "api.example.com:443", "", "no_token", http.Header{"Proxy-Authorization": {token(subjectA, egressnames.GuardAudience, now)}}},
+		{"an expired token", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(token(subjectA, egressnames.GuardAudience, now.Add(-time.Hour)))},
+		{"a token naming an account no block maps", http.MethodConnect, "api.example.com:443", stranger, "account_unmapped", bearer(token(stranger, egressnames.GuardAudience, now))},
+		{"a token for another audience", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(token(subjectA, "https://platform.example", now))},
+		{"a token signed by a key outside the cluster's set", http.MethodConnect, "api.example.com:443", "", "token_refused", bearer(cluster{foreignKey}.token(t, subjectA, egressnames.GuardAudience, now))},
+		{"an onward proxy named in X-Upstream-Https-Proxy", http.MethodConnect, "api.example.com:443", "", "onward_proxy", upstream},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,8 +395,31 @@ func TestGuard_RefusesBeforeDiallingWhatNoBlockMayReach(t *testing.T) {
 			if (token != "" && strings.Contains(logged, token)) || !strings.Contains(logged, tc.logged) {
 				t.Fatalf("the guard logged %q; want %q named and the copy's token absent", logged, tc.logged)
 			}
+			if got, want := r.refusals(t), map[string]float64{tc.reason: 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
+			}
 		})
 	}
+}
+
+func (r *rig) refusals(t *testing.T) map[string]float64 {
+	t.Helper()
+	served := httptest.NewRecorder()
+	r.guard.Metrics().ServeHTTP(served, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(served.Body)
+	if err != nil {
+		t.Fatalf("the guard's metrics are no Prometheus text: %v", err)
+	}
+	counts := map[string]float64{}
+	for _, metric := range families[egressnames.RefusedTunnelsMetric].GetMetric() {
+		for _, label := range metric.GetLabel() {
+			if label.GetName() == egressnames.RefusedTunnelsReasonLabel {
+				counts[label.GetValue()] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return counts
 }
 
 func (c cluster) bearerA(t *testing.T) http.Header {
@@ -411,13 +437,14 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 		helloTimeout time.Duration
 		dropOnDial   bool
 		ageOnDial    bool
+		reason       string
 		speak        func(conn net.Conn, v *vendor)
 	}{
 		"no server name":      {speak: handshake("203.0.113.10")},
 		"another server name": {speak: handshake("other.example.org")},
 		"a host the set dropped while the tunnel was dialled":            {dropOnDial: true, speak: handshake("api.example.com")},
 		"a set that passed its maximum age while the tunnel was dialled": {ageOnDial: true, speak: handshake("api.example.com")},
-		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, speak: func(net.Conn, *vendor) {}},
+		"no hello within the hello timeout":                              {helloTimeout: 100 * time.Millisecond, reason: "hello_timeout", speak: func(net.Conn, *vendor) {}},
 		"an encrypted client hello whose outer name is the host": {speak: func(conn net.Conn, v *vendor) {
 			_ = tls.Client(conn, &tls.Config{ServerName: "api.example.com", RootCAs: v.roots, MinVersion: tls.VersionTLS13,
 				EncryptedClientHelloConfigList: ech}).Handshake()
@@ -455,6 +482,9 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 
 			if n := v.carriedIn(t); n != 0 {
 				t.Fatalf("the vendor received %d bytes; want none before a hello naming api.example.com", n)
+			}
+			if got, want := r.refusals(t), map[string]float64{cmp.Or(tc.reason, "hello_refused"): 1}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("the guard counted the refusals %v; want %v", got, want)
 			}
 		})
 	}
