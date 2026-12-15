@@ -4,9 +4,17 @@ package reportsender_test
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,36 +39,44 @@ const (
 	enrolmentToken = "enrolment-token-sentinel-for-the-sender"
 	reportToken    = "abababababababababababababababababababababababababababababababab"
 	readyCheck     = `printf '{"ready": true, "services": 2}'`
-	// longestHonestWait is far below the sender's own fallback wait, so a gap under it shows the Retry-After was read.
-	longestHonestWait = 10 * time.Second
+	// retryOnTheNextRun is EX_TEMPFAIL, the status of a run that leaves the enrolment to the timer's next run.
+	retryOnTheNextRun = 75
+	stoppedForGood    = 1
+	stoppedFile       = "enrolment-stopped"
+	enrolmentRoute    = "/v1/cluster-enrolments"
 )
 
 type answer struct {
 	status     int
 	retryAfter string
+	location   string
+	hangUp     bool
 }
 
 type request struct {
 	at     time.Time
+	method string
 	header http.Header
 	body   []byte
 }
 
-// fakePlatform answers enrolments in the order given, repeating the last, and stores every report it is sent.
+// fakePlatform answers enrolments in the order given, repeating the last, stores every report it is sent, and records any other request as stray.
 type fakePlatform struct {
 	*httptest.Server
 	mu         sync.Mutex
 	answers    []answer
 	enrolments []request
 	reports    []request
+	strays     []request
 }
 
 func newFakePlatform(t *testing.T, answers ...answer) *fakePlatform {
 	t.Helper()
 	p := &fakePlatform{answers: answers}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/cluster-enrolments", p.enrol)
+	mux.HandleFunc("POST "+enrolmentRoute, p.enrol)
 	mux.HandleFunc("POST /v1/cluster-reports", p.report)
+	mux.HandleFunc("/", p.stray)
 	p.Server = httptest.NewTLSServer(mux)
 	t.Cleanup(p.Close)
 	return p
@@ -67,7 +84,7 @@ func newFakePlatform(t *testing.T, answers ...answer) *fakePlatform {
 
 func record(r *http.Request) request {
 	body, _ := io.ReadAll(r.Body)
-	return request{at: time.Now(), header: r.Header.Clone(), body: body}
+	return request{at: time.Now(), method: r.Method, header: r.Header.Clone(), body: body}
 }
 
 func (p *fakePlatform) enrol(w http.ResponseWriter, r *http.Request) {
@@ -75,9 +92,16 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	p.enrolments = append(p.enrolments, record(r))
 	next := p.answers[min(len(p.enrolments), len(p.answers))-1]
+	if next.hangUp {
+		hangUp(w)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if next.retryAfter != "" {
 		w.Header().Set("Retry-After", next.retryAfter)
+	}
+	if next.location != "" {
+		w.Header().Set("Location", next.location)
 	}
 	w.WriteHeader(next.status)
 	if next.status == http.StatusOK {
@@ -85,6 +109,15 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": "enrolment refused"})
+}
+
+// hangUp closes the connection without an answer, as a platform that is restarting does.
+func hangUp(w http.ResponseWriter) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	_ = conn.Close()
 }
 
 func (p *fakePlatform) report(w http.ResponseWriter, r *http.Request) {
@@ -98,10 +131,23 @@ func (p *fakePlatform) report(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (p *fakePlatform) stray(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.strays = append(p.strays, record(r))
+	w.WriteHeader(http.StatusNotFound)
+}
+
 func (p *fakePlatform) seen() (enrolments, reports []request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.enrolments), slices.Clone(p.reports)
+}
+
+func (p *fakePlatform) everyRequest() []request {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Concat(p.enrolments, p.reports, p.strays)
 }
 
 // server is a rendered sender written under a root of its own, as cloud-init writes it on a server.
@@ -144,8 +190,36 @@ func (s server) path(onServer string) string {
 	return filepath.Join(s.root, onServer)
 }
 
+// setConfig changes one member of the config the server holds, as a test that cannot wait a whole minute needs.
+func (s server) setConfig(t *testing.T, name string, value any) {
+	t.Helper()
+	path := s.path(reportsender.ConfigFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := map[string]any{}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatalf("the rendered config %s is not a JSON object: %v", raw, err)
+	}
+	config[name] = value
+	raw, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // run starts the sender as its rendered service unit's ExecStart does, trusting only the fake platform's certificate.
 func (s server) run(t *testing.T) (string, error) {
+	t.Helper()
+	return s.runTrusting(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.platform.Certificate().Raw}))
+}
+
+// runTrusting starts the sender trusting only the PEM certificates given.
+func (s server) runTrusting(t *testing.T, trusted []byte) (string, error) {
 	t.Helper()
 	for _, tool := range []string{"python3", "openssl"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -161,8 +235,8 @@ func (s server) run(t *testing.T) (string, error) {
 			argv[i+1] = s.path(arg)
 		}
 	}
-	certFile := filepath.Join(t.TempDir(), "platform.pem")
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.platform.Certificate().Raw}), 0o600); err != nil {
+	certFile := filepath.Join(t.TempDir(), "trusted.pem")
+	if err := os.WriteFile(certFile, trusted, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -175,6 +249,36 @@ func (s server) run(t *testing.T) (string, error) {
 	err := cmd.Run()
 
 	return stderr.String(), err
+}
+
+func exitCode(err error) int {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		return exit.ExitCode()
+	}
+	return -1
+}
+
+// untrustedCertificate is a fresh self-signed certificate for the loopback address, which no fake platform serves.
+func untrustedCertificate(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "not the platform"},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func (s server) unit(t *testing.T, suffix string) string {
@@ -214,6 +318,29 @@ func mode(t *testing.T, path string) os.FileMode {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return info.Mode().Perm()
+}
+
+func exists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return err == nil
+}
+
+// alive reports whether a process runs, counting a zombie as ended.
+func alive(t *testing.T, pid int) bool {
+	t.Helper()
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("read the state of process %d: %v", pid, err)
+	}
+	_, rest, _ := strings.Cut(string(stat), ") ")
+	return !strings.HasPrefix(rest, "Z") && !strings.HasPrefix(rest, "X")
 }
 
 type report struct {
@@ -294,63 +421,52 @@ func TestSender_KeepsTheReportTokenAndKeyRootOnlyAndRemovesTheEnrolmentToken(t *
 	}
 }
 
-func TestSender_WaitsTheRetryAfterOfA503AndA429BeforeEnrollingAgain(t *testing.T) {
-	p := newFakePlatform(t, answer{http.StatusServiceUnavailable, "1"}, answer{http.StatusTooManyRequests, "2"}, answer{status: http.StatusOK})
-	s := render(t, p, senderWith(readyCheck))
-
-	out, err := s.run(t)
-
-	if err != nil {
-		t.Fatalf("the sender failed (%v):\n%s", err, out)
+// Each case is a run whose one enrolment the platform answers with something time may change, followed by a run it admits.
+func TestSender_EndsTheRunOnARetryableAnswerAndEnrolsOnALaterRun(t *testing.T) {
+	cases := []struct {
+		name   string
+		answer answer
+		logs   string
+	}{
+		{"a 401 from a platform that does not admit the server yet", answer{status: http.StatusUnauthorized}, "answered 401"},
+		{"a 429 asking for a wait", answer{status: http.StatusTooManyRequests, retryAfter: "30"}, "answered 429"},
+		{"a 503 asking for a wait", answer{status: http.StatusServiceUnavailable, retryAfter: "30"}, "answered 503"},
+		{"a 500 with no Retry-After", answer{status: http.StatusInternalServerError}, "answered 500"},
+		{"a connection closed with no answer", answer{hangUp: true}, "not reached"},
 	}
-	enrolments, reports := p.seen()
-	if len(enrolments) != 3 || len(reports) != 1 {
-		t.Fatalf("the sender sent %d enrolments and %d reports, want 3 and 1:\n%s", len(enrolments), len(reports), out)
-	}
-	for i, want := range []time.Duration{time.Second, 2 * time.Second} {
-		gap := enrolments[i+1].at.Sub(enrolments[i].at)
-		if gap < want || gap >= longestHonestWait {
-			t.Errorf("after the answer with Retry-After %s the sender asked again after %s, want at least %s and under %s", p.answers[i].retryAfter, gap, want, longestHonestWait)
-		}
-	}
-}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newFakePlatform(t, tc.answer, answer{status: http.StatusOK})
+			s := render(t, p, senderWith(readyCheck))
 
-func TestSender_RetriesA401OnItsRefusedIntervalUntilThePlatformAdmitsTheServer(t *testing.T) {
-	p := newFakePlatform(t, answer{status: http.StatusUnauthorized}, answer{status: http.StatusUnauthorized}, answer{status: http.StatusOK})
-	sender := senderWith(readyCheck)
-	sender.RefusedRetry = time.Second
-	s := render(t, p, sender)
+			first, err1 := s.run(t)
+			enrolmentsAfterFirst, reportsAfterFirst := p.seen()
+			second, err2 := s.run(t)
 
-	out, err := s.run(t)
-
-	if err != nil {
-		t.Fatalf("the sender failed (%v):\n%s", err, out)
-	}
-	enrolments, reports := p.seen()
-	if len(enrolments) != 3 || len(reports) != 1 {
-		t.Fatalf("the sender sent %d enrolments and %d reports, want 3 and 1:\n%s", len(enrolments), len(reports), out)
-	}
-	for i := range 2 {
-		if gap := enrolments[i+1].at.Sub(enrolments[i].at); gap < sender.RefusedRetry {
-			t.Errorf("after a 401 the sender asked again after %s, want at least its refused interval %s", gap, sender.RefusedRetry)
-		}
-	}
-	if got := strings.Count(out, "answered 401"); got != 2 {
-		t.Errorf("the sender logged %d refusals naming the 401, want one per refusal, 2:\n%s", got, out)
-	}
-}
-
-func TestRender_WaitsFiveMinutesAfterA401WhenTheBlockSetsNoInterval(t *testing.T) {
-	p := newFakePlatform(t, answer{status: http.StatusOK})
-	s := render(t, p, senderWith(readyCheck))
-
-	var config struct {
-		RefusedRetrySeconds int `json:"refusedRetrySeconds"`
-	}
-	err := json.Unmarshal([]byte(s.files[reportsender.ConfigFile].Content), &config)
-
-	if err != nil || time.Duration(config.RefusedRetrySeconds)*time.Second != reportsender.RefusedEnrolmentRetry || reportsender.RefusedEnrolmentRetry != 5*time.Minute {
-		t.Errorf("the rendered config holds refusedRetrySeconds %d (%v), want RefusedEnrolmentRetry, 5m0s", config.RefusedRetrySeconds, err)
+			if got := exitCode(err1); got != retryOnTheNextRun {
+				t.Errorf("after %s the run exited %d (%v), want %d:\n%s", tc.name, got, err1, retryOnTheNextRun, first)
+			}
+			if len(enrolmentsAfterFirst) != 1 || len(reportsAfterFirst) != 0 {
+				t.Errorf("after %s the run sent %d enrolments and %d reports, want 1 and 0", tc.name, len(enrolmentsAfterFirst), len(reportsAfterFirst))
+			}
+			if !strings.Contains(first, tc.logs) || !strings.Contains(first, "next run") {
+				t.Errorf("after %s the run logged %q, want a line holding %q that says the next run asks again", tc.name, first, tc.logs)
+			}
+			if err2 != nil {
+				t.Fatalf("the run after the platform admitted the server failed (%v):\n%s", err2, second)
+			}
+			enrolments, reports := p.seen()
+			if len(enrolments) != 2 || len(reports) != 1 {
+				t.Errorf("the two runs sent %d enrolments and %d reports, want 2 and 1", len(enrolments), len(reports))
+			}
+			if exists(t, s.path(filepath.Join(reportsender.StateDir, stoppedFile))) {
+				t.Errorf("after %s the sender recorded that it stopped for good, want nothing recorded", tc.name)
+			}
+			if strings.Contains(first+second, enrolmentToken) {
+				t.Errorf("the sender logged the enrolment token:\n%s\n%s", first, second)
+			}
+		})
 	}
 }
 
@@ -364,8 +480,8 @@ func TestSender_StopsForGoodOnAnyOther4xx(t *testing.T) {
 			second, err2 := s.run(t)
 
 			enrolments, reports := p.seen()
-			if err1 == nil || err2 == nil {
-				t.Errorf("the sender exited 0 (%v, %v), want a failure on both runs after a %d", err1, err2, status)
+			if exitCode(err1) != stoppedForGood || exitCode(err2) != stoppedForGood {
+				t.Errorf("after a %d the runs exited %d and %d (%v, %v), want %d on both", status, exitCode(err1), exitCode(err2), err1, err2, stoppedForGood)
 			}
 			if len(enrolments) != 1 || len(reports) != 0 {
 				t.Errorf("after a %d two runs sent %d enrolments and %d reports, want 1 and 0", status, len(enrolments), len(reports))
@@ -373,6 +489,42 @@ func TestSender_StopsForGoodOnAnyOther4xx(t *testing.T) {
 			for _, out := range []string{first, second} {
 				if !strings.Contains(out, "answered "+strconv.Itoa(status)) || !strings.Contains(out, "stops for good") {
 					t.Errorf("the sender logged %q, want a line naming the %d and that it stops for good", out, status)
+				}
+			}
+		})
+	}
+}
+
+func TestSender_SendsNothingToAPlatformWhoseCertificateItDoesNotTrust(t *testing.T) {
+	t.Parallel()
+	p := newFakePlatform(t, answer{status: http.StatusOK})
+	s := render(t, p, senderWith(readyCheck))
+
+	out, err := s.runTrusting(t, untrustedCertificate(t))
+
+	if err == nil {
+		t.Errorf("the run against a platform whose certificate it does not trust exited 0, want a failure:\n%s", out)
+	}
+	if got := p.everyRequest(); len(got) != 0 {
+		t.Errorf("the platform received %d requests over a connection the sender should have refused, want none", len(got))
+	}
+}
+
+func TestSender_FollowsNoRedirectSoItsBearerReachesNoOtherHost(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			elsewhere := newFakePlatform(t, answer{status: http.StatusOK})
+			p := newFakePlatform(t, answer{status: status, location: elsewhere.URL + enrolmentRoute})
+			s := render(t, p, senderWith(readyCheck))
+
+			out, err := s.run(t)
+
+			if err == nil {
+				t.Errorf("the run whose enrolment was redirected exited 0, want a failure:\n%s", out)
+			}
+			for _, r := range elsewhere.everyRequest() {
+				if got := r.header.Get("Authorization"); got != "" {
+					t.Errorf("after a %d the other host received %s carrying Authorization %q, want no bearer there", status, r.method, got)
 				}
 			}
 		})
@@ -411,15 +563,20 @@ func TestSender_PostsAReportItsOwnKeySetVerifies(t *testing.T) {
 }
 
 func TestSender_ReportsWhyTheStateIsUnreadableWhenTheCheckGivesNoObject(t *testing.T) {
-	cases := map[string]string{
-		"a check that fails":          "echo starting; exit 3",
-		"a check that prints no JSON": "echo ready",
-		"a check that prints a list":  "echo '[true]'",
+	cases := []struct {
+		name   string
+		check  string
+		reason string
+	}{
+		{"a check that fails", "echo starting; exit 3", "exited 3"},
+		{"a check that prints no JSON", "echo ready", "printed no JSON"},
+		{"a check that prints a list", "echo '[true]'", "not an object"},
+		{"a check that prints more than the sender reads", `head -c 70000 /dev/zero | tr '\0' x`, "printed more than"},
 	}
-	for name, check := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			p := newFakePlatform(t, answer{status: http.StatusOK})
-			s := render(t, p, senderWith(check))
+			s := render(t, p, senderWith(tc.check))
 
 			out, err := s.run(t)
 
@@ -430,11 +587,41 @@ func TestSender_ReportsWhyTheStateIsUnreadableWhenTheCheckGivesNoObject(t *testi
 			if len(reports) != 1 {
 				t.Fatalf("the sender posted %d reports, want 1:\n%s", len(reports), out)
 			}
-			reason, ok := decodeReport(t, reports[0]).State["unreadable"].(string)
-			if !ok || reason == "" {
-				t.Errorf("for %s the report's state is %s, want an object whose unreadable member says why", name, reports[0].body)
+			reason, _ := decodeReport(t, reports[0]).State["unreadable"].(string)
+			if !strings.Contains(reason, tc.reason) {
+				t.Errorf("for %s the report's state is %s, want an unreadable member holding %q", tc.name, reports[0].body, tc.reason)
 			}
 		})
+	}
+}
+
+func TestSender_EndsTheCheckAndEveryProcessItStartedAtTheCheckTimeout(t *testing.T) {
+	t.Parallel()
+	p := newFakePlatform(t, answer{status: http.StatusOK})
+	pidFile := filepath.Join(t.TempDir(), "background.pid")
+	s := render(t, p, senderWith(`sleep 600 & echo $! > `+pidFile+`; printf '{"ready": true}'`))
+	s.setConfig(t, "checkTimeoutSeconds", 1)
+
+	out, err := s.run(t)
+
+	raw, readErr := os.ReadFile(pidFile)
+	pid, atoiErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if readErr != nil || atoiErr != nil {
+		t.Fatalf("the check wrote no pid of its background process (%v, %v)", readErr, atoiErr)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err != nil {
+		t.Fatalf("the sender failed (%v):\n%s", err, out)
+	}
+	if alive(t, pid) {
+		t.Errorf("the check's background process %d still runs after the check timed out, want it ended", pid)
+	}
+	_, reports := p.seen()
+	if len(reports) != 1 {
+		t.Fatalf("the sender posted %d reports, want 1:\n%s", len(reports), out)
+	}
+	if reason, _ := decodeReport(t, reports[0]).State["unreadable"].(string); !strings.Contains(reason, "past 1 second") {
+		t.Errorf("the report's state is %s, want an unreadable member saying the check's output was held past 1 second", reports[0].body)
 	}
 }
 
@@ -467,8 +654,6 @@ func TestRender_RefusesWhatTheSenderCannotRunWith(t *testing.T) {
 	withCallback := func(url, sub string) context.Context {
 		return events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: sub, Callback: &events.Callback{URL: url, Token: "t"}})
 	}
-	shortRetry := senderWith(readyCheck)
-	shortRetry.RefusedRetry = 500 * time.Millisecond
 	cases := []struct {
 		name   string
 		ctx    context.Context
@@ -480,7 +665,6 @@ func TestRender_RefusesWhatTheSenderCannotRunWith(t *testing.T) {
 		{"no readiness check", requestFor(p), senderWith("")},
 		{"an enrolment token holding a newline", requestFor(p), reportsender.Sender{EnrolmentToken: enrolmentToken + "\nX=1", ReadinessCheck: readyCheck}},
 		{"no enrolment token", requestFor(p), reportsender.Sender{ReadinessCheck: readyCheck}},
-		{"a refused interval under a second", requestFor(p), shortRetry},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
