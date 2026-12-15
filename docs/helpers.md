@@ -2200,8 +2200,8 @@ publishes only the digest, so the token itself never leaves the server's
 cloud-init. Mint them like this:
 
 1. Make the token from at least 32 random bytes, such as 32 bytes from
-   `crypto/rand` written as 64 hex characters. `Render` accepts 32 to 512
-   letters, digits and `._~+/=-`.
+   `crypto/rand` written as 64 hex characters. The Go half, which the next
+   section describes, accepts 32 to 512 letters, digits and `._~+/=-`.
 2. Take the SHA-256 of the token string, with no trailing newline.
 3. Encode that hash in RFC 4648 base32, drop the `=` padding, and lowercase it.
 4. Publish the result as the `enrolmentTokenSha256` output of the resource
@@ -2221,8 +2221,10 @@ observer answers](observe.md#what-an-observer-answers) describes. The observer
 runs again on later calls, long after the token was minted, so keep the digest
 where it can read it back, such as in the resource's `Identity` or in a label
 on the server. Report it as soon as the server exists, since the server may
-call as soon as it boots. Mint once per server: a call sent again for a server
-that already exists keeps that server's token and digest.
+call as soon as it boots. Mint once per server. A call sent again for a server
+that already exists mints no new token and renders no new cloud-init, since
+the server ran its cloud-init at first boot and holds its token already. It
+reports the digest it kept, as before.
 
 Until mitstack holds the digest, it answers an enrolment 503 with a
 `Retry-After` of 30 seconds, and the server asks again on a later run.
@@ -2243,13 +2245,14 @@ For the token `enrol-0123456789abcdef0123456789abcdef`, the digest is
 ### What your block gives the Go half
 
 Your block gives `reportsender.Sender` two values of its own, and the request
-supplies the rest. The request reaches `Render` as its `ctx`, which must be the
-context of the lifecycle call your block is serving, such as the subscribe
-that creates the server. That is the context the handler passes your code, as
-[The request your code receives](handler.md#the-request-your-code-receives)
-describes. [Reporting progress and reading the
-platform](#reporting-progress-and-reading-the-platform) describes the callback
-it carries:
+supplies the rest. Its method `Render` builds the server's files, and the
+request reaches it as its `ctx`. That must be the context of the lifecycle call
+your block is serving, such as the subscribe that creates the server. It is
+the context the handler passes your code, as [The request your code
+receives](handler.md#the-request-your-code-receives) describes. The request
+carries an events callback, the URL and token the platform puts in every
+request, which [Reporting progress and reading the
+platform](#reporting-progress-and-reading-the-platform) describes:
 
 | Value | Where it comes from |
 |---|---|
@@ -2325,8 +2328,8 @@ no member of it. mitstack judges a report by a fixed set of member names inside
 `subscriptionResources`, `defaultDenyPolicies`, `securityScans`, `checks`,
 `nodes` and `subscriptionResourceKinds`. Your readiness check prints none of
 those names, and every other member, such as `ready`, is yours. Neither
-`Render` nor the program checks this, and mitstack judges such a member as it
-judges a cluster's.
+`Render` nor the program checks this. A `nodes` member your check printed would
+be judged by mitstack's rules for a cluster's nodes, not left to you.
 
 The report's top-level `checks` is a different member from a `checks` inside
 `state`, and the list above does not cover it. The program writes it, naming
@@ -2365,10 +2368,14 @@ group. A process that left the group, such as one started with `setsid`, can
 outlive the check, but it cannot keep the run waiting past the timeout.
 
 systemd bounds the whole run as well. The service unit's `TimeoutStartSec` is
-`reportsender.RunTimeout`, two minutes and 40 seconds. That is the readiness
-check's minute, `reportsender.CallTimeout` of 20 seconds for each of the two
-calls, and a minute for the key and the signing. When a run ends, systemd ends
-every process the run left behind, the ones that left the group included.
+`reportsender.RunTimeout`, two minutes and 40 seconds, and systemd ends the
+run at that time whatever it is doing. The sum allows the readiness check's
+minute, 20 seconds of `reportsender.CallTimeout` for each of the two calls,
+and a minute for the key and the signing. `CallTimeout` limits each wait for a
+connection or for the next bytes of an answer, not a call as a whole. A
+platform that answers a few bytes at a time could hold a call longer, and
+`TimeoutStartSec` is then the bound. When a run ends, systemd ends every
+process the run left behind, the ones that left the group included.
 
 A reason holds none of the readiness check's output, so a repeated failure
 reads the same each time.
@@ -2453,6 +2460,9 @@ host. Each line it logs goes to the journal, prefixed
 - An enrolment whose 200 answer is lost on the way, or carries no usable report
   token, has still spent the token. The next run gets 409, so the program stops
   for good and the server needs rebuilding.
+- The same holds when the server cannot write the report token after a 200,
+  such as on a full disk. The run ends with exit 1 and a Python traceback in
+  the journal, keeps no report token, and the next run gets 409.
 
 ## Copying a tool out of an image by digest
 
