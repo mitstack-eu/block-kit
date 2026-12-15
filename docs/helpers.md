@@ -1990,6 +1990,7 @@ than typing them. The reasons are these:
 | `request_unreadable` | The proxy library refused the request before the guard judged it, as with an IPv6 literal |
 | `hello_refused` | The TLS hello names another host, or the set dropped the host meanwhile |
 | `hello_timeout` | No TLS hello arrived within ten seconds |
+| `tunnel_host_unknown` | The dial reached the guard without the tunnel's host, so the guard does not dial it |
 
 A sample line of the metrics:
 
@@ -2017,10 +2018,15 @@ A set whose key set fails its check is refused. The guard logs the refusal as
 an error naming the set's version, and keeps the set it holds, keys included.
 The refused set can still only narrow what the guard holds. A host or account
 it no longer names is dropped at once and its open tunnels close, while a host
-it adds stays refused. The guard asks again after the same doubling wait,
-still naming the version it holds, so a route that keeps serving the refused
-set is not asked in a tight loop. A refused answer does not count as an answer
-for the maximum age below.
+it adds stays refused. The narrowed set is no longer the version it carries,
+so the guard's next fetch names no version, and the route answers its current
+set at once. That fetch still waits the same doubling wait, so a route that
+keeps serving the refused set is not asked in a tight loop. Once the route
+serves a set whose key set passes, even the version the guard held before,
+the guard applies it in full and names its version in the next fetch, which
+the route holds again until the set changes. A refused answer does not count
+as an answer for the maximum age below, so a route that serves only refused
+sets still ages the guard into refusing every tunnel.
 
 The guard serves its set only while the route's newest answer is younger than
 the maximum age its `-max-set-age` flag sets, ten minutes by default. Ten

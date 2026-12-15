@@ -56,7 +56,10 @@ func (g *Guard) Follow(ctx context.Context, route ReachRoute) error {
 		message := "egress guard could not fetch its set"
 		if err == nil && job.Version != after {
 			message = "egress guard refused the set it fetched"
-			err = g.Apply(job)
+			if err = g.Apply(job); err != nil {
+				// The held set is narrowed now, so it no longer is the version after names, and the route must answer its current set at once.
+				after = ""
+			}
 		}
 		switch {
 		case ctx.Err() != nil:

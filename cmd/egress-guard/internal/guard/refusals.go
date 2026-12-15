@@ -24,6 +24,7 @@ const (
 	reasonRequestUnreadable = "request_unreadable"
 	reasonHelloRefused      = "hello_refused"
 	reasonHelloTimeout      = "hello_timeout"
+	reasonTunnelHostUnknown = "tunnel_host_unknown"
 )
 
 type verdictKey struct{}

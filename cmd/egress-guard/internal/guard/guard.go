@@ -409,17 +409,10 @@ func (r resolver) LookupIP(ctx context.Context, network, host string) ([]net.IP,
 
 // dialGated dials the address Smokescreen resolved and checked, and holds the copy's bytes until its TLS hello names the tunnel's host.
 func (g *Guard) dialGated(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
-	pctx, ok := ctx.Value(goproxy.ProxyContextKey).(*goproxy.ProxyCtx)
-	if !ok {
-		return nil, errors.New("the dial carries no proxy context, so its tunnel's host is unknown")
-	}
-	sctx, ok := pctx.UserData.(*smokescreen.SmokescreenContext)
-	if !ok || sctx.Decision == nil {
-		return nil, errors.New("the dial carries no Smokescreen decision, so its tunnel's host is unknown")
-	}
-	host, port, err := splitHostPort(sctx.Decision.OutboundHost)
+	sctx, host, port, err := tunnelHost(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("the tunnel's host %q cannot be read: %w", sctx.Decision.OutboundHost, err)
+		g.countRefusal(reasonTunnelHostUnknown)
+		return nil, err
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -432,6 +425,22 @@ func (g *Guard) dialGated(ctx context.Context, network, address string, timeout 
 	}, refuse: g.countRefusal, log: g.log.WithFields(logrus.Fields{"role": sctx.Decision.Role, "host": host, "port": port})}
 	gate.expiry = time.AfterFunc(g.helloTimeout, gate.expire)
 	return gate, nil
+}
+
+func tunnelHost(ctx context.Context) (*smokescreen.SmokescreenContext, string, int, error) {
+	pctx, ok := ctx.Value(goproxy.ProxyContextKey).(*goproxy.ProxyCtx)
+	if !ok {
+		return nil, "", 0, errors.New("the dial carries no proxy context, so its tunnel's host is unknown")
+	}
+	sctx, ok := pctx.UserData.(*smokescreen.SmokescreenContext)
+	if !ok || sctx.Decision == nil {
+		return nil, "", 0, errors.New("the dial carries no Smokescreen decision, so its tunnel's host is unknown")
+	}
+	host, port, err := splitHostPort(sctx.Decision.OutboundHost)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("the tunnel's host %q cannot be read: %w", sctx.Decision.OutboundHost, err)
+	}
+	return sctx, host, port, nil
 }
 
 const encryptedClientHello = 0xfe0d
