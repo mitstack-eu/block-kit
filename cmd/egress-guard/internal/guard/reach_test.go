@@ -244,6 +244,13 @@ func TestFollow_KeepsTheWorkingKeySetWhenAFetchedOneFailsItsCheckAndAsksAgainAft
 		t.Fatalf("the guard asked again %s, then %s after each set it refused; want at least %s, then %s", first, second, guard.FirstBackoff, 2*guard.FirstBackoff)
 	}
 	r.open(t, c, "api.example.com:443")
+
+	route.replies <- reply{job: working}
+	good := route.nextFetch(t)
+	route.replies <- reply{job: broken}
+	if gap := route.nextFetch(t).at.Sub(good.at); gap < guard.FirstBackoff || gap >= 2*guard.FirstBackoff {
+		t.Fatalf("the guard asked again %s after a set it refused following a good one; want the backoff reset to %s", gap, guard.FirstBackoff)
+	}
 }
 
 func TestFollow_AppliesInFullTheSetItHeldOnceTheRouteServesItAgainAfterARefusedSet(t *testing.T) {

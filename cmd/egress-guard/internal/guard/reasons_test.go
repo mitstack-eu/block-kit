@@ -1,35 +1,45 @@
-// The reasons the guard counts are the reasons the kit's docs list.
+// A fresh guard serves each reason it counts at zero, and the kit's docs list the same reasons.
 package guard
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestReasons_TheCodeAndTheDocsTableListTheSameReasons(t *testing.T) {
-	want := []string{"account_unmapped", "address_refused", "hello_refused", "hello_timeout", "host_not_reached", "no_host_port", "no_set",
-		"no_token", "not_connect", "onward_proxy", "request_unreadable", "stale_set", "token_refused", "tunnel_host_unknown"}
-	listed := func(path, pattern, from string) []string {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+func TestReasons_AFreshGuardServesAtZeroEachReasonTheDocsTableLists(t *testing.T) {
+	g, err := New(Options{Log: io.Discard, MaxSetAge: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	families, err := g.registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[string]float64{}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				served[label.GetValue()] = metric.GetCounter().GetValue()
+			}
 		}
-		_, text, _ := strings.Cut(string(raw), from)
-		text, _, _ = strings.Cut(text, "\n\n")
-		var names []string
-		for _, match := range regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1) {
-			names = append(names, match[1])
-		}
-		slices.Sort(names)
-		return names
 	}
 
-	code := listed("refusals.go", `(?m)^\treason\w+\s+= "([a-z_]+)"$`, "const (")
-	docs := listed("../../../../docs/helpers.md", "(?m)^\\| `([a-z_]+)` \\|", "| Reason | The guard refused the tunnel because |")
-	if !slices.Equal(code, want) || !slices.Equal(docs, want) {
-		t.Fatalf("the code counts the reasons %v and the docs table lists %v; want both %v", code, docs, want)
+	docs, err := os.ReadFile("../../../../docs/helpers.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, _ := strings.Cut(string(docs), "| Reason | The guard refused the tunnel because |")
+	table, _, _ = strings.Cut(table, "\n\n")
+	listed := map[string]float64{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\|").FindAllStringSubmatch(table, -1) {
+		listed[row[1]] = 0
+	}
+	if len(listed) == 0 || fmt.Sprint(served) != fmt.Sprint(listed) {
+		t.Fatalf("a fresh guard serves the reasons %v and the docs table lists %v; want the same reasons, each at zero", served, listed)
 	}
 }

@@ -414,7 +414,7 @@ func (r *rig) refusals(t *testing.T) map[string]float64 {
 	counts := map[string]float64{}
 	for _, metric := range families[egressnames.RefusedTunnelsMetric].GetMetric() {
 		for _, label := range metric.GetLabel() {
-			if label.GetName() == egressnames.RefusedTunnelsReasonLabel {
+			if label.GetName() == egressnames.RefusedTunnelsReasonLabel && metric.GetCounter().GetValue() > 0 {
 				counts[label.GetValue()] = metric.GetCounter().GetValue()
 			}
 		}

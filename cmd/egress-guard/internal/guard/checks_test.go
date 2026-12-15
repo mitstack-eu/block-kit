@@ -62,7 +62,9 @@ func TestChecks_RefuseAnUnreadableHostAnUnverifiedTokenAndADialWithNoTunnelHostC
 	for _, family := range families {
 		for _, metric := range family.GetMetric() {
 			for _, label := range metric.GetLabel() {
-				counted[label.GetValue()] += metric.GetCounter().GetValue()
+				if value := metric.GetCounter().GetValue(); value > 0 {
+					counted[label.GetValue()] += value
+				}
 			}
 		}
 	}
