@@ -25,6 +25,7 @@ type helloInfo struct {
 type helloGate struct {
 	net.Conn
 	check  func(helloInfo) error
+	refuse func(reason string)
 	log    *logrus.Entry
 	expiry *time.Timer
 
@@ -41,6 +42,7 @@ func (c *helloGate) expire() {
 	if !c.decided {
 		c.decided = true
 		c.log.WithField("reason", "no TLS hello arrived in time").Warn("egress guard closed a tunnel at its TLS hello")
+		c.refuse(reasonHelloTimeout)
 		_ = c.Close()
 	}
 }
@@ -50,6 +52,9 @@ func (c *helloGate) Write(p []byte) (int, error) {
 	defer c.mu.Unlock()
 	if c.passed {
 		return c.Conn.Write(p)
+	}
+	if c.decided {
+		return 0, errors.New("the tunnel was closed at its TLS hello")
 	}
 	c.pending = append(c.pending, p...)
 	hello, complete, err := readHello(c.pending)
@@ -65,6 +70,7 @@ func (c *helloGate) Write(p []byte) (int, error) {
 	c.decided = true
 	if err != nil {
 		c.log.WithField("reason", err.Error()).Warn("egress guard closed a tunnel at its TLS hello")
+		c.refuse(reasonHelloRefused)
 		return 0, err
 	}
 	c.passed = true

@@ -21,6 +21,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"github.com/stripe/goproxy"
 	"github.com/stripe/smokescreen/pkg/smokescreen"
@@ -76,6 +77,10 @@ type Guard struct {
 	helloTimeout time.Duration
 	maxSetAge    time.Duration
 	now          func() time.Time
+	refused      *prometheus.CounterVec
+	registry     *prometheus.Registry
+	// unclosed holds each tunnel whose close failed, under applyMu, for the next applied set to close again.
+	unclosed []net.Conn
 }
 
 type hostPort struct {
@@ -108,6 +113,7 @@ func New(opts Options) (*Guard, error) {
 		logger.SetOutput(opts.Log)
 	}
 	g := &Guard{log: logger, dial: opts.Dial, helloTimeout: cmp.Or(opts.HelloTimeout, helloLimit), maxSetAge: opts.MaxSetAge, now: opts.Now}
+	g.refused, g.registry = newRefusedTunnels()
 	if g.dial == nil {
 		g.dial = (&net.Dialer{}).DialContext
 	}
@@ -129,6 +135,7 @@ func New(opts Options) (*Guard, error) {
 	config.EgressACL = decider{g}
 	config.RoleFromRequest = g.roleFromRequest
 	config.ProxyDialTimeout = g.dialGated
+	config.RejectResponseHandlerWithCtx = g.countRejection
 	config.ShuttingDown.Store(false)
 	g.tracker = conntrack.NewTracker(config.IdleTimeout, config.MetricsClient, logger, config.ShuttingDown, nil)
 	config.ConnTracker = g.tracker
@@ -154,31 +161,78 @@ func (w logLines) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (g *Guard) Handler() http.Handler { return g.proxy }
-
-// Apply makes job the held set, dropping and logging each entry that is not an exact name, and closes every open tunnel the new set no longer admits.
-func (g *Guard) Apply(job Job) {
+// Apply makes job the held set and closes every open tunnel it no longer admits; a job whose key set fails its check is refused and only narrows the held set.
+func (g *Guard) Apply(job Job) error {
 	g.applyMu.Lock()
 	defer g.applyMu.Unlock()
-	next := g.build(job)
+	next, message := g.build(job), "egress guard applied a set"
+	refused := reportproof.CheckKeySet(job.Keys)
+	if refused != nil {
+		refused = fmt.Errorf("the set %s carries a key set the guard refuses: %w", job.Version, refused)
+		held := g.held.Load()
+		if held == nil {
+			return refused
+		}
+		next, message = held.within(next), "egress guard kept its set, narrowed to a set it refused"
+	}
 	g.held.Store(next)
-	closed := 0
+	closed := g.closeAgain(next.version)
 	g.tracker.Range(func(key, _ any) bool {
 		ic, ok := key.(*conntrack.InstrumentedConn)
 		if !ok {
 			return true
 		}
 		host, port, err := splitHostPort(ic.OutboundHost)
-		if err != nil || !next.admits(ic.Role, host, port) {
-			if err := ic.Close(); err != nil {
-				g.log.WithFields(logrus.Fields{"version": next.version, "role": ic.Role, "host": ic.OutboundHost, "error": err.Error()}).Error("egress guard could not close a tunnel the set no longer admits")
-				return true
-			}
-			closed++
+		if err == nil && next.admits(ic.Role, host, port) {
+			return true
 		}
+		if err := ic.Close(); err != nil {
+			g.log.WithFields(logrus.Fields{"version": next.version, "role": ic.Role, "host": ic.OutboundHost, "error": err.Error()}).Error("egress guard could not close a tunnel the set no longer admits")
+			// The tracker forgets a tunnel at its first close, so the guard keeps the connection beneath it to close again.
+			g.unclosed = append(g.unclosed, ic.Conn)
+			return true
+		}
+		closed++
 		return true
 	})
-	g.log.WithFields(logrus.Fields{"version": next.version, "blocks": len(next.reaches), "tunnels_closed": closed}).Info("egress guard applied a set")
+	g.log.WithFields(logrus.Fields{"version": next.version, "blocks": len(next.reaches), "tunnels_closed": closed, "tunnels_still_open": len(g.unclosed)}).Info(message)
+	return refused
+}
+
+// within keeps only what both s and narrower admit, with s's keys, version and age, so a refused set removes what it drops and adds nothing.
+func (s *heldSet) within(narrower *heldSet) *heldSet {
+	next := &heldSet{version: s.version, keys: s.keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}, answered: s.answered}
+	for subject, block := range s.blockOf {
+		if narrower.blockOf[subject] == block {
+			next.blockOf[subject] = block
+		}
+	}
+	for block, hosts := range s.reaches {
+		kept := map[hostPort]bool{}
+		for hp := range hosts {
+			if narrower.reaches[block][hp] {
+				kept[hp] = true
+			}
+		}
+		next.reaches[block] = kept
+	}
+	return next
+}
+
+func (g *Guard) closeAgain(version string) int {
+	closed, kept := 0, g.unclosed[:0]
+	for _, conn := range g.unclosed {
+		err := conn.Close()
+		if err == nil || errors.Is(err, net.ErrClosed) {
+			closed++
+			continue
+		}
+		g.log.WithFields(logrus.Fields{"version": version, "error": err.Error()}).Error("egress guard could not close a tunnel the set no longer admits")
+		kept = append(kept, conn)
+	}
+	clear(g.unclosed[len(kept):])
+	g.unclosed = kept
+	return closed
 }
 
 // confirm marks the held set as answered now, since the reach route repeated its version.
@@ -208,10 +262,7 @@ func (g *Guard) current() (*heldSet, error) {
 
 func (g *Guard) build(job Job) *heldSet {
 	set := &heldSet{version: job.Version, keys: job.Keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}, answered: g.now()}
-	if err := reportproof.CheckKeySet(job.Keys); err != nil {
-		g.drop(job.Version, "", "", err.Error())
-	}
-	shared := map[string]bool{}
+	shared, named := map[string]bool{}, map[string]bool{}
 	for _, b := range job.Blocks {
 		if err := egressnames.CheckBlockID(b.Block); err != nil {
 			g.drop(job.Version, b.Block, "", err.Error())
@@ -232,6 +283,7 @@ func (g *Guard) build(job Job) *heldSet {
 		if b.Subject == "" {
 			continue
 		}
+		named[b.Block] = true
 		if other, taken := set.blockOf[b.Subject]; taken && other != b.Block {
 			shared[b.Subject] = true
 		}
@@ -241,7 +293,20 @@ func (g *Guard) build(job Job) *heldSet {
 		delete(set.blockOf, subject)
 		g.drop(job.Version, "", "", "the account "+subject+" is named by more than one block, so no copy of it is admitted")
 	}
+	g.logUnnamed(job, set, named)
 	return set
+}
+
+// logUnnamed logs once each block that reaches hosts and names no account, since no copy of it can reach them.
+func (g *Guard) logUnnamed(job Job, set *heldSet, named map[string]bool) {
+	logged := map[string]bool{}
+	for _, b := range job.Blocks {
+		if named[b.Block] || logged[b.Block] || len(set.reaches[b.Block]) == 0 {
+			continue
+		}
+		logged[b.Block] = true
+		g.drop(job.Version, b.Block, "", "the block names no account, so no copy of it reaches its hosts")
+	}
 }
 
 func (g *Guard) drop(version, block, host, reason string) {
@@ -270,18 +335,22 @@ func splitHostPort(hostport string) (string, int, error) {
 func (g *Guard) roleFromRequest(req *http.Request) (string, error) {
 	set := g.held.Load()
 	if set == nil {
+		note(req, reasonNoSet)
 		return "", errors.New("the guard holds no set yet")
 	}
 	token, found := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), "Bearer ")
 	if !found || token == "" {
+		note(req, reasonNoToken)
 		return "", errors.New("the request carries no bearer token in Proxy-Authorization")
 	}
 	subject, err := reportproof.VerifySubject(token, set.keys, egressnames.GuardAudience, time.Now())
 	if err != nil {
+		note(req, reasonTokenRefused)
 		return "", err
 	}
 	block, mapped := set.blockOf[subject]
 	if !mapped {
+		note(req, reasonAccountUnmapped)
 		return "", fmt.Errorf("the token's account %s is mapped to no block of the set", subject)
 	}
 	return block, nil
@@ -290,26 +359,29 @@ func (g *Guard) roleFromRequest(req *http.Request) (string, error) {
 type decider struct{ g *Guard }
 
 func (d decider) Decide(args acl.DecideArgs) (acl.Decision, error) {
-	deny := func(reason string) (acl.Decision, error) {
+	deny := func(counted, reason string) (acl.Decision, error) {
+		note(args.Req, counted)
 		return acl.Decision{Result: acl.Deny, Reason: reason}, nil
 	}
 	switch {
 	case args.Req == nil || args.Req.Method != http.MethodConnect:
-		return deny("the guard opens CONNECT tunnels alone")
+		return deny(reasonNotConnect, "the guard opens CONNECT tunnels alone")
 	case args.ConnectProxyHost != "":
-		return deny("the guard names no onward proxy")
+		return deny(reasonOnwardProxy, "the guard names no onward proxy")
 	}
 	host, port, err := splitHostPort(args.Req.Host)
 	if err != nil {
-		return deny("the request names no host and port")
+		return deny(reasonNoHostPort, "the request names no host and port")
 	}
 	set, err := d.g.current()
 	switch {
 	case err != nil:
-		return deny(err.Error())
+		return deny(reasonStaleSet, err.Error())
 	case !set.admits(args.Service, host, port):
-		return deny("the block reaches no such exact host and port")
+		return deny(reasonHostNotReached, "the block reaches no such exact host and port")
 	}
+	// Past an allow, only Smokescreen's check of the resolved address can still refuse the tunnel.
+	note(args.Req, reasonAddressRefused)
 	return acl.Decision{Result: acl.Allow, Reason: "an exact host of the block"}, nil
 }
 
@@ -357,7 +429,7 @@ func (g *Guard) dialGated(ctx context.Context, network, address string, timeout 
 	}
 	gate := &helloGate{Conn: conn, check: func(hello helloInfo) error {
 		return g.checkHello(sctx.Decision.Role, host, port, hello)
-	}, log: g.log.WithFields(logrus.Fields{"role": sctx.Decision.Role, "host": host, "port": port})}
+	}, refuse: g.countRefusal, log: g.log.WithFields(logrus.Fields{"role": sctx.Decision.Role, "host": host, "port": port})}
 	gate.expiry = time.AfterFunc(g.helloTimeout, gate.expire)
 	return gate, nil
 }
