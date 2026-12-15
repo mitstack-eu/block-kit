@@ -21,6 +21,12 @@ func TestNames_ExportNineDistinctNamesNoneEmpty(t *testing.T) {
 	}
 }
 
+func TestGuardAuthorizationPrefix_IsTheBearerSchemeTheGuardAlreadyRunningReads(t *testing.T) {
+	if egressnames.GuardAuthorizationPrefix != "Bearer " {
+		t.Errorf("GuardAuthorizationPrefix = %q; want %q, which a guard already running cuts from Proxy-Authorization before the token", egressnames.GuardAuthorizationPrefix, "Bearer ")
+	}
+}
+
 func TestCheckBlockID_AcceptsOnlyALowercaseDNSLabelOfAtMost63Characters(t *testing.T) {
 	accepted := map[string]bool{"a": true, "0": true, "store-2-eu": true, strings.Repeat("a", 63): true,
 		"store_db": false, "store.db": false, "Store-db": false, "-store": false, "store-": false,

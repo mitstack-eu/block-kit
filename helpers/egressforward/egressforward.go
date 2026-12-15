@@ -111,7 +111,7 @@ func (f *forwarder) open(ctx context.Context, target string) (net.Conn, *bufio.R
 	}
 	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
 	connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target,
-		Header: http.Header{"Proxy-Authorization": {"Bearer " + token}}}
+		Header: http.Header{"Proxy-Authorization": {egressnames.GuardAuthorizationPrefix + token}}}
 	reader := bufio.NewReader(conn)
 	resp, err := asked(connect, conn, reader)
 	stop()

@@ -173,3 +173,39 @@ func TestIsReachHost_AdmitsAnExactNameOnAPortOtherThan22(t *testing.T) {
 		})
 	}
 }
+
+func TestReachTemplate_AdmitsOnlyTheHostsItsLabelsAndPortName(t *testing.T) {
+	cases := []struct {
+		entry string
+		host  string
+		port  int
+		want  bool
+	}{
+		{"api.example.com", "api.example.com", 443, true},
+		{"api.example.com", "api.example.com", 8443, false},
+		{"api.example.com", "www.example.com", 443, false},
+		{"api.example.com", "api.example.com.example.net", 443, false},
+		{"api.example.com:8443", "api.example.com", 8443, true},
+		{"{bucket}.s3.example.com", "photos.s3.example.com", 443, true},
+		{"{bucket}.s3.example.com", "a.photos.s3.example.com", 443, false},
+		{"{bucket}.s3.example.com", "s3.example.com", 443, false},
+		{"{bucket}.s3.example.com", "photos.s3.example.net", 443, false},
+		{"{shop:name}", "shop.example.org", 443, true},
+		{"{shop:name}", "localhost", 443, false},
+		{"{shop:name}", "shop.example.org", 22, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.entry+" "+tc.host, func(t *testing.T) {
+			template, err := contract.ParseReachTemplate(tc.entry)
+			if err != nil {
+				t.Fatalf("ParseReachTemplate(%q) = %v; want a template", tc.entry, err)
+			}
+
+			got := template.Admits(tc.host, tc.port)
+
+			if got != tc.want {
+				t.Errorf("ParseReachTemplate(%q).Admits(%q, %d) = %v; want %v", tc.entry, tc.host, tc.port, got, tc.want)
+			}
+		})
+	}
+}

@@ -467,6 +467,170 @@ The fake replaces your block's code, so this proves nothing about it. The
 functions you write against your own handler, described above, are the ones
 that judge your code.
 
+## Proving the hosts your block reaches
+
+A block's manifest lists under `spec.reaches` every outside host its operator
+calls, such as `api.example.com`, as
+[The hosts an operator calls](manifest.md#the-hosts-an-operator-calls)
+explains. On a hosting cluster, the operator reaches the outside only through
+the egress guard, a proxy that admits each block to the hosts its `reaches`
+names and refuses every other. A host missing from the list therefore fails
+on the cluster, and a host listed but never called widens what the guard lets
+through. The guard also admits the platform's own origin for every block, so
+a call to the platform, such as the fetch of its signing keys, needs no entry.
+[Calling out through the egress guard](helpers.md#calling-out-through-the-egress-guard)
+explains the guard and the forwarder your `main` starts to reach it.
+
+Two checks prove the list from your tests. The first records every host your
+tests call and holds that record against `reaches`. The second runs your
+block's own `main` and checks that it starts the forwarder before it calls
+out. blockverify requires neither yet. Add both when your operator calls any
+outside host.
+
+### Recording the hosts your tests call
+
+`kittest.RunRecordingEgress` wraps your package's test run. It starts an
+egress recorder, a proxy that notes each host a call asks it for, and points
+`HTTPS_PROXY` at it, clearing `NO_PROXY` so no call goes past it. Each call your
+code makes through Go's default proxy setting then reaches the recorder under
+the real host name, such as `api.example.com:443`. When every test has run,
+the check fails the package for each of these:
+
+- a host your tests called that no `reaches` entry admits;
+- an entry no test called, judged only after a whole run that passed, since a
+  run filtered by `-run`, `-skip` or `-short` leaves calls out.
+
+Call it from your package's `TestMain`, passing the manifest your operator
+embeds:
+
+```go
+//go:embed manifest.yaml
+var manifestYAML []byte
+
+func TestMain(m *testing.M) {
+	kittest.RunMainWhenAsked(main)
+	os.Exit(kittest.RunRecordingEgress(m, manifestYAML, answerAsTheVendor))
+}
+
+var fakeVendor = httptest.NewServer(vendorRoutes())
+
+// answerAsTheVendor sends every call to fakeVendor, whatever host it names, so the reaches check judges the host.
+func answerAsTheVendor(target string) (string, error) {
+	return fakeVendor.Listener.Addr().String(), nil
+}
+```
+
+`vendorRoutes` stands for your own handler that answers as the vendor's API.
+
+`kittest.RunMainWhenAsked` belongs to the second check, described below, and
+returns at once in an ordinary test run.
+
+The third argument, the answer function, decides who answers each call. It
+receives the `host:port` the call asked for and returns the `host:port` of a
+plain HTTP test server, such as an `httptest.Server` your test started. To
+refuse a call, it returns an error. The recorder answers the call as the host
+it named, with a certificate only `kittest.EgressTransport` trusts, then
+relays it to your server. Your code therefore keeps its real base address and
+host name, and the test builds its HTTP client on `kittest.EgressTransport()`
+instead of Go's default transport. A call the function refuses, or any call
+when the function is nil, is still recorded and answers 502.
+
+The recorder calls the function again for each request, even over a
+connection the client keeps open. A test can therefore start a new server
+between two calls and point the function at it, and the next call reaches
+the new server.
+
+Pass the bytes of your `manifest.yaml`, not a list typed in the test, so the
+file the cluster reads is the one judged. `kittest.CheckReaches` runs the same
+comparison on any list of hosts, and `contract.ReachTemplate.Admits` judges
+one host against one entry. An entry that is one whole-name placeholder, such
+as `{appHost:name}`, admits every host on its port, so the check never reports
+a host as unlisted while such an entry is on that port.
+
+The recorder sees only HTTPS calls that follow `HTTPS_PROXY`. A plain HTTP
+call, or one through a transport that sets no proxy, never reaches it. The
+second check catches such a call in your `main` only when `main` looks the
+host's name up itself, as the next section explains.
+
+### Proving main starts the forwarder first
+
+`kittest.AssertCallsOutThroughTheGuard` starts your test binary twice as a
+separate process that runs your `main`, then sends it a request that makes it
+call out. It stands in for the guard with a second recorder, and both
+recorders note each call and then refuse it with a 502, so `main` sees its
+call out fail and answers as it does when a vendor is down:
+
+1. With the guard's two settings named, every call the check can see must
+   reach the stand-in guard carrying the token the settings point to, and
+   none may go out past it. The settings are
+   `egressnames.GuardAddressSetting` and `egressnames.TokenFileSetting`.
+2. With no guard named, every call the check can see must go out through
+   `HTTPS_PROXY`, carrying no token.
+
+A call reaches the stand-in guard only when `main` called
+`egressforward.Start` before it, since Go reads `HTTPS_PROXY` once, so the
+first run proves the order.
+
+In both runs the check also fails for each of these:
+
+- a host name `main` looked up through Go's default resolver, which shows a
+  call that went past every proxy, such as a plain HTTP call or one through a
+  transport with no proxy;
+- a host `main` called that no `reaches` entry admits;
+- the stand-in guard's token in `main`'s output.
+
+The check sees only what reaches its recorders and what `main` looks up
+through Go's default resolver. It cannot see a call `main` dials to an address
+literal, such as `http://203.0.113.9/`, or a name `main` looks up through a
+`net.Resolver` of its own, set directly or as a `net.Dialer`'s `Resolver`.
+Such a call leaves the test process unseen, and the check passes. On a
+cluster, the network rule of a namespace labelled
+`mitstack.dev/egress-guard-only` is what stops it. The check logs this limit
+each time it runs, and a passing run shows that line only under `go test -v`.
+
+A call that a package-level initializer makes before `main` runs reads the
+proxy setting before `egressforward.Start` sets it. Go keeps that first
+reading, so every later call skips the guard and the first run fails. The
+initializer's own call is not seen.
+
+The check prints everything `main` writes to its output, and `main` inherits
+the test process's settings. It holds back the stand-in guard's token
+wherever it prints that output, a failed start included, but any other
+secret `main` logs reaches the test log.
+
+Your `TestMain` must call `kittest.RunMainWhenAsked(main)` before anything
+else. When the check starts the binary, that call runs `main` in place of the
+tests. Fill `OperatorProcess` with:
+
+- `ListenSetting`, the setting `main` reads its listen address from. The check
+  sets it to a free loopback address, such as `127.0.0.1:41234`, and waits
+  until that exact text appears on `main`'s standard output or standard
+  error, so `main` must log the address once it listens there, as
+  `log.Printf("listening on %s", addr)` after `net.Listen` does;
+- `Manifest`, the same manifest bytes;
+- `Env`, each further setting `main` needs, as `NAME=value`;
+- `CallOut`, which sends a request to `base`, the address `main` serves on,
+  such as `http://127.0.0.1:41234`, and returns once `main` has answered.
+
+```go
+kittest.AssertCallsOutThroughTheGuard(t, kittest.OperatorProcess{
+	ListenSetting: "LISTEN_ADDR",
+	Manifest:      manifestYAML,
+	Env:           []string{"VENDOR_TOKEN=test"},
+	CallOut: func(tb testing.TB, base string) {
+		resp, err := http.Post(base+"/sync", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			tb.Fatalf("POST %s/sync = %v", base, err)
+		}
+		_ = resp.Body.Close()
+	},
+})
+```
+
+The check judges the calls `main` makes before `CallOut` returns, then stops
+the process. A call `main` starts later, such as a retry in the background, is
+not judged, so make `CallOut` wait for the answer that follows the call out.
+
 ## Reading a manifest in a test
 
 `kittest.ReadManifest` parses a manifest file through `contract.ParseManifest`

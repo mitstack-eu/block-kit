@@ -407,8 +407,10 @@ capability whose connection reaches this one. This section is for a block
 writer whose operator calls a provider's API, a customer's own address or any
 other host outside the machine it runs on.
 
-Today the kit's parser, `contract.ParseManifest`, reads the key and checks
-every entry, and nothing else reads the key yet. A platform built on an
+The kit's parser, `contract.ParseManifest`, reads the key and checks every
+entry. The kit's test checks in
+[Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
+hold a block's calls against it. A platform built on an
 earlier kit refuses a manifest that carries it, as it refuses any key it does
 not know. A platform built on the kit release that carries the key accepts
 such a manifest. The rest of this section says what the platform release that
@@ -530,7 +532,10 @@ the platform, which is to fill and admit hosts with them.
 `contract.ParseReachTemplate` reads one entry into its
 labels, placeholders and port. `contract.IsReachLabel` and
 `contract.IsReachHost` judge a filled value and a filled host by the same
-rules the parser holds.
+rules the parser holds. `ReachTemplate.Admits` reports whether one entry
+names a given host and port. The test check in
+[Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
+uses it to judge each host a block's tests call.
 
 ## The sections of a capability manifest
 

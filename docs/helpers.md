@@ -1896,6 +1896,10 @@ points `HTTPS_PROXY` at it. Go's standard HTTP client reads `HTTPS_PROXY` once,
 at its first call through a proxy, which is why `Start` comes first. `Start`
 fails when the guard's address is no `host:port` or no token file is named.
 
+[Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
+shows how a test proves that `main` calls `Start` first and that `reaches`
+lists every host your code calls.
+
 ### What the forwarder does for each call
 
 For each tunnel the client asks for, the forwarder reads the token file
@@ -1926,6 +1930,7 @@ Go's standard library.
 | `CopyBlockLabel` | `mitstack.dev/copy-of-block` | A service account as one block's copy. Its value is the block's id |
 | `GuardOnlyNamespaceLabel` and `GuardOnlyNamespaceValue` | `mitstack.dev/egress-guard-only` set to `true` | A namespace whose pods reach the outside only through the guard |
 | `GuardAudience` | `mitstack-egress-guard` | The audience a copy's token names for the guard |
+| `GuardAuthorizationPrefix` | `Bearer ` | The start of the `Proxy-Authorization` a copy sends the guard, before its token |
 | `CopyAccountPrefix` | `mitstack-copy-` | The start of a block's own service account name, such as `mitstack-copy-hetzner-firewall` |
 
 `CheckBlockID(id)` answers nil when a block id is a lowercase DNS label of at
