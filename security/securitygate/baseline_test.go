@@ -252,6 +252,78 @@ func TestRun_JudgeRefusesAnImageBaselineNamingNoModuleTheRepositoryBuilds(t *tes
 	}
 }
 
+func TestRun_JudgeCarriesAFindingInAFileDownloadedAtAPinnedChecksumAtBothCommits(t *testing.T) {
+	rust := func(target string, ids ...string) string {
+		var v []string
+		for _, id := range ids {
+			v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"openssl","InstalledVersion":"0.10.60","FixedVersion":"0.10.72","Severity":"HIGH"}`)
+		}
+		return `{"Target":"` + target + `","Class":"lang-pkgs","Type":"rust-binary","Vulnerabilities":[` + strings.Join(v, ",") + `]}`
+	}
+	ownBinary := goBinary("usr/local/bin/app", "example.com/app", "v1.26.0", "CVE-2026-20:1.26.1")
+	cases := []struct {
+		name, base, head string
+		code             int
+		stops, carried   []string
+	}{
+		{name: "a downloaded binary in another language carrying the ID its base carried passes",
+			base: imageReport(rust("usr/local/bin/tool", "CVE-2026-80")), head: imageReport(rust("usr/local/bin/tool", "CVE-2026-80")), carried: []string{"trivy:CVE-2026-80"}},
+		{name: "a downloaded binary raised to a version with a new finding ID stops on that ID alone",
+			base: imageReport(rust("usr/local/bin/tool", "CVE-2026-80")), head: imageReport(rust("usr/local/bin/tool", "CVE-2026-80", "CVE-2026-81")), code: 1,
+			stops: []string{"trivy:CVE-2026-81"}, carried: []string{"trivy:CVE-2026-80"}},
+		{name: "a binary no download names stops on the ID its base carried",
+			base: imageReport(rust("usr/local/bin/other", "CVE-2026-80")), head: imageReport(rust("usr/local/bin/other", "CVE-2026-80")), code: 1, stops: []string{"trivy:CVE-2026-80"}},
+		{name: "a binary of the repository's own module stays strict when a download names it",
+			base: imageReport(ownBinary), head: imageReport(ownBinary), code: 1, stops: []string{"trivy:CVE-2026-20"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code, out, findings := judgeAgainst(t, "trivy-image", c.base, c.head, "-own-module", "example.com/app",
+				"-downloaded-file", "usr/local/bin/tool", "-downloaded-file", "usr/local/bin/app")
+
+			if code != c.code {
+				t.Errorf("judge = %d; want %d\n%s", code, c.code, out)
+			}
+			var stops, carried []string
+			for _, f := range findings {
+				switch {
+				case f.Carried:
+					carried = append(carried, f.Rule)
+				case f.Stops && !f.Excepted:
+					stops = append(stops, f.Rule)
+				}
+			}
+			if strings.Join(stops, " ") != strings.Join(c.stops, " ") || strings.Join(carried, " ") != strings.Join(c.carried, " ") {
+				t.Errorf("stopping %q and carried %q; want stopping %q and carried %q", stops, carried, c.stops, c.carried)
+			}
+		})
+	}
+}
+
+func TestRun_JudgeRefusesADownloadedFileOutsideAnImageBaselineOrNamingNoPath(t *testing.T) {
+	report := imageReport()
+	cases := []struct {
+		name, tool, file, naming string
+	}{
+		{name: "a settings scan reads no downloaded file", tool: "trivy-config", file: "usr/local/bin/tool", naming: "-downloaded-file names files in an image, which only trivy-image reads"},
+		{name: "an empty path names no file", tool: "trivy-image", file: "", naming: "an empty path names no downloaded file"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			extra := []string{"-downloaded-file", c.file}
+			if c.tool == "trivy-image" {
+				extra = append(extra, "-own-module", "example.com/app")
+			}
+
+			code, out, _ := judgeAgainst(t, c.tool, report, report, extra...)
+
+			if code != 2 || !strings.Contains(out, c.naming) {
+				t.Errorf("judge -tool %s -downloaded-file %q = %d; want 2 saying %q\n%s", c.tool, c.file, code, c.naming, out)
+			}
+		})
+	}
+}
+
 func TestRun_JudgeRefusesAnEmptyOwnModule(t *testing.T) {
 	kubectl := imageReport(goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", "v1.35.0", "CVE-2026-10:1.35.1"))
 

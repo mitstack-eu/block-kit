@@ -3,6 +3,8 @@ package scripts_test
 // The image gates, the settings scan and scan-image.sh judge a finding a third-party artifact carried at the base commit as recorded, and still stop on a new finding ID and on the repository's own code.
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,6 +182,85 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
 
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+		})
+	}
+}
+
+// downloadDocker is layerDocker answering docker create with the side of the image, base or head, and docker cp with
+// a tar of the file $STUB_LOG/files/<side>/<path>.
+const downloadDocker = `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+prev=""
+case "$1" in
+  build)
+    for a; do
+      if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
+      prev=$a
+    done ;;
+  create) case "${@: -2:1}" in *:base) echo base ;; *) echo head ;; esac ;;
+  cp) tar -C "$STUB_LOG/files/${2%%:*}" -cf - "${2#*:/}" ;;
+  image) [ "$2" != inspect ] || echo '[{"RootFS":{"Layers":["sha256:a1"]}}]' ;;
+  save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
+esac
+exit 0
+`
+
+func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtBothCommits(t *testing.T) {
+	rust := func(ids ...string) string {
+		var v []string
+		for _, id := range ids {
+			v = append(v, `{"VulnerabilityID":"`+id+`","PkgName":"openssl","InstalledVersion":"0.10.60","FixedVersion":"0.10.72","Severity":"HIGH"}`)
+		}
+		return `{"Results":[{"Target":"usr/local/bin/tool","Class":"lang-pkgs","Type":"rust-binary","Vulnerabilities":[` + strings.Join(v, ",") + `]}]}`
+	}
+	const v1, v2 = "tool v1\n", "tool v2\n"
+	sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	add := func(content, url string) string {
+		return "FROM scratch\nADD --checksum=sha256:" + sum(content) + " " + url + " /usr/local/bin/tool\n"
+	}
+	metadata := `{"buildx.build.provenance":{"materials":[{"uri":"https://example.com/tool-1","digest":{"sha256":"` + sum(v1) + `"}},` +
+		`{"uri":"https://example.com/tool-2","digest":{"sha256":"` + sum(v2) + `"}}]}}`
+	cases := []struct {
+		name, baseFile, headFile, headExtra, base, head string
+		exit                                            int
+		naming                                          []string
+		notNaming                                       string
+	}{
+		{name: "a file downloaded at a pinned checksum at both commits carrying its base's finding ID passes", baseFile: v1, headFile: v2,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"),
+			naming: []string{"1 carried", "usr/local/bin/tool is a download pinned by its checksum at both commits"}},
+		{name: "the same download raised to a version with a new finding ID fails naming that ID alone", baseFile: v1, headFile: v2,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80", "CVE-2026-81"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-81"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-80"},
+		{name: "a downloaded file changed after its download stays strict", baseFile: v1, headFile: "tool v2 patched\n",
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-80"}},
+		{name: "a file the base commit's build did not download stays strict", baseFile: "tool v1 built here\n", headFile: v2,
+			base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-80"}},
+		{name: "a Dockerfile fetching a URL with ADD and no checksum keeps every download strict, saying so", baseFile: v1, headFile: v2,
+			headExtra: "ADD \\\n  https://example.com/notes /usr/share/notes\n", base: rust("CVE-2026-80"), head: rust("CVE-2026-80"), exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-80", "pins no checksum"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", add(v1, "https://example.com/tool-1")),
+				writes("Dockerfile", add(v2, "https://example.com/tool-2")+c.headExtra))
+			g := newGateRun(t, repo, []string{"trivy"})
+			writeFile(t, filepath.Join(g.bin, "docker"), downloadDocker)
+			g.stub("trivy", stubTrivyByTarget)
+			g.answer("trivy", c.head, "0")
+			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
+			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata)
+			writeFile(t, filepath.Join(g.log, "files", "base", "usr", "local", "bin", "tool"), c.baseFile)
+			writeFile(t, filepath.Join(g.log, "files", "head", "usr", "local", "bin", "tool"), c.headFile)
+			env := []string{"STUB_BASE=*:base", "SCAN_RANGE=" + shas[1] + ".." + shas[2], "JUDGE_AGAINST_BASE=true"}
+
+			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
+
+			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+			if c.notNaming != "" && strings.Contains(text, c.notNaming) {
+				t.Errorf("image-gates.sh stopped on a finding the base carried, %q:\n%s", c.notNaming, text)
+			}
 		})
 	}
 }
