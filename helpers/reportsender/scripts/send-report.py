@@ -11,19 +11,17 @@ import json
 import math
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.request
 
 # A test runs the sender under a scratch root; on a server the variable is unset and every path is the server's own.
 ROOT = os.environ.get("REPORT_SENDER_ROOT", "")
-# The platform answers a node within 20 seconds.
-TIMEOUT = 20
 CHECK_OUTPUT_LIMIT = 64 << 10
 REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 STOPPED = "enrolment-stopped"
@@ -73,7 +71,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(NoRedirect)
+# An empty ProxyHandler sends the bearer straight to the platform, never through a proxy the environment names.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
 
 def post(config, route, bearer, body, headers=()):
@@ -82,7 +81,7 @@ def post(config, route, bearer, body, headers=()):
     req.add_header("Content-Type", "application/json")
     for name, value in headers:
         req.add_header(name, value)
-    with OPENER.open(req, timeout=TIMEOUT) as resp:
+    with OPENER.open(req, timeout=config["callTimeoutSeconds"]) as resp:
         return resp.read()
 
 
@@ -155,7 +154,8 @@ def hold_calls(config, code, retry_after):
 
 
 def wait_not_over(config):
-    """Returns the recorded time before which no run calls while it is still ahead, removing a time that has passed or cannot be read."""
+    """Returns the recorded time before which no run calls while it is still ahead, at most the longest wait from now after a clock
+    set back, and removes a time that has passed or cannot be read."""
     path = not_before_path(config)
     held = read_text(path)
     if not held:
@@ -165,7 +165,11 @@ def wait_not_over(config):
     except ValueError:
         log("enrol: the recorded time before which no run calls is not a time, so this run ignores it")
         at = 0
-    if time.time() < at:
+    now = time.time()
+    if at > now + config["longestRetryAfterSeconds"]:
+        held = time.strftime(TIME_FORMAT, time.gmtime(math.ceil(now + config["longestRetryAfterSeconds"])))
+        write_secret(path, held + "\n")
+    if now < at:
         return held
     os.remove(path)
     return None
@@ -233,27 +237,39 @@ def end_group(proc):
         pass
 
 
+def read_output(fd, deadline):
+    """Reads up to one byte past the limit until the output closes, and returns what it read and whether the deadline came first."""
+    out = b""
+    while len(out) <= CHECK_OUTPUT_LIMIT:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return out, True
+        chunk = os.read(fd, CHECK_OUTPUT_LIMIT + 1 - len(out))
+        if not chunk:
+            return out, False
+        out += chunk
+    return out, False
+
+
 def run_check(path, timeout):
-    """Returns the check's exit status, its output up to one byte past the limit, and whether its output stayed open past the timeout."""
+    """Returns the check's exit status, its output, and whether its output stayed open or the check ran past the timeout.
+
+    The read ends at the deadline whoever holds the output, a process that left the check's session included.
+    """
     proc = subprocess.Popen([path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             start_new_session=True)
-    timed_out = threading.Event()
-
-    def at_deadline():
-        timed_out.set()
-        end_group(proc)
-
-    deadline = threading.Timer(timeout, at_deadline)
-    deadline.start()
+    deadline = time.monotonic() + timeout
     try:
-        with proc.stdout:
-            out = proc.stdout.read(CHECK_OUTPUT_LIMIT + 1)
-        if len(out) > CHECK_OUTPUT_LIMIT:
-            end_group(proc)
-        status = proc.wait()
+        out, timed_out = read_output(proc.stdout.fileno(), deadline)
+        if not timed_out and len(out) <= CHECK_OUTPUT_LIMIT:
+            try:
+                proc.wait(timeout=max(deadline - time.monotonic(), 0))
+            except subprocess.TimeoutExpired:
+                timed_out = True
     finally:
-        deadline.cancel()
-    return status, out, timed_out.is_set()
+        end_group(proc)
+        proc.stdout.close()
+    return proc.wait(), out, timed_out
 
 
 def readiness_state(config):

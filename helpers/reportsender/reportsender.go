@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,8 +24,11 @@ const (
 	ReadinessCheckTimeout = time.Minute
 	// LongestRetryAfter caps the wait a 429 or 503 may ask for, so a wrong Retry-After cannot hold a server back for days.
 	LongestRetryAfter = time.Hour
+	// CallTimeout is how long each of a run's two calls to the platform may take.
+	CallTimeout = 20 * time.Second
+	// RunTimeout is the service unit's TimeoutStartSec, at which systemd ends a run whatever holds it, with a minute for the key and the signing.
+	RunTimeout = ReadinessCheckTimeout + 2*CallTimeout + time.Minute
 
-	// Kid names the server's own key in the key set its reports carry.
 	Kid = "server"
 
 	LibDir             = "/usr/local/lib/mitstack-report"
@@ -37,8 +41,8 @@ const (
 
 	unitName = "mitstack-report"
 	unitDir  = "/etc/systemd/system"
-	// StartCommand is the cloud-init runcmd line that starts the timer once every rendered file is written.
-	StartCommand = "systemctl enable --now " + unitName + ".timer"
+	// StartCommand is the cloud-init runcmd line that starts the timer once every rendered file is written, closing the config directory to all but root first.
+	StartCommand = "chmod 0700 " + ConfigDir + " && systemctl enable --now " + unitName + ".timer"
 
 	senderScript = LibDir + "/send-report.py"
 	signScript   = LibDir + "/sign.sh"
@@ -54,7 +58,6 @@ const (
 var sendReportScript string
 
 var (
-	// The sign script writes the origin into the proof's JSON, so it holds the same shape here.
 	originRe       = regexp.MustCompile(`^https://[A-Za-z0-9.:-]+$`)
 	subscriptionRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 	tokenRe        = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{32,512}$`)
@@ -78,6 +81,7 @@ type senderConfig struct {
 	SubscriptionID           string `json:"subscriptionId"`
 	Kid                      string `json:"kid"`
 	CheckTimeoutSeconds      int    `json:"checkTimeoutSeconds"`
+	CallTimeoutSeconds       int    `json:"callTimeoutSeconds"`
 	LongestRetryAfterSeconds int    `json:"longestRetryAfterSeconds"`
 	EnrolmentTokenFile       string `json:"enrolmentTokenFile"`
 	ReportTokenFile          string `json:"reportTokenFile"`
@@ -98,8 +102,9 @@ func (s Sender) Render(ctx context.Context) ([]File, error) {
 	}
 	config, err := json.MarshalIndent(senderConfig{
 		Origin: origin, SubscriptionID: subscription, Kid: Kid,
-		CheckTimeoutSeconds: int(ReadinessCheckTimeout / time.Second), LongestRetryAfterSeconds: int(LongestRetryAfter / time.Second),
-		EnrolmentTokenFile: EnrolmentTokenFile, ReportTokenFile: ReportTokenFile, KeyFile: KeyFile, StateDir: StateDir,
+		CheckTimeoutSeconds: int(ReadinessCheckTimeout / time.Second), CallTimeoutSeconds: int(CallTimeout / time.Second),
+		LongestRetryAfterSeconds: int(LongestRetryAfter / time.Second), EnrolmentTokenFile: EnrolmentTokenFile,
+		ReportTokenFile: ReportTokenFile, KeyFile: KeyFile, StateDir: StateDir,
 		Sign: signScript, ReadinessCheck: checkScript,
 	}, "", "  ")
 	if err != nil {
@@ -131,7 +136,6 @@ func platformOf(ctx context.Context) (origin, subscription string, err error) {
 	return origin, env.SubscriptionID, nil
 }
 
-// validate names the field the sender cannot run with, never echoing the token.
 func (s Sender) validate() error {
 	switch {
 	case !tokenRe.MatchString(s.EnrolmentToken):
@@ -144,10 +148,10 @@ func (s Sender) validate() error {
 
 func serviceUnit() string {
 	return "[Unit]\nDescription=Send this server's signed report to mitstack\nWants=network-online.target\nAfter=network-online.target\n\n" +
-		"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I " + senderScript + " " + ConfigFile + "\n"
+		"[Service]\nType=oneshot\nTimeoutStartSec=" + strconv.Itoa(int(RunTimeout/time.Second)) + "s\n" +
+		"ExecStart=/usr/bin/python3 -I " + senderScript + " " + ConfigFile + "\n"
 }
 
-// timerUnit fires once the timer starts, on each boot too, and then ReportInterval after each run began, whether that run succeeded or failed.
 func timerUnit() string {
 	return fmt.Sprintf("[Unit]\nDescription=Send this server's signed report to mitstack on a timer\n\n"+
 		"[Timer]\nOnActiveSec=1s\nOnUnitActiveSec=%ds\n\n[Install]\nWantedBy=timers.target\n", int(ReportInterval/time.Second))
