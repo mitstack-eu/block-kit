@@ -72,6 +72,11 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the fake GitHub could not decode the request body: "+decodeErr.Error(), http.StatusBadRequest)
 		return
 	}
+	if isEmptyTreePost(r, body) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(invalidTreeInfo))
+		return
+	}
 	rep := notFound
 	if replies, ok := f.routes[key]; ok {
 		rep = replies[0]
@@ -88,6 +93,18 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(rep.status)
 	}
 	_, _ = w.Write([]byte(strings.ReplaceAll(rep.body, "{auth}", r.Header.Get("Authorization"))))
+}
+
+// invalidTreeInfo is GitHub's answer to a create-tree request whose tree array is empty.
+const invalidTreeInfo = `{"message":"Invalid tree info","documentation_url":"https://docs.github.com/rest/git/trees#create-a-tree","status":"422"}`
+
+// isEmptyTreePost marks the create-tree request GitHub refuses with 422 Invalid tree info.
+func isEmptyTreePost(r *http.Request, body map[string]any) bool {
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/git/trees") {
+		return false
+	}
+	entries, ok := body["tree"].([]any)
+	return ok && len(entries) == 0
 }
 
 func (f *fakeGitHub) keys() []string {

@@ -166,6 +166,10 @@ func TestCommitChanges(t *testing.T) {
 			call: onto(shaParent, one), want: shaNewCommit, err: errAny, errHas: "returned 500", requests: []string{parentCommit, trees, commits, update}},
 		{name: "a tree refusal echoing the token never carries it", routes: onParent(map[string][]reply{trees: {{http.StatusUnprocessableEntity, `{"message":"failure for {auth}"}`}}}),
 			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, trees}},
+		{name: "a parent with an empty change set returns the parent and posts no tree, no commit and no ref move", routes: onParent(nil),
+			call: onto(shaParent, map[string]*string{}), want: shaParent, requests: []string{parentCommit}},
+		{name: "an empty parent with an empty change set fails naming the empty change set before any request", routes: onParent(nil),
+			call: onto("", map[string]*string{}), want: "", err: errAny, errHas: "empty change set"},
 	})
 }
 
@@ -179,10 +183,13 @@ func TestBuildCommit(t *testing.T) {
 		}
 		return r
 	}
-	build := func(parent string) func(c *ghapi.Client) (any, error) {
+	buildOf := func(parent string, changes map[string]*string) func(c *ghapi.Client) (any, error) {
 		return func(c *ghapi.Client) (any, error) {
-			return c.BuildCommit(context.Background(), revRepo, parent, "app-alpha: update", map[string]*string{"a.yaml": strp("a\n")})
+			return c.BuildCommit(context.Background(), revRepo, parent, "app-alpha: update", changes)
 		}
+	}
+	build := func(parent string) func(c *ghapi.Client) (any, error) {
+		return buildOf(parent, map[string]*string{"a.yaml": strp("a\n")})
 	}
 	runAPICases(t, []apiCase{
 		{name: "it builds the tree and commit on the parent and moves no ref", routes: routes(nil), call: build(shaParent),
@@ -203,6 +210,12 @@ func TestBuildCommit(t *testing.T) {
 			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, trees, commits}},
 		{name: "a commit answer that is not a full SHA is an error naming the call", routes: routes(map[string][]reply{commits: {{http.StatusCreated, `{"sha":""}`}}}),
 			call: build(shaParent), want: ghapi.BuiltCommit{}, err: errAny, errHas: "POST " + gitops + "/git/commits", requests: []string{parentCommit, trees, commits}},
+		{name: "a parent with an empty change set returns the parent and its tree unchanged and posts nothing", routes: routes(nil),
+			call: buildOf(shaParent, map[string]*string{}), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit}},
+		{name: "a parent with a nil change set returns the parent and its tree unchanged and posts nothing", routes: routes(nil),
+			call: buildOf(shaParent, nil), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit}},
+		{name: "an empty repository with an empty change set fails naming the empty change set before any request", routes: routes(nil),
+			call: buildOf("", map[string]*string{}), want: ghapi.BuiltCommit{}, err: errAny, errHas: "empty change set"},
 	})
 }
 
