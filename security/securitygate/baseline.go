@@ -28,23 +28,33 @@ type baseline struct {
 	ownModules   []string
 	thirdParty   map[string]bool
 	layers       map[string]bool
+	downloads    map[string]bool
 	configScans  bool
 }
 
-func loadBaseline(tool, path, thirdPartyPath string, ownModules, layers []string) (*baseline, error) {
+// baselineInputs are the flags that say which of a scan's artifacts come from another project.
+type baselineInputs struct {
+	thirdPartyPath                string
+	ownModules, layers, downloads []string
+}
+
+func loadBaseline(tool, path string, in baselineInputs) (*baseline, error) {
 	if !slices.Contains(baselineTools, tool) {
 		return nil, fmt.Errorf("-baseline: %s findings name no artifact a base commit's could be matched against", tool)
 	}
-	if thirdPartyPath != "" && tool != "trivy-config" {
+	if in.thirdPartyPath != "" && tool != "trivy-config" {
 		return nil, fmt.Errorf("-third-party lists settings files, which only trivy-config reads")
 	}
-	if len(layers) > 0 && tool != "trivy-image" {
+	if len(in.layers) > 0 && tool != "trivy-image" {
 		return nil, fmt.Errorf("-third-party-layer names image layers, which only trivy-image reads")
 	}
-	if len(ownModules) > 0 && tool == "trivy-config" {
+	if len(in.downloads) > 0 && tool != "trivy-image" {
+		return nil, fmt.Errorf("-downloaded-file names files in an image, which only trivy-image reads")
+	}
+	if len(in.ownModules) > 0 && tool == "trivy-config" {
 		return nil, fmt.Errorf("-own-module names Go modules, which trivy-config reads none of")
 	}
-	if len(ownModules) == 0 && tool == "trivy-image" {
+	if len(in.ownModules) == 0 && tool == "trivy-image" {
 		return nil, fmt.Errorf("-baseline for trivy-image needs each -own-module the repository builds, or every Go binary would read as another project's")
 	}
 	raw, err := os.ReadFile(path)
@@ -58,10 +68,13 @@ func loadBaseline(tool, path, thirdPartyPath string, ownModules, layers []string
 	if base.Tool != tool {
 		return nil, fmt.Errorf("-baseline %s holds %q findings, not %s ones", path, base.Tool, tool)
 	}
-	b := &baseline{held: map[[3]string]bool{}, heldInLayers: map[[3]string]bool{}, ownModules: ownModules,
-		layers: map[string]bool{}, configScans: tool == "trivy-config"}
-	for _, l := range layers {
+	b := &baseline{held: map[[3]string]bool{}, heldInLayers: map[[3]string]bool{}, ownModules: in.ownModules,
+		layers: map[string]bool{}, downloads: map[string]bool{}, configScans: tool == "trivy-config"}
+	for _, l := range in.layers {
 		b.layers[l] = true
+	}
+	for _, d := range in.downloads {
+		b.downloads[d] = true
 	}
 	for _, f := range base.Findings {
 		if f.Artifact != "" {
@@ -73,8 +86,8 @@ func loadBaseline(tool, path, thirdPartyPath string, ownModules, layers []string
 	}
 	if b.configScans {
 		b.thirdParty = map[string]bool{}
-		if thirdPartyPath != "" {
-			list, err := os.ReadFile(thirdPartyPath)
+		if in.thirdPartyPath != "" {
+			list, err := os.ReadFile(in.thirdPartyPath)
 			if err != nil {
 				return nil, fmt.Errorf("-third-party: %w", err)
 			}
@@ -102,8 +115,9 @@ func (b *baseline) key(f Finding) [3]string {
 }
 
 // carries reports whether the base commit held f in an artifact another project wrote: a listed settings file, the
-// operating system, a binary whose root module is known and is none of the repository's own, or a package that sat
-// in a layer of another project's base image at both commits.
+// operating system, a binary whose root module is known and is none of the repository's own, a file the build
+// downloaded at a pinned checksum at both commits, or a package that sat in a layer of another project's base image
+// at both commits.
 func (b *baseline) carries(f Finding) bool {
 	k := b.key(f)
 	switch {
@@ -113,6 +127,8 @@ func (b *baseline) carries(f Finding) bool {
 		return b.held[k]
 	case f.module != "":
 		return !slices.Contains(b.ownModules, f.module) && b.held[k]
+	case b.downloads[f.Artifact]:
+		return b.held[k]
 	default:
 		return b.layers[f.Layer] && b.heldInLayers[k]
 	}

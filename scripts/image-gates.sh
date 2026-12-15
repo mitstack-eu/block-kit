@@ -17,11 +17,11 @@
 #                              the gate
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
 #   JUDGE_AGAINST_BASE         true, with SCAN_RANGE as <base>..<head>, builds and scans the image from the
-#                              base commit too; a finding a third-party binary, the operating system, or the
-#                              layers of a digest-pinned base image another project publishes held there is
-#                              recorded without stopping, while the repository's own Go binaries, any other
-#                              package of no shown origin, a prebuilt image and an image taking build-args
-#                              stay strict
+#                              base commit too; a finding a third-party binary, the operating system, a file
+#                              the build downloaded with ADD --checksum, or the layers of a digest-pinned base
+#                              image another project publishes held there is recorded without stopping, while
+#                              the repository's own Go binaries, any other package of no shown origin, a
+#                              prebuilt image and an image taking build-args stay strict
 #   GITHUB_REPOSITORY_OWNER    the owner whose base images count as the repository's own
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
@@ -113,6 +113,67 @@ names_owner() {
   return 1
 }
 
+# remote_adds_pinned succeeds when every ADD of <dockerfile> that fetches a URL pins it with --checksum, since an
+# unpinned URL fetches whatever it serves on the day. A Dockerfile that changes its escape character fails, since
+# its continuation lines would be joined wrongly here.
+remote_adds_pinned() {
+  local unpinned
+  ! grep -qiE '^#[[:space:]]*escape[[:space:]]*=' "$1" || return 1
+  unpinned=$(awk '
+    { if (sub(/\\[ \t]*$/, "")) { line = line $0 " "; next } line = line $0 }
+    toupper(line) ~ /^[ \t]*ADD[ \t]/ && line ~ /(:\/\/|git@)/ && line !~ /(^|[ \t])--checksum=sha256:/ { n++ }
+    { line = "" }
+    END { print n + 0 }
+  ' "$1") || return 1
+  [ "$unpinned" = 0 ]
+}
+
+# pinned_downloads sets DOWNLOADS to the sha256 of each URL the build of <dockerfile> fetched, read from the provenance
+# in <metadata>, and to none when the Dockerfile fetches a URL with no checksum.
+pinned_downloads() {
+  local name="$1" dockerfile="$2" metadata="$3" list
+  DOWNLOADS=()
+  if ! remote_adds_pinned "$dockerfile"; then
+    echo "$name: the Dockerfile fetches a URL with ADD that pins no checksum, or changes its escape character, so no download counts as another project's"
+    return 0
+  fi
+  list=$(jq -r '."buildx.build.provenance".materials[]? | select((.uri | type) == "string" and (.uri | test("^https?://")))
+    | .digest.sha256 // empty | select(type == "string" and test("^[0-9a-f]{64}$"))' "$metadata" 2>/dev/null) || return 0
+  [ -z "$list" ] || mapfile -t DOWNLOADS <<<"$list"
+}
+
+# downloaded_files prints each path of <targets> whose bytes in the image <ref> match one of DOWNLOADS, so a file
+# changed after its download is none.
+downloaded_files() {
+  local ref="$1" targets="$2" cid target sum
+  local -A pinned=()
+  [ "${#DOWNLOADS[@]}" -gt 0 ] && [ -n "$targets" ] || return 0
+  for sum in "${DOWNLOADS[@]}"; do
+    pinned[$sum]=1
+  done
+  cid=$(docker create --pull never "$ref" none 2>/dev/null) || return 0
+  while IFS= read -r target; do
+    sum=$(docker cp "$cid:/$target" - 2>/dev/null | tar -xO 2>/dev/null | sha256sum | cut -d' ' -f1) || continue
+    if [ -n "$sum" ] && [ -n "${pinned[$sum]:-}" ]; then
+      printf '%s\n' "$target"
+    fi
+  done <<<"$targets"
+  docker rm "$cid" > /dev/null 2>&1 || echo "the container $cid made to read the image's files could not be removed" >&2
+}
+
+# downloads_at_both prints each file Trivy reports in the base commit's image <ref> that is a pinned download in it
+# and in HEAD_IMAGE, whose pinned downloads are HEAD_DOWNLOADS.
+downloads_at_both() {
+  local name="$1" ref="$2" dockerfile="$3" work="$4" targets base_files
+  [ "${#HEAD_DOWNLOADS[@]}" -gt 0 ] || return 0
+  targets=$(jq -r --argjson max "$MAX_DOWNLOAD_CHECKS" '[.Results[]? | .Target | select(type == "string" and contains("/"))]
+    | unique | .[:$max] | .[]' "$work/trivy.json" 2>/dev/null) || return 0
+  pinned_downloads "$name at the base commit" "$dockerfile" "$work/metadata.json" >&2
+  base_files=$(downloaded_files "$ref" "$targets")
+  DOWNLOADS=("${HEAD_DOWNLOADS[@]}")
+  downloaded_files "$HEAD_IMAGE" "$base_files"
+}
+
 # third_party_layers sets LAYERS to the layers the image <ref> starts with that come from a base image in the
 # record <list> another project publishes, pinned by its digest, the longest such when several do. Any base
 # image of the repository's owner, named by a tag alone, or whose layers cannot be read adds none.
@@ -165,7 +226,7 @@ third_party_layers() {
 against_base() {
   local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module layer rc=0
   shift 7
-  local ref="block-kit-ci/$name:base" base_layers=()
+  local ref="block-kit-ci/$name:base" base_layers=() downloaded="" file
   BASELINE=()
   if ! mkdir -p "$work"; then
     echo "$name: no folder for the base commit's files, so every finding is judged as new"
@@ -191,6 +252,7 @@ against_base() {
   fi
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
     --format json --output "$work/trivy.json" "$ref" || rc=$?
+  [ "$rc" -ne 0 ] || downloaded=$(downloads_at_both "$name" "$ref" "$work/tree/$dockerfile" "$work")
   docker image rm "$ref" > /dev/null 2>&1 || echo "$name: the image built from the base commit could not be removed" >&2
   if [ "$rc" -ne 0 ]; then
     echo "$name: Trivy exited $rc on the image built from the base commit, so every finding is judged as new"
@@ -219,10 +281,19 @@ against_base() {
     done
     echo "$name: a finding the layers of another project's base image held at both commits is recorded without stopping"
   fi
+  # A file of no other shown origin is carried only when it is a pinned download at both commits.
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    BASELINE+=(-downloaded-file "$file")
+    echo "$name: $file is a download pinned by its checksum at both commits, so a finding it held at the base commit is recorded without stopping"
+  done <<<"$downloaded"
 }
 
 # A folder name with no .. and no leading dash stays where the caller named it and reads as no option of test.
 readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9._-]*)*$'
+
+# Each file checked for a download is copied out of both images, so the count bounds the gate's time.
+readonly MAX_DOWNLOAD_CHECKS=200
 
 main() {
   [ "$#" -eq 3 ] || { echo "Usage: image-gates.sh <repository> <image json> <out dir>" >&2; exit 2; }
@@ -305,10 +376,12 @@ main() {
         base=$(base_commit "$repo")
       fi
     fi
-    HEAD_LAYERS=()
+    HEAD_LAYERS=() HEAD_DOWNLOADS=() HEAD_IMAGE=$ref
     if [ -n "$base" ]; then
       third_party_layers "$name" "$ref" "$(jq -c --arg n "$name" '.[$n] // []' "$out/$name.base-images.json" 2>/dev/null)"
       HEAD_LAYERS=("${LAYERS[@]}")
+      pinned_downloads "$name" "$files/tree/$dockerfile" "$out/$name.metadata.json"
+      HEAD_DOWNLOADS=("${DOWNLOADS[@]}")
     fi
     [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi

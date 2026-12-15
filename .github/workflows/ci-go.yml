@@ -110,7 +110,7 @@ on:
         type: string
         default: ''
       judge-images-against-base:
-        description: Judge each image against the same image built from the base commit, recording without stopping a finding a third-party binary or the operating system already held there
+        description: Judge each image against the same image built from the base commit, recording without stopping a finding a third-party binary, the operating system, a download pinned by its checksum or another project's digest-pinned base image already held there
         type: boolean
         default: false
     outputs:

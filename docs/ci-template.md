@@ -388,14 +388,26 @@ base commit held the same ID in the same package, also within the layers of
 its own pinned base image. A raise of the pin therefore stops on each ID the
 old base image did not hold.
 
+A file your `Dockerfile` downloads from another project is carried in the same
+way when its origin shows at both commits. Fetch it with `ADD` and pin its
+checksum, as in
+`ADD --checksum=sha256:<digest> https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl /usr/local/bin/kubectl`.
+The build then records the URL and the digest, and the gate copies the file
+Trivy reports out of each image. A finding in that file is carried when its
+bytes match a download the build recorded, at the head and at the base, and
+the base held the same ID in the same package. Three cases keep it strict: a
+`curl` inside a `RUN` step records nothing, a file changed after its download
+no longer matches, and one remote `ADD` without `--checksum` means no download
+counts.
+
 These stay strict:
 
 - a binary whose Go module is declared in any `go.mod` your repository tracks,
-  at the head or the base, wherever it sits
-- a package of no shown origin: a binary whose report names no Go module it
-  was built from, outside the base image's layers, which covers every binary in
-  another language your `Dockerfile` adds, since only a `go.mod` tells the gate
-  which code your repository writes itself
+  at the head or the base, wherever it sits, even when it was downloaded
+- a package of no shown origin: a file whose report names no Go module it was
+  built from, outside the base image's layers, that is no download pinned by its
+  checksum at both commits, since only a `go.mod`, a base image or a recorded
+  download tells the gate which code comes from another project
 - every package in the layers of a base image named by its tag alone, since the
   base commit's build would pull whatever that tag names on the day, or of a
   base image your repository's owner publishes
