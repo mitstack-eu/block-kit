@@ -336,6 +336,14 @@ func (r *rig) open(t *testing.T, c cluster, target string) tunnel {
 	return conn
 }
 
+// apply applies j and fails the test when the guard refuses it.
+func (r *rig) apply(t *testing.T, j guard.Job) {
+	t.Helper()
+	if err := r.guard.Apply(j); err != nil {
+		t.Fatalf("applying the set %s returned %v; want it applied", j.Version, err)
+	}
+}
+
 func onDial(wrap func(net.Conn) net.Conn) func(*guard.Options) {
 	return func(o *guard.Options) {
 		dial := o.Dial
@@ -384,7 +392,7 @@ func TestGuard_RefusesBeforeDiallingWhatNoBlockMayReach(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			r.guard.Apply(twoBlocks(c))
+			r.apply(t, twoBlocks(c))
 
 			resp, _ := r.ask(t, tc.method, tc.target, tc.header)
 
@@ -468,14 +476,16 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 			var r *rig
 			r = newRig(t, func(o *guard.Options) { o.HelloTimeout = cmp.Or(tc.helloTimeout, time.Hour) }, onDial(func(conn net.Conn) net.Conn {
 				if tc.dropOnDial {
-					r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")}))
+					if err := r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("old.example.net")})); err != nil {
+						t.Errorf("applying the trimmed set returned %v; want it applied", err)
+					}
 				}
 				if tc.ageOnDial {
 					r.elapsed.Add(int64(2 * time.Hour))
 				}
 				return conn
 			}))
-			r.guard.Apply(twoBlocks(c))
+			r.apply(t, twoBlocks(c))
 			v := r.vendors["203.0.113.10:443"]
 
 			tc.speak(r.open(t, c, "api.example.com:443"), v)
@@ -497,10 +507,10 @@ func (keptOpen) Close() error { return errors.New("close refused") }
 func TestApply_CountsATunnelItCouldNotCloseAsOpenAndLogsWhy(t *testing.T) {
 	c := newCluster(t)
 	r := newRig(t, onDial(func(conn net.Conn) net.Conn { return keptOpen{conn} }))
-	r.guard.Apply(twoBlocks(c))
+	r.apply(t, twoBlocks(c))
 	r.open(t, c, "old.example.net:443")
 
-	r.guard.Apply(job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
+	r.apply(t, job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
 
 	if logged := r.log.String(); strings.Count(logged, `"tunnels_closed":0`) != 2 || !strings.Contains(logged, "close refused") {
 		t.Fatalf("the guard logged %q; want no tunnel counted closed and the close's error named", logged)
@@ -562,7 +572,7 @@ func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUnt
 		t.Run(name, func(t *testing.T) {
 			c := newCluster(t)
 			r := newRig(t, onDial(func(conn net.Conn) net.Conn { return &refusesFirstClose{Conn: conn, second: second} }))
-			r.guard.Apply(twoBlocks(c))
+			r.apply(t, twoBlocks(c))
 			old := r.vendors["203.0.113.11:443"]
 			client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
 			if err := client.Handshake(); err != nil {
@@ -571,8 +581,8 @@ func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUnt
 			trimmed := job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 			again := job(c, "trimmed again", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 
-			r.guard.Apply(trimmed)
-			r.guard.Apply(again)
+			r.apply(t, trimmed)
+			r.apply(t, again)
 
 			first, next := applied(t, r.log, trimmed.Version), applied(t, r.log, again.Version)
 			if first.Closed != 0 || first.StillOpen != 1 || next.Closed != 1 || next.StillOpen != 0 {
@@ -586,7 +596,7 @@ func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUnt
 
 func TestApply_NarrowsTheHeldSetToASetWhoseKeySetItRefusesKeepingTheHeldKeys(t *testing.T) {
 	c, r := newCluster(t), newRig(t)
-	r.guard.Apply(twoBlocks(c))
+	r.apply(t, twoBlocks(c))
 	old := r.vendors["203.0.113.11:443"]
 	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
 	if err := client.Handshake(); err != nil {
@@ -595,7 +605,9 @@ func TestApply_NarrowsTheHeldSetToASetWhoseKeySetItRefusesKeepingTheHeldKeys(t *
 	broken := job(c, "broken keys", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com", "added.example.com")})
 	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
 
-	r.guard.Apply(broken)
+	if err := r.guard.Apply(broken); err == nil || !strings.Contains(err.Error(), broken.Version) {
+		t.Fatalf("applying a set whose key set fails its check returned %v; want an error naming its version %s", err, broken.Version)
+	}
 
 	old.carriedIn(t)
 	for _, target := range []string{"old.example.net:443", "added.example.com:443"} {
@@ -611,7 +623,7 @@ func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
 	versions := []string{job(c, "first").Version, job(c, "second").Version}
 
 	for _, version := range []string{"first", "second"} {
-		r.guard.Apply(job(c, version, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")},
+		r.apply(t, job(c, version, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")},
 			guard.Block{Block: "unbound-block", Hosts: hosts("other.example.org")}, guard.Block{Block: "hostless-block"}))
 	}
 
@@ -650,7 +662,7 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 			j := job(c, tc.name, guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 			tc.edit(&j)
 
-			r.guard.Apply(j)
+			r.apply(t, j)
 
 			if logged := r.log.String(); !strings.Contains(logged, "dropped an entry of the set") || !strings.Contains(logged, tc.want) {
 				t.Fatalf("applying the set logged %q; want an entry dropped since %q", logged, tc.want)
@@ -679,7 +691,7 @@ func TestNew_RefusesToStartWithAProxyInItsEnvironment(t *testing.T) {
 func TestGuard_LogsGoproxysWarningAboutAClosedTunnelAsJSONAndNothingOnTheErrorOutput(t *testing.T) {
 	stderr := captureStderr(t)
 	c, r := newCluster(t), newRig(t)
-	r.guard.Apply(twoBlocks(c))
+	r.apply(t, twoBlocks(c))
 
 	_ = tls.Client(r.open(t, c, "api.example.com:443"), &tls.Config{ServerName: "other.example.org", MinVersion: tls.VersionTLS12}).Handshake()
 
