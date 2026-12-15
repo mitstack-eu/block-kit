@@ -37,6 +37,10 @@ class RetryOnNextRun(Exception):
     """The enrolment met an answer a later run may not meet, so this run ends and leaves it to the timer."""
 
 
+class Unreadable(Exception):
+    """The platform was not reached, or its answer could not be read."""
+
+
 def log(line):
     print("report-sender: " + line, file=sys.stderr, flush=True)
 
@@ -75,14 +79,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
 
-def post(config, route, bearer, body, headers=()):
+def post(config, route, bearer, body, headers=(), decode=bytes):
+    """Returns the platform's answer, decoded; an HTTP error status raises as itself and any other failure as Unreadable."""
     req = urllib.request.Request(config["origin"] + route, data=body, method="POST")
     req.add_header("Authorization", "Bearer " + bearer)
     req.add_header("Content-Type", "application/json")
     for name, value in headers:
         req.add_header(name, value)
-    with OPENER.open(req, timeout=config["callTimeoutSeconds"]) as resp:
-        return resp.read()
+    try:
+        with OPENER.open(req, timeout=config["callTimeoutSeconds"]) as resp:
+            return decode(resp.read())
+    except urllib.error.HTTPError:
+        raise
+    # Only the TLS, HTTP and JSON libraries run in this try, and they name no closed set of errors, so any error is an answer not read.
+    except Exception as e:
+        raise Unreadable("%s: %.200r" % (type(e).__name__, str(e))) from e
 
 
 def ensure_state_dir(config):
@@ -182,7 +193,7 @@ def spend(config, token):
     """Returns the platform's answer to this run's one enrolment, or None once the sender stops for good."""
     body = json.dumps({"subscriptionId": config["subscriptionId"]}).encode()
     try:
-        return json.loads(post(config, "/v1/cluster-enrolments", token, body))
+        return post(config, "/v1/cluster-enrolments", token, body, decode=json.loads)
     except urllib.error.HTTPError as e:
         if e.code in (429, 503):
             raise RetryOnNextRun(hold_calls(config, e.code, e.headers.get("Retry-After"))) from e
@@ -190,7 +201,7 @@ def spend(config, token):
             raise RetryOnNextRun(why_refused(e.code)) from e
         stop_enrolling(config, e.code)
         return None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except Unreadable as e:
         raise RetryOnNextRun("enrol: the platform was not reached or its answer not read (%s); the timer's next run asks again" % e) from e
 
 
@@ -289,8 +300,9 @@ def readiness_state(config):
         return unreadable("the readiness check exited %d" % status)
     try:
         state = json.loads(out)
-    except ValueError:
-        return unreadable("the readiness check printed no JSON")
+    # The parser raises RecursionError, not ValueError, on nesting deeper than its stack holds.
+    except (ValueError, RecursionError):
+        return unreadable("the readiness check printed no JSON the sender could read")
     if not isinstance(state, dict):
         return unreadable("the readiness check printed JSON that is not an object")
     return state
@@ -326,8 +338,8 @@ def send_report(config):
     except urllib.error.HTTPError as e:
         log("report: the platform answered %d, so this report is lost and the timer sends the next" % e.code)
         return EXIT_FAILED
-    except (urllib.error.URLError, OSError) as e:
-        log("report: the platform was not reached (%s), so the timer sends the next report" % e)
+    except Unreadable as e:
+        log("report: the platform was not reached or its answer not read (%s), so the timer sends the next report" % e)
         return EXIT_FAILED
     log("report: the platform took the report")
     return 0

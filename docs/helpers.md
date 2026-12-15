@@ -2357,7 +2357,7 @@ The readiness check can fail in four ways, and each gives a `state` whose
 | Exits non-zero | It exited with that status |
 | Holds its output open past `reportsender.ReadinessCheckTimeout`, one minute, itself or through a process it started | It held its output open past that time |
 | Prints more than 64 KiB | It printed more than 65536 bytes |
-| Prints no JSON, or JSON that is not an object | It printed no JSON, or JSON that is not an object |
+| Prints no JSON the sender can read, such as JSON nested deeper than its parser goes, or JSON that is not an object | It printed no JSON the sender could read, or JSON that is not an object |
 
 Your observer reads a `state` holding `unreadable` as a server that is not
 ready yet, and can pass the reason on in its `StatusDetail`.
@@ -2396,9 +2396,9 @@ report mitstack refuses, though the next run carries on as usual:
 | 429 or 503 with a `Retry-After` | Records when the wait ends, as the next section describes, and exits 75 |
 | 429 or 503 with no `Retry-After`, or one that is not a time | Logs the status and exits 75, and the next run asks again |
 | Any other 5xx | Logs the status and exits 75, and the next run asks again |
-| No answer, or one it cannot read | Logs why and exits 75, and the next run asks again |
+| No answer, or one it cannot read, whether its status line, its headers, its length or its JSON | Logs why and exits 75, and the next run asks again |
 | Any other status, such as 409 for a spent token, a redirect or a 404 | Writes the line it logs to `enrolment-stopped` in `/var/lib/mitstack-report` and exits 1 |
-| Any refusal of a later `POST /v1/cluster-reports` | Logs the status and exits 1. That report is lost, and the next run builds and sends a fresh one |
+| Any refusal of a later `POST /v1/cluster-reports`, no answer to it, or one it cannot read | Logs the status or why and exits 1. That report is lost, and the next run builds and sends a fresh one |
 
 Once `enrolment-stopped` exists, every later run logs its line and exits 1
 without calling mitstack. Rebuilding the server is the only way back, since
