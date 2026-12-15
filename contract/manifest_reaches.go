@@ -267,11 +267,16 @@ func icannSuffix(name string) string {
 	return suffix
 }
 
-// OnSharedProviderDomain reports whether host is or lies under a provider's private-section suffix, shared by its customers.
+// OnSharedProviderDomain reports whether host is or lies under a private-section suffix, failing closed on a non-DNS label.
 func OnSharedProviderDomain(host string) bool {
 	name := strings.ToLower(strings.TrimSuffix(host, "."))
 	if name == "" || net.ParseIP(name) != nil {
 		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if !IsReachLabel(label) {
+			return true
+		}
 	}
 	suffix, icann := publicsuffix.PublicSuffix(name)
 	return !icann && strings.Contains(suffix, ".")
