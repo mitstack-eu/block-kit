@@ -541,10 +541,22 @@ if [ -z "$REACH" ]; then ok; else bad "a listing that failed hands the write tok
 
 install_app_on
 release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
-check "a run whose installation reaches no repository exits 0" 0 "$STATUS"
+check "a run whose installation reaches no repository exits 1" 1 "$STATUS"
+assert_out_contains "the run says the installation reaches no repository" "open-kit-bumps: the installation reaches no repository"
 if [ -z "$REACH" ]; then ok; else bad "an installation reaching no repository mints no write token: got '$REACH'"; fi
-assert_out_contains "the closing line counts nothing" "open-kit-bumps: block-kit v0.103.1: 0 listed, 0 to bump, 0 up to date, 0 skipped, 0 failed"
 assert_gh_not_called "an installation reaching no repository opens nothing" "pr create"
+
+# --- a plan that owes nothing ---
+install_app_on already-past requires-only-healthz no-go-mod-requirement
+release_run --module github.com/mitstack-eu/block-kit --version v0.102.0
+check "a plan that owes nothing exits 0" 0 "$STATUS"
+if [ "$(cat "$ROOT/github-output")" = "repositories=" ]; then ok; else
+  bad "a plan that owes nothing hands the write token an empty list"
+  indent <"$ROOT/github-output"
+fi
+assert_gh_not_called "a plan that owes nothing never uses a write token" "fake-write-token"
+assert_out_contains "the closing line counts nothing to bump" "open-kit-bumps: block-kit v0.102.0: 3 listed, 0 to bump, 1 up to date, 0 skipped, 0 failed"
+assert_names_hidden "a plan that owes nothing"
 
 # --- an installation reaching only archived repositories ---
 mkdir -p "$API/second-archived"
@@ -556,7 +568,18 @@ assert_out_contains "the run names the first archived repository as skipped" "sk
 assert_out_contains "the run names the second archived repository as skipped" "skipped (archived): repository ${ID[second-archived]}"
 assert_out_contains "the closing line counts both as skipped and nothing else" "open-kit-bumps: block-kit v0.103.1: 2 listed, 0 to bump, 0 up to date, 2 skipped, 0 failed"
 assert_gh_not_called "an archived repository's go.mod is never read" "contents/go.mod"
+if [ -z "$REACH" ]; then ok; else bad "an installation of archived repositories mints no write token: got '$REACH'"; fi
 assert_names_hidden "a run over archived repositories"
+
+# --- a listed name of an unexpected shape ---
+# The runner reads every printed line as a possible command, so a value is masked only once its shape is known.
+printf '{"total_count":2,"repositories":[{"id":4900,"full_name":"mitstack-eu/odd;name","name":"odd;name","default_branch":"main","archived":false},{"id":%d,"full_name":"mitstack-eu/already-past","name":"already-past","default_branch":"main","archived":false}]}\n' "${ID[already-past]}" >"$API/installation.json"
+INSTALLED=(already-past)
+release_run --module github.com/mitstack-eu/block-kit --version v0.102.0
+check "a run listing a name of an unexpected shape exits 1" 1 "$STATUS"
+if grep -qF 'odd;name' <<<"$OUT"; then bad "a name of an unexpected shape reaches no output line, a mask command included"; indent <<<"$OUT"; else ok; fi
+assert_out_contains "the name of an unexpected shape is named as failed by its id" "failed: repository 4900: the installation listed it with an unexpected name or branch"
+assert_names_hidden "a run listing a name of an unexpected shape"
 
 # --- input refused where it enters ---
 refused() { # refused <desc> <argument>... runs the script with the read-only token and wants exit 2
@@ -571,7 +594,7 @@ refused "a module path outside the module path shape is refused" --plan "$ROOT/r
 refused "a run naming neither a plan nor a bump is refused" --module github.com/mitstack-eu/block-kit --version v0.102.0
 assert_out_contains "the refusal names the first argument as unknown" "unknown argument --module"
 
-install_app_on
+install_app_on already-past
 release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
 OUT="$(GH_TOKEN=fake-write-token bash "$SCRIPT" --bump "$ROOT/plan" 2>&1)"
 check "a bump with no read-only token for go is refused" 2 $?
