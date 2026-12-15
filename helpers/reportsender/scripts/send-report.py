@@ -132,11 +132,12 @@ def retry_after_seconds(value, now):
     else:
         try:
             at = email.utils.parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=datetime.timezone.utc)
+            wait = at.timestamp() - now
+        # A year too long for a C integer overflows inside the parser; any date a clock cannot hold asks for no wait.
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=datetime.timezone.utc)
-        wait = at.timestamp() - now
     return wait if wait > 0 else None
 
 
