@@ -393,6 +393,7 @@ func TestSender_EndsEachRunAsTheRefusalOfItsEnrolmentSays(t *testing.T) {
 		{"a status line that is not HTTP", []answer{{raw: "GARBAGE\r\n\r\n"}, ok}, retry, 2, 1, "not reached", false},
 		{"a 200 whose body ends short of its length", []answer{{raw: "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"rep"}, ok}, retry, 2, 1, "not reached", false},
 		{"a 200 whose JSON nests 100000 deep", []answer{{status: http.StatusOK, body: strings.Repeat("[", 100000)}, ok}, retry, 2, 1, "not reached", false},
+		{"a 200 holding a report token in 70000 bytes", []answer{{status: http.StatusOK, body: `{"reportToken": "` + reportToken + `", "pad": "` + strings.Repeat("a", 70000) + `"}`}, ok}, retry, 2, 1, "not reached", false},
 		{"a report answered by a header line past 65536 bytes", []answer{{status: http.StatusOK, reportRaw: "HTTP/1.1 204 No Content\r\nX: " + strings.Repeat("a", 70000) + "\r\n\r\n"}}, stop, 1, 2, "not reached", false},
 		{"a 200 holding no usable report token, then the 409 of a spent token", []answer{{status: http.StatusOK, body: `{"reportToken": "short"}`}, {status: http.StatusConflict}},
 			[2]int{retryOnTheNextRun, stoppedForGood}, 2, 0, "no report token", true},
