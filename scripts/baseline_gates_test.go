@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -205,6 +206,16 @@ esac
 exit 0
 `
 
+// hashingSha256sum is a sha256sum that hashes for real while still passing every --check of the stubbed pinned tools.
+func hashingSha256sum(t *testing.T) string {
+	t.Helper()
+	hasher, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Fatalf("no sha256sum to hash with: %v", err)
+	}
+	return "#!/usr/bin/env bash\ncase \" $* \" in *\" --check \"*) cat >/dev/null; exit 0 ;; esac\nexec " + hasher + " \"$@\"\n"
+}
+
 func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtBothCommits(t *testing.T) {
 	rust := func(ids ...string) string {
 		var v []string
@@ -246,6 +257,7 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 				writes("Dockerfile", add(v2, "https://example.com/tool-2")+c.headExtra))
 			g := newGateRun(t, repo, []string{"trivy"})
 			writeFile(t, filepath.Join(g.bin, "docker"), downloadDocker)
+			writeFile(t, filepath.Join(g.bin, "sha256sum"), hashingSha256sum(t))
 			g.stub("trivy", stubTrivyByTarget)
 			g.answer("trivy", c.head, "0")
 			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
