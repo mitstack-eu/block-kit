@@ -158,7 +158,7 @@ config_baseline() {
     return 0
   fi
   judge_base trivy-config "$BASE_WORK/trivy-config.json" "$BASE_WORK/base.findings.json" || return 0
-  if ! (cd "$BASE_WORK/tree" && bash -c "$THIRD_PARTY_FILES") < /dev/null > "$BASE_WORK/third-party"; then
+  if ! (cd "$BASE_WORK/tree" && bash -o pipefail -c "$THIRD_PARTY_FILES") < /dev/null > "$BASE_WORK/third-party"; then
     echo "the command naming the third-party settings files failed in the base commit, so every finding is judged as new"
     return 0
   fi

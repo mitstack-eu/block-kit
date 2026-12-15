@@ -113,15 +113,16 @@ names_owner() {
   return 1
 }
 
-# remote_adds_pinned succeeds when every ADD of <dockerfile> that fetches a URL pins it with --checksum, since an
-# unpinned URL fetches whatever it serves on the day. A Dockerfile that changes its escape character fails, since
-# its continuation lines would be joined wrongly here.
+# remote_adds_pinned succeeds when every ADD of <dockerfile> that may fetch a URL pins it with --checksum, since an
+# unpinned URL fetches whatever it serves on the day. A source through a variable may name a URL, so it counts as
+# one. A Dockerfile that changes its escape character fails, since its continuation lines would be joined wrongly
+# here.
 remote_adds_pinned() {
   local unpinned
   ! grep -qiE '^#[[:space:]]*escape[[:space:]]*=' "$1" || return 1
   unpinned=$(awk '
     { if (sub(/\\[ \t]*$/, "")) { line = line $0 " "; next } line = line $0 }
-    toupper(line) ~ /^[ \t]*ADD[ \t]/ && line ~ /(:\/\/|git@)/ && line !~ /(^|[ \t])--checksum=sha256:/ { n++ }
+    toupper(line) ~ /^[ \t]*ADD[ \t]/ && line ~ /(:\/\/|git@|\$)/ && line !~ /(^|[ \t])--checksum=sha256:/ { n++ }
     { line = "" }
     END { print n + 0 }
   ' "$1") || return 1
@@ -129,45 +130,85 @@ remote_adds_pinned() {
 }
 
 # pinned_downloads sets DOWNLOADS to the sha256 of each URL the build of <dockerfile> fetched, read from the provenance
-# in <metadata>, and to none when the Dockerfile fetches a URL with no checksum.
+# in <metadata>, leaving out a URL that names the repository's owner. It sets none when the Dockerfile may fetch a URL
+# with no checksum, and says why.
 pinned_downloads() {
-  local name="$1" dockerfile="$2" metadata="$3" list
+  local name="$1" dockerfile="$2" metadata="$3" owner="${GITHUB_REPOSITORY_OWNER:-}" list uri sum
   DOWNLOADS=()
+  if ! jq -e '."buildx.build.provenance" | type == "object"' "$metadata" > /dev/null; then
+    echo "$name: the build recorded no provenance, so no download counts as another project's"
+    return 0
+  fi
+  if ! list=$(jq -r '."buildx.build.provenance".materials[]? | select((.uri | type) == "string" and (.uri | test("^https?://")))
+    | [.uri, (.digest.sha256 // "" | tostring)] | @tsv' "$metadata"); then
+    echo "$name: the build's provenance cannot be read, so no download counts as another project's"
+    return 0
+  fi
+  [ -n "$list" ] || return 0
+  if [ -z "$owner" ]; then
+    echo "$name: GITHUB_REPOSITORY_OWNER is not set, so no download counts as another project's"
+    return 0
+  fi
   if ! remote_adds_pinned "$dockerfile"; then
     echo "$name: the Dockerfile fetches a URL with ADD that pins no checksum, or changes its escape character, so no download counts as another project's"
     return 0
   fi
-  list=$(jq -r '."buildx.build.provenance".materials[]? | select((.uri | type) == "string" and (.uri | test("^https?://")))
-    | .digest.sha256 // empty | select(type == "string" and test("^[0-9a-f]{64}$"))' "$metadata" 2>/dev/null) || return 0
-  [ -z "$list" ] || mapfile -t DOWNLOADS <<<"$list"
+  while IFS=$'\t' read -r uri sum; do
+    [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || continue
+    # A host such as <owner>.github.io names the owner as one of its labels.
+    if names_owner "${uri//./\/}" "${owner,,}"; then
+      echo "$name: $uri names the repository owner, so a file downloaded from it counts as the owner's own"
+      continue
+    fi
+    DOWNLOADS+=("$sum")
+  done <<<"$list"
 }
 
 # downloaded_files prints each path of <targets> whose bytes in the image <ref> match one of DOWNLOADS, so a file
 # changed after its download is none.
 downloaded_files() {
-  local ref="$1" targets="$2" cid target sum
+  local ref="$1" targets="$2" out cid target sum failed=0
   local -A pinned=()
   [ "${#DOWNLOADS[@]}" -gt 0 ] && [ -n "$targets" ] || return 0
   for sum in "${DOWNLOADS[@]}"; do
     pinned[$sum]=1
   done
-  cid=$(docker create --pull never "$ref" none 2>/dev/null) || return 0
+  if ! out=$(docker create --pull never "$ref" none 2>&1); then
+    echo "no container could be made from $ref to read its files, so none of them counts as a download: $out" >&2
+    return 0
+  fi
+  cid=$(tail -n 1 <<<"$out")
   while IFS= read -r target; do
-    sum=$(docker cp "$cid:/$target" - 2>/dev/null | tar -xO 2>/dev/null | sha256sum | cut -d' ' -f1) || continue
+    if ! sum=$(docker cp "$cid:/$target" - 2>/dev/null | tar -xO 2>/dev/null | sha256sum | cut -d' ' -f1); then
+      failed=$((failed + 1))
+      continue
+    fi
     if [ -n "$sum" ] && [ -n "${pinned[$sum]:-}" ]; then
       printf '%s\n' "$target"
     fi
   done <<<"$targets"
+  if [ "$failed" -gt 0 ]; then
+    echo "$failed file(s) could not be copied out of $ref, so none of them counts as a download" >&2
+  fi
   docker rm "$cid" > /dev/null 2>&1 || echo "the container $cid made to read the image's files could not be removed" >&2
 }
 
 # downloads_at_both prints each file Trivy reports in the base commit's image <ref> that is a pinned download in it
 # and in HEAD_IMAGE, whose pinned downloads are HEAD_DOWNLOADS.
 downloads_at_both() {
-  local name="$1" ref="$2" dockerfile="$3" work="$4" targets base_files
+  local name="$1" ref="$2" dockerfile="$3" work="$4" all targets base_files
+  local -a listed=()
   [ "${#HEAD_DOWNLOADS[@]}" -gt 0 ] || return 0
-  targets=$(jq -r --argjson max "$MAX_DOWNLOAD_CHECKS" '[.Results[]? | .Target | select(type == "string" and contains("/"))]
-    | unique | .[:$max] | .[]' "$work/trivy.json" 2>/dev/null) || return 0
+  if ! all=$(jq -r '[.Results[]? | .Target | select(type == "string" and contains("/"))] | unique | .[]' "$work/trivy.json"); then
+    echo "$name: the files Trivy reported at the base commit cannot be read, so no download counts as another project's" >&2
+    return 0
+  fi
+  [ -n "$all" ] || return 0
+  mapfile -t listed <<<"$all"
+  if [ "${#listed[@]}" -gt "$MAX_DOWNLOAD_CHECKS" ]; then
+    echo "$name: $((${#listed[@]} - MAX_DOWNLOAD_CHECKS)) of the ${#listed[@]} files Trivy reported at the base commit are past the $MAX_DOWNLOAD_CHECKS checked for a download, so they stay strict" >&2
+  fi
+  targets=$(printf '%s\n' "${listed[@]:0:MAX_DOWNLOAD_CHECKS}")
   pinned_downloads "$name at the base commit" "$dockerfile" "$work/metadata.json" >&2
   base_files=$(downloaded_files "$ref" "$targets")
   DOWNLOADS=("${HEAD_DOWNLOADS[@]}")

@@ -97,6 +97,9 @@ func loadBaseline(tool, path string, in baselineInputs) (*baseline, error) {
 					b.thirdParty[name] = true
 				}
 			}
+			if err := lines.Err(); err != nil {
+				return nil, fmt.Errorf("-third-party %s: %w", in.thirdPartyPath, err)
+			}
 		}
 	}
 	return b, nil

@@ -296,7 +296,7 @@ in the kit, against one stop rule per scanner.
 
 | Scanner | What stops the run |
 |---|---|
-| gitleaks | Any secret in the commits the run brings |
+| gitleaks | Any secret in the commits a pull request, merge queue entry or push to the default branch brings; on any other run, every commit since the head left the default branch |
 | osv-scanner | Any known vulnerability in a locked dependency |
 | govulncheck | A vulnerable function your code calls; a vulnerable package your code only imports is listed in the report and does not stop the run |
 | Trivy, image | A vulnerability with a fix, a licence Trivy puts in its forbidden category such as AGPL-3.0, and any secret |
@@ -395,10 +395,16 @@ checksum, as in
 The build then records the URL and the digest, and the gate copies the file
 Trivy reports out of each image. A finding in that file is carried when its
 bytes match a download the build recorded, at the head and at the base, and
-the base held the same ID in the same package. Three cases keep it strict: a
-`curl` inside a `RUN` step records nothing, a file changed after its download
-no longer matches, and one remote `ADD` without `--checksum` means no download
-counts.
+the base held the same ID in the same package. These cases keep it strict:
+
+- a `curl` inside a `RUN` step, which records nothing
+- a file changed after its download, which no longer matches
+- a URL with your repository's owner in its path or host, such as
+  `https://github.com/<owner>/app/releases/...` or
+  `https://<owner>.github.io/...`, since that is your own release
+- every download of a `Dockerfile` holding one `ADD` without `--checksum` whose
+  source is a URL or a variable such as `${TOOL_URL}`, since a variable can
+  name a URL that serves whatever it holds on the day
 
 These stay strict:
 
