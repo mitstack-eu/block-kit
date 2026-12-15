@@ -209,3 +209,34 @@ func TestReachTemplate_AdmitsOnlyTheHostsItsLabelsAndPortName(t *testing.T) {
 		})
 	}
 }
+
+func TestOnSharedProviderDomain_HoldsUnderASuffixOfThePublicSuffixListsPrivateSectionAlone(t *testing.T) {
+	cases := []struct {
+		name   string
+		host   string
+		shared bool
+	}{
+		{"a bucket host on a storage domain", "bucket.s3.amazonaws.com", true},
+		{"a pages host", "team.github.io", true},
+		{"a regional storage host", "bucket.s3.eu-west-1.amazonaws.com", true},
+		{"a name a private wildcard rule makes a suffix itself", "node.compute.amazonaws.com", true},
+		{"the shared suffix itself", "s3.amazonaws.com", true},
+		{"a shared host written with a trailing dot", "bucket.s3.amazonaws.com.", true},
+		{"a shared host written in mixed case", "Bucket.S3.AmazonAWS.com", true},
+		{"a name under an ICANN suffix of two labels", "shop.example.co.uk", false},
+		{"a name under an ordinary registered domain", "api.example.com", false},
+		{"a name under a top-level domain the list lacks", "node1.cluster.internal", false},
+		{"an IPv4 literal", "192.0.2.10", false},
+		{"an IPv6 literal", "2001:db8::1", false},
+		{"an empty string", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := contract.OnSharedProviderDomain(tc.host)
+
+			if got != tc.shared {
+				t.Errorf("OnSharedProviderDomain(%q) = %v; want %v", tc.host, got, tc.shared)
+			}
+		})
+	}
+}
