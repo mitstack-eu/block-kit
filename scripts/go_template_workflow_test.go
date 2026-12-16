@@ -222,7 +222,6 @@ func TestScanSBOMWorkflow_ScansAStoredSBOMWithTheTemplatesGate(t *testing.T) {
 }
 
 func TestScanSBOM_FailsAStoredSBOMHoldingAFixableVulnerability(t *testing.T) {
-	t.Parallel()
 	sbom := t.TempDir() + "/app.cdx.json"
 	writeFile(t, sbom, `{"bomFormat":"CycloneDX","components":[]}`)
 	for _, c := range []struct {
