@@ -308,9 +308,11 @@ copy gets once with an enrolment code. A copy with no enrolment keeps serving
 lifecycle calls unchanged: `sender.Run` returns at once, and the platform keeps
 calling its `/hook`.
 
-No platform release takes event messages yet. Today the platform's send route
-takes only a job's result and its claim renewals, so a copy that fetches its own
-jobs loses its progress events. The sender logs each refused event as not sent,
+No platform release takes event messages yet. The one that will is the first
+platform release built on the kit release that ships this sender, since the
+platform checks each message against the kit's schema. Until then the platform's
+send route takes only a job's result and its claim renewals, so a copy that
+fetches its own jobs loses its progress events. The sender logs each refused event as not sent,
 with an answer of 400 whose text reads
 `the message must be a JSON object with job, claim and kind`.
 
@@ -318,9 +320,9 @@ Try a scratch release first, a version of your block that no app uses.
 Enrol a copy of it with a code of its own, have it run a job that emits
 progress, and read its log for that line. Once a copy of a release has
 enrolled, the platform sends that release's jobs only to its copies, for good,
-so never try this on a release in use. A scratch copy whose progress
-draws no refusal shows that the platform release which takes event messages
-has shipped.
+so never try this on a release in use. A scratch copy whose progress draws no
+refusal shows that the platform release which takes event messages has shipped,
+and only then give a copy of a release in use a code.
 
 ### Starting the sender
 
