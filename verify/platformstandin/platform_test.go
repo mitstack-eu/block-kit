@@ -94,7 +94,6 @@ func report(keySetKey ed25519.PrivateKey) []byte {
 		`,"madeAt":"` + time.Now().UTC().Format(time.RFC3339) + `","state":{"ready":true}}`)
 }
 
-// send posts body with a proof signer makes, or with none when signer is nil.
 func send(t *testing.T, standIn http.Handler, reportToken string, body []byte, signer ed25519.PrivateKey) {
 	t.Helper()
 	proof := ""
@@ -169,6 +168,17 @@ func TestEnrolment_RefusesASecondEnrolmentWithTheSameTokenWith409(t *testing.T) 
 	}
 	if nodeReports(t, standIn).EnrolledAt == nil {
 		t.Error("the node reports read enrolledAt null after an enrolment; want when the token was spent")
+	}
+}
+
+func TestEnrolment_RefusesABodyOver4KiBWith413AsThePlatformDoes(t *testing.T) {
+	standIn := published(t, enrolmentDigest)
+	body := []byte(`{"subscriptionId": "` + subscription + `", "padding": "` + strings.Repeat("x", 4<<10) + `"}`)
+
+	got := call(t, standIn, http.MethodPost, "/v1/cluster-enrolments", enrolmentToken, body, "")
+
+	if got.Status != http.StatusRequestEntityTooLarge || got.Body["reportToken"] != nil {
+		t.Errorf("enrolling with a body over 4 KiB answered %d %v; want 413 and no report token", got.Status, got.Body)
 	}
 }
 
