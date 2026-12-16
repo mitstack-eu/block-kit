@@ -130,11 +130,11 @@ func TestStart_RefusesAServerHetznerReportsWithNoPublicAddressAndDeletesWhatItMa
 		if r.Request.Method != http.MethodPost || !strings.HasSuffix(r.Request.URL.Path, "/servers") {
 			return nil
 		}
-		var answer map[string]map[string]any
+		var answer map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&answer); err != nil {
 			return err
 		}
-		answer["server"]["public_net"] = map[string]any{"ipv4": nil}
+		answer["server"].(map[string]any)["public_net"] = map[string]any{"ipv4": nil}
 		body, err := json.Marshal(answer)
 		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		r.Header.Del("Content-Length")
