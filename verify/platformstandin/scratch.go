@@ -43,12 +43,12 @@ const (
 	serverType   = "cx23"
 	// startLimit bounds the wait for the server to boot, take the program and hold its certificate, which takes minutes.
 	startLimit = 10 * time.Minute
-	// closeLimit bounds a close, which waits on Hetzner's actions, whatever context the caller passes.
+	// closeLimit bounds each step of a close on its own, so a hung step leaves the next its time, within any earlier deadline of the caller's context.
 	closeLimit = time.Minute
 	sshAttempt = 15 * time.Second
 	// publishLimit bounds a publish to a stand-in that answers in milliseconds, whatever context the caller passes.
 	publishLimit = 30 * time.Second
-	// cutLimit bounds making the firewall and waiting for Hetzner to apply it, which takes seconds, whatever context the caller passes.
+	// cutLimit bounds making the firewall and waiting for Hetzner to apply it, which takes seconds, within any earlier deadline of the caller's context.
 	cutLimit = 5 * time.Minute
 )
 
@@ -171,17 +171,20 @@ func (s *Scratch) closeAfterFailure(ctx context.Context) error {
 // Close asks Hetzner to remove the run's outbound cuts from their servers and delete them, then the run's server and
 // SSH key, and touches nothing without the run's label.
 func (s *Scratch) Close(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, s.closeLimit)
-	defer cancel()
 	var errs []error
-	if err := s.hetzner.DeleteFirewalls(ctx, s.labels); err != nil {
-		errs = append(errs, fmt.Errorf("removing the run's outbound cut: %w", err))
-	}
-	if err := s.hetzner.DeleteServers(ctx, s.labels); err != nil {
-		errs = append(errs, fmt.Errorf("deleting the stand-in's server: %w", err))
-	}
-	if err := s.hetzner.DeleteSSHKeys(ctx, s.labels); err != nil {
-		errs = append(errs, fmt.Errorf("deleting the run's SSH key: %w", err))
+	for _, step := range []struct {
+		what   string
+		delete func(context.Context, map[string]string) error
+	}{
+		{"removing the run's outbound cut", s.hetzner.DeleteFirewalls},
+		{"deleting the stand-in's server", s.hetzner.DeleteServers},
+		{"deleting the run's SSH key", s.hetzner.DeleteSSHKeys},
+	} {
+		stepCtx, cancel := context.WithTimeout(ctx, s.closeLimit)
+		if err := step.delete(stepCtx, s.labels); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", step.what, err))
+		}
+		cancel()
 	}
 	return errors.Join(errs...)
 }

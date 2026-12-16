@@ -145,14 +145,26 @@ func (f *Fake) unmodelled(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fake) list(w http.ResponseWriter, r *http.Request, kind string) {
+	selector := r.URL.Query().Get("label_selector")
+	if err := supported(selector); err != nil {
+		f.t.Errorf("the Hetzner fake received %s %s: %v", r.Method, r.URL.RequestURI(), err)
+		Refuse(w, http.StatusNotImplemented, "not_implemented", err.Error())
+		return
+	}
 	matching := []any{}
 	for _, id := range slices.Sorted(maps.Keys(f.kinds[kind])) {
-		if labelsMatch(f.kinds[kind][id]["labels"].(map[string]any), r.URL.Query().Get("label_selector")) {
+		if labelsMatch(f.kinds[kind][id]["labels"].(map[string]any), selector) {
 			matching = append(matching, f.kinds[kind][id])
 		}
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	page = max(page, 1)
+	page := 1
+	if raw := r.URL.Query().Get("page"); raw != "" {
+		var err error
+		if page, err = strconv.Atoi(raw); err != nil || page < 1 {
+			Refuse(w, http.StatusBadRequest, "invalid_input", "page must be a whole number from 1")
+			return
+		}
+	}
 	from, to := min((page-1)*f.PerPage, len(matching)), min(page*f.PerPage, len(matching))
 	var next any
 	if to < len(matching) {
@@ -160,6 +172,17 @@ func (f *Fake) list(w http.ResponseWriter, r *http.Request, kind string) {
 	}
 	pagination := map[string]any{"page": page, "per_page": f.PerPage, "last_page": max(1, (len(matching)+f.PerPage-1)/f.PerPage), "total_entries": len(matching), "next_page": next}
 	reply(w, http.StatusOK, map[string]any{kind: matching[from:to], "meta": map[string]any{"pagination": pagination}})
+}
+
+// supported refuses a selector term other than key=value, the one form the fake matches.
+func supported(selector string) error {
+	for _, term := range strings.Split(selector, ",") {
+		k, v, found := strings.Cut(term, "=")
+		if term != "" && (!found || k == "" || strings.ContainsAny(k, "! ()") || strings.HasPrefix(v, "=")) {
+			return fmt.Errorf("label selector term %q is not of the form key=value, the only form the fake matches", term)
+		}
+	}
+	return nil
 }
 
 func labelsMatch(labels map[string]any, selector string) bool {
@@ -175,8 +198,21 @@ func labelsMatch(labels map[string]any, selector string) bool {
 	return true
 }
 
+// parseID answers 400 to an id that is not a number.
+func parseID(w http.ResponseWriter, rawID string) (int64, bool) {
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil {
+		Refuse(w, http.StatusBadRequest, "invalid_input", "the id must be a number")
+		return 0, false
+	}
+	return id, true
+}
+
 func (f *Fake) byID(w http.ResponseWriter, r *http.Request, kind, rawID string, body map[string]any) {
-	id, _ := strconv.ParseInt(rawID, 10, 64)
+	id, ok := parseID(w, rawID)
+	if !ok {
+		return
+	}
 	obj, ok := f.kinds[kind][id]
 	if !ok {
 		Refuse(w, http.StatusNotFound, "not_found", kind+" not found")
@@ -220,7 +256,7 @@ func (f *Fake) inUse(kind string, id int64) string {
 	return ""
 }
 
-// remove deletes a resource of any kind, and a server as Hetzner does: it leaves each firewall's applied_to, and its address goes with it while auto_delete is on and is otherwise left unassigned.
+// remove deletes a resource of any kind; the fake also drops a deleted server from each firewall's applied_to, and deletes its address while auto_delete is on or leaves it unassigned otherwise.
 func (f *Fake) remove(kind string, id int64) {
 	obj := f.kinds[kind][id]
 	delete(f.kinds[kind], id)
@@ -364,7 +400,10 @@ func (f *Fake) createFirewall(w http.ResponseWriter, body, labels map[string]any
 }
 
 func (f *Fake) removeFirewallFrom(w http.ResponseWriter, rawID string, body map[string]any) {
-	id, _ := strconv.ParseInt(rawID, 10, 64)
+	id, ok := parseID(w, rawID)
+	if !ok {
+		return
+	}
 	obj, ok := f.kinds[Firewalls][id]
 	if !ok {
 		Refuse(w, http.StatusNotFound, "not_found", "firewall not found")
@@ -401,7 +440,10 @@ func (f *Fake) newAction(command, now string) map[string]any {
 
 // readAction finishes the action, which Hetzner would have done by the time a waiter reads it.
 func (f *Fake) readAction(w http.ResponseWriter, rawID string) {
-	id, _ := strconv.ParseInt(rawID, 10, 64)
+	id, ok := parseID(w, rawID)
+	if !ok {
+		return
+	}
 	action, ok := f.actions[id]
 	if !ok {
 		Refuse(w, http.StatusNotFound, "not_found", "action not found")
@@ -456,9 +498,14 @@ func (f *Fake) Assign(id, serverID int64) {
 
 // Held gives the ids of each kind's resources the selector matches.
 func (f *Fake) Held(selector string) map[string][]int64 {
+	f.t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string][]int64{}
+	if err := supported(selector); err != nil {
+		f.t.Errorf("Held(%q): %v", selector, err)
+		return out
+	}
 	for kind, objs := range f.kinds {
 		for id, obj := range objs {
 			if labelsMatch(obj["labels"].(map[string]any), selector) {

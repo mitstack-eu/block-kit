@@ -735,8 +735,11 @@ own name: two tests that share one replace and delete each other's servers.
 
 A failed `Start` deletes the server and key it made, so only a test that never
 calls `Close` leaves them behind, and the next start of the same run deletes
-them. `Close` gives up after a minute whatever context your test passes, and
-its error says what it could not delete.
+them. `Close` gives each of its three steps a minute: removing the run's
+firewalls, then deleting its server, then deleting its SSH key. A step that
+runs out of time still leaves the next step its own minute, so a hung firewall
+removal does not leave the server running. A deadline on your test's context
+that comes sooner still applies. The error says what `Close` could not delete.
 
 ### What the stand-in answers
 
@@ -904,8 +907,8 @@ A test of what a server does when it cannot reach the platform calls
 run to that server, and returns once Hetzner has applied it. The firewall's
 one rule admits outbound ICMP, and Hetzner drops every outbound packet a
 firewall with an outbound rule does not admit, so every connection the server
-opens fails. `CutOutbound` gives up after five minutes whatever context your
-test passes, and its error names the server. `Close` removes the firewall from
+opens fails. `CutOutbound` gives up after five minutes, or sooner when your
+test's context has an earlier deadline, and its error names the server. `Close` removes the firewall from
 the server and deletes it, and leaves the server, which is your block's.
 
 ### Recording the connections a run opens
@@ -920,9 +923,12 @@ It needs `strace` on the machine. It lets that `strace` alone attach to the
 process, which a kernel that limits tracing to a parent requires. It fails
 without running `during` when `strace` does not attach within 30 seconds,
 naming what `strace` said. It also fails when `strace` exits before `during`
-returns for any reason, an interrupt from another process included, since part
-of the run then went unrecorded. When `during` returns, the capture interrupts
-`strace`, which detaches. A `strace` still running 30 seconds later is killed,
+returns, since part of the run then went unrecorded. That holds for an
+interrupt another process sends while `during` runs, too. When `during`
+returns, the capture interrupts `strace`, which detaches. One narrow window
+remains: an interrupt from another process that lands between the capture's
+check that `strace` still runs and its own interrupt looks the same as its own,
+so that run passes. A `strace` still running 30 seconds later is killed,
 and the capture fails naming what it said. The capture also fails when `strace`
 recorded a connection to an IP address that the capture could not read. When
 `during` ends its goroutine, as `t.Fatal` does, the capture still detaches

@@ -107,6 +107,7 @@ func attachStrace(trace string) (*straceRun, error) {
 	select {
 	case answer := <-answered:
 		if !answer.attached {
+			_ = c.cmd.Process.Kill()
 			return nil, fmt.Errorf("strace ended before it attached, and the capture needs %s installed and leave to trace this process: %s: %w",
 				stracePath, strings.Join(answer.said, "; "), cmp.Or(errors.Join(answer.err, c.cmd.Wait()), errors.New("it exited cleanly")))
 		}
@@ -147,27 +148,41 @@ func (c *straceRun) stop() error {
 	return c.err
 }
 
-// detach interrupts strace, which detaches and exits on SIGINT, and fails on any exit it did not cause by that interrupt.
+// detach interrupts strace, which detaches and exits on SIGINT, and fails on any exit it sees before sending that interrupt; a SIGINT from another process in the instant before its own still reads as a clean stop.
 func (c *straceRun) detach() error {
 	if c.exitedAlready() {
-		return c.endedEarly(<-c.exited)
+		exit, _ := c.reaped()
+		return c.endedEarly(exit)
 	}
 	if err := c.cmd.Process.Signal(os.Interrupt); err != nil {
-		if !errors.Is(err, os.ErrProcessDone) {
+		if errors.Is(err, os.ErrProcessDone) {
+			err = nil
+		} else {
 			_ = c.cmd.Process.Kill()
+			err = fmt.Errorf("interrupting strace: %w", err)
 		}
-		return c.endedEarly(<-c.exited)
+		exit, _ := c.reaped()
+		return c.endedEarly(errors.Join(err, exit))
 	}
+	exit, inTime := c.reaped()
+	switch {
+	case !inTime:
+		return fmt.Errorf("strace did not detach within %s of the interrupt, so the capture killed it: %s", detachLimit, bytes.TrimSpace(c.stderr.Bytes()))
+	case interrupted(exit):
+		return nil
+	default:
+		return c.endedEarly(exit)
+	}
+}
+
+// reaped returns strace's exit, and kills strace when that takes longer than detachLimit.
+func (c *straceRun) reaped() (exit error, inTime bool) {
 	select {
-	case err := <-c.exited:
-		if interrupted(err) {
-			return nil
-		}
-		return c.endedEarly(err)
+	case exit := <-c.exited:
+		return exit, true
 	case <-time.After(detachLimit):
 		_ = c.cmd.Process.Kill()
-		<-c.exited
-		return fmt.Errorf("strace did not detach within %s of the interrupt, so the capture killed it: %s", detachLimit, bytes.TrimSpace(c.stderr.Bytes()))
+		return <-c.exited, false
 	}
 }
 
@@ -178,7 +193,7 @@ func (c *straceRun) exitedAlready() bool {
 	}
 	stat, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(c.cmd.Process.Pid), "stat"))
 	if err != nil {
-		return true
+		return false
 	}
 	fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
 	return len(fields) > 0 && (fields[0][0] == 'Z' || fields[0][0] == 'X')
