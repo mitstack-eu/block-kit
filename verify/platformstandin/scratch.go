@@ -43,6 +43,8 @@ const (
 	// closeLimit bounds deleting the server after a start that failed, under a context the failure may have ended.
 	closeLimit = time.Minute
 	sshAttempt = 15 * time.Second
+	// publishLimit bounds a publish to a stand-in that answers in milliseconds, whatever context the caller passes.
+	publishLimit = 30 * time.Second
 )
 
 // locations are tried in order, each next one when Hetzner has no room for the server in the last.
@@ -50,7 +52,7 @@ var locations = []string{"nbg1", "fsn1", "hel1"}
 
 var runShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
-// Config starts a stand-in on the scratch Hetzner project for one run, which names its server's label.
+// Config names one run of the stand-in on the scratch Hetzner project, whose label marks the run's server.
 type Config struct {
 	Run string
 	// Getenv reads TokenVariable, and is os.Getenv when nil.
@@ -155,7 +157,7 @@ func (s *Scratch) Publish(ctx context.Context, subscriptionID, digest string) er
 	}
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: publishLimit}).Do(req)
 	if err != nil {
 		return fmt.Errorf("publishing the enrolment digest: %w", err)
 	}
@@ -234,8 +236,8 @@ func newHost(logf func(string, ...any)) (host, string, error) {
 	return h, "#cloud-config\n" + string(config) + "\n", nil
 }
 
-// deliverOverSSH builds the stand-in for the server, copies it there with the token, starts it, and returns once it
-// serves over a certificate this machine trusts.
+// deliverOverSSH returns only once the stand-in serves over a certificate this machine trusts, so a caller's first
+// request fails on the stand-in and never on trust.
 func deliverOverSSH(ctx context.Context, h host) error {
 	binary, err := buildProgram(ctx)
 	if err != nil {
@@ -247,6 +249,9 @@ func deliverOverSSH(ctx context.Context, h host) error {
 		return err
 	}
 	defer client.Close()
+	// The SSH sessions take no context, so closing the connection is what ends a copy or start that stalls.
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
 	program, err := os.Open(binary)
 	if err != nil {
 		return err
@@ -303,11 +308,11 @@ func buildProgram(ctx context.Context) (string, error) {
 func dialSSH(ctx context.Context, h host) (*ssh.Client, error) {
 	config := &ssh.ClientConfig{
 		User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(h.signer)}, HostKeyCallback: ssh.FixedHostKey(h.hostKey),
-		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, Timeout: sshAttempt,
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
 	}
 	address := net.JoinHostPort(h.address, "22")
 	for retries := 0; ; retries++ {
-		client, err := ssh.Dial("tcp", address, config)
+		client, err := dialSSHOnce(ctx, address, config)
 		if err == nil {
 			return client, nil
 		}
@@ -317,6 +322,29 @@ func dialSSH(ctx context.Context, h host) (*ssh.Client, error) {
 		case <-time.After(cloud.PollBackoff(retries)):
 		}
 	}
+}
+
+// dialSSHOnce bounds the handshake as well as the connect, since ssh.Dial's timeout covers the connect alone.
+func dialSSHOnce(ctx context.Context, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	attempt, cancel := context.WithTimeout(ctx, sshAttempt)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(attempt, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(attempt, func() { conn.Close() })
+	c, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	if !stop() {
+		if err == nil {
+			c.Close()
+		}
+		return nil, errors.Join(err, fmt.Errorf("the SSH handshake with %s took longer than %s", address, sshAttempt))
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
 }
 
 func runRemote(client *ssh.Client, command string, stdin io.Reader) error {
@@ -343,7 +371,7 @@ func awaitServing(ctx context.Context, client *ssh.Client, logf func(string, ...
 	if err != nil {
 		return err
 	}
-	if err := session.Start("journalctl -u " + unit + " -f -o cat --no-pager"); err != nil {
+	if err := session.Start("journalctl -u " + unit + " -f -n all -o cat --no-pager"); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { session.Close() })

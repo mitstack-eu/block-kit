@@ -152,7 +152,12 @@ func (p *Platform) enrol(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SubscriptionID string `json:"subscriptionId"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, enrolmentBodyLimit)).Decode(&in); err != nil || in.SubscriptionID == "" {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, enrolmentBodyLimit)).Decode(&in)
+	if maxErr := (*http.MaxBytesError)(nil); errors.As(err, &maxErr) {
+		refuse(w, http.StatusRequestEntityTooLarge, "enrolment body is over 4 KiB")
+		return
+	}
+	if err != nil || in.SubscriptionID == "" {
 		refuse(w, http.StatusBadRequest, "the enrolment body must be a JSON object with subscriptionId")
 		return
 	}
@@ -230,8 +235,8 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// judgeKeySetChange pins a report's first key set without proof and keeps the pinned set against any other. The platform also
-// takes a change a pinned key's jwksProof signs, which the stand-in refuses, since a block's sender keeps one key for its life.
+// judgeKeySetChange keeps the first key set a report pins against any later one, even one a pinned key's jwksProof signs,
+// which the platform takes, since a block's sender keeps one key for its life.
 func judgeKeySetChange(pinned json.RawMessage, report []byte) (json.RawMessage, bool) {
 	reported, ok := reportedKeySet(report)
 	if !ok || pinned != nil {

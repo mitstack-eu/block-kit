@@ -716,7 +716,7 @@ A failed `Start` deletes the server it made, so only a test that never calls
 | Route | What it answers |
 |---|---|
 | `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Records the enrolment token digest the block publishes, under the stand-in's token. The digest is the unpadded lowercase base32 SHA-256 of the token |
-| `POST /v1/cluster-enrolments` | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, and a spent one gets 409 |
+| `POST /v1/cluster-enrolments` | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
 | `POST /v1/cluster-reports` | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
 | `GET /v1/subscriptions/{id}/node-reports` | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under the stand-in's token |
 

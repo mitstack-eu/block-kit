@@ -35,8 +35,7 @@ const (
 	tokenFile            = "token"
 )
 
-// Serve runs the stand-in on the server at address: it answers Let's Encrypt's HTTP challenge on port 80, orders a
-// certificate for address, and serves the platform's routes on port 443 under the token kept in state.
+// Serve runs the stand-in under a Let's Encrypt certificate for address, with the token kept in state.
 func Serve(ctx context.Context, address netip.Addr, state string, logf func(string, ...any)) error {
 	token, err := os.ReadFile(filepath.Join(state, tokenFile))
 	if err != nil || len(strings.TrimSpace(string(token))) == 0 {
@@ -50,7 +49,11 @@ func Serve(ctx context.Context, address netip.Addr, state string, logf func(stri
 		}
 		http.NotFound(w, r)
 	})}
-	go func() { logf("the challenge listener stopped: %v", challengeServer.ListenAndServe()) }()
+	challengeListener, err := net.Listen("tcp", challengeServer.Addr)
+	if err != nil {
+		return fmt.Errorf("listening for Let's Encrypt's HTTP challenge: %w", err)
+	}
+	go func() { logf("the challenge listener stopped: %v", challengeServer.Serve(challengeListener)) }()
 	cert, err := orderCertificate(ctx, address, state, challenges, logf)
 	if err != nil {
 		return fmt.Errorf("the certificate for %s: %w", address, err)
@@ -68,8 +71,7 @@ func Serve(ctx context.Context, address netip.Addr, state string, logf func(stri
 	return server.ServeTLS(listener, "", "")
 }
 
-// orderCertificate orders a short-lived certificate for address from Let's Encrypt, answering its HTTP challenge through
-// challenges, and keeps it with its key in state, readable by root alone.
+// orderCertificate keeps the certificate it orders and its key in state, readable by root alone.
 func orderCertificate(ctx context.Context, address netip.Addr, state string, challenges *sync.Map, logf func(string, ...any)) (tls.Certificate, error) {
 	account, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
