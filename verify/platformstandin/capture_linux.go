@@ -28,6 +28,8 @@ const prSetPtracer = 0x59616d61
 var (
 	connectTo = regexp.MustCompile(`sin6?_port=htons\((\d+)\)[^}]*?"([0-9A-Fa-f.:]+)"`)
 	ipConnect = regexp.MustCompile(`connect\(\d+, \{sa_family=AF_INET6?,`)
+	// traceLine is each line strace -f -e trace=connect -e signal=none writes: a connect, finished or not, the rest of one, or a process's exit or signal.
+	traceLine = regexp.MustCompile(`^(\d+ +)?(connect\(\d+, (\{sa_family=|NULL|0x[0-9a-f]+)|<\.\.\. connect resumed>|\+\+\+ .* \+\+\+$|--- .* ---$)`)
 )
 
 var (
@@ -199,12 +201,12 @@ func (c *straceRun) detach() error {
 			return fmt.Errorf("interrupting strace: %w", errors.Join(err, killErr))
 		}
 		exit, _ := c.reaped()
-		return fmt.Errorf("interrupting strace: %w, so the capture killed it: %w\n%s", err, exit, c.stderr.said())
+		return fmt.Errorf("interrupting strace: %w, so the capture sent it a kill: %w\n%s", err, cmp.Or(exit, errors.New("it had exited cleanly")), c.stderr.said())
 	}
 	exit, inTime := c.reaped()
 	switch {
 	case !inTime:
-		return fmt.Errorf("strace did not detach within %s of the interrupt: %w\n%s", detachLimit, exit, c.stderr.said())
+		return fmt.Errorf("strace did not detach within %s of the interrupt: %w\n%s", detachLimit, cmp.Or(exit, errors.New("it then exited cleanly")), c.stderr.said())
 	case interrupted(exit):
 		return nil
 	default:
@@ -253,6 +255,11 @@ func interrupted(err error) bool {
 }
 
 func parseConnects(raw []byte) ([]netip.AddrPort, error) {
+	for line := range bytes.Lines(raw) {
+		if line = bytes.TrimSpace(line); len(line) > 0 && !traceLine.Match(line) {
+			return nil, fmt.Errorf("strace recorded a line the capture does not recognise, so strace's format may have changed: %q", line)
+		}
+	}
 	matches := connectTo.FindAllSubmatch(raw, -1)
 	if recorded := len(ipConnect.FindAll(raw, -1)); recorded != len(matches) {
 		return nil, fmt.Errorf("strace recorded %d connects to an IP address and the capture read %d, so the others could not be read", recorded, len(matches))
