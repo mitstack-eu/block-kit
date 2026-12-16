@@ -22,7 +22,7 @@ import (
 // dialTimeout bounds reaching the guard and reading its answer to a tunnel request.
 var dialTimeout = 10 * time.Second
 
-// Start points HTTPS_PROXY at a loopback forwarder when the copy's settings name a guard, and a copy calls it before any call out, since Go's standard client reads HTTPS_PROXY once.
+// Start points HTTPS_PROXY and https_proxy at a loopback forwarder and drops every NO_PROXY and ALL_PROXY in any case when the copy's settings name a guard, and a copy calls it before any call out, since Go's standard client reads its proxy settings once.
 func Start(ctx context.Context, logger *log.Logger) (string, error) {
 	guard := os.Getenv(egressnames.GuardAddressSetting)
 	if guard == "" {
@@ -49,9 +49,9 @@ func Start(ctx context.Context, logger *log.Logger) (string, error) {
 	}()
 	context.AfterFunc(ctx, func() { _ = server.Close() })
 	proxy := (&url.URL{Scheme: "http", Host: listener.Addr().String()}).String()
-	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
+	if err := pointProcessAt(proxy); err != nil {
 		_ = server.Close()
-		return "", fmt.Errorf("pointing HTTPS_PROXY at the egress forwarder: %w", err)
+		return "", fmt.Errorf("pointing every https proxy setting at the egress forwarder: %w", err)
 	}
 	return proxy, nil
 }
