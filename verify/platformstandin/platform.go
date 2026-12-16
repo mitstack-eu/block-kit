@@ -237,6 +237,11 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the report must be a JSON object")
 		return
 	}
+	from, err := senderAddress(r)
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "the stand-in could not read the address the report came from")
+		return
+	}
 	now := time.Now().UTC()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -259,7 +264,7 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 		sub.signed = true
 	}
 	sub.received++
-	kept := nodeReport{ReceivedAt: now, Body: stored, Verdict: verdict{ReportSignature: sig}, sequence: sub.received, from: senderAddress(r)}
+	kept := nodeReport{ReceivedAt: now, Body: stored, Verdict: verdict{ReportSignature: sig}, sequence: sub.received, from: from}
 	sub.reports = append([]nodeReport{kept}, sub.reports...)
 	if len(sub.reports) > reportsKept {
 		sub.reports = sub.reports[:reportsKept]
@@ -270,12 +275,12 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 }
 
 // senderAddress is the address a report came from, which names its server, since the stand-in serves with no proxy in front.
-func senderAddress(r *http.Request) netip.Addr {
+func senderAddress(r *http.Request) (netip.Addr, error) {
 	address, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return netip.Addr{}
+		return netip.Addr{}, err
 	}
-	return address.Addr().Unmap()
+	return address.Addr().Unmap(), nil
 }
 
 func readReportWait(query url.Values) (reportWait, error) {

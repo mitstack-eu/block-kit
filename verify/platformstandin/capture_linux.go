@@ -18,18 +18,23 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // prSetPtracer is Linux's PR_SET_PTRACER, which lets the named process attach to this one under Yama's ptrace scope 1.
 const prSetPtracer = 0x59616d61
 
-var connectTo = regexp.MustCompile(`sin6?_port=htons\((\d+)\)[^}]*?"([0-9A-Fa-f.:]+)"`)
+var (
+	connectTo = regexp.MustCompile(`sin6?_port=htons\((\d+)\)[^}]*?"([0-9A-Fa-f.:]+)"`)
+	ipConnect = regexp.MustCompile(`connect\(\d+, \{sa_family=AF_INET6?,`)
+)
 
-var onAttach = func(*straceRun) {}
+var (
+	onAttach = func(*straceRun) {}
+	procDir  = "/proc"
+)
 
-// CaptureConnects runs during with strace attached to this process and returns the address and port of every connect(2)
-// any of its threads or children made meanwhile, whether or not the connection opened. It fails when strace never
-// attaches, which leaves during unrun, or when strace exits before during returns, since part of the run went unrecorded.
+// CaptureConnects runs during with strace attached to this process and returns the address and port of every connect(2) any of its threads or children made meanwhile.
 func CaptureConnects(during func()) ([]netip.AddrPort, error) {
 	dir, err := os.MkdirTemp("", "connect-capture-")
 	if err != nil {
@@ -56,15 +61,21 @@ func CaptureConnects(during func()) ([]netip.AddrPort, error) {
 }
 
 type straceRun struct {
-	cmd    *exec.Cmd
+	cmd *exec.Cmd
+	// stderr is read only once exited has been received, which is after the copy into it ends.
 	stderr bytes.Buffer
 	exited chan error
 	once   sync.Once
 	err    error
 }
 
-// attachStrace returns once strace says it attached; its shell waits for this process's leave to be traced before it
-// becomes strace, so the attach never races the leave.
+type attachAnswer struct {
+	attached bool
+	said     []string
+	err      error
+}
+
+// attachStrace returns once strace says it attached, and its shell becomes strace only after this process lets it trace.
 func attachStrace(trace string) (*straceRun, error) {
 	c := &straceRun{exited: make(chan error, 1)}
 	c.cmd = exec.Command("sh", "-c", `read -r go && exec "$0" -f -e trace=connect -e signal=none -o "$1" -p "$2"`,
@@ -73,7 +84,7 @@ func attachStrace(trace string) (*straceRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := c.cmd.StderrPipe()
+	pipe, err := c.cmd.StderrPipe()
 	if err != nil {
 		return nil, err
 	}
@@ -90,41 +101,92 @@ func attachStrace(trace string) (*straceRun, error) {
 		_ = c.cmd.Process.Kill()
 		return nil, errors.Join(fmt.Errorf("telling strace to attach: %w", err), c.cmd.Wait())
 	}
-	var said []string
-	lines := bufio.NewScanner(stderr)
-	for lines.Scan() {
-		if strings.Contains(lines.Text(), "attached") {
-			go func() {
-				_, _ = io.Copy(&c.stderr, stderr)
-				c.exited <- c.cmd.Wait()
-			}()
-			return c, nil
+	stderr := bufio.NewReader(pipe)
+	answered := make(chan attachAnswer, 1)
+	go func() { answered <- awaitAttached(stderr) }()
+	select {
+	case answer := <-answered:
+		if !answer.attached {
+			return nil, fmt.Errorf("strace ended before it attached, and the capture needs %s installed and leave to trace this process: %s: %w",
+				stracePath, strings.Join(answer.said, "; "), cmp.Or(errors.Join(answer.err, c.cmd.Wait()), errors.New("it exited cleanly")))
 		}
-		said = append(said, lines.Text())
+	case <-time.After(attachLimit):
+		_ = c.cmd.Process.Kill()
+		answer := <-answered
+		_ = c.cmd.Wait()
+		return nil, fmt.Errorf("strace did not attach within %s, so the capture killed it: %s", attachLimit, strings.Join(answer.said, "; "))
 	}
-	return nil, fmt.Errorf("strace ended before it attached, and the capture needs %s installed and leave to trace this process: %s: %w",
-		stracePath, strings.Join(said, "; "), cmp.Or(errors.Join(lines.Err(), c.cmd.Wait()), errors.New("it exited cleanly")))
+	go func() {
+		_, _ = io.Copy(&c.stderr, stderr)
+		c.exited <- c.cmd.Wait()
+	}()
+	return c, nil
 }
 
-// stop interrupts strace, which detaches and exits on SIGINT, and fails when it had already exited any other way.
+func awaitAttached(stderr *bufio.Reader) attachAnswer {
+	var said []string
+	for {
+		line, err := stderr.ReadString('\n')
+		if strings.Contains(line, "attached") {
+			return attachAnswer{attached: true}
+		}
+		if line = strings.TrimSpace(line); line != "" {
+			said = append(said, line)
+		}
+		if errors.Is(err, io.EOF) {
+			return attachAnswer{said: said}
+		}
+		if err != nil {
+			return attachAnswer{said: said, err: err}
+		}
+	}
+}
+
 func (c *straceRun) stop() error {
-	c.once.Do(func() {
-		var err error
-		select {
-		case err = <-c.exited:
-		default:
-			if signalErr := c.cmd.Process.Signal(os.Interrupt); signalErr != nil {
-				err = signalErr
-			}
-			err = cmp.Or(err, <-c.exited)
-		}
-		if interrupted(err) {
-			return
-		}
-		c.err = fmt.Errorf("strace exited before the run ended, so part of the run went unrecorded: %w\n%s",
-			cmp.Or(err, errors.New("it exited cleanly")), bytes.TrimSpace(c.stderr.Bytes()))
-	})
+	c.once.Do(func() { c.err = c.detach() })
 	return c.err
+}
+
+// detach interrupts strace, which detaches and exits on SIGINT, and fails on any exit it did not cause by that interrupt.
+func (c *straceRun) detach() error {
+	if c.exitedAlready() {
+		return c.endedEarly(<-c.exited)
+	}
+	if err := c.cmd.Process.Signal(os.Interrupt); err != nil {
+		if !errors.Is(err, os.ErrProcessDone) {
+			_ = c.cmd.Process.Kill()
+		}
+		return c.endedEarly(<-c.exited)
+	}
+	select {
+	case err := <-c.exited:
+		if interrupted(err) {
+			return nil
+		}
+		return c.endedEarly(err)
+	case <-time.After(detachLimit):
+		_ = c.cmd.Process.Kill()
+		<-c.exited
+		return fmt.Errorf("strace did not detach within %s of the interrupt, so the capture killed it: %s", detachLimit, bytes.TrimSpace(c.stderr.Bytes()))
+	}
+}
+
+// exitedAlready reads the kernel's record as well as exited, since cmd.Wait reaps an exit some time after it happens.
+func (c *straceRun) exitedAlready() bool {
+	if len(c.exited) > 0 {
+		return true
+	}
+	stat, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(c.cmd.Process.Pid), "stat"))
+	if err != nil {
+		return true
+	}
+	fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+	return len(fields) > 0 && (fields[0][0] == 'Z' || fields[0][0] == 'X')
+}
+
+func (c *straceRun) endedEarly(err error) error {
+	return fmt.Errorf("strace exited before the run ended, so part of the run went unrecorded: %w\n%s",
+		cmp.Or(err, errors.New("it exited cleanly")), bytes.TrimSpace(c.stderr.Bytes()))
 }
 
 func interrupted(err error) bool {
@@ -137,8 +199,12 @@ func interrupted(err error) bool {
 }
 
 func parseConnects(raw []byte) ([]netip.AddrPort, error) {
+	matches := connectTo.FindAllSubmatch(raw, -1)
+	if recorded := len(ipConnect.FindAll(raw, -1)); recorded != len(matches) {
+		return nil, fmt.Errorf("strace recorded %d connects to an IP address and the capture read %d, so the others could not be read", recorded, len(matches))
+	}
 	var connects []netip.AddrPort
-	for _, m := range connectTo.FindAllSubmatch(raw, -1) {
+	for _, m := range matches {
 		address, err := netip.ParseAddr(string(m[2]))
 		if err != nil {
 			return nil, fmt.Errorf("strace recorded a connect to %q, which does not parse: %w", m[2], err)

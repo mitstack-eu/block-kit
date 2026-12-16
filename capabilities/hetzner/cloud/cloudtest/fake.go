@@ -2,6 +2,7 @@
 package cloudtest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,7 +17,7 @@ import (
 	"time"
 )
 
-// Kinds a test names in Held, Object, Drop and Created.
+// Kinds a test names in Object, Drop and Created, and finds as the keys of what Held returns.
 const (
 	Servers    = "servers"
 	Firewalls  = "firewalls"
@@ -108,8 +109,15 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var body map[string]any
-	raw, _ := io.ReadAll(r.Body)
-	_ = json.Unmarshal(raw, &body)
+	raw, err := io.ReadAll(r.Body)
+	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		err = json.Unmarshal(raw, &body)
+	}
+	if err != nil {
+		f.t.Errorf("the Hetzner fake could not read the body of %s %s: %v", r.Method, r.URL.RequestURI(), err)
+		Refuse(w, http.StatusBadRequest, "json_error", "the request body is not a JSON object")
+		return
+	}
 	switch {
 	case kind == actionsPath && r.Method == http.MethodGet && len(parts) == 2:
 		f.readAction(w, parts[1])
@@ -212,7 +220,7 @@ func (f *Fake) inUse(kind string, id int64) string {
 	return ""
 }
 
-// remove deletes a server as Hetzner does: its address goes with it while auto_delete is on, and is otherwise left unassigned.
+// remove deletes a resource of any kind, and a server as Hetzner does: it leaves each firewall's applied_to, and its address goes with it while auto_delete is on and is otherwise left unassigned.
 func (f *Fake) remove(kind string, id int64) {
 	obj := f.kinds[kind][id]
 	delete(f.kinds[kind], id)
@@ -481,7 +489,7 @@ func (f *Fake) Drop(kind string, id int64) {
 	delete(f.kinds[kind], id)
 }
 
-// Writes lists each write the fake applied or created, as "METHOD /v1/path", leaving out one it refused.
+// Writes lists each write the fake received, as "METHOD /v1/path", including one it went on to refuse, except a refused delete or update of an object.
 func (f *Fake) Writes() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

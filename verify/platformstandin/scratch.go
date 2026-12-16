@@ -32,7 +32,7 @@ import (
 const (
 	// TokenVariable is the process environment variable Start reads the scratch Hetzner project's API token from.
 	TokenVariable = "HCLOUD_SCRATCH_TOKEN"
-	// RunLabel is the Hetzner label that names a run's server and SSH key, the only ones Start replaces and Close deletes.
+	// RunLabel is the Hetzner label that names a run's server, SSH key and outbound cuts, the only ones Start replaces and Close deletes.
 	RunLabel = "platform-standin-run"
 
 	program      = "github.com/mitstack-eu/block-kit/cmd/platform-standin"
@@ -43,7 +43,7 @@ const (
 	serverType   = "cx23"
 	// startLimit bounds the wait for the server to boot, take the program and hold its certificate, which takes minutes.
 	startLimit = 10 * time.Minute
-	// closeLimit bounds deleting the server after a start that failed, under a context the failure may have ended.
+	// closeLimit bounds a close, which waits on Hetzner's actions, whatever context the caller passes.
 	closeLimit = time.Minute
 	sshAttempt = 15 * time.Second
 	// publishLimit bounds a publish to a stand-in that answers in milliseconds, whatever context the caller passes.
@@ -56,6 +56,9 @@ const (
 var outboundICMPOnly = []cloud.FirewallRule{{Direction: "out", Protocol: "icmp", DestinationIPs: []string{"0.0.0.0/0", "::/0"}}}
 
 var stracePath = "strace"
+
+// attachLimit and detachLimit bound strace's attach and its exit after the interrupt, each of which takes milliseconds.
+var attachLimit, detachLimit = 30 * time.Second, 30 * time.Second
 
 // locations are tried in order, each next one when Hetzner has no room for the server in the last.
 var locations = []string{"nbg1", "fsn1", "hel1"}
@@ -82,6 +85,7 @@ type Scratch struct {
 	labels        map[string]string
 	run           string
 	cutLimit      time.Duration
+	closeLimit    time.Duration
 }
 
 // ReportWait names the node report AwaitNodeReport returns: the subscription's first after the After sequence, from the
@@ -100,8 +104,7 @@ type host struct {
 	logf    func(string, ...any)
 }
 
-// Start deletes any server and SSH key a past start of the run left, makes new ones, and returns once the stand-in on the
-// server serves under a certificate this machine trusts. A failed start deletes the server and key it made.
+// Start replaces what a past start of the run left with a new server and SSH key, deleted again on failure, and returns once the stand-in there serves under a certificate this machine trusts.
 func (c Config) Start(ctx context.Context) (*Scratch, error) {
 	getenv := c.Getenv
 	if getenv == nil {
@@ -126,7 +129,7 @@ func (c Config) Start(ctx context.Context) (*Scratch, error) {
 	if deliver == nil {
 		deliver = deliverOverSSH
 	}
-	s := &Scratch{hetzner: cloud.NewAt(endpoint, token), labels: map[string]string{RunLabel: c.Run}, run: c.Run, cutLimit: cutLimit}
+	s := &Scratch{hetzner: cloud.NewAt(endpoint, token), labels: map[string]string{RunLabel: c.Run}, run: c.Run, cutLimit: cutLimit, closeLimit: closeLimit}
 	if err := s.Close(ctx); err != nil {
 		return nil, fmt.Errorf("clearing what an earlier start of run %s left: %w", c.Run, err)
 	}
@@ -162,14 +165,14 @@ func (c Config) Start(ctx context.Context) (*Scratch, error) {
 }
 
 func (s *Scratch) closeAfterFailure(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeLimit)
-	defer cancel()
-	return s.Close(ctx)
+	return s.Close(context.WithoutCancel(ctx))
 }
 
 // Close asks Hetzner to remove the run's outbound cuts from their servers and delete them, then the run's server and
 // SSH key, and touches nothing without the run's label.
 func (s *Scratch) Close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.closeLimit)
+	defer cancel()
 	var errs []error
 	if err := s.hetzner.DeleteFirewalls(ctx, s.labels); err != nil {
 		errs = append(errs, fmt.Errorf("removing the run's outbound cut: %w", err))

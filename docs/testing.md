@@ -735,7 +735,8 @@ own name: two tests that share one replace and delete each other's servers.
 
 A failed `Start` deletes the server and key it made, so only a test that never
 calls `Close` leaves them behind, and the next start of the same run deletes
-them.
+them. `Close` gives up after a minute whatever context your test passes, and
+its error says what it could not delete.
 
 ### What the stand-in answers
 
@@ -917,10 +918,15 @@ should. An address mapped from IPv4 into IPv6 comes back as plain IPv4.
 
 It needs `strace` on the machine. It lets that `strace` alone attach to the
 process, which a kernel that limits tracing to a parent requires. It fails
-without running `during` when `strace` never attaches, naming what `strace`
-said. It also fails when `strace` exits before `during` returns, since part of
-the run then went unrecorded. When `during` ends its goroutine, as `t.Fatal`
-does, the capture still detaches `strace`.
+without running `during` when `strace` does not attach within 30 seconds,
+naming what `strace` said. It also fails when `strace` exits before `during`
+returns for any reason, an interrupt from another process included, since part
+of the run then went unrecorded. When `during` returns, the capture interrupts
+`strace`, which detaches. A `strace` still running 30 seconds later is killed,
+and the capture fails naming what it said. The capture also fails when `strace`
+recorded a connection to an IP address that the capture could not read. When
+`during` ends its goroutine, as `t.Fatal` does, the capture still detaches
+`strace`.
 
 The code is in `verify/platformstandin`: `platform.go` holds the routes,
 `scratch.go` the start, close, report wait and outbound cut, `capture_linux.go`

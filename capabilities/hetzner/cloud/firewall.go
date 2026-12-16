@@ -57,6 +57,7 @@ type wireAction struct {
 
 const (
 	actionRunning = "running"
+	actionSuccess = "success"
 	actionError   = "error"
 )
 
@@ -150,8 +151,12 @@ func (c *Client) awaitActions(ctx context.Context, actions ...wireAction) error 
 			case <-time.After(PollBackoff(retries)):
 			}
 		}
-		if action.Status == actionError {
+		switch action.Status {
+		case actionSuccess:
+		case actionError:
 			return actionFailed(action)
+		default:
+			return fmt.Errorf("action %d ended with status %q, which is not success", action.ID, action.Status)
 		}
 	}
 	return nil
