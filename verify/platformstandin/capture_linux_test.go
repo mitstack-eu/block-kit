@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
@@ -27,16 +28,19 @@ const tracedConnects = `4242 connect(7, {sa_family=AF_INET, sin_port=htons(22), 
 // How the fake strace goes on once it has written its trace.
 const (
 	attachedUntilInterrupted = `echo 'strace: Process 4242 attached with 6 threads' >&2; exec tail -f /dev/null`
-	attachedThenExits        = `echo 'strace: Process 4242 attached' >&2; exit 1`
+	attachedThenExits        = `echo 'strace: Process 4242 attached' >&2; echo 'strace: lost the traced process' >&2; exit 1`
 	refusesTheAttach         = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exit 1`
 	marksTheInterrupt        = `echo 'strace: Process 4242 attached' >&2; trap 'kill $!; echo interrupted > "$0.stopped"; exit 0' INT; tail -f /dev/null & wait`
 )
 
-// fakeStrace stands in for strace: it records its arguments beside itself, writes trace where -o names, and then runs then.
+// pidfdOpen is Linux's pidfd_open, which the syscall package does not name.
+const pidfdOpen = 434
+
 func fakeStrace(t *testing.T, trace, then string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "strace")
 	script := "#!/bin/sh\n" +
+		`echo $$ > "$0.pid"` + "\n" +
 		`printf '%s\n' "$@" > "$0.args"` + "\n" +
 		`out=; while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done` + "\n" +
 		`cat "$0.trace" > "$out"` + "\n" +
@@ -49,6 +53,44 @@ func fakeStrace(t *testing.T, trace, then string) string {
 	}
 	platformstandin.SetStrace(t, path)
 	return path
+}
+
+func pidOf(t *testing.T, strace string) int {
+	t.Helper()
+	raw, err := os.ReadFile(strace + ".pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+// awaitExit returns once the process has exited, without reaping it, so the capture still reads how it ended.
+func awaitExit(t *testing.T, pid int) {
+	t.Helper()
+	fd, _, errno := syscall.Syscall(pidfdOpen, uintptr(pid), 0, 0)
+	if errno == syscall.ESRCH {
+		return
+	}
+	if errno != 0 {
+		t.Fatalf("opening a pidfd for process %d: %v", pid, errno)
+	}
+	defer syscall.Close(int(fd))
+	for {
+		var exited syscall.FdSet
+		exited.Bits[fd/64] |= 1 << (fd % 64)
+		_, err := syscall.Select(int(fd)+1, &exited, nil, nil, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("waiting for process %d to exit: %v", pid, err)
+		}
+		return
+	}
 }
 
 func TestCaptureConnects_ReturnsEachConnectStraceRecordedOfThisProcessWhileTheFunctionRan(t *testing.T) {
@@ -76,12 +118,39 @@ func TestCaptureConnects_ReturnsEachConnectStraceRecordedOfThisProcessWhileTheFu
 }
 
 func TestCaptureConnects_FailsWhenStraceExitsBeforeTheFunctionReturns(t *testing.T) {
-	fakeStrace(t, tracedConnects, attachedThenExits)
+	strace := fakeStrace(t, tracedConnects, attachedThenExits)
+
+	connects, err := platformstandin.CaptureConnects(func() { awaitExit(t, pidOf(t, strace)) })
+
+	if err == nil || !strings.Contains(err.Error(), "strace exited before the run ended") || !strings.Contains(err.Error(), "lost the traced process") || connects != nil {
+		t.Errorf("CaptureConnects with a strace that exits early = %v, %v; want no connects and an error saying strace exited before the run ended, with what it said after it attached", connects, err)
+	}
+}
+
+func TestCaptureConnects_FailsWhenAnotherProcessInterruptsStraceBeforeTheFunctionReturns(t *testing.T) {
+	strace := fakeStrace(t, tracedConnects, attachedUntilInterrupted)
+	awaitReaped := platformstandin.AwaitReapedStrace(t)
+
+	connects, err := platformstandin.CaptureConnects(func() {
+		if err := syscall.Kill(pidOf(t, strace), syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		awaitReaped()
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "strace exited before the run ended") || connects != nil {
+		t.Errorf("CaptureConnects with a strace another process interrupted during the run = %v, %v; want no connects and an error saying strace exited before the run ended", connects, err)
+	}
+}
+
+func TestCaptureConnects_FailsWhenAConnectToAnIPAddressCouldNotBeRead(t *testing.T) {
+	unreadable := tracedConnects + `4245 connect(10, {sa_family=AF_INET, sin_port=htons(22), sin_addr=inet_addr(unreadable)}, 16) = 0` + "\n"
+	fakeStrace(t, unreadable, attachedUntilInterrupted)
 
 	connects, err := platformstandin.CaptureConnects(func() {})
 
-	if err == nil || !strings.Contains(err.Error(), "strace exited before the run ended") || connects != nil {
-		t.Errorf("CaptureConnects with a strace that exits early = %v, %v; want no connects and an error saying strace exited before the run ended", connects, err)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || connects != nil {
+		t.Errorf("CaptureConnects over a trace with a connect whose address it cannot read = %v, %v; want no connects and an error saying one could not be read", connects, err)
 	}
 }
 

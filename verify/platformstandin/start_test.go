@@ -1,7 +1,5 @@
 package platformstandin_test
 
-// A scratch run refuses a missing token or address, makes its server with its own labelled SSH key, cuts a server's outbound traffic under its own limit, and replaces and deletes only its own server, key and firewall.
-
 import (
 	"bytes"
 	"context"
@@ -197,7 +195,6 @@ func started(t *testing.T, f *cloudtest.Fake, run string) *platformstandin.Scrat
 	return standIn
 }
 
-// appliedFirewalls gives the ids of the firewalls Hetzner applies to the server.
 func appliedFirewalls(t *testing.T, f *cloudtest.Fake, serverID int64) []int64 {
 	t.Helper()
 	server, ok := f.Object(cloudtest.Servers, serverID)

@@ -87,6 +87,32 @@ func TestCreateFirewall_FailsNamingHetznersErrorWhenTheApplyActionFails(t *testi
 	}
 }
 
+func TestCreateFirewall_FailsNamingTheStatusWhenAnActionEndsNeitherSucceededNorFailed(t *testing.T) {
+	for _, tc := range []struct{ name, answer, want string }{
+		{"an unknown status", `{"action": {"id": 1, "command": "apply_firewall", "status": "paused"}}`, `"paused"`},
+		{"no action member", `{}`, `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t)
+			server := f.AddServer("host-a", ours)
+			f.Hook = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/actions/") {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.answer))
+				return true
+			}
+
+			_, err := c.CreateFirewall(ctx, cloud.FirewallSpec{Name: "cut-a", Labels: ours, Rules: outboundICMPOnly, Servers: []int64{server}})
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("CreateFirewall when the action read answers %s = %v; want an error naming the status %s, since only success means applied", tc.answer, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDeleteFirewalls_RemovesEachOfTheseLabelsFromItsServersThenDeletesItAndKeepsOtherLabels(t *testing.T) {
 	f, c := newFake(t)
 	server := f.AddServer("host-a", ours)

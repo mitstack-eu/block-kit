@@ -93,7 +93,6 @@ func newKey(t *testing.T) ed25519.PrivateKey {
 	return key
 }
 
-// report is a sender's report whose jwks names keySetKey under kid.
 func report(keySetKey ed25519.PrivateKey) []byte {
 	return []byte(`{"checks":{"contract":"node-report/v1","names":[]},"jwks":` + string(reportproof.KeySet(kid, keySetKey.Public().(ed25519.PublicKey))) +
 		`,"madeAt":"` + time.Now().UTC().Format(time.RFC3339) + `","state":{"ready":true}}`)
@@ -276,16 +275,32 @@ func numbered(n int) []byte {
 	return []byte(`{"n":` + strconv.Itoa(n) + `,"state":{"ready":true}}`)
 }
 
-// sendFrom posts body under reportToken as a server at address does.
-func sendFrom(t *testing.T, standIn http.Handler, reportToken string, body []byte, address string) {
-	t.Helper()
+func postFrom(standIn http.Handler, reportToken string, body []byte, remoteAddr string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster-reports", strings.NewReader(string(body)))
-	req.RemoteAddr = address + ":40000"
+	req.RemoteAddr = remoteAddr
 	req.Header.Set("Authorization", "Bearer "+reportToken)
 	rec := httptest.NewRecorder()
 	standIn.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
+	return rec
+}
+
+func sendFrom(t *testing.T, standIn http.Handler, reportToken string, body []byte, address string) {
+	t.Helper()
+	if rec := postFrom(standIn, reportToken, body, address+":40000"); rec.Code != http.StatusNoContent {
 		t.Fatalf("posting the report from %s answered %d %s; want 204", address, rec.Code, rec.Body)
+	}
+}
+
+func TestReports_RefusesAReportWhoseSenderAddressCannotBeReadAndKeepsNone(t *testing.T) {
+	standIn, reportToken := enrolled(t)
+
+	rec := postFrom(standIn, reportToken, numbered(1), "pipe")
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("posting a report whose sender address is %q answered %d %s; want 500, since no held read could name its server", "pipe", rec.Code, rec.Body)
+	}
+	if kept := nodeReports(t, standIn).Reports; len(kept) != 0 {
+		t.Errorf("the stand-in kept %d reports; want none, so no report goes unattributed", len(kept))
 	}
 }
 
