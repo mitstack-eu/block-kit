@@ -684,7 +684,8 @@ if res.ExitCode != 0 {
 
 Some blocks make a server that enrols with the platform: at first boot it
 trades a one-use enrolment token for a report token, the bearer token it then
-sends its node reports under. Each report is signed, and carries the key set,
+sends its [node reports](helpers.md#signing-a-node-report) under. Each report
+is signed, and carries the [key set](helpers.md#signing-a-node-report),
 meaning the public keys its signatures check against. A block like that proves
 the path end to end only against a platform the server can reach.
 
@@ -695,20 +696,25 @@ project, a Hetzner Cloud project kept for tests that serves no user. So your
 test never calls the real platform. The stand-in judges each report's proof
 with the kit's own `reportproof.Verify`, which the platform calls too.
 
+The scratch project is a Hetzner Cloud project of your own. In the Hetzner
+Cloud console, open the project, then Security, then API tokens, and make a
+token with read and write rights. The stand-in makes and deletes servers and
+SSH keys with it, so keep the project for tests alone.
+
 ### How a run starts and ends
 
 A run is one start of the stand-in under the name your test gives it in
 `Config.Run`. The name labels everything the run makes, so the run deletes its
 own servers and keys and nothing else.
 
-1. `platformstandin.Config.Start` reads the scratch project's API token from
-   the process environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset,
-   `Start` fails naming the variable before it calls Hetzner.
+1. `platformstandin.Config.Start` reads that API token from the process
+   environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset, `Start`
+   fails naming the variable before it calls Hetzner.
 2. It deletes any server and SSH key labelled `platform-standin-run=<run>`,
    which an earlier start of the same run left.
 3. It registers a new SSH key with that label in the project's key store, and
-   makes a new `cx23` server carrying the label, whose root account admits that
-   key. A server made with no key from the store gets a root password instead.
+   makes a new server carrying the label, whose root account admits that key.
+   The server is a `cx23`, the smallest of Hetzner's shared x86 server types.
 4. The server boots with an SSH host key `Start` made, so the first
    connection checks the key instead of trusting whatever answers.
 5. `Start` builds the kit's `cmd/platform-standin` for Linux from your test's
@@ -727,17 +733,22 @@ them.
 
 ### What the stand-in answers
 
+Two routes answer only under the stand-in's token, which is `standIn.Token`.
+`Start` makes it fresh for each run, and your test sends it as the bearer
+token, in the `Authorization: Bearer` header.
+
 | Route | What it answers |
 |---|---|
-| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Records the enrolment token digest the block publishes, under the stand-in's token. The digest is the unpadded lowercase base32 SHA-256 of the token |
+| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Records the enrolment token digest the block publishes, under `standIn.Token`. The digest is the unpadded lowercase base32 SHA-256 of the token |
 | `POST /v1/cluster-enrolments` | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
 | `POST /v1/cluster-reports` | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
-| `GET /v1/subscriptions/{id}/node-reports` | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under the stand-in's token |
+| `GET /v1/subscriptions/{id}/node-reports` | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token` |
 
-The report judgement follows the platform. The first key set a report carries
-is pinned, meaning recorded as the set every later report must be signed by.
-A report whose `Mitstack-Report-Proof` header a pinned key signs is listed
-`signed`. A proof signed by another key is listed `refused` with the reason
+The report judgement follows the platform, which
+[Signing a node report](helpers.md#signing-a-node-report) describes. The first
+key set a report carries is pinned, meaning recorded as the set every later
+report must be signed by. A report whose `Mitstack-Report-Proof` header, the
+proof of the report, a pinned key signs is listed `signed`. A proof signed by another key is listed `refused` with the reason
 `reportproof.Verify` gives. A report with no proof is `unsigned` until the
 server first signs one, and `refused` after that.
 
@@ -787,11 +798,17 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Make your block's server from files as its subscribe does, then read
-	// standIn.Origin + "/v1/subscriptions/" + subscriptionID + "/node-reports"
-	// with standIn.Token as the bearer until its report is listed.
+	// Your block's own server-making code goes here, with files as the
+	// server's user data. Then read standIn.Origin + "/v1/subscriptions/" +
+	// subscriptionID + "/node-reports" with standIn.Token as the bearer.
 }
 ```
+
+The kit does every step of the example except the one marked by the comment.
+Making the server is the part left to your block: call the same code your
+block's subscribe calls to make its server, and give it `files` as the
+server's cloud-init user data. Then read the node reports until the server's
+report is listed.
 
 `subscriptionID` is any id your test makes up, since the stand-in serves only
 your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
