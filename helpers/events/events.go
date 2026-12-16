@@ -107,7 +107,6 @@ type Event struct {
 	Sequence int64
 }
 
-// Sink takes each event emitted under its context in place of the envelope's callback.
 type Sink func(context.Context, Event) error
 
 type sinkKey struct{}

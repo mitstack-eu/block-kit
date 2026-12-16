@@ -19,18 +19,13 @@ const (
 	// RenewEvery keeps a job's 60-second claim alive with two renewals to spare.
 	RenewEvery = 20 * time.Second
 	// ClaimLifetime is how long a claim lasts unrenewed, so how long a result is worth sending again.
-	ClaimLifetime = 60 * time.Second
-	// LogsDeadline is the time a logs read has, today and over the fetch loop alike.
-	LogsDeadline = 10 * time.Second
-	// TokenLifetime is the longest copy token the platform admits.
-	TokenLifetime = 10 * time.Minute
-	// FirstBackOff is the first wait after the platform could not answer, doubled on each failure up to LongestBackOff.
+	ClaimLifetime  = 60 * time.Second
+	LogsDeadline   = 10 * time.Second
+	TokenLifetime  = 10 * time.Minute
 	FirstBackOff   = time.Second
 	LongestBackOff = time.Minute
 
-	// fetchHold is how long the platform holds a fetch open while no job waits.
-	fetchHold = 50 * time.Second
-	// callTimeout bounds every request but a fetch, whose hold sets its own bound.
+	fetchHold   = 50 * time.Second
 	callTimeout = 20 * time.Second
 )
 
@@ -48,15 +43,11 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Config is how a copy reaches the platform; with no code and no stored key, Run does nothing.
+// Config is how a copy reaches the platform; the code is read only while no key is stored, and BlockID and Version, when set, are checked at enrolment.
 type Config struct {
-	// Origin is the platform's https origin.
-	Origin string
-	// EnrolmentCode is the one-hour code the console issues, read only when no key is stored.
-	EnrolmentCode string
-	// KeyFile holds the copy's private key and enrolment, written once with mode 0600.
-	KeyFile string
-	// BlockID and Version name the release the copy runs, which the platform checks at enrolment when set.
+	Origin           string
+	EnrolmentCode    string
+	KeyFile          string
 	BlockID, Version string
 	Client           *http.Client
 	Clock            Clock
@@ -121,7 +112,6 @@ func httpsOrigin(raw string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
-// copyClient is one enrolled copy talking to the platform.
 type copyClient struct {
 	cfg    Config
 	origin string
@@ -172,7 +162,6 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 	}
 }
 
-// errRetry marks a failure the platform or the network may recover from, which the loop waits out.
 var errRetry = errors.New("the platform could not answer")
 
 type backOff struct {
@@ -182,7 +171,6 @@ type backOff struct {
 
 func (b *backOff) reset() { b.next = 0 }
 
-// wait answers false when ctx ends first.
 func (b *backOff) wait(ctx context.Context) bool {
 	b.next = min(max(b.next*2, FirstBackOff), LongestBackOff)
 	select {
