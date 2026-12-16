@@ -51,8 +51,8 @@ func CaptureConnects(during func()) ([]netip.AddrPort, error) {
 		return nil, err
 	}
 	onAttach(c)
-	// The deferred stop detaches strace when during ends its goroutine, as t.Fatal does.
-	defer c.stop()
+	// The deferred stop detaches strace when during ends its goroutine, as t.Fatal does, when no caller receives its error.
+	defer func() { _ = c.stop() }()
 	during()
 	if err := c.stop(); err != nil {
 		return nil, err
