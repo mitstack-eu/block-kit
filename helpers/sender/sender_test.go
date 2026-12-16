@@ -246,12 +246,12 @@ func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentAndEnrolsAgainOnlyW
 	platform.codes["code-1"] = false
 	platform.mu.Unlock()
 
-	platform.place(op.job("job_2", op.body(map[string]any{"idempotencyKey": "idem-2"})))
+	platform.placeAfterStop(op.job("job_2", op.body(map[string]any{"idempotencyKey": "idem-2"})))
 	stop = startSender(t, op.h, platform.config("code-1", path))
 	restarted := platform.nextMessage("result")
 	require(t, stop() == nil, "the restarted run did not end cleanly")
 	restartEnrols := len(platform.requests("/v1/agent/enrol"))
-	platform.place(op.job("job_3", op.body(map[string]any{"idempotencyKey": "idem-3"})))
+	platform.placeAfterStop(op.job("job_3", op.body(map[string]any{"idempotencyKey": "idem-3"})))
 	startSender(t, op.h, platform.config("code-2", path))
 	result := platform.nextMessage("result")
 

@@ -53,6 +53,8 @@ type fakePlatform struct {
 	fetchAnswers []int
 	refuse       map[string][]int
 	moved        string
+	held         int
+	released     *sync.Cond
 
 	jobs     chan fakeJob
 	fetches  chan struct{}
@@ -66,6 +68,7 @@ func newFakePlatform(t *testing.T, validCodes ...string) *fakePlatform {
 	for _, c := range validCodes {
 		p.codes[c] = true
 	}
+	p.released = sync.NewCond(&p.mu)
 	p.srv = httptest.NewTLSServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.srv.Close)
 	return p
@@ -77,6 +80,16 @@ func (p *fakePlatform) config(code, keyFile string) sender.Config {
 }
 
 func (p *fakePlatform) place(j fakeJob) { p.jobs <- j }
+
+// placeAfterStop waits out the held fetches of a stopped copy first, since one that has not yet seen its client leave would take j and lose it.
+func (p *fakePlatform) placeAfterStop(j fakeJob) {
+	p.mu.Lock()
+	for p.held > 0 {
+		p.released.Wait()
+	}
+	p.mu.Unlock()
+	p.place(j)
+}
 
 func (p *fakePlatform) requests(path string) []taken {
 	p.mu.Lock()
@@ -179,7 +192,14 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	if len(p.fetchAnswers) > 0 {
 		answer, p.fetchAnswers = p.fetchAnswers[0], p.fetchAnswers[1:]
 	}
+	p.held++
 	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.held--
+		p.released.Broadcast()
+		p.mu.Unlock()
+	}()
 	p.fetches <- struct{}{}
 	if answer != 0 {
 		w.WriteHeader(answer)
