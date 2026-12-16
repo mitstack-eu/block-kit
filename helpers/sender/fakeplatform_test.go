@@ -75,18 +75,6 @@ func (p *fakePlatform) config(code, keyFile string) sender.Config {
 
 func (p *fakePlatform) place(j fakeJob) { p.jobs <- j }
 
-func (p *fakePlatform) expireCode(code string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.codes[code] = false
-}
-
-func (p *fakePlatform) failNextFetches(n int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.failFetches = n
-}
-
 func (p *fakePlatform) requests(path string) []taken {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -251,61 +239,33 @@ func decodeSegment(segment string, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
-// fakeClock fires each After once a test advances past it, so a renewal or a back-off runs without waiting.
-type fakeClock struct {
-	mu     sync.Mutex
-	now    time.Time
-	timers []fakeTimer
-	added  chan time.Duration
-}
+// fakeClock fires a timer only when a test fires it, so a renewal or a back-off runs without waiting.
+type fakeClock struct{ asked chan fakeTimer }
 
 type fakeTimer struct {
-	at time.Time
-	ch chan time.Time
+	d    time.Duration
+	fire chan time.Time
 }
 
-func newFakeClock() *fakeClock {
-	return &fakeClock{now: time.Now(), added: make(chan time.Duration, 256)}
-}
+func newFakeClock() *fakeClock { return &fakeClock{asked: make(chan fakeTimer, 256)} }
 
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
+func (c *fakeClock) Now() time.Time { return time.Now() }
 
 func (c *fakeClock) After(d time.Duration) <-chan time.Time {
-	c.mu.Lock()
-	ch := make(chan time.Time, 1)
-	c.timers = append(c.timers, fakeTimer{at: c.now.Add(d), ch: ch})
-	c.mu.Unlock()
-	c.added <- d
-	return ch
+	tm := fakeTimer{d: d, fire: make(chan time.Time, 1)}
+	c.asked <- tm
+	return tm.fire
 }
 
-func (c *fakeClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-	kept := c.timers[:0]
-	for _, tm := range c.timers {
-		if tm.at.After(c.now) {
-			kept = append(kept, tm)
-			continue
-		}
-		tm.ch <- c.now
-	}
-	c.timers = kept
-}
-
-// awaitTimer waits until the code under test asks for a timer of d, failing the test after five seconds.
-func (c *fakeClock) awaitTimer(t *testing.T, d time.Duration) {
+// fire waits for the code under test to ask for a timer of d and fires it, failing the test after five seconds.
+func (c *fakeClock) fire(t *testing.T, d time.Duration) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
-		case got := <-c.added:
-			if got == d {
+		case tm := <-c.asked:
+			if tm.d == d {
+				tm.fire <- time.Now()
 				return
 			}
 		case <-deadline:

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,10 +62,6 @@ func newTestOperator(t *testing.T, r handler.Resource, observer handler.Observer
 	return &testOperator{t: t, signer: s, h: h, at: at}
 }
 
-func atTime(at time.Time) func(*handler.Config) {
-	return func(c *handler.Config) { c.Now = func() time.Time { return at } }
-}
-
 func (o *testOperator) obo(subscriptionID, orgID, appID string) string {
 	o.t.Helper()
 	tok, err := webhook.MintOBO(o.signer.Private, o.signer.Kid,
@@ -96,22 +91,11 @@ func (o *testOperator) job(id string, body []byte) fakeJob {
 		Signature: o.signer.SignBody(body), IdempotencyKey: head.IdempotencyKey}
 }
 
-// call sends body as today's call does, over HTTP to the operator's /hook.
-func (o *testOperator) call(url string, body []byte) (int, []byte) {
-	o.t.Helper()
-	req, err := http.NewRequest(http.MethodPost, url+"/hook", bytes.NewReader(body))
-	if err != nil {
-		o.t.Fatal(err)
-	}
-	req.Header.Set("X-Mitstack-Key-Id", o.signer.Kid)
-	req.Header.Set("X-Mitstack-Signature-Ed25519", o.signer.SignBody(body))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		o.t.Fatalf("today's call: %v", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, raw
+// call sends body to the operator's /hook as today's call does.
+func (o *testOperator) call(body []byte) (int, []byte) {
+	rec := httptest.NewRecorder()
+	o.h.ServeHTTP(rec, o.signer.HookRequest(o.t, "/hook", body))
+	return rec.Code, rec.Body.Bytes()
 }
 
 // startSender runs the loop until the returned stop is called or the test ends, and stop answers what Run returned.
@@ -138,7 +122,6 @@ func startSender(t *testing.T, h http.Handler, cfg sender.Config) func() error {
 }
 
 func keyFile(t *testing.T) string {
-	t.Helper()
 	return filepath.Join(t.TempDir(), "sender-key.json")
 }
 
@@ -204,17 +187,17 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 	defer callback.Close()
 	fake := &kittest.FakeResource{}
 	op := newTestOperator(t, fake, fake)
-	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_SENDER_KEY_FILE": keyFile(t)}))
+	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_SENDER_KEY_FILE": keyFile(t),
+		"KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
 	cfg.Client = platform.srv.Client()
-	stop := startSender(t, op.h, cfg)
-	operator := httptest.NewServer(op.h)
-	defer operator.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	status, raw := op.call(operator.URL, op.body(map[string]any{"eventsCallback": map[string]any{
+	err := sender.Run(ctx, op.h, cfg)
+	status, raw := op.call(op.body(map[string]any{"eventsCallback": map[string]any{
 		"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
-	err := stop()
 
-	require(t, err == nil, "Run with no enrolment = %v; want nil", err)
+	require(t, err == nil, "Run with no enrolment and a service-account token mounted = %v; want nil, returned on its own", err)
 	resp, decodeErr := contract.DecodeResponse(raw)
 	if status != http.StatusOK || decodeErr != nil || resp.Pending {
 		t.Errorf("today's subscribe answered %d %s; want 200 with a settled answer", status, raw)
@@ -229,58 +212,17 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 	}
 }
 
-func TestRun_NeverAsksTheClusterTokenRouteWithOrWithoutAServiceAccountTokenMounted(t *testing.T) {
-	cases := []struct {
-		name       string
-		code       string
-		wantEnrols int
-	}{
-		{"an operator with no enrolment and a service-account token mounted makes no enrol request", "", 0},
-		{"an operator with a code and a service-account token mounted enrols with the code alone", "code-1", 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			platform := newFakePlatform(t, "code-1")
-			fake := &kittest.FakeResource{}
-			op := newTestOperator(t, fake, fake)
-			cfg := sender.ConfigFromEnv(env(map[string]string{
-				"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_ENROLMENT_CODE": tc.code, "MITSTACK_SENDER_KEY_FILE": keyFile(t),
-				"KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
-			}))
-			cfg.Client = platform.srv.Client()
-
-			if tc.code == "" {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				err := sender.Run(ctx, op.h, cfg)
-				require(t, err == nil, "Run with no code and a service-account token mounted = %v; want nil, returned on its own", err)
-			} else {
-				stop := startSender(t, op.h, cfg)
-				platform.awaitFetches(1)
-				_ = stop()
-			}
-
-			enrols := platform.requests("/v1/agent/enrol")
-			if len(enrols) != tc.wantEnrols {
-				t.Fatalf("the copy made %d enrol requests; want %d", len(enrols), tc.wantEnrols)
-			}
-			for _, e := range enrols {
-				if _, ok := e.body["serviceAccountToken"]; ok || e.body["code"] != tc.code {
-					t.Errorf("the enrol request carried %s; want the code %q and no serviceAccountToken", e.raw, tc.code)
-				}
-			}
-		})
-	}
-}
-
-func TestRun_AnOperatorWithACodeEnrolsFetchesAndAnswersAJob(t *testing.T) {
+func TestRun_AnOperatorWithACodeAndAServiceAccountTokenMountedEnrolsWithTheCodeAloneAndAnswersAJob(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	fake := &kittest.FakeResource{}
 	op := newTestOperator(t, fake, fake)
 	path := keyFile(t)
+	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_ENROLMENT_CODE": "code-1",
+		"MITSTACK_SENDER_KEY_FILE": path, "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
+	cfg.Client = platform.srv.Client()
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
-	startSender(t, op.h, platform.config("code-1", path))
+	startSender(t, op.h, cfg)
 	result := platform.nextMessage("result")
 
 	status, body := resultOf(t, result)
@@ -288,8 +230,10 @@ func TestRun_AnOperatorWithACodeEnrolsFetchesAndAnswersAJob(t *testing.T) {
 	if result["job"] != "job_1" || result["claim"] != 1.0 || status != http.StatusOK || err != nil || resp.Pending {
 		t.Errorf("the copy answered %v with %d %s; want job_1 under claim 1 answered 200 and settled", result, status, body)
 	}
-	if n := len(platform.requests("/v1/agent/enrol")); n != 1 {
-		t.Errorf("the copy enrolled %d times; want 1", n)
+	enrols := platform.requests("/v1/agent/enrol")
+	require(t, len(enrols) == 1, "the copy enrolled %d times; want 1", len(enrols))
+	if _, sent := enrols[0].body["serviceAccountToken"]; sent || enrols[0].body["code"] != "code-1" {
+		t.Errorf("the enrol request carried %s; want the code and no serviceAccountToken", enrols[0].raw)
 	}
 	info, statErr := os.Stat(path)
 	if statErr != nil || info.Mode().Perm() != 0o600 {
@@ -306,7 +250,7 @@ func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentFromItsStoredKey(t 
 	stop := startSender(t, op.h, platform.config("code-1", path))
 	platform.nextMessage("result")
 	require(t, stop() == nil, "the first run did not end cleanly")
-	platform.expireCode("code-1")
+	platform.codes["code-1"] = false
 	platform.place(op.job("job_2", op.body(map[string]any{"idempotencyKey": "idem-2"})))
 
 	startSender(t, op.h, platform.config("code-1", path))
@@ -447,8 +391,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySeconds(t *testing.T) {
 	held.awaitStarted(t, 1)
 	var renewals []map[string]any
 	for range 2 {
-		clock.awaitTimer(t, sender.RenewEvery)
-		clock.Advance(sender.RenewEvery)
+		clock.fire(t, sender.RenewEvery)
 		renewals = append(renewals, platform.nextMessage("renew"))
 	}
 	held.release <- struct{}{}
@@ -474,13 +417,11 @@ func TestRun_AFetchedJobIsAnsweredWithTheStatusAndBodyTodaysCallAnswers(t *testi
 			at, err := time.Parse(time.RFC3339, fields["createdAt"].(string))
 			require(t, err == nil, "the %s golden's createdAt: %v", name, err)
 			todays, fetched := &kittest.FakeResource{Count: 1}, &kittest.FakeResource{Count: 1}
-			today := newTestOperator(t, todays, todays, atTime(at))
-			fetchedOp := newTestOperator(t, fetched, fetched, atTime(at))
+			atTime := func(c *handler.Config) { c.Now = func() time.Time { return at } }
+			today, fetchedOp := newTestOperator(t, todays, todays, atTime), newTestOperator(t, fetched, fetched, atTime)
 			fields["obo"] = today.obo(fields["subscriptionId"].(string), fields["orgId"].(string), fields["appId"].(string))
 			body, _ := json.Marshal(fields)
-			operator := httptest.NewServer(today.h)
-			defer operator.Close()
-			wantStatus, wantBody := today.call(operator.URL, body)
+			wantStatus, wantBody := today.call(body)
 			platform := newFakePlatform(t, "code-1")
 			platform.place(fetchedOp.job("job_1", body))
 
@@ -512,7 +453,7 @@ func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) 
 
 func TestRun_AFetchAnswered503IsAskedAgainOnlyAfterABackOff(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.failNextFetches(1)
+	platform.failFetches = 1
 	fake := &kittest.FakeResource{}
 	op := newTestOperator(t, fake, fake)
 	clock := newFakeClock()
@@ -521,9 +462,8 @@ func TestRun_AFetchAnswered503IsAskedAgainOnlyAfterABackOff(t *testing.T) {
 
 	startSender(t, op.h, cfg)
 	platform.awaitFetches(1)
-	clock.awaitTimer(t, sender.FirstBackOff)
 	before := len(platform.requests("/v1/agent/fetch"))
-	clock.Advance(sender.FirstBackOff)
+	clock.fire(t, sender.FirstBackOff)
 	platform.awaitFetches(1)
 
 	if before != 1 {
