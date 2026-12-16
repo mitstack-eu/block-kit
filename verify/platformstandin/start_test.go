@@ -275,3 +275,27 @@ func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersWhateverContextT
 		t.Errorf("CutOutbound against a Hetzner that never answers = %v; want context.DeadlineExceeded, naming server %d", err, server)
 	}
 }
+
+func TestClose_GivesUpAtItsOwnLimitWhenHetznerNeverFinishesRemovingTheCutWhateverContextTheCallerPasses(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	server := f.AddServer("block-server", map[string]string{"role": "web"})
+	standIn := started(t, f, "run-a")
+	if err := standIn.CutOutbound(context.Background(), server); err != nil {
+		t.Fatalf("CutOutbound = %v", err)
+	}
+	f.Hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/actions/") {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"action": {"id": 1, "command": "remove_firewall", "status": "running"}}`))
+		return true
+	}
+	platformstandin.SetCloseLimit(standIn, 50*time.Millisecond)
+
+	err := standIn.Close(context.Background())
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Close while Hetzner never finishes removing the cut = %v; want context.DeadlineExceeded from Close's own limit", err)
+	}
+}

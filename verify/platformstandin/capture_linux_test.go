@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
 )
@@ -31,6 +32,8 @@ const (
 	attachedThenExits        = `echo 'strace: Process 4242 attached' >&2; echo 'strace: lost the traced process' >&2; exit 1`
 	refusesTheAttach         = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exit 1`
 	marksTheInterrupt        = `echo 'strace: Process 4242 attached' >&2; trap 'kill $!; echo interrupted > "$0.stopped"; exit 0' INT; tail -f /dev/null & wait`
+	neverAttaches            = `echo 'strace: still starting' >&2; exec tail -f /dev/null`
+	ignoresTheInterrupt      = `trap '' INT; echo 'strace: Process 4242 attached' >&2; echo 'strace: still tracing' >&2; exec tail -f /dev/null`
 )
 
 // pidfdOpen is Linux's pidfd_open, which the syscall package does not name.
@@ -141,6 +144,34 @@ func TestCaptureConnects_FailsWhenAnotherProcessInterruptsStraceBeforeTheFunctio
 	if err == nil || !strings.Contains(err.Error(), "strace exited before the run ended") || connects != nil {
 		t.Errorf("CaptureConnects with a strace another process interrupted during the run = %v, %v; want no connects and an error saying strace exited before the run ended", connects, err)
 	}
+}
+
+func TestCaptureConnects_GivesUpAtItsAttachLimitAndStopsStraceNamingWhatItSaid(t *testing.T) {
+	strace := fakeStrace(t, "", neverAttaches)
+	platformstandin.SetCaptureLimits(t, 50*time.Millisecond, time.Minute)
+	ran := false
+
+	_, err := platformstandin.CaptureConnects(func() { ran = true })
+
+	if err == nil || !strings.Contains(err.Error(), "did not attach within") || !strings.Contains(err.Error(), "still starting") {
+		t.Errorf("CaptureConnects with a strace that never attaches = %v; want an error saying it did not attach within the limit, with what it said", err)
+	}
+	if ran {
+		t.Error("the function ran though strace never attached; want it never run")
+	}
+	awaitExit(t, pidOf(t, strace))
+}
+
+func TestCaptureConnects_GivesUpAtItsDetachLimitAndStopsStraceNamingWhatItSaid(t *testing.T) {
+	strace := fakeStrace(t, "", ignoresTheInterrupt)
+	platformstandin.SetCaptureLimits(t, time.Minute, 50*time.Millisecond)
+
+	_, err := platformstandin.CaptureConnects(func() {})
+
+	if err == nil || !strings.Contains(err.Error(), "did not detach within") || !strings.Contains(err.Error(), "still tracing") {
+		t.Errorf("CaptureConnects with a strace that ignores the interrupt = %v; want an error saying it did not detach within the limit, with what it said", err)
+	}
+	awaitExit(t, pidOf(t, strace))
 }
 
 func TestCaptureConnects_FailsWhenAConnectToAnIPAddressCouldNotBeRead(t *testing.T) {
