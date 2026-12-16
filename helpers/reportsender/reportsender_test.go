@@ -53,6 +53,8 @@ type answer struct {
 	status                                     int
 	retryAfter, location, body, raw, reportRaw string
 	hangUp                                     bool
+	// retryAfterIn asks for a wait as the HTTP date that far past the answer, built when the fake answers as a real platform builds it.
+	retryAfterIn time.Duration
 }
 
 type request struct {
@@ -92,6 +94,9 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, r *http.Request) {
 	if next.hangUp || next.raw != "" {
 		answerRaw(w, next.raw)
 		return
+	}
+	if next.retryAfterIn != 0 {
+		next.retryAfter = time.Now().Add(next.retryAfterIn).UTC().Format(http.TimeFormat)
 	}
 	for name, value := range map[string]string{"Retry-After": next.retryAfter, "Location": next.location} {
 		if value != "" {
@@ -440,8 +445,7 @@ func TestSender_CallsNoMoreUntilTheWaitARefusalAskedForEndsAtMostTheLongestWaitA
 		wait     time.Duration
 	}{
 		{"a 429 asking for 120 seconds", answer{status: http.StatusTooManyRequests, retryAfter: "120"}, false, 2 * time.Minute},
-		{"a 503 asking for a time two minutes ahead", answer{status: http.StatusServiceUnavailable,
-			retryAfter: time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)}, false, 2 * time.Minute},
+		{"a 503 asking for a time two minutes ahead", answer{status: http.StatusServiceUnavailable, retryAfterIn: 2 * time.Minute}, false, 2 * time.Minute},
 		{"a 503 asking for a day", answer{status: http.StatusServiceUnavailable, retryAfter: "86400"}, false, 0},
 		{"a 429 asking for more seconds than a number holds", answer{status: http.StatusTooManyRequests, retryAfter: strings.Repeat("9", 5000)}, false, 0},
 		{"a 429 asking for 7 seconds behind 5000 zeros", answer{status: http.StatusTooManyRequests, retryAfter: strings.Repeat("0", 5000) + "7"}, false, 7 * time.Second},
