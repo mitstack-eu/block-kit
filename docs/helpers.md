@@ -247,15 +247,15 @@ An event is advisory: the platform shows it, and no decision waits on it.
 `events.ScrubDetail` cuts each `key=value` or `key: value` pair whose key names
 a secret from a detail before the callback sends it.
 
-`events.CutSecrets(text, secrets...)` is the kit's one secret filter for a
-message a running operator sends the platform on its own, which [Fetching a
-copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
-describes. It cuts each
+`events.CutSecrets(text, secrets...)` is the filter for a message a running
+operator sends the platform on its own, which [Fetching a copy's jobs from the
+platform](#fetching-a-copys-jobs-from-the-platform) describes. It cuts each
 value of four characters or more you pass it, then each secret shape it knows,
-and returns how many cuts it made. The shapes are those pairs, a bearer token,
-a JSON web token, a private key block, a GitHub, AWS, Stripe or Slack token,
-and the password in a URL. The callback keeps the narrower `ScrubDetail`, so an
-operator with no enrolment sends the events it sent before.
+and returns how many cuts it made. The shapes are the `key=value` pairs
+`ScrubDetail` cuts, a bearer token, a JSON web token, a private key block, a
+GitHub, AWS, Stripe or Slack token, and the password in a URL. The callback
+keeps the narrower `ScrubDetail`, so an operator that does not fetch its own
+jobs sends the events it sent before.
 
 Each event carries a `sequence`, a whole number the helper sets, so your code
 passes nothing for it. Every call the platform sends carries an idempotency
@@ -298,13 +298,23 @@ each commit it lands on a host's repository this way.
 
 ## Fetching a copy's jobs from the platform
 
-`helpers/sender` lets a copy of your operator fetch its own jobs from the
-platform and send back each answer, so the platform never has to open a
-connection to it. A copy is one running process of your operator. A release is
-one version of your block, and every copy belongs to one release. A job is one
-signed lifecycle call the platform would otherwise send to the operator's
-`/hook`. A copy with no enrolment keeps serving those calls unchanged:
-`sender.Run` returns at once, and the platform keeps calling its `/hook`.
+A copy is one running process of your operator. `helpers/sender` lets a copy
+fetch its own jobs from the platform and send back each answer, so the platform
+never has to open a connection to it. A release is one version of your block,
+and every copy belongs to one release. A job is one signed lifecycle call the
+platform would otherwise send to the operator's `/hook`. An enrolment is the
+platform's record that a copy's key may fetch its release's jobs, which the
+copy gets once with an enrolment code. A copy with no enrolment keeps serving
+lifecycle calls unchanged: `sender.Run` returns at once, and the platform keeps
+calling its `/hook`.
+
+Event messages need a platform release that takes them. Until it ships, the
+platform's send route takes only the job's result and its claim renewals, so a
+copy fetching its own jobs loses its progress events. You can tell which case
+you are in from the copy's log: while the platform refuses event messages, the
+sender logs each one as not sent, with an answer of 400 whose text reads
+`the message must be a JSON object with job, claim and kind`. Give a copy an
+enrolment code only once that line stops appearing for a test copy.
 
 ### Starting the sender
 
@@ -326,7 +336,7 @@ the platform enrols no copy with one.
 | Setting | What it holds |
 |---|---|
 | `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
-| `MITSTACK_ENROLMENT_CODE` | The one-hour code an admin of the block's org asks for in the mitstack console, the API or MCP, for one block and version |
+| `MITSTACK_ENROLMENT_CODE` | The one-hour code an admin of the block's org asks for, for one block and version, in the mitstack console, the API, or mitstack's MCP server, the tool interface an AI assistant uses |
 | `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
 
 `sender.Run` refuses an origin that is not https or that carries a user, a path
@@ -364,7 +374,7 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
 2. The platform holds that request up to 50 seconds while no job waits. That
    held request is the loop's wait, so the copy never asks on a timer. An empty
    answer that comes back within a second waits a second before the next ask.
-3. A job arrives as the signed body the webhook call would carry. The sender
+3. A job arrives as the signed body the lifecycle call would carry. The sender
    runs it through your handler inside the process, at `/hook`, or at `/logs`
    for a logs read. A logs read gets 10 seconds to answer, the same limit the
    platform's own call to `/logs` has. A handler that panics answers 500.
@@ -374,7 +384,8 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    the platform has taken none of for 60 seconds stops the job, since the
    platform hands it to another copy.
 5. The sender sends your handler's status and body back as the job's result,
-   which the platform treats as the webhook call's answer.
+   a `result` message to `POST /v1/agent/send`, which the platform treats as
+   the lifecycle call's answer.
 
 A copy holds at most eight jobs, `sender.MaxJobs`, and asks for no other until
 it answers one.
@@ -395,8 +406,9 @@ values cannot be read, so `events.CutWhole` replaces all that text with
 ```
 
 A message's `kind` says what it reports, and its facts are named values beside
-its text. `contract.CheckFacts` holds the facts each `kind` may carry, so the
-platform can refuse a message whose facts fail it:
+its text. The emit functions in `helpers/events` take text alone, so a message
+the sender sends carries no facts today. `contract.CheckFacts` holds the facts
+each `kind` may carry, the schema the platform checks a message against:
 
 | A message of `kind` | May carry |
 |---|---|
@@ -405,26 +417,22 @@ platform can refuse a message whose facts fail it:
 | `failed` | None |
 | `unhealthy` | `resource` as text |
 
-The send route takes `result` and `renew` messages today, and takes these event
-messages once the platform's own change ships. Until then the platform refuses
-each event message, and the sender logs the refusal and carries on with the
-job. So give a copy an enrolment code only once the platform takes event
-messages, or it loses its events.
-
 ### When the platform cannot answer
 
 A fetch, an enrolment or a result that the network or a 5xx answer fails is
 asked again after a wait. The wait starts at one second and doubles up to a
 minute. A fetch answered 429 is asked again the same way. So is a fetch
-answered 403, which means the platform has not yet verified the release the
-copy enrolled for; the copy starts taking jobs once it does. A result is sent
-again only while its claim can still hold.
+answered 403, which the platform gives while it holds no verified record of the
+copy's release. The sender logs each such answer with the platform's text, and
+the copy starts taking jobs once the platform has verified that release. A
+result is sent again only while its claim can still hold.
 
 A 401 on a fetch ends `sender.Run` with an error, since the copy's enrolment is
-gone, and the copy logs that it needs a new enrolment code and its key file
-removed. A redirect on an enrolment or a fetch also ends it. A 409 on any message stops the
-job, since the claim it was sent under is no longer current. An event the
-platform refuses is logged and not sent again.
+gone. The copy logs that it needs a new enrolment code, and you then delete its
+key file and give it a new code. A redirect on an enrolment or a fetch also
+ends the run. A 409 on any message stops the job, since the claim it was sent
+under is no longer current. An event the platform refuses is logged and not
+sent again.
 
 The code lives in `helpers/sender/sender.go`, `enrol.go` and `job.go`, and
 `helpers/sender/sender_test.go` drives it against a fake of the platform's
