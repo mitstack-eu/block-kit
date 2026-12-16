@@ -241,8 +241,15 @@ your code send more of them during long work. `events.EmitProgress(ctx,
 detail)`, `events.EmitCompleted(ctx)` and `events.EmitFailed(ctx, detail)` post
 an advisory event to the request's events callback, the URL and token the
 platform puts in every request. They do nothing when the request carries no
-callback, and `events.ScrubDetail` removes secret-shaped `key=value` pairs from
-a detail before it leaves the process.
+callback.
+
+`events.ScrubDetail` cuts each secret shape the kit knows from a detail before
+it leaves the process. The shapes are a `key=value` pair whose key names a
+secret, a bearer token, a JSON web token, a private key block, a GitHub, AWS,
+Stripe or Slack token, and the password in a URL. `events.CutSecrets(text,
+secrets...)` is that one filter. It also cuts each value of four characters or
+more you pass it, and returns how many cuts it made. The platform runs the same
+function on every message a copy sends.
 
 Each event carries a `sequence`, a whole number the helper sets, so your code
 passes nothing for it. Every call the platform sends carries an idempotency
@@ -282,6 +289,109 @@ reached, or the request carries no callback. Log that error and carry on with
 the commit, never undoing or failing it, since the reader's own timer still
 takes it. `hostRepo.commit` in `helpers/dockerhost` reports
 each commit it lands on a host's repository this way.
+
+## Fetching a copy's jobs from the platform
+
+`helpers/sender` lets a copy of your operator fetch its own jobs from the
+platform and send back each answer, so the platform never has to open a
+connection to it. A copy is one running process of your operator. A copy with
+no enrolment behaves as it does today: `sender.Run` returns at once, and the
+platform keeps calling its `/hook`.
+
+### Starting the sender
+
+Start `sender.Run` beside your server, with the handler that serves `/hook`:
+
+```go
+go func() {
+	if err := sender.Run(ctx, h, sender.ConfigFromEnv(os.Getenv)); err != nil {
+		log.Printf("sender stopped: %v", err)
+	}
+}()
+```
+
+`sender.ConfigFromEnv` reads three settings. It reads no Kubernetes
+service-account token, since the platform enrols no copy with one.
+
+| Setting | What it holds |
+|---|---|
+| `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
+| `MITSTACK_ENROLMENT_CODE` | The one-hour code the console issues for your block's release |
+| `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
+
+`sender.Run` refuses an origin that is not https, a code with no key file, and
+a key file another user can read, all before it sends any request.
+
+### How a copy enrols
+
+1. With a code and no stored key, the copy makes an Ed25519 key pair.
+2. It sends the public half and the code to `POST /v1/agent/enrol`.
+3. It writes the private key and the enrolment id the platform answers to the
+   key file, with mode 0600.
+4. From then on the key proves the copy, so a restart after the code's hour
+   keeps its enrolment.
+
+A refused code ends `sender.Run` with `sender.ErrEnrolmentRefused`, and the
+copy logs that it needs a new enrolment code. The enrol request looks like
+this:
+
+```json
+{"code": "<the console's code>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04"}
+```
+
+### How a copy serves a job
+
+1. The copy asks `POST /v1/agent/fetch`, carrying nothing but a token its key
+   signs. The platform alone decides which release's line the copy reaches.
+2. The platform holds that request up to 50 seconds while no job waits. That
+   held request is the loop's only wait, so the copy never asks on a timer.
+3. A job arrives as the signed body today's call carries. The sender runs it
+   through your handler inside the process, at `/hook`, or at `/logs` for a
+   logs read, which has 10 seconds as it does today.
+4. While the job runs, the sender renews its claim every 20 seconds. A claim
+   lasts 60 seconds, so a copy that dies returns its jobs to the line within a
+   minute.
+5. The sender sends your handler's status and body back as the job's result,
+   which the platform treats as today's answer.
+
+A copy holds at most eight jobs, `sender.MaxJobs`, and asks for no other until
+it answers one.
+
+### What a copy sends while a job runs
+
+An event your code emits through `helpers/events` during a fetched job goes to
+`POST /v1/agent/send` as a message, in place of the request's events callback.
+The sender runs `events.CutMessage` on each message first. It cuts every secret
+value the job's request carries, and every secret shape, from the text and
+from each fact that holds text. A progress message looks like this:
+
+```json
+{"kind": "progress", "job": "job_8f2c", "claim": 2, "sequence": 1797426820503582,
+ "at": "2026-12-01T17:02:11Z", "text": "Applied 3 of 7 resources"}
+```
+
+A message's `kind` says what it reports, and its facts are named values beside
+its text. `contract.CheckFacts` holds the facts each `kind` may carry, and the
+platform refuses a message whose facts fail it:
+
+| A message of `kind` | May carry |
+|---|---|
+| `progress` | `stage` as text, and `done` and `of` as whole numbers of zero or more |
+| `completed` | None |
+| `failed` | None |
+| `unhealthy` | `resource` as text |
+
+### When the platform cannot answer
+
+A fetch, an enrolment or a result that the network or a 5xx answer fails is
+asked again after a wait. The wait starts at one second and doubles up to a
+minute. A result is sent again only while its claim can still hold. A 401 on a
+fetch ends `sender.Run`, since the copy's enrolment is gone. A 409 on any
+message stops the job, since another copy holds it now.
+
+The code lives in `helpers/sender/sender.go`, `enrol.go` and `job.go`, and
+`helpers/sender/sender_test.go` drives it against a fake of the platform's
+three routes.
 
 ## Reading each thing once in a request
 

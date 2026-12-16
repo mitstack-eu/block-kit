@@ -13,7 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
+	"github.com/mitstack-eu/block-kit/helpers/safe"
 )
 
 // Callback carries the ingest URL and bearer token mitstack injects into the signed webhook envelope.
@@ -98,7 +100,27 @@ func EmitCompleted(ctx context.Context) error { return emit(ctx, "completed", ""
 
 func EmitFailed(ctx context.Context, detail string) error { return emit(ctx, "failed", detail) }
 
+// Event is one event as a Sink takes it, its detail not yet filtered, since the sink knows the secrets of the job it serves.
+type Event struct {
+	Status   string
+	Detail   string
+	Sequence int64
+}
+
+// Sink takes each event emitted under its context in place of the envelope's callback.
+type Sink func(context.Context, Event) error
+
+type sinkKey struct{}
+
+// WithSink sends each event emitted under ctx to sink, and none to a callback the request carries.
+func WithSink(ctx context.Context, sink Sink) context.Context {
+	return context.WithValue(ctx, sinkKey{}, sink)
+}
+
 func emit(ctx context.Context, status, detail string) error {
+	if sink, ok := ctx.Value(sinkKey{}).(Sink); ok && sink != nil {
+		return sink(ctx, Event{Status: status, Detail: detail, Sequence: nextSequence()})
+	}
 	env, ok := ctx.Value(envelopeKey{}).(*Envelope)
 	if !ok || env == nil || env.Callback == nil {
 		return nil
@@ -134,17 +156,85 @@ func emit(ctx context.Context, status, detail string) error {
 	return nil
 }
 
-var secretLikeKeyPattern = regexp.MustCompile(`(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=]\s*\S+`)
+const redacted = "[REDACTED]"
 
-var assignSepPattern = regexp.MustCompile(`[:=]`)
+// secretShape is a secret a text is cut of with no value to look for: the part group names, the whole match when it is 0, gives way to with.
+type secretShape struct {
+	pattern *regexp.Regexp
+	group   int
+	with    string
+}
 
-// ScrubDetail redacts secret-shaped `key=value` and `key: value` assignments from a detail before it leaves the process.
-func ScrubDetail(detail string) string {
-	return secretLikeKeyPattern.ReplaceAllStringFunc(detail, func(match string) string {
-		idx := assignSepPattern.FindStringIndex(match)
-		if idx == nil {
-			return match
+// secretShapes runs a private key block first, so no shorter shape splits one and leaves the rest readable.
+var secretShapes = []secretShape{
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), 0, redacted},
+	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s@/]+)@`), 1, redacted},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`), 0, redacted},
+	{regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}`), 0, redacted},
+	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), 0, redacted},
+	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), 0, redacted},
+	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0, redacted},
+	{regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)`), 1, redacted},
+	{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted},
+}
+
+// CutSecrets is the one secret filter: it cuts each of secrets the text holds, then each secret shape, and counts the cuts it made.
+func CutSecrets(text string, secrets ...string) (string, int) {
+	before := strings.Count(text, redacted)
+	text = safe.Scrub(text, secrets...)
+	cuts := strings.Count(text, redacted) - before
+	for _, shape := range secretShapes {
+		var n int
+		text, n = shape.cut(text)
+		cuts += n
+	}
+	return text, cuts
+}
+
+// cut leaves a part that already starts with the marker, so a value cut once is not counted again.
+func (s secretShape) cut(text string) (string, int) {
+	var out strings.Builder
+	var last, cuts int
+	for _, m := range s.pattern.FindAllStringSubmatchIndex(text, -1) {
+		start, end := m[2*s.group], m[2*s.group+1]
+		if start < 0 || strings.HasPrefix(strings.TrimSpace(text[start:end]), redacted) {
+			continue
 		}
-		return match[:idx[1]] + " [REDACTED]"
-	})
+		out.WriteString(text[last:start])
+		out.WriteString(s.with)
+		last = end
+		cuts++
+	}
+	if cuts == 0 {
+		return text, 0
+	}
+	out.WriteString(text[last:])
+	return out.String(), cuts
+}
+
+// CutMessage runs CutSecrets on msg's text and on each fact its kind declares as text, and names the field of each cut, a fact as facts.<name>.
+func CutMessage(msg *contract.Message, secrets ...string) []string {
+	var fields []string
+	var cuts int
+	msg.Text, cuts = CutSecrets(msg.Text, secrets...)
+	for range cuts {
+		fields = append(fields, "text")
+	}
+	for _, name := range contract.TextFacts(msg.Kind) {
+		text, ok := msg.Facts[name].(string)
+		if !ok {
+			continue
+		}
+		msg.Facts[name], cuts = CutSecrets(text, secrets...)
+		for range cuts {
+			fields = append(fields, "facts."+name)
+		}
+	}
+	return fields
+}
+
+// ScrubDetail cuts every secret shape from a detail before it leaves the process.
+func ScrubDetail(detail string) string {
+	text, _ := CutSecrets(detail)
+	return text
 }
