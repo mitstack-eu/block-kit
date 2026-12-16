@@ -1,12 +1,17 @@
 package platformstandin_test
 
-// A scratch run refuses a missing token before calling Hetzner, makes its server with its own labelled SSH key, and replaces and deletes only its own server and key.
+// A scratch run refuses a missing token or address, makes its server with its own labelled SSH key, and replaces and deletes only its own server and key.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -114,6 +119,47 @@ func TestStart_MakesTheServerWithTheRunsLabelledKeyAndCloseDeletesOnlyThatKey(t 
 	}
 	if _, ok := f.Object(cloudtest.SSHKeys, otherRun); !ok {
 		t.Errorf("SSH key %d of another run was deleted", otherRun)
+	}
+}
+
+func TestStart_RefusesAServerHetznerReportsWithNoPublicAddressAndDeletesWhatItMade(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	fake, _ := url.Parse(strings.TrimSuffix(f.URL(), "/v1"))
+	proxy := httputil.NewSingleHostReverseProxy(fake)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.Request.Method != http.MethodPost || !strings.HasSuffix(r.Request.URL.Path, "/servers") {
+			return nil
+		}
+		var answer map[string]map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&answer); err != nil {
+			return err
+		}
+		answer["server"]["public_net"] = map[string]any{"ipv4": nil}
+		body, err := json.Marshal(answer)
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		r.Header.Del("Content-Length")
+		return err
+	}
+	hetzner := httptest.NewServer(proxy)
+	t.Cleanup(hetzner.Close)
+	cfg := scratchConfig(f, "run-a")
+	cfg.HetznerEndpoint = hetzner.URL + "/v1"
+	var delivered bool
+	platformstandin.SetDelivery(&cfg, func(context.Context, string, string) error {
+		delivered = true
+		return nil
+	})
+
+	_, err := cfg.Start(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "has no public IPv4 address") {
+		t.Errorf("Start with a server reported without an address = %v; want an error saying it has no public IPv4 address", err)
+	}
+	if delivered {
+		t.Error("Start delivered the stand-in to a server with no address; want it stopped before the delivery")
+	}
+	if left := f.Held(platformstandin.RunLabel + "=run-a"); len(f.Created(cloudtest.Servers)) != 1 || len(left[cloudtest.Servers])+len(left[cloudtest.SSHKeys]) != 0 {
+		t.Errorf("Start made %d servers and left run-a's resources %v; want one server made, then it and its key deleted", len(f.Created(cloudtest.Servers)), left)
 	}
 }
 

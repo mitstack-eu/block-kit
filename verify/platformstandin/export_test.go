@@ -3,9 +3,14 @@ package platformstandin
 import (
 	"context"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
+
+func CertificateStep(ctx context.Context, limit time.Duration, name string, call func(context.Context) error) error {
+	return certificateOrder{limit: limit, logf: func(string, ...any) {}}.step(ctx, name, call)
+}
 
 func SetDelivery(c *Config, deliver func(ctx context.Context, address, authorizedKey string) error) {
 	c.deliver = func(ctx context.Context, h host) error {
