@@ -14,10 +14,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,7 +48,14 @@ const (
 	sshAttempt = 15 * time.Second
 	// publishLimit bounds a publish to a stand-in that answers in milliseconds, whatever context the caller passes.
 	publishLimit = 30 * time.Second
+	// cutLimit bounds making the firewall and waiting for Hetzner to apply it, which takes seconds, whatever context the caller passes.
+	cutLimit = 5 * time.Minute
 )
+
+// outboundICMPOnly cuts every connection a server opens, since Hetzner drops each outbound packet no outbound rule admits.
+var outboundICMPOnly = []cloud.FirewallRule{{Direction: "out", Protocol: "icmp", DestinationIPs: []string{"0.0.0.0/0", "::/0"}}}
+
+var stracePath = "strace"
 
 // locations are tried in order, each next one when Hetzner has no room for the server in the last.
 var locations = []string{"nbg1", "fsn1", "hel1"}
@@ -70,6 +80,16 @@ type Scratch struct {
 	Origin, Token string
 	hetzner       *cloud.Client
 	labels        map[string]string
+	run           string
+	cutLimit      time.Duration
+}
+
+// ReportWait names the node report AwaitNodeReport returns: the subscription's first after the After sequence, from the
+// From address when it is valid, so a test passes the last report's Sequence to wait for the next.
+type ReportWait struct {
+	SubscriptionID string
+	After          int64
+	From           netip.Addr
 }
 
 type host struct {
@@ -106,7 +126,7 @@ func (c Config) Start(ctx context.Context) (*Scratch, error) {
 	if deliver == nil {
 		deliver = deliverOverSSH
 	}
-	s := &Scratch{hetzner: cloud.NewAt(endpoint, token), labels: map[string]string{RunLabel: c.Run}}
+	s := &Scratch{hetzner: cloud.NewAt(endpoint, token), labels: map[string]string{RunLabel: c.Run}, run: c.Run, cutLimit: cutLimit}
 	if err := s.Close(ctx); err != nil {
 		return nil, fmt.Errorf("clearing what an earlier start of run %s left: %w", c.Run, err)
 	}
@@ -147,9 +167,13 @@ func (s *Scratch) closeAfterFailure(ctx context.Context) error {
 	return s.Close(ctx)
 }
 
-// Close asks Hetzner to delete the run's server and SSH key, and touches nothing without the run's label.
+// Close asks Hetzner to remove the run's outbound cuts from their servers and delete them, then the run's server and
+// SSH key, and touches nothing without the run's label.
 func (s *Scratch) Close(ctx context.Context) error {
 	var errs []error
+	if err := s.hetzner.DeleteFirewalls(ctx, s.labels); err != nil {
+		errs = append(errs, fmt.Errorf("removing the run's outbound cut: %w", err))
+	}
 	if err := s.hetzner.DeleteServers(ctx, s.labels); err != nil {
 		errs = append(errs, fmt.Errorf("deleting the stand-in's server: %w", err))
 	}
@@ -179,6 +203,46 @@ func (s *Scratch) Publish(ctx context.Context, subscriptionID, digest string) er
 	if resp.StatusCode != http.StatusNoContent {
 		answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return fmt.Errorf("publishing the enrolment digest answered %d: %s", resp.StatusCode, bytes.TrimSpace(answer))
+	}
+	return nil
+}
+
+// AwaitNodeReport returns the report wait names, held at the stand-in until it lands, and sets no limit beyond ctx.
+func (s *Scratch) AwaitNodeReport(ctx context.Context, wait ReportWait) (ReceivedReport, error) {
+	query := url.Values{"after": {strconv.FormatInt(wait.After, 10)}}
+	if wait.From.IsValid() {
+		query.Set("from", wait.From.String())
+	}
+	address := s.Origin + NextReportPath(url.PathEscape(wait.SubscriptionID)) + "?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return ReceivedReport{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return ReceivedReport{}, fmt.Errorf("waiting for a node report of %s: %w", wait.SubscriptionID, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return ReceivedReport{}, fmt.Errorf("waiting for a node report of %s answered %d: %s", wait.SubscriptionID, resp.StatusCode, bytes.TrimSpace(answer))
+	}
+	var report ReceivedReport
+	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil {
+		return ReceivedReport{}, fmt.Errorf("reading the node report of %s: %w", wait.SubscriptionID, err)
+	}
+	return report, nil
+}
+
+// CutOutbound applies a firewall of the run to the server that drops every connection it opens, which Close removes.
+func (s *Scratch) CutOutbound(ctx context.Context, serverID int64) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cutLimit)
+	defer cancel()
+	id := strconv.FormatInt(serverID, 10)
+	spec := cloud.FirewallSpec{Name: "standin-" + s.run + "-cut-" + id, Labels: s.labels, Rules: outboundICMPOnly, Servers: []int64{serverID}}
+	if _, err := s.hetzner.CreateFirewall(ctx, spec); err != nil {
+		return fmt.Errorf("cutting the outbound traffic of server %s: %w", id, err)
 	}
 	return nil
 }

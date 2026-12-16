@@ -1,4 +1,4 @@
-// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls, primary IPs and SSH keys that keeps state and answers as Hetzner documents.
+// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls, primary IPs, SSH keys and actions that keeps state and answers as Hetzner documents.
 package cloudtest
 
 import (
@@ -50,12 +50,18 @@ type Fake struct {
 	kinds   map[string]map[int64]map[string]any
 	created map[string][]map[string]any
 	writes  []string
+	// actions run until their first read, so a caller that never waits on one is seen not to.
+	actions map[int64]map[string]any
 }
+
+// actionsPath is the API's actions, which a test's Hook sees too, though they are no kind a test names.
+const actionsPath = "actions"
 
 // New serves the fake until the test ends, to a client presenting token.
 func New(t testing.TB, token string) *Fake {
 	t.Helper()
-	f := &Fake{t: t, token: token, PerPage: 50, nextID: 1000, kinds: map[string]map[int64]map[string]any{}, created: map[string][]map[string]any{}}
+	f := &Fake{t: t, token: token, PerPage: 50, nextID: 1000, kinds: map[string]map[int64]map[string]any{}, created: map[string][]map[string]any{},
+		actions: map[int64]map[string]any{}}
 	for kind := range singular {
 		f.kinds[kind] = map[int64]map[string]any{}
 	}
@@ -92,7 +98,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	kind := parts[0]
-	if _, ok := singular[kind]; !ok {
+	if _, ok := singular[kind]; !ok && kind != actionsPath {
 		f.unmodelled(w, r)
 		return
 	}
@@ -105,10 +111,17 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(raw, &body)
 	switch {
+	case kind == actionsPath && r.Method == http.MethodGet && len(parts) == 2:
+		f.readAction(w, parts[1])
+	case kind == actionsPath:
+		f.unmodelled(w, r)
 	case r.Method == http.MethodGet && len(parts) == 1:
 		f.list(w, r, kind)
 	case len(parts) == 2:
 		f.byID(w, r, kind, parts[1], body)
+	case kind == Firewalls && r.Method == http.MethodPost && len(parts) == 4 && parts[2] == "actions" && parts[3] == "remove_from_resources":
+		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
+		f.removeFirewallFrom(w, parts[1], body)
 	case r.Method == http.MethodPost && len(parts) == 1:
 		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
 		f.created[kind] = append(f.created[kind], body)
@@ -206,6 +219,9 @@ func (f *Fake) remove(kind string, id int64) {
 	if kind != Servers {
 		return
 	}
+	for _, fw := range f.kinds[Firewalls] {
+		fw["applied_to"] = withoutServer(fw["applied_to"].([]any), id)
+	}
 	ipID := obj["public_net"].(map[string]any)["ipv4"].(map[string]any)["id"].(int64)
 	if ip, ok := f.kinds[PrimaryIPs][ipID]; ok {
 		if ip["auto_delete"] == true {
@@ -228,10 +244,7 @@ func (f *Fake) create(w http.ResponseWriter, kind string, body map[string]any) {
 		id := f.addPrimaryIP(body["name"], body["location"], autoDelete, labels, now)
 		reply(w, http.StatusCreated, map[string]any{"primary_ip": f.kinds[kind][id], "action": nil})
 	case Firewalls:
-		f.nextID++
-		obj := map[string]any{"id": f.nextID, "name": body["name"], "labels": labels, "rules": body["rules"], "applied_to": []any{}, "created": now}
-		f.kinds[kind][f.nextID] = obj
-		reply(w, http.StatusCreated, map[string]any{"firewall": obj, "actions": []any{}})
+		f.createFirewall(w, body, labels, now)
 	case Servers:
 		f.nextID++
 		f.createServer(w, f.nextID, body, labels, now)
@@ -282,7 +295,11 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	ip["assignee_id"] = id
 	firewalls := []any{}
 	for _, fw := range asList(body["firewalls"]) {
-		firewalls = append(firewalls, map[string]any{"id": int64(fw.(map[string]any)["firewall"].(float64)), "status": "applied"})
+		fwID := int64(fw.(map[string]any)["firewall"].(float64))
+		firewalls = append(firewalls, map[string]any{"id": fwID, "status": "applied"})
+		if held, ok := f.kinds[Firewalls][fwID]; ok {
+			held["applied_to"] = append(held["applied_to"].([]any), map[string]any{"type": "server", "server": map[string]any{"id": id}})
+		}
 	}
 	obj := map[string]any{
 		"id": id, "name": body["name"], "status": "running", "created": now, "labels": labels,
@@ -297,6 +314,93 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 func asList(v any) []any {
 	list, _ := v.([]any)
 	return list
+}
+
+// appliedServerIDs reads the server ids of an apply_to or remove_from list, refusing a resource of another type or an unknown server.
+func (f *Fake) appliedServerIDs(resources []any) ([]int64, string) {
+	var ids []int64
+	for _, resource := range resources {
+		entry, _ := resource.(map[string]any)
+		server, _ := entry["server"].(map[string]any)
+		id, _ := server["id"].(float64)
+		if entry["type"] != "server" {
+			return nil, fmt.Sprintf("resource type %v is not modelled", entry["type"])
+		}
+		if _, ok := f.kinds[Servers][int64(id)]; !ok {
+			return nil, fmt.Sprintf("server %d not found", int64(id))
+		}
+		ids = append(ids, int64(id))
+	}
+	return ids, ""
+}
+
+// createFirewall applies the firewall to each server its apply_to names, through an action that runs until its first read.
+func (f *Fake) createFirewall(w http.ResponseWriter, body, labels map[string]any, now string) {
+	servers, refusal := f.appliedServerIDs(asList(body["apply_to"]))
+	if refusal != "" {
+		Refuse(w, http.StatusNotFound, "not_found", refusal)
+		return
+	}
+	f.nextID++
+	id := f.nextID
+	obj := map[string]any{"id": id, "name": body["name"], "labels": labels, "rules": body["rules"], "applied_to": []any{}, "created": now}
+	f.kinds[Firewalls][id] = obj
+	actions := []any{}
+	for _, serverID := range servers {
+		server := f.kinds[Servers][serverID]["public_net"].(map[string]any)
+		server["firewalls"] = append(server["firewalls"].([]any), map[string]any{"id": id, "status": "applied"})
+		obj["applied_to"] = append(obj["applied_to"].([]any), map[string]any{"type": "server", "server": map[string]any{"id": serverID}})
+		actions = append(actions, f.newAction("apply_firewall", now))
+	}
+	reply(w, http.StatusCreated, map[string]any{"firewall": obj, "actions": actions})
+}
+
+func (f *Fake) removeFirewallFrom(w http.ResponseWriter, rawID string, body map[string]any) {
+	id, _ := strconv.ParseInt(rawID, 10, 64)
+	obj, ok := f.kinds[Firewalls][id]
+	if !ok {
+		Refuse(w, http.StatusNotFound, "not_found", "firewall not found")
+		return
+	}
+	servers, refusal := f.appliedServerIDs(asList(body["remove_from"]))
+	if refusal != "" {
+		Refuse(w, http.StatusNotFound, "not_found", refusal)
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	actions := []any{}
+	for _, serverID := range servers {
+		net := f.kinds[Servers][serverID]["public_net"].(map[string]any)
+		net["firewalls"] = slices.DeleteFunc(net["firewalls"].([]any), func(fw any) bool { return fw.(map[string]any)["id"] == id })
+		obj["applied_to"] = withoutServer(obj["applied_to"].([]any), serverID)
+		actions = append(actions, f.newAction("remove_firewall", now))
+	}
+	reply(w, http.StatusCreated, map[string]any{"actions": actions})
+}
+
+func withoutServer(applied []any, serverID int64) []any {
+	return slices.DeleteFunc(applied, func(entry any) bool {
+		return entry.(map[string]any)["server"].(map[string]any)["id"] == serverID
+	})
+}
+
+func (f *Fake) newAction(command, now string) map[string]any {
+	f.nextID++
+	action := map[string]any{"id": f.nextID, "command": command, "status": "running", "progress": 0, "resources": []any{}, "error": nil, "started": now, "finished": nil}
+	f.actions[f.nextID] = action
+	return maps.Clone(action)
+}
+
+// readAction finishes the action, which Hetzner would have done by the time a waiter reads it.
+func (f *Fake) readAction(w http.ResponseWriter, rawID string) {
+	id, _ := strconv.ParseInt(rawID, 10, 64)
+	action, ok := f.actions[id]
+	if !ok {
+		Refuse(w, http.StatusNotFound, "not_found", "action not found")
+		return
+	}
+	action["status"], action["progress"], action["finished"] = "success", 100, time.Now().UTC().Format(time.RFC3339)
+	reply(w, http.StatusOK, map[string]any{"action": action})
 }
 
 // AddServer seeds a running server with an address that dies with it, as another run or a person could have left one, and returns its id.

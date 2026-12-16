@@ -698,8 +698,8 @@ with block-kit's own `reportproof.Verify`, which the platform calls too.
 
 The scratch project is a Hetzner Cloud project of your own. In the Hetzner
 Cloud console, open the project, then Security, then API tokens, and make a
-token with read and write rights. The stand-in makes and deletes servers and
-SSH keys with it, so keep the project for tests alone.
+token with read and write rights. The stand-in makes and deletes servers, SSH
+keys and firewalls with it, so keep the project for tests alone.
 
 ### How a run starts and ends
 
@@ -713,8 +713,10 @@ own name: two tests that share one replace and delete each other's servers.
 1. `platformstandin.Config.Start` reads that API token from the process
    environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset, `Start`
    fails naming the variable before it calls Hetzner.
-2. It deletes any server and SSH key labelled `platform-standin-run=<run>`,
-   which an earlier start of the same run left.
+2. It deletes any firewall, server and SSH key labelled
+   `platform-standin-run=<run>`, which an earlier start of the same run left.
+   It first removes such a firewall from the servers it applies to, since
+   Hetzner refuses to delete a firewall that still applies to one.
 3. It registers a new SSH key with that label in the project's key store, and
    makes a new server carrying the label, whose root account admits that key.
    The server is a `cx23`.
@@ -727,8 +729,9 @@ own name: two tests that share one replace and delete each other's servers.
 6. On the server, the program gets a short-lived Let's Encrypt certificate for
    its own IPv4 address and then serves. `Start` returns once a call from your
    machine reaches it over that certificate, which takes a few minutes.
-7. `Close` asks Hetzner to delete the servers and SSH keys labelled with the
-   run, and nothing else.
+7. `Close` asks Hetzner to delete the firewalls, servers and SSH keys labelled
+   with the run, and nothing else, removing each firewall from its servers
+   first.
 
 A failed `Start` deletes the server and key it made, so only a test that never
 calls `Close` leaves them behind, and the next start of the same run deletes
@@ -736,8 +739,8 @@ them.
 
 ### What the stand-in answers
 
-Two routes, the enrolment digest `PUT` and the node reports `GET`, answer only
-under the stand-in's token, which is `standIn.Token`. `Start` makes it fresh
+Three routes, the enrolment digest `PUT` and the two node report `GET` routes,
+answer only under the stand-in's token, which is `standIn.Token`. `Start` makes it fresh
 for each run, and your test sends it as the bearer token, in the
 `Authorization: Bearer` header.
 
@@ -747,6 +750,7 @@ for each run, and your test sends it as the bearer token, in the
 | `POST /v1/cluster-enrolments` | The sender on your block's server, on its first timer run, and again each run until the stand-in accepts it or refuses it for good | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
 | `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token` |
+| `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, from the address `?from` names when given, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and a subscription with no published digest gets 404 |
 
 The report judgement follows the platform, which
 [Signing a node report](helpers.md#signing-a-node-report) describes. The first
@@ -838,13 +842,18 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// Then read standIn.Origin + "/v1/subscriptions/" + subscriptionID +
-	// "/node-reports" with standIn.Token as the bearer until the server's report is listed.
+	report, err := standIn.AwaitNodeReport(ctx, platformstandin.ReportWait{SubscriptionID: subscriptionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(report.Verdict), `"signed"`) {
+		t.Errorf("the server's first report has the verdict %s; want it signed", report.Verdict)
+	}
 }
 ```
 
-Block-kit does every step of the example except two: making and deleting the
-server, and reading the reports at the end. Both are your test's. Put the same
+Block-kit does every step of the example except making and deleting the
+server, which are your test's. Put the same
 code your block's subscribe calls to make its server in place of `makeServer`,
 and its delete code in place of `deleteServer`. Give `makeServer` the value
 `files` as the server's cloud-init user data. That is the document the server
@@ -857,10 +866,20 @@ Your block's server carries your block's labels, not the run's, so `Close`
 does not delete it. The example's own `t.Cleanup` deletes it through
 `deleteServer`.
 
-Then read the node reports until the server's report is listed. Block-kit
-sets no limit on that wait, so bound it by your test's own context. The first
-report comes about a second after the sender's timer starts, then one every
-`reportsender.ReportInterval`, five minutes.
+`AwaitNodeReport` returns when the report lands, since the stand-in holds the
+request open until then rather than your test asking again and again. It
+sets no limit of its own, so bound the wait by your test's own context. The
+first report comes about a second after the sender's timer starts, then one
+every `reportsender.ReportInterval`, five minutes.
+
+The report it returns carries a `Sequence`, which counts the subscription's
+reports from 1, and `From`, the address the server sent it from. To wait for
+the next report, pass the last one's `Sequence` as `ReportWait.After`. A
+report that landed before the call is returned at once, so your test misses
+none. When two servers report under one subscription, set `ReportWait.From`
+to one server's public address to wait for that server's report alone. The
+stand-in serves with nothing in front of it, so the address it sees is the
+server's own.
 
 `subscriptionID` is any id your test makes up, since the stand-in serves only
 your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
@@ -877,5 +896,32 @@ Run it with the scratch project's token in the environment:
 HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 20m ./...
 ```
 
+### Cutting a server's outbound traffic
+
+A test of what a server does when it cannot reach the platform calls
+`standIn.CutOutbound(ctx, serverID)`. It applies a firewall labelled with the
+run to that server, and returns once Hetzner has applied it. The firewall's
+one rule admits outbound ICMP, and Hetzner drops every outbound packet a
+firewall with an outbound rule does not admit, so every connection the server
+opens fails. `CutOutbound` gives up after five minutes whatever context your
+test passes, and its error names the server. `Close` removes the firewall from
+the server and deletes it, and leaves the server, which is your block's.
+
+### Recording the connections a run opens
+
+On Linux, `platformstandin.CaptureConnects(during)` runs `during` with
+`strace` attached to your test's process. It returns the address and port of
+every connection any thread or child of the process opened meanwhile, whether
+or not it succeeded, so a test can check that its run called only the hosts it
+should. An address mapped from IPv4 into IPv6 comes back as plain IPv4.
+
+It needs `strace` on the machine. It lets that `strace` alone attach to the
+process, which a kernel that limits tracing to a parent requires. It fails
+without running `during` when `strace` never attaches, naming what `strace`
+said. It also fails when `strace` exits before `during` returns, since part of
+the run then went unrecorded. When `during` ends its goroutine, as `t.Fatal`
+does, the capture still detaches `strace`.
+
 The code is in `verify/platformstandin`: `platform.go` holds the routes,
-`scratch.go` the start and close, and `serve.go` the certificate.
+`scratch.go` the start, close, report wait and outbound cut, `capture_linux.go`
+the connect capture, and `serve.go` the certificate.
