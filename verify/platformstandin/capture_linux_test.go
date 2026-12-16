@@ -1,0 +1,125 @@
+//go:build linux
+
+package platformstandin_test
+
+// The connect capture returns each connect strace records of this process while a function runs, and fails when strace never attaches or stops before the function returns.
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/verify/platformstandin"
+)
+
+// tracedConnects is strace's own output for an IPv4, an IPv6 and an IPv4-mapped connect, and one to a Unix socket, which has no port.
+const tracedConnects = `4242 connect(7, {sa_family=AF_INET, sin_port=htons(22), sin_addr=inet_addr("203.0.113.7")}, 16) = -1 EINPROGRESS (Operation now in progress)
+4243 connect(8, {sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr), sin6_scope_id=0}, 28) = 0
+4243 connect(9, {sa_family=AF_INET6, sin6_port=htons(80), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::ffff:203.0.113.9", &sin6_addr), sin6_scope_id=0}, 28) = 0
+4244 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/resolve/io.systemd.Resolve"}, 42) = 0
+`
+
+// How the fake strace goes on once it has written its trace.
+const (
+	attachedUntilInterrupted = `echo 'strace: Process 4242 attached with 6 threads' >&2; exec tail -f /dev/null`
+	attachedThenExits        = `echo 'strace: Process 4242 attached' >&2; exit 1`
+	refusesTheAttach         = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exit 1`
+	marksTheInterrupt        = `echo 'strace: Process 4242 attached' >&2; trap 'kill $!; echo interrupted > "$0.stopped"; exit 0' INT; tail -f /dev/null & wait`
+)
+
+// fakeStrace stands in for strace: it records its arguments beside itself, writes trace where -o names, and then runs then.
+func fakeStrace(t *testing.T, trace, then string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "strace")
+	script := "#!/bin/sh\n" +
+		`printf '%s\n' "$@" > "$0.args"` + "\n" +
+		`out=; while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done` + "\n" +
+		`cat "$0.trace" > "$out"` + "\n" +
+		then + "\n"
+	if err := os.WriteFile(path+".trace", []byte(trace), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	platformstandin.SetStrace(t, path)
+	return path
+}
+
+func TestCaptureConnects_ReturnsEachConnectStraceRecordedOfThisProcessWhileTheFunctionRan(t *testing.T) {
+	strace := fakeStrace(t, tracedConnects, attachedUntilInterrupted)
+	ran := 0
+
+	connects, err := platformstandin.CaptureConnects(func() { ran++ })
+
+	if err != nil {
+		t.Fatalf("CaptureConnects = %v", err)
+	}
+	want := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.7:22"), netip.MustParseAddrPort("[2001:db8::1]:443"), netip.MustParseAddrPort("203.0.113.9:80")}
+	if !slices.Equal(connects, want) {
+		t.Errorf("CaptureConnects = %v; want %v, the mapped address unmapped and the Unix socket left out", connects, want)
+	}
+	if ran != 1 {
+		t.Errorf("the function ran %d times; want once", ran)
+	}
+	args, _ := os.ReadFile(strace + ".args")
+	for _, arg := range []string{"-f", "trace=connect", "-p\n" + strconv.Itoa(os.Getpid())} {
+		if !strings.Contains(string(args), arg) {
+			t.Errorf("strace ran with arguments %q; want them to hold %q, following every thread and child of this process", args, arg)
+		}
+	}
+}
+
+func TestCaptureConnects_FailsWhenStraceExitsBeforeTheFunctionReturns(t *testing.T) {
+	fakeStrace(t, tracedConnects, attachedThenExits)
+
+	connects, err := platformstandin.CaptureConnects(func() {})
+
+	if err == nil || !strings.Contains(err.Error(), "strace exited before the run ended") || connects != nil {
+		t.Errorf("CaptureConnects with a strace that exits early = %v, %v; want no connects and an error saying strace exited before the run ended", connects, err)
+	}
+}
+
+func TestCaptureConnects_FailsNamingStracesWordsWhenItNeverAttachesAndRunsNothing(t *testing.T) {
+	fakeStrace(t, "", refusesTheAttach)
+	ran := false
+
+	_, err := platformstandin.CaptureConnects(func() { ran = true })
+
+	if err == nil || !strings.Contains(err.Error(), "before it attached") || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Errorf("CaptureConnects with a strace refused the attach = %v; want an error saying it ended before it attached, with strace's words", err)
+	}
+	if ran {
+		t.Error("the function ran though strace never attached; want it never run, since none of its connects would be recorded")
+	}
+}
+
+func TestCaptureConnects_FailsNamingARecordedAddressThatDoesNotParse(t *testing.T) {
+	fakeStrace(t, `4242 connect(7, {sa_family=AF_INET, sin_port=htons(22), sin_addr=inet_addr("999.0.0.1")}, 16) = 0`+"\n", attachedUntilInterrupted)
+
+	_, err := platformstandin.CaptureConnects(func() {})
+
+	if err == nil || !strings.Contains(err.Error(), "999.0.0.1") {
+		t.Errorf("CaptureConnects over a trace naming 999.0.0.1 = %v; want an error naming the address", err)
+	}
+}
+
+func TestCaptureConnects_DetachesStraceWhenTheFunctionEndsItsGoroutine(t *testing.T) {
+	strace := fakeStrace(t, "", marksTheInterrupt)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		_, _ = platformstandin.CaptureConnects(runtime.Goexit)
+	}()
+	<-done
+
+	if _, err := os.Stat(strace + ".stopped"); err != nil {
+		t.Errorf("strace was not interrupted once the function ended its goroutine, as t.Fatal does: %v; want it detached", err)
+	}
+}

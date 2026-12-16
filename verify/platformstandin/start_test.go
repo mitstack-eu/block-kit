@@ -1,6 +1,6 @@
 package platformstandin_test
 
-// A scratch run refuses a missing token or address, makes its server with its own labelled SSH key, and replaces and deletes only its own server and key.
+// A scratch run refuses a missing token or address, makes its server with its own labelled SSH key, cuts a server's outbound traffic under its own limit, and replaces and deletes only its own server, key and firewall.
 
 import (
 	"bytes"
@@ -12,10 +12,13 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/cloud/cloudtest"
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
@@ -180,5 +183,96 @@ func TestStart_AFailedStartDeletesTheServerAndKeyItMade(t *testing.T) {
 	}
 	if left := f.Held(platformstandin.RunLabel + "=run-a"); len(left[cloudtest.Servers])+len(left[cloudtest.SSHKeys]) != 0 {
 		t.Errorf("a failed Start left run-a's resources %v; want its server and key deleted", left)
+	}
+}
+
+func started(t *testing.T, f *cloudtest.Fake, run string) *platformstandin.Scratch {
+	t.Helper()
+	cfg := scratchConfig(f, run)
+	platformstandin.SetDelivery(&cfg, func(context.Context, string, string) error { return nil })
+	standIn, err := cfg.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	return standIn
+}
+
+// appliedFirewalls gives the ids of the firewalls Hetzner applies to the server.
+func appliedFirewalls(t *testing.T, f *cloudtest.Fake, serverID int64) []int64 {
+	t.Helper()
+	server, ok := f.Object(cloudtest.Servers, serverID)
+	if !ok {
+		t.Fatalf("server %d is gone", serverID)
+	}
+	var ids []int64
+	for _, fw := range server["public_net"].(map[string]any)["firewalls"].([]any) {
+		ids = append(ids, fw.(map[string]any)["id"].(int64))
+	}
+	return ids
+}
+
+func TestCutOutbound_AppliesARunFirewallAdmittingOnlyOutboundICMPAndCloseRemovesItLeavingTheServer(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	server := f.AddServer("block-server", map[string]string{"role": "web"})
+	standIn := started(t, f, "run-a")
+
+	cutErr := standIn.CutOutbound(context.Background(), server)
+	runFirewalls := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.Firewalls]
+	applied := appliedFirewalls(t, f, server)
+	closeErr := standIn.Close(context.Background())
+
+	if cutErr != nil {
+		t.Fatalf("CutOutbound = %v", cutErr)
+	}
+	if len(runFirewalls) != 1 || !slices.Equal(applied, runFirewalls) {
+		t.Errorf("run-a holds firewalls %v and server %d has %v applied; want one run firewall, applied to the server", runFirewalls, server, applied)
+	}
+	wantRules := []any{map[string]any{"direction": "out", "protocol": "icmp", "destination_ips": []any{"0.0.0.0/0", "::/0"}}}
+	if rules := f.Created(cloudtest.Firewalls)[0]["rules"]; !reflect.DeepEqual(rules, wantRules) {
+		t.Errorf("the firewall's rules are %v; want %v, one outbound ICMP rule, so Hetzner drops every other outbound packet", rules, wantRules)
+	}
+	if left := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.Firewalls]; closeErr != nil || len(left) != 0 {
+		t.Errorf("Close = %v and left run-a's firewalls %v; want them removed", closeErr, left)
+	}
+	if left := appliedFirewalls(t, f, server); len(left) != 0 {
+		t.Errorf("server %d still has firewalls %v applied after Close; want none, and the server kept", server, left)
+	}
+}
+
+func TestStart_RemovesAFirewallAnEarlierStartOfTheRunLeftAppliedToAServer(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	server := f.AddServer("block-server", map[string]string{"role": "web"})
+	earlier := started(t, f, "run-a")
+	if err := earlier.CutOutbound(context.Background(), server); err != nil {
+		t.Fatalf("CutOutbound = %v", err)
+	}
+
+	started(t, f, "run-a")
+
+	if left := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.Firewalls]; len(left) != 0 {
+		t.Errorf("run-a still holds firewalls %v after a new Start; want the earlier run's firewall removed", left)
+	}
+	if left := appliedFirewalls(t, f, server); len(left) != 0 {
+		t.Errorf("server %d still has firewalls %v applied after a new Start; want none", server, left)
+	}
+}
+
+func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersWhateverContextTheCallerPasses(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	f.Hook = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/firewalls" {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	}
+	server := f.AddServer("block-server", map[string]string{"role": "web"})
+	standIn := started(t, f, "run-a")
+	platformstandin.SetCutLimit(standIn, 50*time.Millisecond)
+
+	err := standIn.CutOutbound(context.Background(), server)
+
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), strconv.FormatInt(server, 10)) {
+		t.Errorf("CutOutbound against a Hetzner that never answers = %v; want context.DeadlineExceeded, naming server %d", err, server)
 	}
 }

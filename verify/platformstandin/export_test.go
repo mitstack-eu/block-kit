@@ -12,6 +12,8 @@ func CertificateStep(ctx context.Context, limit time.Duration, name string, call
 	return certificateOrder{limit: limit, logf: func(string, ...any) {}}.step(ctx, name, call)
 }
 
+func SetCutLimit(s *Scratch, limit time.Duration) { s.cutLimit = limit }
+
 func SetDelivery(c *Config, deliver func(ctx context.Context, address, authorizedKey string) error) {
 	c.deliver = func(ctx context.Context, h host) error {
 		return deliver(ctx, h.address, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(h.signer.PublicKey()))))
