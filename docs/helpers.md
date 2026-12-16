@@ -2195,7 +2195,8 @@ Go's standard library.
 | Name | Value | What it marks |
 |---|---|---|
 | `CopyBlockLabel` | `mitstack.dev/copy-of-block` | A service account as one block's copy. Its value is the block's id |
-| `GuardOnlyNamespaceLabel` and `GuardOnlyNamespaceValue` | `mitstack.dev/egress-guard-only` set to `true` | A namespace whose pods reach the outside only through the guard |
+| `GuardNamespaceLabel` and `GuardNamespaceValue` | `mitstack.dev/egress-guard` set to `true` | A namespace whose pods may reach the guard. A guard-only namespace carries it too |
+| `GuardOnlyNamespaceLabel` and `GuardOnlyNamespaceValue` | `mitstack.dev/egress-guard-only` set to `true` | A namespace whose pods reach the outside only through the guard. It also carries `GuardNamespaceLabel` |
 | `GuardAudience` | `mitstack-egress-guard` | The audience a copy's token names for the guard |
 | `GuardAuthorizationPrefix` | `Bearer ` | The start of the `Proxy-Authorization` a copy sends the guard, before its token |
 | `CopyAccountPrefix` | `mitstack-copy-` | The start of a block's own service account name, such as `mitstack-copy-hetzner-firewall` |
