@@ -401,8 +401,10 @@ Two more jobs run on every event your CI calls the workflow for, and
 `publish` waits for both. The `secrets` job passes exactly where every scan of
 the template passed. A Go block's scans run in the template's call, and an
 OpenTofu-only block's in the `security` job, which calls the template's
-`security.yml` alone. Among them, gitleaks reads the commits the run brings
-and names the commit that added a secret. [ci-template.md](ci-template.md)
+`security.yml` alone. Among them, gitleaks reads the commits a pull request,
+merge queue entry or push to the default branch brings, and on any other run
+every commit since the head left the default branch. It names the commit that
+added a secret. [ci-template.md](ci-template.md)
 lists every scanner and what stops it.
 
 The `scripts` job runs `scripts/check-runtime-downloads.sh`, which fails when

@@ -24,6 +24,7 @@ type reportFindings struct {
 	Severity string `json:"severity"`
 	Count    int    `json:"count"`
 	Excepted int    `json:"excepted"`
+	Carried  int    `json:"carried"`
 	Stopping bool   `json:"stopping"`
 }
 
@@ -172,9 +173,12 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 				order = append(order, finding.Severity)
 			}
 			s.Count++
-			if finding.Excepted {
+			switch {
+			case finding.Excepted:
 				s.Excepted++
-			} else if finding.Stops {
+			case finding.Carried:
+				s.Carried++
+			case finding.Stops:
 				s.Stopping = true
 				rep.Failures = append(rep.Failures, fmt.Sprintf("%s: %s on %s (%s) stops the run", t, finding.Rule, finding.Object, finding.Severity))
 			}
@@ -198,7 +202,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  tool %s %s\n", t.Name, t.Version)
 	}
 	for _, f := range rep.Findings {
-		fmt.Fprintf(stdout, "  %s: %d %s finding(s), %d excepted, stopping %v\n", f.Tool, f.Count, f.Severity, f.Excepted, f.Stopping)
+		fmt.Fprintf(stdout, "  %s: %d %s finding(s), %d excepted, %d carried from the base commit, stopping %v\n", f.Tool, f.Count, f.Severity, f.Excepted, f.Carried, f.Stopping)
 	}
 	for _, e := range rep.Exceptions {
 		fmt.Fprintf(stdout, "  exception %s on %s until %s: %s\n", e.Rule, e.Object, e.Expires, e.Proof)

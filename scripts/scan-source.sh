@@ -8,6 +8,9 @@
 #   SCAN_DEFAULT_REF  the default branch, such as origin/main; without a usable range gitleaks scans the
 #                     commits since the head left it, or the head commit alone, and never the whole tree
 #   REFUSE_FIXABLE_EXCEPTIONS  true refuses an exception for a vulnerability that has a fixed version
+#   THIRD_PARTY_FILES a command run in the base commit of SCAN_RANGE, printing one per line the settings files
+#                     the repository takes from another project; a finding the same file held at the base is
+#                     recorded without stopping, and every other file stays strict
 #
 #   exit 0  no finding stops the run
 #   exit 1  a finding stops it, or an exception is invalid
@@ -130,6 +133,37 @@ scan_trivy_config() {
     --skip-dirs "$TEST_DIRS_GLOB" --format json --output "$report" "$repo"
 }
 
+# config_baseline fills BASELINE with the judge flags that carry what a listed third-party settings file held at the
+# base commit, running the listing there so an added file is never listed, or leaves BASELINE empty on any failure.
+config_baseline() {
+  local repo="$1" base status=0
+  BASELINE=()
+  [ -n "${THIRD_PARTY_FILES:-}" ] || return 0
+  base=$(base_commit "$repo")
+  [ -n "$base" ] || return 0
+  if ! BASE_WORK=$(mktemp -d); then
+    echo "no folder for the base commit's files, so every finding is judged as new"
+    return 0
+  fi
+  trap 'rm -rf "$BASE_WORK"' EXIT
+  if ! commit_files "$repo" "$BASE_WORK" "$base"; then
+    echo "the base commit's files cannot be read, so every finding is judged as new"
+    return 0
+  fi
+  scan_trivy_config "$BASE_WORK/tree" "$BASE_WORK/trivy-config.json" || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "trivy exited $status on the base commit, so every finding is judged as new"
+    return 0
+  fi
+  judge_base trivy-config "$BASE_WORK/trivy-config.json" "$BASE_WORK/base.findings.json" || return 0
+  if ! (cd "$BASE_WORK/tree" && bash -o pipefail -c "$THIRD_PARTY_FILES") < /dev/null > "$BASE_WORK/third-party"; then
+    echo "the command naming the third-party settings files failed in the base commit, so every finding is judged as new"
+    return 0
+  fi
+  BASELINE=(-baseline "$BASE_WORK/base.findings.json" -third-party "$BASE_WORK/third-party")
+  echo "a finding a third-party settings file held at the base commit $base is recorded without stopping"
+}
+
 scan_semgrep() {
   local repo="$1" report="$2" image
   image=$(template_tool semgrep) || return 2
@@ -148,6 +182,7 @@ count_or_stop() {
 main() {
   [ "$#" -eq 3 ] || usage
   local tool="$1" repo out="$3" expect=-1 status=0 readable
+  BASELINE=()
   repo=$(cd "$2" && pwd) || usage
   mkdir -p "$out" || exit 2
   out=$(cd "$out" && pwd)
@@ -171,6 +206,7 @@ main() {
     trivy-config)
       expect=$(count_or_stop "$repo" '(^|/)(Dockerfile|Containerfile)[^/]*$|\.tf$' "$FIXTURE_DIRS") || exit 2
       scan_trivy_config "$repo" "$report" || status=$?
+      [ "$status" -ne 0 ] || config_baseline "$repo"
       ;;
     semgrep)
       expect=$(count_or_stop "$repo" '\.(go|sh|bash)$') || exit 2
@@ -181,7 +217,7 @@ main() {
       usage
       ;;
   esac
-  judge_scan "$tool" "$report" "$out" "$repo" "$expect" "$status"
+  judge_scan "$tool" "$report" "$out" "$repo" "$expect" "$status" "${BASELINE[@]}"
 }
 
 main "$@"

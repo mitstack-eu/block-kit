@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Finding is one scanner result under the standard's stop rule for that scanner; Fixed names the versions that fix a vulnerability.
+// Finding is one scanner result under the standard's stop rule for that scanner, naming the artifact and layer it sits in and whether the base commit held it there.
 type Finding struct {
 	Tool     string `json:"tool"`
 	Rule     string `json:"rule"`
@@ -23,6 +23,10 @@ type Finding struct {
 	Stops    bool   `json:"stops"`
 	Excepted bool   `json:"excepted"`
 	Fixed    string `json:"fixed,omitempty"`
+	Artifact string `json:"artifact,omitempty"`
+	Carried  bool   `json:"carried,omitempty"`
+	Layer    string `json:"layer,omitempty"`
+	module   string
 }
 
 // Result is what judge read from one report; Counted says the scanner reports how many files it read.
@@ -260,9 +264,12 @@ func reachOrder(reach string) int {
 
 type trivyReport struct {
 	Results []struct {
-		Target          string
+		Target, Class   string
+		Type            string
+		Packages        []struct{ Name, Relationship string }
 		Vulnerabilities []struct {
 			VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Severity string
+			Layer                                                              struct{ DiffID string }
 		}
 		Licenses []struct {
 			Severity, Category, PkgName, Name string
@@ -283,9 +290,20 @@ func judgeTrivyImage(raw []byte) (Result, error) {
 	}
 	var res Result
 	for _, r := range rep.Results {
+		// The operating system's release changes its target's name, while it stays the one artifact a raise replaces.
+		artifact, module := r.Target, ""
+		if r.Class == "os-pkgs" {
+			artifact = osPackages
+		}
+		// Only a go.mod lists the repository's own modules, so another language's root never reads as another project's.
+		for _, p := range r.Packages {
+			if p.Relationship == "root" && (r.Type == "gobinary" || r.Type == "gomod") {
+				module = p.Name
+			}
+		}
 		for _, v := range r.Vulnerabilities {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:" + v.VulnerabilityID, Object: v.PkgName + "@" + v.InstalledVersion,
-				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != "", Fixed: v.FixedVersion})
+				Severity: strings.ToLower(v.Severity), Stops: v.FixedVersion != "", Fixed: v.FixedVersion, Artifact: artifact, Layer: v.Layer.DiffID, module: module})
 		}
 		for _, l := range r.Licenses {
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:license:" + l.Name, Object: l.PkgName,
@@ -311,7 +329,7 @@ func judgeTrivyConfig(raw []byte) (Result, error) {
 			}
 			severity := strings.ToLower(m.Severity)
 			res.Findings = append(res.Findings, Finding{Rule: "trivy:" + m.ID, Object: r.Target, Severity: severity,
-				Stops: severity == "high" || severity == "critical"})
+				Stops: severity == "high" || severity == "critical", Artifact: r.Target})
 		}
 	}
 	return res, nil
@@ -417,6 +435,31 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	expectFiles := fs.Int("expect-files", -1, "how many files the scanner should have read, failing a scan that read none")
 	todayFlag := fs.String("today", "", "the date expiries are judged against, by default today in UTC")
 	refuseFixable := fs.Bool("refuse-fixable-exceptions", false, "refuse an exception for a vulnerability while a fixed version exists")
+	baselinePath := fs.String("baseline", "", "the findings file of the same scan of the base commit, whose artifacts' findings are recorded without stopping")
+	thirdParty := fs.String("third-party", "", "a file listing, one per line, the settings files the repository takes from another project, the only ones -baseline may carry")
+	var in baselineInputs
+	fs.Func("third-party-layer", "an image layer, by its sha256 diff ID, of a base image another project publishes, whose findings -baseline may carry; repeatable", func(l string) error {
+		if !thirdPartyLayer.MatchString(l) {
+			return fmt.Errorf("%q is no sha256 diff ID", l)
+		}
+		in.layers = append(in.layers, l)
+		return nil
+	})
+	fs.Func("own-module", "a Go module the repository builds, whose binaries -baseline never carries; repeatable", func(m string) error {
+		if m == "" {
+			return errors.New("an empty module path names no binary, so it would keep none strict")
+		}
+		in.ownModules = append(in.ownModules, m)
+		return nil
+	})
+	fs.StringVar(&in.owner, "owner", "", "the repository's owner, whose Go modules -baseline never carries")
+	fs.Func("downloaded-file", "a file in the image, as Trivy names its target, that the build downloaded at a pinned checksum at both commits, whose findings -baseline may carry; repeatable", func(p string) error {
+		if p == "" {
+			return errors.New("an empty path names no downloaded file")
+		}
+		in.downloads = append(in.downloads, p)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -427,6 +470,17 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	today, err := parseToday(*todayFlag)
 	if err != nil {
 		fmt.Fprintf(stderr, "securitygate judge: -today: %v\n", err)
+		return 2
+	}
+	var base *baseline
+	if *baselinePath != "" {
+		in.thirdPartyPath = *thirdParty
+		if base, err = loadBaseline(*tool, *baselinePath, in); err != nil {
+			fmt.Fprintf(stderr, "ERROR: %s: %v\n", *tool, err)
+			return 2
+		}
+	} else if *thirdParty != "" || in.owner != "" || len(in.ownModules) > 0 || len(in.layers) > 0 || len(in.downloads) > 0 {
+		fmt.Fprintf(stderr, "ERROR: %s: -third-party, -third-party-layer, -downloaded-file, -own-module and -owner only narrow -baseline, which is not given\n", *tool)
 		return 2
 	}
 	raw, err := os.ReadFile(*reportPath)
@@ -479,6 +533,10 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 			return !slices.ContainsFunc(findings, func(f Finding) bool { return f.Excepted && f.Rule == e.Rule && f.Object == e.Object })
 		})
 	}
+	carried := 0
+	if base != nil {
+		carried = base.carry(findings, refusedFindings, stdout)
+	}
 	file := findingsFile{Tool: *tool, Findings: findings, Exceptions: applied}
 	if res.Counted {
 		file.Scanned = &res.Scanned
@@ -497,13 +555,18 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		code = 1
 	}
 	for i, f := range findings {
-		if f.Stops && !f.Excepted && !slices.Contains(refusedFindings, i) {
+		if f.Stops && !f.Excepted && !f.Carried && !slices.Contains(refusedFindings, i) {
 			fmt.Fprintf(stdout, "FAIL: %s %s on %s (%s)\n", *tool, f.Rule, f.Object, f.Severity)
 			code = 1
 		}
 	}
-	if code == 0 {
+	switch {
+	case code == 0 && carried > 0:
+		fmt.Fprintf(stdout, "ok: %s: %d finding(s), %d carried from the base commit and recorded, none stopping the run\n", *tool, len(findings), carried)
+	case code == 0:
 		fmt.Fprintf(stdout, "ok: %s: %d finding(s), none stopping the run\n", *tool, len(findings))
+	case carried > 0:
+		fmt.Fprintf(stdout, "%s: %d more finding(s) carried from the base commit are recorded and do not stop the run\n", *tool, carried)
 	}
 	return code
 }

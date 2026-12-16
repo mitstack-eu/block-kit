@@ -22,11 +22,13 @@ template_tool() {
 # securitygate builds the judge once per script run, since its source is the kit's and no released binary exists.
 securitygate() {
   if [ -z "${TEMPLATE_SECURITYGATE:-}" ]; then
-    TEMPLATE_SECURITYGATE="$(mktemp -d)/securitygate"
-    if ! go -C "$TEMPLATE_KIT" build -o "$TEMPLATE_SECURITYGATE" ./security/securitygate; then
+    local built
+    built="$(mktemp -d)/securitygate" || return 2
+    if ! go -C "$TEMPLATE_KIT" build -o "$built" ./security/securitygate; then
       echo "ERROR: securitygate could not be built from $TEMPLATE_KIT" >&2
       return 2
     fi
+    TEMPLATE_SECURITYGATE=$built
   fi
   "$TEMPLATE_SECURITYGATE" "$@"
 }
@@ -46,7 +48,77 @@ judge_scan() {
   local strict=()
   [ "${REFUSE_FIXABLE_EXCEPTIONS:-false}" != true ] || strict=(-refuse-fixable-exceptions)
   securitygate judge -tool "$tool" -report "$report" -out "$out/$tool.findings.json" \
-    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" "${strict[@]}" 2>&1
+    -exceptions "$repo/security/exceptions.yaml" -expect-files "$expect" "${strict[@]}" "${@:7}" 2>&1
+}
+
+# base_commit prints the start of SCAN_RANGE when the clone holds that commit, so a gate can judge each finding
+# against the same scan of the base; it prints nothing for a run that names no range, saying so on stderr.
+base_commit() {
+  local repo="$1" given="${SCAN_RANGE:-}"
+  if [[ "$given" != *..* ]]; then
+    echo "no base commit is named for this run, so every finding is judged as new" >&2
+    return 0
+  fi
+  git -C "$repo" rev-parse --verify -q "${given%%..*}^{commit}" 2>/dev/null || {
+    echo "the clone does not hold the base commit ${given%%..*}, so every finding is judged as new" >&2
+    return 0
+  }
+}
+
+# judge_base judges a scan of the base commit with no exception into <findings file>, the baseline a head scan
+# is judged against, and fails when that scan cannot be read, so the head is judged as new.
+judge_base() {
+  local tool="$1" report="$2" findings="$3" status=0 said="Trivy wrote no report"
+  rm -f "$findings"
+  if [ -s "$report" ]; then
+    said=$(securitygate judge -tool "$tool" -report "$report" -out "$findings" 2>&1) || status=$?
+  fi
+  # The judge exits 1 on the base's own findings; any other failure leaves its findings file unproven.
+  if [ "$status" -gt 1 ] || [ ! -s "$findings" ]; then
+    printf '%s\n' "$said" | tail -n 20
+    echo "the base commit's $tool scan could not be read (exit $status), so every finding is judged as new"
+    return 1
+  fi
+}
+
+# commit_files writes every file of the commit at <ref>, by default the checked-out one, to <folder>/tree, where
+# git archive would leave out a file an export-ignore attribute names.
+commit_files() {
+  # This job holds no credential to download a Git LFS file, so it stays the pointer the commit holds.
+  GIT_INDEX_FILE="$2/index" git -C "$1" read-tree "${3:-HEAD}" \
+    && GIT_LFS_SKIP_SMUDGE=1 GIT_INDEX_FILE="$2/index" git -C "$1" checkout-index --all --prefix="$2/tree/"
+}
+
+# go_modules prints every module path a go.mod file of the commit at <ref> declares, the code a repository
+# builds itself, and fails on a go.mod whose module line it cannot read, so no module goes unlisted.
+go_modules() {
+  local paths=() path content module
+  # git quotes an unusual path unless -z, which would hide its go.mod.
+  mapfile -d '' paths < <(git -C "$1" ls-tree -r -z --name-only "$2") && wait "$!" || return 1
+  for path in "${paths[@]}"; do
+    case "$path" in
+      go.mod | */go.mod)
+        content=$(git -C "$1" show "$2:$path") || return 1
+        # Go reads a carriage return as a space, so a go.mod with Windows line endings declares the same module.
+        content=${content//$'\r'/}
+        # A module path may be quoted, a raw string or the one line of a module ( ) block.
+        module=$(awk '
+          $1 ~ /^\/\// { next }
+          block && $1 == ")" { exit }
+          block && NF { print $1; exit }
+          ($1 == "module" && $2 == "(") || $1 == "module(" { block = 1; next }
+          $1 == "module" { print $2; exit }
+        ' <<<"$content" | tr -d '"`')
+        case "$module" in
+          "" | *[\(\)]* | *[[:space:][:cntrl:]]*)
+            echo "$path at $2 declares no module this script can read" >&2
+            return 1
+            ;;
+        esac
+        printf '%s\n' "$module"
+        ;;
+    esac
+  done
 }
 
 # known_login refuses a login method the template does not list, since each listed one uses a short-lived

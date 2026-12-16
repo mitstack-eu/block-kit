@@ -38,6 +38,10 @@ on:
         description: Refuse an exception for a vulnerability while a fixed version exists
         type: boolean
         default: false
+      third-party-files:
+        description: A command, run in the base commit, printing one per line the settings files the repository takes from another project; only these may carry a finding the base commit held
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -148,26 +152,16 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
           QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
           BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          case "$EVENT" in
-            pull_request|pull_request_target) base=$PR_BASE head=$PR_HEAD ;;
-            merge_group) base=$QUEUE_BASE head=$QUEUE_HEAD ;;
-            push) base=$BEFORE head=$GITHUB_SHA ;;
-            *) base='' head='' ;;
-          esac
-          sha='^[0-9a-f]{40}$'
-          if [[ $base =~ $sha && $head =~ $sha && $base != 0000000000000000000000000000000000000000 ]]; then
-            echo "SCAN_RANGE=$base..$head" >> "$GITHUB_ENV"
-          else
-            echo "No commit range for a $EVENT run, so gitleaks scans from where the head left the default branch"
-          fi
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash "$RUNNER_TEMP/block-kit/scripts/scan-range.sh"
       # A fetched repository's default branch is the clone's origin/HEAD, not the caller's.
       - name: Run ${{ matrix.tool }} and judge its findings
         env:
           TOOL: ${{ matrix.tool }}
           SCAN_DEFAULT_REF: origin/${{ inputs.source-artifact != '' && 'HEAD' || github.event.repository.default_branch }}
           REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
+          THIRD_PARTY_FILES: ${{ inputs.third-party-files }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/scan-source.sh" "$TOOL" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/scan"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

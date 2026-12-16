@@ -108,6 +108,8 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
+| `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
+| `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
@@ -294,7 +296,7 @@ in the kit, against one stop rule per scanner.
 
 | Scanner | What stops the run |
 |---|---|
-| gitleaks | Any secret in the commits the run brings |
+| gitleaks | Any secret in the commits a pull request, merge queue entry or push to the default branch brings; on any other run, every commit since the head left the default branch |
 | osv-scanner | Any known vulnerability in a locked dependency |
 | govulncheck | A vulnerable function your code calls; a vulnerable package your code only imports is listed in the report and does not stop the run |
 | Trivy, image | A vulnerability with a fix, a licence Trivy puts in its forbidden category such as AGPL-3.0, and any secret |
@@ -344,6 +346,107 @@ settings that ship out of such folders.
 osv-scanner reports every vulnerable module your Go modules require, whether
 or not your code calls it. govulncheck alone judges whether a call reaches the
 vulnerable function.
+
+### Judging a finding against the base commit
+
+A repository that ships another project's binaries or settings cannot fix
+their findings itself. For such a repository the image gates and the settings
+scan can stop a change only when it makes things worse. They compare the
+change with its base commit, the commit the change starts from:
+
+| Event | Base commit |
+|---|---|
+| Pull request | The pull request's base commit |
+| Merge queue entry | The queue's base commit |
+| Push to the default branch | The commit the branch pointed at before the push |
+
+Any other run has no base commit, so every finding stops as usual. That covers
+a manual run, a run building a named repository or ref, and a push to any other
+branch, whose author chose the commit it moved from.
+
+A finding names a rule, such as a CVE ID or a Trivy check ID, and the artifact
+it sits in: a binary in the image, the operating system's packages, or a
+settings file. A finding is carried when the base commit's scan held the same
+rule in the same artifact. A carried finding is recorded and does not stop the
+run. Every other finding stops as before, which is what "strict" means below.
+
+With `judge-images-against-base` set, the image job also builds each image
+from the base commit's files and scans it the same way. A vulnerability is
+carried when the same package of the same binary path, or of the operating
+system, held the same ID at the base. A raised binary therefore stops on each
+ID the version it replaces did not hold, and an added binary stops on every
+fixable finding.
+
+A package in any language is also carried when it sits in the layers of the
+base image the final image starts from, and that image comes from another
+project. The `FROM` line must pin it by its digest, as in
+`FROM node:22@sha256:<digest>`, and no part of its image path may be your
+repository's owner. A mirror or proxy path such as
+`harbor.example.net/proxy/ghcr.io/<owner>/base` therefore counts as your
+owner's own image. Such a package is carried when the image built from the
+base commit held the same ID in the same package, also within the layers of
+its own pinned base image. A raise of the pin therefore stops on each ID the
+old base image did not hold. The gate reads the base image's layers from
+Docker's image store, pulling the image by its digest for the platform of the
+image it built. If that pull fails, the base image's layers stay strict, and
+the log says so.
+
+A file your `Dockerfile` downloads from another project is carried in the same
+way when its origin shows at both commits. Fetch it with `ADD` and pin its
+checksum, as in
+`ADD --checksum=sha256:<digest> https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl /usr/local/bin/kubectl`.
+The build then records the URL and the digest, and the gate copies the file
+Trivy reports out of each image. A finding in that file is carried when its
+bytes match a download the build recorded, at the head and at the base, and
+the base held the same ID in the same package. These cases keep it strict:
+
+- a `curl` inside a `RUN` step, which records nothing
+- a file changed after its download, which no longer matches
+- a URL with your repository's owner in its path or host, such as
+  `https://github.com/<owner>/app/releases/...` or
+  `https://<owner>.github.io/...`, since that is your own release
+- every download of a `Dockerfile` holding one `ADD` without `--checksum` whose
+  source is a URL or a variable such as `${TOOL_URL}`, since a variable can
+  name a URL that serves whatever it holds on the day
+
+These stay strict:
+
+- a binary whose Go module is declared in any `go.mod` your repository tracks,
+  at the head or the base, wherever it sits, even when it was downloaded
+- a binary whose Go module path names your repository's owner, such as another
+  of your own repositories, since its code is your own as well
+- a package of no shown origin: a file whose report names no Go module it was
+  built from, outside the base image's layers, that is no download pinned by its
+  checksum at both commits, since only a `go.mod`, a base image or a recorded
+  download tells the gate which code comes from another project
+- every package in the layers of a base image named by its tag alone, since the
+  base commit's build would pull whatever that tag names on the day, or of a
+  base image your repository's owner publishes
+- an image with `build-args`, since those come from your workflow at the head
+  and the base build would take them too
+- every image of a repository that declares no Go module, since nothing then
+  tells its own binaries from another project's
+- a prebuilt image, and every licence and secret
+
+With `third-party-files` set, the settings scan also scans the base commit's
+files. The command runs in the base commit's files, from their root, and
+prints paths relative to that root. A repository whose rendered charts each
+start with a fixed header line could list them with
+`grep -rlE '^# Rendered from the [a-z-]+ chart' charts`. A finding in a listed
+file is carried when that file held the same ID at the base, however many
+places in the file now break that rule. A file the command does not list stays
+strict. So does a listed file the change adds, since a settings finding is
+fixed by editing the file, not by waiting for a release.
+
+Both inputs live in your workflow file, which the change itself may edit. Keep
+that file under review, for example through a code owner, since a change to
+either input changes what may carry.
+
+Each image finding names in the findings file the `layer` that added it. Each
+carried finding stays in the findings file with `carried` set, the job log
+names it on a `carried:` line, and `security-report.json` counts it per
+severity. When the base cannot be built, scanned or listed, the job log says so
+and every finding stops.
 
 ## Accepting a finding you cannot fix yet
 
@@ -399,6 +502,7 @@ It takes these inputs.
 | `source-artifact` | An artifact of the same run holding `source.tar`, a checkout packed with its whole git history as `scripts/fetch-source.sh` writes it, scanned in place of your repository. `ci-go.yml` hands its `ci-go-source` artifact over this way | Empty |
 | `runs-on` | The runner labels of every job, as a JSON list | `["ubuntu-latest"]` |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability that would stop the run once a released version fixes it | `false` |
+| `third-party-files` | A shell command, run in the base commit's files, that prints one per line the settings files your repository takes from another project | Empty |
 
 ```yaml
 jobs:
