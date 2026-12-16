@@ -41,18 +41,16 @@ type fakePlatform struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu        sync.Mutex
-	codes     map[string]bool
-	keys      map[string]ed25519.PublicKey
-	taken     []taken
-	handedOut int
-	answered  int
-	// fetchedWhileFull is set when a fetch arrives while its copy holds sender.MaxJobs unanswered jobs.
+	mu               sync.Mutex
+	codes            map[string]bool
+	keys             map[string]ed25519.PublicKey
+	taken            []taken
+	handedOut        int
+	answered         int
 	fetchedWhileFull bool
 	// fetchAnswers answers the first fetches with these statuses, at once, before handing out any job.
 	fetchAnswers []int
-	// failKinds answers that many messages of each kind 503.
-	failKinds map[string]int
+	failKinds    map[string]int
 
 	jobs     chan fakeJob
 	fetches  chan struct{}

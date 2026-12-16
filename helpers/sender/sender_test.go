@@ -396,9 +396,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 			t.Errorf("renewal %d was %v; want job_1 under claim 1", i+1, r)
 		}
 	}
-	if result["job"] != "job_1" {
-		t.Errorf("the long job's result was %v; want job_1's", result)
-	}
+	require(t, result["job"] == "job_1", "the long job's result was %v; want job_1's, sent again after its refusal", result)
 }
 
 func TestRun_AJobWhoseClaimNoMessageRenewsForAMinuteIsStopped(t *testing.T) {
@@ -436,9 +434,7 @@ func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(
 	progress := platform.nextMessage("progress")
 	platform.nextMessage("result")
 
-	if progress["text"] != "[REDACTED]" {
-		t.Errorf("the job whose body does not decode sent progress text %q; want it cut whole", progress["text"])
-	}
+	require(t, progress["text"] == "[REDACTED]", "the job whose body does not decode sent progress text %q; want it cut whole", progress["text"])
 	require(t, logged.has("job_1", "progress"), "the copy logged %q; want a line naming job_1's refused progress", logged.all())
 }
 
