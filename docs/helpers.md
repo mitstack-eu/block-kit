@@ -26,6 +26,7 @@ package has [a page of its own](gitops.md).
 | `helpers/egressforward` | Calls out from a cluster copy, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
 | `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
+| `helpers/reportsender` | Builds a server with cloud-init and no Kubernetes that must enrol, its one first call that trades a one-use token for a report token, and then send its own signed report, as [Sending a server's own report](#sending-a-servers-own-report) describes |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
 | `helpers/hostca` | Keeps a Docker host's own certificate authority, and issues and checks the certificates its apps serve over TLS, as [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network) describes |
@@ -2099,7 +2100,7 @@ report it posts. A node signs in one of two ways:
 |---|---|---|---|
 | A Kubernetes node | `reportproof.TokenRequestScript`, a Go string holding the script `scripts/token-request.sh`, written into the node's job, for example as an environment variable it runs with `bash -c`. Also a Role that grants the report's service account `create` on `serviceaccounts/token` for its own name alone | It runs the script, which asks the Kubernetes API server to mint a token through the TokenRequest API. The API server signs it with its own service-account key, so the node holds no private key | The API server's key set, read from `/openid/v1/jwks` |
 | A server with no Kubernetes that runs Go, such as an agent your block builds | An Ed25519 key it generates on the server and keeps there, with a `kid` you choose, such as the server's name | It calls `reportproof.Sign(key, kid, body, "https://api.mitstack.dev", time.Now())`, which returns the proof as a string | `reportproof.KeySet(kid, publicKey)` |
-| A server with no Kubernetes and no Go, such as a Docker host built from cloud-init | `reportproof.SignScript`, the script `scripts/sign.sh`, and a key the server generates with `openssl genpkey -algorithm ed25519` | It runs the script's `proof` mode, which prints byte for byte the proof `Sign` makes for that key and time | What the script's `keyset` mode prints, byte for byte what `KeySet` makes |
+| A server with no Kubernetes and no Go, such as a Docker host built from cloud-init | `reportproof.SignScript`, the script `scripts/sign.sh`, and a key the server generates with `openssl genpkey -algorithm ed25519`. `helpers/reportsender` writes both, with a sender that posts the reports, as [Sending a server's own report](#sending-a-servers-own-report) describes | It runs the script's `proof` mode, which prints byte for byte the proof `Sign` makes for that key and time | What the script's `keyset` mode prints, byte for byte what `KeySet` makes |
 
 The script takes the body file, the report URL, the namespace and the
 service account, in that order, and prints the token on its standard output:
@@ -2165,6 +2166,303 @@ such as `the proof was minted for another body`:
 checks on a token that signs no body, such as a copy's token for the egress
 guard. It requires `aud` to hold the one audience given and returns the
 token's `sub`, refusing a token that names no subject.
+
+## Sending a server's own report
+
+This section is for the author of a block that builds a server with cloud-init
+and runs no Kubernetes on it. Cloud-init is the tool that sets a new server up
+at its first boot, from the files and commands its creator hands it. Such a
+server proves it is ready by a report it signs and sends itself, so the block
+never logs in to it to look.
+
+Three words recur below:
+
+- To enrol is the server's first call to mitstack, which proves the server
+  belongs to its subscription and gets back a token for its reports. The
+  subscription is the app's use of your block that created the server.
+- The enrolment token is a one-use secret the block makes for one server, which
+  the server spends on that first call.
+- The report token is the secret mitstack answers the enrolment with, which the
+  server sends with every report after it.
+
+The helper is the package `helpers/reportsender` of this kit, and it has two
+halves. The Go half, `reportsender.Sender`, runs in your
+block when it builds the server's cloud-init, and returns the files the server
+needs. The other half is the program `send-report.py`, one of those files,
+which runs on the server itself. The server's image needs systemd,
+`/usr/bin/python3`, `bash` and `openssl` beside the usual core utilities.
+
+### Minting the enrolment token
+
+Your block mints a fresh enrolment token for each server it creates, and
+mitstack checks the token against a digest your block publishes. The block
+publishes only the digest, so the token itself never leaves the server's
+cloud-init. Mint them like this:
+
+1. Make the token from at least 32 random bytes, such as 32 bytes from
+   `crypto/rand` written as 64 hex characters. The Go half, which the next
+   section describes, accepts 32 to 512 letters, digits and `._~+/=-`.
+2. Take the SHA-256 of the token string, with no trailing newline.
+3. Encode that hash in RFC 4648 base32, drop the `=` padding, and lowercase it.
+4. Publish the result as the `enrolmentTokenSha256` output of the resource
+   that stands for the server. An output is a named value a resource reports
+   to mitstack.
+
+The resource's type must declare that output. Types belong to mitstack's
+catalogue, not to your block, and your block's `type-snapshot.json` copies the
+ones it uses, as [The type snapshot](manifest.md#the-type-snapshot) describes.
+Pick a type whose snapshot lists `enrolmentTokenSha256` among its `outputs`,
+such as `hetzner.server`. If none fits, the type needs that output added in
+mitstack's catalogue before your block can use this helper.
+
+Your block reports the digest in the `Outputs` of that resource's observation,
+the answer its observer gives mitstack about the resource, as [What an
+observer answers](observe.md#what-an-observer-answers) describes. The observer
+runs again on later calls, long after the token was minted, so keep the digest
+where it can read it back, such as in the resource's `Identity` or in a label
+on the server. Report it as soon as the server exists, since the server may
+call as soon as it boots. Mint once per server. A call sent again for a server
+that already exists mints no new token and renders no new cloud-init, since
+the server ran its cloud-init at first boot and holds its token already. It
+reports the digest it kept, as before.
+
+Until mitstack holds the digest, it answers an enrolment 503 with a
+`Retry-After` of 30 seconds, and the server asks again on a later run.
+
+```go
+raw := make([]byte, 32)
+if _, err := rand.Read(raw); err != nil {
+	return err
+}
+token := hex.EncodeToString(raw)
+sum := sha256.Sum256([]byte(token))
+digest := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+```
+
+For the token `enrol-0123456789abcdef0123456789abcdef`, the digest is
+`si7dfiznw5as4474qt4iji4b63hjiwew67hn3v6bmqmfspbx6qka`.
+
+### What your block gives the Go half
+
+Your block gives `reportsender.Sender` two values of its own, and the request
+supplies the rest. Its method `Render` builds the server's files, and the
+request reaches it as its `ctx`. That must be the context of the lifecycle call
+your block is serving, such as the subscribe that creates the server. It is
+the context the handler passes your code, as [The request your code
+receives](handler.md#the-request-your-code-receives) describes. The request
+carries an events callback, the URL and token the platform puts in every
+request, which [Reporting progress and reading the
+platform](#reporting-progress-and-reading-the-platform) describes:
+
+| Value | Where it comes from |
+|---|---|
+| `EnrolmentToken` | The token your block minted for this server |
+| `ReadinessCheck` | A shell command of your block's own. The JSON object it prints becomes the report's `state` |
+| The platform's origin | The request's events callback, read through `events.PlatformFrom`, so no block types an address |
+| The subscription id | The request's envelope, the part of mitstack's request that names the subscription and resource, read through `events.EnvelopeFrom`. So the server enrols for the subscription that created it |
+
+Two cloud-init lists carry the result. `write_files` writes files onto the
+server at first boot, and `runcmd` runs commands once those files are written.
+The server runs its program from a systemd timer, a unit that starts a service
+on a schedule.
+
+`Sender.Render(ctx)` returns the files as `reportsender.File` values, each a
+path, a mode and its content. They are the program, `sign.sh`, the readiness
+check, the program's config, the enrolment token, and the systemd service and
+timer units. Your block writes each one as a `write_files`
+entry. It then adds `reportsender.StartCommand` to `runcmd`. That command is
+`chmod 0700 /etc/mitstack-report && systemctl enable --now mitstack-report.timer`.
+It makes the directory holding the config and the enrolment token readable by
+root alone, then starts the timer now and on every boot:
+
+```go
+files, err := reportsender.Sender{
+	EnrolmentToken: token,
+	ReadinessCheck: `printf '{"ready": %s}' "$(systemctl is-active -q app && echo true || echo false)"`,
+}.Render(ctx)
+```
+
+`Render` refuses a request with no events callback or no subscription id,
+and a platform origin that is not https. It also refuses an empty readiness
+check, and an enrolment token that is not 32 to 512 letters, digits and
+`._~+/=-`. Its error never holds the token.
+
+### What the program on the server does
+
+The timer starts the program at once, on every boot too, and then every
+`reportsender.ReportInterval`, five minutes after each run began. systemd may
+start a run up to a minute late, its default accuracy for a timer. A run that
+fails leaves the timer running, so the next run comes on time. Each run takes
+these steps:
+
+1. It makes `/var/lib/mitstack-report` readable by root alone. On the first
+   run it generates the server's own Ed25519 key there with openssl, as
+   `report-key.pem` with mode 0600.
+2. Until the server holds a report token, it makes one enrolment call,
+   `POST /v1/cluster-enrolments`, with the enrolment token as its bearer and
+   the subscription id in the body. It never waits inside a run and never
+   calls twice in one run. It skips the call while a wait mitstack asked for
+   is still running.
+3. It keeps the report token mitstack answers as `report-token`, mode 0600,
+   and only then removes the enrolment token's file.
+4. It runs the readiness check and builds the report. The report carries
+   `madeAt`, the time taken before the readiness check ran, the key set
+   `sign.sh keyset` prints as `jwks`, and the readiness check's object as
+   `state`. [Signing a node report](#signing-a-node-report) describes
+   `sign.sh` and the `keyset` and `proof` modes the program uses.
+5. It signs the report's exact bytes with `sign.sh proof`, and posts them
+   through `POST /v1/cluster-reports` with the report token and the
+   `Mitstack-Report-Proof` header, which carries that proof.
+
+A report from a server whose readiness check printed `{"ready": true}` looks
+like this:
+
+```json
+{"checks":{"contract":"node-report/v1","names":[]},"jwks":{"keys":[{"alg":"EdDSA","crv":"Ed25519","kid":"server","kty":"OKP","use":"sig","x":"..."}]},"madeAt":"2026-12-15T10:05:00Z","state":{"ready":true}}
+```
+
+The program copies the readiness check's object into `state` whole and reads
+no member of it. mitstack judges a report by a fixed set of member names inside
+`state`, the ones a Kubernetes cluster's report fills: `argocd`,
+`repositorySecrets`, `appProjects`, `kubernetes`, `admission`,
+`subscriptionResources`, `defaultDenyPolicies`, `securityScans`, `checks`,
+`nodes` and `subscriptionResourceKinds`. Your readiness check prints none of
+those names, and every other member, such as `ready`, is yours. Neither
+`Render` nor the program checks this. A `nodes` member your check printed would
+be judged by mitstack's rules for a cluster's nodes, not left to you.
+
+The report's top-level `checks` is a different member from a `checks` inside
+`state`, and the list above does not cover it. The program writes it, naming
+the report's format, `node-report/v1`, and an empty list of cluster checks,
+since a server runs no Kubernetes.
+
+Outside that fixed set, mitstack itself reads none of your members, and your
+block's observer reads them instead. Each report tells mitstack the server may
+have changed, so mitstack calls that observer for the server again. The
+observer reads the subscription's latest reports with
+`observe.NodeReportsClient`, which calls
+`GET /v1/subscriptions/{id}/node-reports` with the subscription's id and the
+request's callback token. It counts only a report whose `madeAt` is after the
+`VerbAt` of the call it answers, and decides from members such as `ready`
+whether the server is ready. [Observing a resource the platform cannot
+reach](observe.md#observing-a-resource-the-platform-cannot-reach) describes
+that read.
+
+The readiness check can fail in four ways, and each gives a `state` whose
+`unreadable` member says why, such as
+`{"unreadable": "the readiness check exited 3"}`:
+
+| What the readiness check does | The `unreadable` reason |
+|---|---|
+| Exits non-zero | It exited with that status |
+| Holds its output open past `reportsender.ReadinessCheckTimeout`, one minute, itself or through a process it started | It held its output open past that time |
+| Prints more than 64 KiB | It printed more than 65536 bytes |
+| Prints no JSON the sender can read, such as JSON nested deeper than its parser goes, or JSON that is not an object | It printed no JSON the sender could read, or JSON that is not an object |
+
+Your observer reads a `state` holding `unreadable` as a server that is not
+ready yet, and can pass the reason on in its `StatusDetail`.
+
+The program runs the readiness check in a process group of its own. At the
+timeout it stops reading, whoever still holds the output, and kills that whole
+group. A process that left the group, such as one started with `setsid`, can
+outlive the check, but it cannot keep the run waiting past the timeout.
+
+systemd bounds the whole run as well. The service unit's `TimeoutStartSec` is
+`reportsender.RunTimeout`, two minutes and 40 seconds, and systemd ends the
+run at that time whatever it is doing. The sum allows the readiness check's
+minute, 20 seconds of `reportsender.CallTimeout` for each of the two calls,
+and a minute for the key and the signing. `CallTimeout` limits each wait for a
+connection or for the next bytes of an answer, not a call as a whole. A
+platform that answers a few bytes at a time could hold a call longer, and
+`TimeoutStartSec` is then the bound. When a run ends, systemd ends every
+process the run left behind, the ones that left the group included.
+
+A reason holds none of the readiness check's output, so a repeated failure
+reads the same each time.
+
+### How a run ends on each enrolment answer
+
+mitstack answers some enrolments with a refusal that time may change, and
+others with one that no retry changes. A run ends at once either way. After
+the first kind, the timer's next run asks again, and after the second, no run
+asks again. A run left to the next one exits 75, `EX_TEMPFAIL` in
+`sysexits.h`. A run that stops for good exits 1, and so does a run whose
+report mitstack refuses, though the next run carries on as usual:
+
+| Answer | What the run does |
+|---|---|
+| 200 | Keeps the report token, removes the enrolment token, posts the report and exits 0 |
+| 401 | mitstack does not accept this token now. The run logs it and exits 75, and the next run asks again |
+| 429 or 503 with a `Retry-After` | Records when the wait ends, as the next section describes, and exits 75 |
+| 429 or 503 with no `Retry-After`, or one that is not a time | Logs the status and exits 75, and the next run asks again |
+| Any other 5xx | Logs the status and exits 75, and the next run asks again |
+| No answer, or one it cannot read, whether its status line, its headers, its length or its JSON, or one longer than 64 KiB | Logs why and exits 75, and the next run asks again |
+| Any other status, such as 409 for a spent token, a redirect or a 404 | Writes the line it logs to `enrolment-stopped` in `/var/lib/mitstack-report` and exits 1 |
+| Any refusal of a later `POST /v1/cluster-reports`, no answer to it, or one it cannot read | Logs the status or why and exits 1. That report is lost, and the next run builds and sends a fresh one |
+
+Once `enrolment-stopped` exists, every later run logs its line and exits 1
+without calling mitstack. Rebuilding the server is the only way back, since
+that brings a fresh enrolment token and an empty state directory. Your block
+sees a stopped server, and one that keeps getting 401, without logging in: no
+report from it ever arrives, so its observer never finds one. An observer that
+still finds no report well after the server booted can answer the resource as
+standing but failing, as [A resource that stands but
+fails](observe.md#a-resource-that-stands-but-fails) describes, so a person
+sees why and rebuilds it.
+
+A 401 is never expected while the type of the resource that stands for the
+server declares `enrolmentTokenSha256` and the subscription stands. Before mitstack holds the
+digest it answers 503, as the minting steps say. Once it holds the digest, it
+answers a correct token 200, or 409 once spent. mitstack answers 401 when the
+type declares no such output, when the subscription is being removed, and when
+the token does not match the digest. So a 401 on a standing subscription is a
+fault from the first run, and the usual one is a published digest that is not
+the digest of the token in the server's cloud-init. The example digest above
+lets you check your encoding. On the server, the journal line reads
+`report-sender: enrol: the platform answered 401, so it does not admit this server yet; the timer's next run asks again`,
+which `journalctl -u mitstack-report` shows.
+
+### How a run honours `Retry-After`
+
+A 429 or a 503 may carry a `Retry-After` header, which asks the server to wait
+before it calls again. The program never waits inside a run. It records when
+the wait ends and leaves the rest to the timer:
+
+1. The run reads the header as a number of seconds or as an HTTP date. It caps
+   the wait at `reportsender.LongestRetryAfter`, one hour, so a wrong header
+   cannot hold a server back for days.
+2. It writes the time the wait ends, as an RFC 3339 time in UTC such as
+   `2026-12-15T10:07:00Z`, to `enrolment-not-before` in
+   `/var/lib/mitstack-report`. The file has mode 0600 and replaces any earlier
+   one in a single step.
+3. A later run that starts before that time makes no call. It logs a line
+   naming the time and exits 75.
+4. The first run at or after that time removes the file and calls once.
+
+A run that finds a recorded time more than `LongestRetryAfter` ahead, as a
+clock set back leaves, moves it back to `LongestRetryAfter` from now. So a
+clock that jumps holds a server back for at most an hour too.
+
+A wait shorter than `ReportInterval` ends before the timer's next run, so that
+run calls as usual. The file still counts when a reboot starts a run early.
+
+The program checks mitstack's TLS certificate against the server's trusted
+certificate authorities. It follows no redirect and ignores any proxy its
+environment names, such as `https_proxy`, so its bearer never reaches another
+host. Each line it logs goes to the journal, prefixed
+`report-sender:`, and no line holds a token.
+
+### Known limits
+
+- A wrong enrolment token gets 401, the same answer as a server mitstack does
+  not admit yet. The server therefore asks again on every timer run and never
+  stops.
+- An enrolment whose 200 answer is lost on the way, or carries no usable report
+  token, has still spent the token. The next run gets 409, so the program stops
+  for good and the server needs rebuilding.
+- The same holds when the server cannot write the report token after a 200,
+  such as on a full disk. The run ends with exit 1 and a Python traceback in
+  the journal, keeps no report token, and the next run gets 409.
 
 ## Copying a tool out of an image by digest
 
