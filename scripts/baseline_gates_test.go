@@ -39,6 +39,7 @@ cp "$report" "$out"
 func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBaseCommit(t *testing.T) {
 	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
 	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
+	sibling := gobinary("usr/local/bin/tool", "github.com/acme/tool", "CVE-2026-21")
 	const spec, goMod = `{"name":"app","dockerfile":"Dockerfile","context":"."}`, "module example.com/app\n\ngo 1.26\n"
 	cases := []struct {
 		name, base, head            string
@@ -52,6 +53,8 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
 		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "the binaries of the 1 Go module(s)", "ok: app passed every image gate"}},
 		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a binary of another module of the repository's owner fails on a finding its base carried", base: sibling, head: sibling, exit: 1,
+			naming: []string{"FAIL: trivy-image trivy:CVE-2026-21", "the binaries of a Go module whose path names the owner acme stay strict"}},
 		{name: "with no base commit every finding is judged as new, saying so", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-10", "no base commit is named for this run, so every finding is judged as new"}},
 		{name: "a caller that did not ask for the base commit's judgement has every finding judged as new", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), notAsked: true, exit: 1,
@@ -89,7 +92,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			g.answer("trivy", c.head, "0")
 			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
-			env := []string{"STUB_BASE=*:base"}
+			env := []string{"STUB_BASE=*:base", "GITHUB_REPOSITORY_OWNER=Acme"}
 			if !c.noRange {
 				env = append(env, "SCAN_RANGE="+shas[1]+".."+shas[2])
 			}

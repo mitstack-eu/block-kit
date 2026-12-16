@@ -60,6 +60,7 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 		return goBinary("usr/local/bin/kubectl", "k8s.io/kubernetes", version, vulns...)
 	}
 	own := goBinary("usr/local/bin/app", "example.com/app", "v1.26.0", "CVE-2026-20:1.26.1")
+	sibling := goBinary("usr/local/bin/tool", "github.com/acme/tool", "v1.0.0", "CVE-2026-70:1.0.1")
 	osPackages := func(release string, packages ...string) string {
 		var v []string
 		for _, p := range append([]string{"busybox"}, packages...) {
@@ -89,6 +90,8 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 			base: imageReport(osPackages("3.22.1")), head: imageReport(osPackages("3.22.2")), carried: []string{"trivy:CVE-2026-30"}},
 		{name: "a binary built from the repository's own module stops on a finding its base carried too",
 			base: imageReport(own), head: imageReport(own), code: 1, stops: []string{"trivy:CVE-2026-20"}},
+		{name: "a binary of another module of the repository's owner stops on a finding its base carried too",
+			base: imageReport(sibling), head: imageReport(sibling), code: 1, stops: []string{"trivy:CVE-2026-70"}},
 		{name: "an added binary stops on a fixable finding and records the rest",
 			base: imageReport(kubectl("v1.35.0")), head: imageReport(kubectl("v1.35.0"), goBinary("usr/local/bin/helm", "helm.sh/helm/v3", "v1.25.0", "CVE-2026-40:1.25.1", "CVE-2026-41:")),
 			code: 1, stops: []string{"trivy:CVE-2026-40"}},
@@ -106,7 +109,7 @@ func TestRun_JudgeStopsOnlyAThirdPartyImageFindingItsBaseArtifactDidNotCarry(t *
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			code, out, findings := judgeAgainst(t, "trivy-image", c.base, c.head, "-own-module", "example.com/app")
+			code, out, findings := judgeAgainst(t, "trivy-image", c.base, c.head, "-own-module", "example.com/app", "-owner", "Acme")
 
 			if code != c.code {
 				t.Errorf("judge = %d; want %d\n%s", code, c.code, out)
