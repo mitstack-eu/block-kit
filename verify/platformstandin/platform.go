@@ -12,6 +12,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -48,6 +50,11 @@ func PublishPath(subscriptionID string) string {
 	return "/stand-in/v1/subscriptions/" + subscriptionID + "/enrolment-digest"
 }
 
+// NextReportPath is where a test waits for a subscription's next node report, as Scratch.AwaitNodeReport does.
+func NextReportPath(subscriptionID string) string {
+	return "/stand-in/v1/subscriptions/" + subscriptionID + "/next-node-report"
+}
+
 // Platform answers the platform's routes for the subscriptions a test publishes, holding everything in memory.
 type Platform struct {
 	origin, token string
@@ -56,6 +63,8 @@ type Platform struct {
 	mu           sync.Mutex
 	subs         map[string]*subscription
 	reportTokens map[string]string
+	// arrived closes when a report lands, waking every held read, and is replaced by a fresh channel.
+	arrived chan struct{}
 }
 
 type subscription struct {
@@ -65,12 +74,31 @@ type subscription struct {
 	keySet     json.RawMessage
 	signed     bool
 	reports    []nodeReport
+	received   int64
 }
 
 type nodeReport struct {
 	ReceivedAt time.Time       `json:"receivedAt"`
 	Body       json.RawMessage `json:"body"`
 	Verdict    verdict         `json:"verdict"`
+	sequence   int64
+	from       netip.Addr
+}
+
+// ReceivedReport is a node report as the stand-in received it: Sequence counts the subscription's reports from 1, and
+// From is the address the server sent it from.
+type ReceivedReport struct {
+	Sequence   int64           `json:"sequence"`
+	From       netip.Addr      `json:"from"`
+	ReceivedAt time.Time       `json:"receivedAt"`
+	Body       json.RawMessage `json:"body"`
+	Verdict    json.RawMessage `json:"verdict"`
+}
+
+// reportWait is the report a held read takes: the first after the after sequence, from the from address when it is valid.
+type reportWait struct {
+	after int64
+	from  netip.Addr
 }
 
 type verdict struct {
@@ -85,11 +113,13 @@ type signature struct {
 
 // New serves as the platform at origin, which a report proof must name as its audience, and token opens its publish and read routes.
 func New(origin, token string) *Platform {
-	p := &Platform{origin: origin, token: token, mux: http.NewServeMux(), subs: map[string]*subscription{}, reportTokens: map[string]string{}}
+	p := &Platform{origin: origin, token: token, mux: http.NewServeMux(), subs: map[string]*subscription{}, reportTokens: map[string]string{},
+		arrived: make(chan struct{})}
 	p.mux.HandleFunc("POST /v1/cluster-enrolments", p.enrol)
 	p.mux.HandleFunc("POST /v1/cluster-reports", p.report)
 	p.mux.HandleFunc("GET /v1/subscriptions/{id}/node-reports", p.nodeReports)
 	p.mux.HandleFunc("PUT "+PublishPath("{id}"), p.publish)
+	p.mux.HandleFunc("GET "+NextReportPath("{id}"), p.nextReport)
 	return p
 }
 
@@ -207,6 +237,11 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "the report must be a JSON object")
 		return
 	}
+	from, err := senderAddress(r)
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "the stand-in could not read the address the report came from")
+		return
+	}
 	now := time.Now().UTC()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -228,11 +263,105 @@ func (p *Platform) report(w http.ResponseWriter, r *http.Request) {
 	if sig.Status == signed {
 		sub.signed = true
 	}
-	sub.reports = append([]nodeReport{{ReceivedAt: now, Body: stored, Verdict: verdict{ReportSignature: sig}}}, sub.reports...)
+	sub.received++
+	kept := nodeReport{ReceivedAt: now, Body: stored, Verdict: verdict{ReportSignature: sig}, sequence: sub.received, from: from}
+	sub.reports = append([]nodeReport{kept}, sub.reports...)
 	if len(sub.reports) > reportsKept {
 		sub.reports = sub.reports[:reportsKept]
 	}
+	close(p.arrived)
+	p.arrived = make(chan struct{})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// senderAddress is the address a report came from, which names its server, since the stand-in serves with no proxy in front.
+func senderAddress(r *http.Request) (netip.Addr, error) {
+	address, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return address.Addr().Unmap(), nil
+}
+
+func readReportWait(query url.Values) (reportWait, error) {
+	var wait reportWait
+	if query.Has("after") {
+		after, err := strconv.ParseInt(query.Get("after"), 10, 64)
+		if err != nil || after < 0 {
+			return wait, errors.New("after must be a whole number of 0 or more, the sequence of the last report seen")
+		}
+		wait.after = after
+	}
+	if query.Has("from") {
+		from, err := netip.ParseAddr(query.Get("from"))
+		if err != nil {
+			return wait, errors.New("from must be an IP address, the address the server sends its reports from")
+		}
+		wait.from = from.Unmap()
+	}
+	return wait, nil
+}
+
+// firstAfter looks through the reports from the oldest kept, since they are held newest first.
+func (s *subscription) firstAfter(wait reportWait) (nodeReport, bool) {
+	for i := len(s.reports) - 1; i >= 0; i-- {
+		r := s.reports[i]
+		if r.sequence > wait.after && (!wait.from.IsValid() || r.from == wait.from) {
+			return r, true
+		}
+	}
+	return nodeReport{}, false
+}
+
+// lookUp returns the report wait takes, or the channel that closes when the next report lands, and false for an unknown subscription.
+func (p *Platform) lookUp(subscriptionID string, wait reportWait) (report nodeReport, found bool, arrived <-chan struct{}, known bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sub := p.subs[subscriptionID]
+	if sub == nil {
+		return nodeReport{}, false, nil, false
+	}
+	report, found = sub.firstAfter(wait)
+	return report, found, p.arrived, true
+}
+
+// nextReport holds the request until the report it asks for lands or the request ends, and sets no limit of its own.
+func (p *Platform) nextReport(w http.ResponseWriter, r *http.Request) {
+	if !p.holdsToken(r) {
+		refuse(w, http.StatusUnauthorized, "the stand-in's token is required")
+		return
+	}
+	wait, err := readReportWait(r.URL.Query())
+	if err != nil {
+		refuse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for {
+		report, found, arrived, known := p.lookUp(r.PathValue("id"), wait)
+		switch {
+		case !known:
+			refuse(w, http.StatusNotFound, "subscription not found")
+			return
+		case found:
+			answerReceived(w, report)
+			return
+		}
+		select {
+		case <-arrived:
+		case <-r.Context().Done():
+			refuse(w, http.StatusServiceUnavailable, "the request ended before a report arrived")
+			return
+		}
+	}
+}
+
+func answerReceived(w http.ResponseWriter, r nodeReport) {
+	judged, err := json.Marshal(r.Verdict)
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "could not encode the report's verdict")
+		return
+	}
+	answer(w, http.StatusOK, ReceivedReport{Sequence: r.sequence, From: r.from, ReceivedAt: r.ReceivedAt, Body: r.Body, Verdict: judged})
 }
 
 // judgeKeySetChange keeps the first key set a report pins against any later one, even one a pinned key's jwksProof signs,
