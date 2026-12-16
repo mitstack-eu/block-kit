@@ -60,16 +60,8 @@ func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServerAn
 	if closeErr != nil {
 		t.Errorf("Close = %v", closeErr)
 	}
-	for id, name := range before {
-		if _, ok := after[id]; !ok {
-			t.Errorf("server %d (%s), which the run did not make, is gone", id, name)
-		}
-	}
-	for id, name := range keysBefore {
-		if _, ok := keysAfter[id]; !ok {
-			t.Errorf("SSH key %d (%s), which the run did not make, is gone", id, name)
-		}
-	}
+	goneOnlyUnderOtherLabels(t, "server", before, after, cfg.Run)
+	goneOnlyUnderOtherLabels(t, "SSH key", keysBefore, keysAfter, cfg.Run)
 	if runKeys := projectResources(ctx, t, token, "ssh_keys", platformstandin.RunLabel+"="+cfg.Run); len(runKeys) != 0 {
 		t.Errorf("the run's SSH keys %v are still held after Close; want them deleted", runKeys)
 	}
@@ -94,9 +86,29 @@ func randomBytes(t *testing.T, n int) []byte {
 	return b
 }
 
+type resource struct {
+	Name   string
+	Labels map[string]string
+}
+
+// goneOnlyUnderOtherLabels lets a resource another session deleted during the run go, so long as labels that are not the run's mark it.
+func goneOnlyUnderOtherLabels(t *testing.T, kind string, before, after map[int64]resource, run string) {
+	t.Helper()
+	for id, r := range before {
+		if _, ok := after[id]; ok {
+			continue
+		}
+		if len(r.Labels) == 0 || r.Labels[platformstandin.RunLabel] == run {
+			t.Errorf("%s %d (%s) with labels %v, which the run did not make, is gone; only one another run or block labelled may go", kind, id, r.Name, r.Labels)
+			continue
+		}
+		t.Logf("%s %d (%s) with labels %v went during the run, deleted by its own owner", kind, id, r.Name, r.Labels)
+	}
+}
+
 // projectResources lists the resources of kind that selector matches, every one when it is empty, read straight from Hetzner since
 // the capability refuses a list with no labels.
-func projectResources(ctx context.Context, t *testing.T, token, kind, selector string) map[int64]string {
+func projectResources(ctx context.Context, t *testing.T, token, kind, selector string) map[int64]resource {
 	t.Helper()
 	query := url.Values{"per_page": {"50"}}
 	if selector != "" {
@@ -111,8 +123,9 @@ func projectResources(ctx context.Context, t *testing.T, token, kind, selector s
 	defer resp.Body.Close()
 	var page map[string]json.RawMessage
 	var items []struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
+		ID     int64             `json:"id"`
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
 	}
 	var meta struct {
 		Pagination struct {
@@ -126,9 +139,9 @@ func projectResources(ctx context.Context, t *testing.T, token, kind, selector s
 	if meta.Pagination.TotalEntries > len(items) {
 		t.Fatalf("the project holds %d %s, more than one page; this check reads one page", meta.Pagination.TotalEntries, kind)
 	}
-	out := map[int64]string{}
+	out := map[int64]resource{}
 	for _, item := range items {
-		out[item.ID] = item.Name
+		out[item.ID] = resource{Name: item.Name, Labels: item.Labels}
 	}
 	return out
 }

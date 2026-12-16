@@ -97,12 +97,12 @@ func TestStart_MakesTheServerWithTheRunsLabelledKeyAndCloseDeletesOnlyThatKey(t 
 		t.Fatalf("Start = %v", err)
 	}
 	keys := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.SSHKeys]
-	closeErr := standIn.Close(context.Background())
-
 	if len(keys) != 1 || keys[0] == leftover {
 		t.Fatalf("run-a held SSH keys %v after Start; want one new key in place of leftover %d", keys, leftover)
 	}
 	key, _ := f.Object(cloudtest.SSHKeys, keys[0])
+	closeErr := standIn.Close(context.Background())
+
 	if loggedInWith == "" || key["public_key"] != loggedInWith {
 		t.Errorf("run-a's key at Hetzner is %v; want the public key the delivery logs in with, %q", key["public_key"], loggedInWith)
 	}
