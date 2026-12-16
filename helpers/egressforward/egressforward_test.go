@@ -200,8 +200,10 @@ func TestChildEnv_GivesAChildTheForwarderUnderEveryProxyNameAndNoBypassWhileAGua
 			[]string{guard, kept, fromStart, "NO_PROXY=api.example.com", "no_proxy=api.example.com", "No_Proxy=api.example.com", "ALL_PROXY=socks5://elsewhere:1080", "All_Proxy=socks5://elsewhere:1080"}, onForwarder, nil},
 		{"a proxy name in any case naming another proxy, as https_proxy, Https_Proxy or Http_Proxy, is replaced",
 			[]string{guard, kept, "https_proxy=http://elsewhere:3128", "Https_Proxy=http://elsewhere:3128", "Http_Proxy=http://elsewhere:3128", fromStart}, onForwarder, nil},
+		{"any other name ending in _proxy, as ftp_proxy or FTP_PROXY, is dropped", []string{guard, kept, fromStart, "ftp_proxy=http://elsewhere:3128", "FTP_PROXY=http://elsewhere:3128"}, onForwarder, nil},
+		{"a repeated HTTPS_PROXY gives the forwarder its last value, as a child reads it", []string{guard, kept, "HTTPS_PROXY=http://old.example.com:3128", fromStart}, onForwarder, nil},
 		{"no guard named in the argument leaves it as it is, though the process names one", unguarded, unguarded, nil},
-		{"a guard named as empty counts as none", append([]string{egressnames.GuardAddressSetting + "="}, unguarded...), append([]string{egressnames.GuardAddressSetting + "="}, unguarded...), nil},
+		{"a guard named and then named as empty counts as none", append([]string{guard, egressnames.GuardAddressSetting + "="}, unguarded...), append([]string{guard, egressnames.GuardAddressSetting + "="}, unguarded...), nil},
 		{"a guard with no forwarder in the argument is refused, though the process names one", []string{guard, kept}, nil, egressforward.ErrNoForwarder},
 		{"a guard with an empty forwarder is refused", []string{guard, kept, "HTTPS_PROXY="}, nil, egressforward.ErrNoForwarder},
 	}
