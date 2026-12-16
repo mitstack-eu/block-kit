@@ -11,11 +11,9 @@ import (
 const ReachHoldLimit = 50 * time.Second
 
 const (
-	CopyBlockLabel = "mitstack.dev/copy-of-block"
-	// GuardNamespaceLabel set to GuardNamespaceValue marks a namespace whose pods may reach the guard, and a guard-only namespace carries it too.
-	GuardNamespaceLabel = "mitstack.dev/egress-guard"
-	GuardNamespaceValue = "true"
-	// GuardOnlyNamespaceLabel set to GuardOnlyNamespaceValue marks a namespace whose one way out is the guard, which also carries GuardNamespaceLabel.
+	CopyBlockLabel           = "mitstack.dev/copy-of-block"
+	GuardNamespaceLabel      = "mitstack.dev/egress-guard"
+	GuardNamespaceValue      = "true"
 	GuardOnlyNamespaceLabel  = "mitstack.dev/egress-guard-only"
 	GuardOnlyNamespaceValue  = "true"
 	GuardAudience            = "mitstack-egress-guard"
