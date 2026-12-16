@@ -3,6 +3,7 @@ package platformstandin
 import (
 	"context"
 	"strings"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -13,6 +14,12 @@ func CertificateStep(ctx context.Context, limit time.Duration, name string, call
 }
 
 func SetCutLimit(s *Scratch, limit time.Duration) { s.cutLimit = limit }
+
+func SetStrace(t testing.TB, path string) {
+	before := stracePath
+	stracePath = path
+	t.Cleanup(func() { stracePath = before })
+}
 
 func SetDelivery(c *Config, deliver func(ctx context.Context, address, authorizedKey string) error) {
 	c.deliver = func(ctx context.Context, h host) error {

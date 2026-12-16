@@ -263,6 +263,8 @@ func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersWhateverContextT
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/firewalls" {
 			return false
 		}
+		// The server sees the caller leave only once the body is read, which is what ends the request's context.
+		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
 		return true
 	}
