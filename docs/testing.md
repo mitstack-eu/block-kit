@@ -705,7 +705,10 @@ SSH keys with it, so keep the project for tests alone.
 
 A run is one start of the stand-in under the name your test gives it in
 `Config.Run`. The name labels everything the run makes, so the run deletes its
-own servers and keys and nothing else.
+own servers and keys and nothing else. It must be 1 to 32 lowercase letters,
+digits and hyphens, starting and ending with a letter or digit, since it is
+part of the server's name. `Start` refuses any other name. Give each test its
+own name: two tests that share one replace and delete each other's servers.
 
 1. `platformstandin.Config.Start` reads that API token from the process
    environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset, `Start`
@@ -733,9 +736,10 @@ them.
 
 ### What the stand-in answers
 
-Two routes answer only under the stand-in's token, which is `standIn.Token`.
-`Start` makes it fresh for each run, and your test sends it as the bearer
-token, in the `Authorization: Bearer` header.
+Two routes, the enrolment digest `PUT` and the node reports `GET`, answer only
+under the stand-in's token, which is `standIn.Token`. `Start` makes it fresh
+for each run, and your test sends it as the bearer token, in the
+`Authorization: Bearer` header.
 
 | Route | What it answers |
 |---|---|
@@ -747,16 +751,21 @@ token, in the `Authorization: Bearer` header.
 The report judgement follows the platform, which
 [Signing a node report](helpers.md#signing-a-node-report) describes. The first
 key set a report carries is pinned, meaning recorded as the set every later
-report must be signed by. A report whose `Mitstack-Report-Proof` header, the
-proof of the report, a pinned key signs is listed `signed`. A proof signed by another key is listed `refused` with the reason
-`reportproof.Verify` gives. A report with no proof is `unsigned` until the
-server first signs one, and `refused` after that.
+report must be signed by. Each report carries a proof in its
+`Mitstack-Report-Proof` header. When a pinned key signed that proof, the report
+is listed `signed` in `verdict.reportSignature`. A proof signed by another key
+is listed `refused` with the reason `reportproof.Verify` gives. A report with
+no proof is `unsigned` until the server first signs one, and `refused` after
+that.
 
 The stand-in differs from the platform in five ways:
 
-1. It keeps a pinned key set against any other set. The platform takes a new
-   set when the report's `jwksProof` member, a signature over the new set by a
-   pinned key, checks out.
+1. It keeps a pinned key set against any other set. A report carrying a
+   different set is still kept, but its new set is ignored and its proof is
+   checked against the pinned set, so a report signed only by a new key is
+   listed `refused`. The platform takes a new set when the report's
+   `jwksProof` member, a signature over the new set by a pinned key, checks
+   out.
 2. It answers 401 for a subscription with no published digest, where the
    platform answers 503.
 3. Its verdict holds `reportSignature` alone.
@@ -770,6 +779,21 @@ Put the test behind the `scratch` build tag, so CI never runs it:
 
 ```go
 //go:build scratch
+
+package yourblock_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"strings"
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reportsender"
+	"github.com/mitstack-eu/block-kit/verify/platformstandin"
+)
 
 func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 	ctx := t.Context()
@@ -807,8 +831,21 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 The kit does every step of the example except the one marked by the comment.
 Making the server is the part left to your block: call the same code your
 block's subscribe calls to make its server, and give it `files` as the
-server's cloud-init user data. Then read the node reports until the server's
-report is listed.
+server's cloud-init user data.
+[Sending a server's own report](helpers.md#sending-a-servers-own-report) shows
+how `files` become `write_files` entries and how `reportsender.StartCommand`
+joins `runcmd`.
+
+Your block's server carries your block's labels, not the run's, so `Close`
+does not delete it. Delete it in a `t.Cleanup` of its own, through your
+block's own delete code.
+
+Then read the node reports until the server's report is listed. The kit sets
+no limit on that wait, so bound it by your test's own context. The sender's
+timer starts its first run a second after cloud-init starts it, then every
+`reportsender.ReportInterval`, five minutes, and systemd may start a run up to
+a minute late. So a wait of the server's boot time plus six minutes covers the
+first run and the one after it.
 
 `subscriptionID` is any id your test makes up, since the stand-in serves only
 your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
