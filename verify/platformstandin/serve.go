@@ -77,7 +77,7 @@ func orderCertificate(ctx context.Context, address netip.Addr, state string, cha
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	o := certificateOrder{client: &acme.Client{Key: account, DirectoryURL: acme.LetsEncryptURL}, logf: logf}
+	o := certificateOrder{client: &acme.Client{Key: account, DirectoryURL: acme.LetsEncryptURL}, limit: certificateStepLimit, logf: logf}
 	if err := o.step(ctx, "registering the ACME account", func(ctx context.Context) error {
 		_, err := o.client.Register(ctx, &acme.Account{}, acme.AcceptTOS)
 		return err
@@ -133,20 +133,27 @@ func orderCertificate(ctx context.Context, address netip.Addr, state string, cha
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
+// certificateOrder runs each call of one certificate order as a named step under the step limit.
 type certificateOrder struct {
 	client *acme.Client
+	limit  time.Duration
 	logf   func(string, ...any)
 }
 
 // step logs name before its call, so a stall shows where the order stands, and names it in the error that ends it.
 func (o certificateOrder) step(ctx context.Context, name string, call func(context.Context) error) error {
 	o.logf("Let's Encrypt: %s", name)
-	ctx, cancel := context.WithTimeout(ctx, certificateStepLimit)
+	ctx, cancel := context.WithTimeout(ctx, o.limit)
 	defer cancel()
-	if err := call(ctx); err != nil {
-		return fmt.Errorf("the order stopped at %q: %w", name, err)
+	err := call(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// The library retries a rate-limited call until the limit and then returns Let's Encrypt's last answer.
+		return fmt.Errorf("the order stopped at %q after %s: %w", name, o.limit, err)
 	}
-	return nil
+	return fmt.Errorf("the order stopped at %q: %w", name, err)
 }
 
 func (o certificateOrder) answerChallenge(ctx context.Context, url string, challenges *sync.Map) error {
