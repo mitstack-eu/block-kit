@@ -311,10 +311,10 @@ calling its `/hook`.
 No platform release takes event messages yet. The one that will is the first
 platform release built on the kit release that ships this sender, since the
 platform checks each message against the kit's schema. Until then the platform's
-send route takes two kinds of message alone: a job's result, and the renewal
-that keeps a fetched job held by its copy. So a copy that fetches its own jobs
-loses its progress events. The sender logs each refused event as not sent, with
-an answer of 400 whose text reads
+send route takes two kinds of message alone: a job's result, and a renewal, the
+message a copy sends every 20 seconds to keep holding a job it fetched. So a
+copy that fetches its own jobs loses its progress events. The sender logs each
+refused event as not sent, with an answer of 400 whose text reads
 `the message must be a JSON object with job, claim and kind`.
 
 The kit cannot tell you when that platform release ships, so test for it on a
@@ -323,8 +323,12 @@ yet. A subscribe takes a block's current release, so a scratch version of your
 own block would reach every app that upgrades. The steps below use the tools of
 mitstack's MCP server, which the next section explains how to reach:
 
-1. Publish the scratch block with a handler that calls `events.EmitProgress`
-   during a subscribe, and deploy a copy of its release.
+1. Create the scratch block with the tool `create_block`, giving it an `id` of
+   its own, and push your block's code into the repository it answers, with a
+   handler that calls `events.EmitProgress` during a subscribe. Its CI
+   publishes the release through the kit's publish workflow, as
+   [Running the block checks](block-checks.md) shows. Then deploy a copy of
+   that release.
 2. Enrol that copy with a code of its own, asked for under the scratch block's
    id.
 3. Create a test app with the tool `create_app`. Then call the tool
@@ -365,8 +369,8 @@ the platform enrols no copy with one.
 To ask for a code, the admin connects an MCP client, such as an AI assistant,
 to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and signs in
 through the browser as themselves. The tool `list_blocks` gives each block's
-`id`. The tool `create_agent_enrolment_code` then takes that id and the
-version, and answers the code. The admin hands the code to whoever deploys the
+`id` and `version`. The tool `create_agent_enrolment_code` then takes that id
+and version, and answers the code. The admin hands the code to whoever deploys the
 copy, who sets it as `MITSTACK_ENROLMENT_CODE` within its hour. The API route
 behind that tool is
 `POST /v1/blocks/{id}/versions/{version}/agent-enrolment-codes`. It refuses an
