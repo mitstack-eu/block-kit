@@ -22,7 +22,7 @@ import (
 // dialTimeout bounds reaching the guard and reading its answer to a tunnel request.
 var dialTimeout = 10 * time.Second
 
-// Start points HTTPS_PROXY and https_proxy at a loopback forwarder and drops every NO_PROXY and ALL_PROXY in any case when the copy's settings name a guard, and a copy calls it before any call out, since Go's standard client reads its proxy settings once.
+// Start points the copy's own HTTPS_PROXY and https_proxy at a loopback forwarder and drops its NO_PROXY and ALL_PROXY in any case when its settings name a guard, and a copy calls it before any call out, since Go's standard client reads its proxy settings once.
 func Start(ctx context.Context, logger *log.Logger) (string, error) {
 	guard := os.Getenv(egressnames.GuardAddressSetting)
 	if guard == "" {

@@ -10,13 +10,12 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 )
 
-// ErrNoForwarder is ChildEnv's refusal of an environment that names a guard but no forwarder.
 var ErrNoForwarder = errors.New(egressnames.GuardAddressSetting + " names an egress guard but HTTPS_PROXY names no forwarder, so a child process could reach nothing outside")
 
 // proxyNames are every name a child's tools read their proxy from, since curl and the aws CLI read a lowercase name before the uppercase one.
 var proxyNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
 
-// ChildEnv returns env for a child process while env names a guard: its HTTPS_PROXY under every proxy name, and no other proxy or bypass setting in any case, since Python reads a name ending in _proxy whatever its case.
+// ChildEnv returns env for a child process while env names a guard, every name ending in _proxy in any case replaced by env's HTTPS_PROXY under proxyNames, since Python reads such a name whatever its case.
 func ChildEnv(env []string) ([]string, error) {
 	if lastValue(env, egressnames.GuardAddressSetting) == "" {
 		return env, nil
@@ -26,7 +25,8 @@ func ChildEnv(env []string) ([]string, error) {
 		return nil, ErrNoForwarder
 	}
 	child := slices.DeleteFunc(slices.Clone(env), func(setting string) bool {
-		return namesAnyOf(setting, "https_proxy", "http_proxy", "no_proxy", "all_proxy")
+		name, _, _ := strings.Cut(setting, "=")
+		return strings.HasSuffix(strings.ToLower(name), "_proxy")
 	})
 	for _, name := range proxyNames {
 		child = append(child, name+"="+forwarder)
