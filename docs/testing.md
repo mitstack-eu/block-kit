@@ -752,7 +752,7 @@ for each run, and your test sends it as the bearer token, in the
 |---|---|---|
 | `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Your test, through `standIn.Publish` | Records the enrolment token digest the block would publish, which your test publishes for it, under `standIn.Token`. The digest is the unpadded lowercase base32 SHA-256 of the token |
 | `POST /v1/cluster-enrolments` | The sender on your block's server, on its first timer run, and again each run until the stand-in accepts it or refuses it for good | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
-| `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
+| `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised`, and a report whose sender address the stand-in cannot read gets 500 and is not kept |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token`. This route answers 404 `subscription not found` for a subscription with no published digest |
 | `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, from the address `?from` names when given, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and this route too answers 404 `subscription not found` for a subscription with no published digest |
 
@@ -776,8 +776,11 @@ The stand-in differs from the platform in five ways:
    out.
 2. Its enrolment route, `POST /v1/cluster-enrolments`, answers 401
    `enrolment refused` for a subscription with no published digest, where
-   the platform answers 503. The two `GET` routes your test calls answer 404
-   for that subscription instead.
+   the platform answers 503. That route checks the sender's token against
+   the subscription's digest, and with no digest there is nothing to match,
+   so it refuses the token as it would a wrong one. The two `GET` routes your
+   test calls already hold the stand-in's token, so they answer 404
+   `subscription not found` for that subscription rather than 401.
 3. Its verdict holds `reportSignature` alone.
 4. `Close` returns once Hetzner accepts the deletes, not once the server is
    gone, so the server may still be listed as `deleting` for a short while.
@@ -910,39 +913,50 @@ run to that server, and returns once Hetzner has applied it. The firewall's
 one rule admits outbound ICMP, and Hetzner drops every outbound packet a
 firewall with an outbound rule does not admit, so every connection the server
 opens fails. `CutOutbound` gives up after five minutes, or sooner when your
-test's context has an earlier deadline, and its error names the server. `Close` removes the firewall from
-the server and deletes it, and leaves the server, which is your block's.
+test's context has an earlier deadline, and its error names the server.
+`Close` removes the firewall from the server and deletes it, and leaves the
+server, which is your block's.
 
 ### Recording the connections a run opens
 
 On Linux, `platformstandin.CaptureConnects(during)` takes a function,
-`during`, and returns a `[]netip.AddrPort` and an error. It runs `during`
-with `strace` attached to your test's process. The slice holds the address
+`during`, which takes no arguments and returns nothing, and returns a
+`[]netip.AddrPort` and an error. It runs `during` with `strace` attached to
+your test's process. The slice holds the address
 and port of every connection any thread or child of the process opened
 meanwhile, whether or not it succeeded, so a test can check that its run
 called only the hosts it should. An address mapped from IPv4 into IPv6 comes
 back as plain IPv4.
 
-It needs `strace` on the machine. Many Linux kernels let only a process's
-parent trace it, and `strace` here is your test's child, so the capture gives
-that one `strace` leave to trace your test's process. The capture fails
-without running `during` when `strace` has not attached 30 seconds after it
-started, naming what `strace` said. It also fails when `strace` exits before
-`during` returns, since part of the run then went unrecorded. That holds for
-an interrupt another process sends while `during` runs, too.
+It needs `strace` on the machine. Many Linux kernels set the Yama security
+module's `ptrace_scope` to 1, under which only a process's ancestors may
+trace it. `strace` here is your test's child, so the capture calls
+`prctl(PR_SET_PTRACER)` to give that one `strace` leave to trace your test's
+process. Under a `ptrace_scope` of 2 or 3 no such leave helps, and the
+capture fails. It also fails without running `during` when `strace` has not
+attached 30 seconds after the capture started it, naming what `strace` said.
+And it fails when `strace` exits before `during` returns, since part of the
+run then went unrecorded. That holds for an interrupt another process sends
+while `during` runs, too.
 
 When `during` returns, the capture checks that `strace` still runs, then
-interrupts it, and `strace` detaches. One narrow window remains. An interrupt
-from another process that `strace` has not finished exiting on when the
-capture checks reads the same as the capture's own, so that run passes. A
-`strace` still running 30 seconds after the capture's interrupt is killed,
+interrupts it, and `strace` detaches. One narrow window remains. It opens
+when an interrupt from another process arrives, and closes once `strace` has
+finished exiting on that interrupt. If the capture checks before the window
+closes, `strace` still looks alive, so its exit reads the same as one the
+capture's own interrupt caused, and that run passes.
+
+A `strace` still running 30 seconds after the capture's interrupt is killed,
 and the capture fails naming what it said. When the system refuses the
 interrupt, the capture kills `strace` and fails naming the refusal. When the
 system refuses a kill, at any point, the capture fails at once naming that
-refusal, rather than wait on a `strace` that may never exit. The capture also fails
-when `strace` recorded a connection to an IP address that the capture could
-not read. When `during` ends its goroutine, as `t.Fatal` does, the capture
-still detaches `strace`.
+refusal, rather than wait on a `strace` that may never exit.
+
+The capture also fails when `strace` recorded a connection to an IP address
+that the capture could not read, and when it recorded a line in a form the
+capture does not recognise, since a changed `strace` format would otherwise
+read as a run with no connection. When `during` ends its goroutine, as
+`t.Fatal` does, the capture still detaches `strace`.
 
 The code is in `verify/platformstandin`: `platform.go` holds the routes,
 `scratch.go` the start, close, report wait and outbound cut, `capture_linux.go`
