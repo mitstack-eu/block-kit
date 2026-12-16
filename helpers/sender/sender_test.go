@@ -231,13 +231,12 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 
 func TestRun_NeverAsksTheClusterTokenRouteWithOrWithoutAServiceAccountTokenMounted(t *testing.T) {
 	cases := []struct {
-		name        string
-		code        string
-		wantEnrols  int
-		wantFetches int
+		name       string
+		code       string
+		wantEnrols int
 	}{
-		{"an operator with no enrolment and a service-account token mounted makes no enrol request", "", 0, 0},
-		{"an operator with a code and a service-account token mounted enrols with the code alone", "code-1", 1, 1},
+		{"an operator with no enrolment and a service-account token mounted makes no enrol request", "", 0},
+		{"an operator with a code and a service-account token mounted enrols with the code alone", "code-1", 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,11 +249,16 @@ func TestRun_NeverAsksTheClusterTokenRouteWithOrWithoutAServiceAccountTokenMount
 			}))
 			cfg.Client = platform.srv.Client()
 
-			stop := startSender(t, op.h, cfg)
-			if tc.wantFetches > 0 {
-				platform.awaitFetches(tc.wantFetches)
+			if tc.code == "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err := sender.Run(ctx, op.h, cfg)
+				require(t, err == nil, "Run with no code and a service-account token mounted = %v; want nil, returned on its own", err)
+			} else {
+				stop := startSender(t, op.h, cfg)
+				platform.awaitFetches(1)
+				_ = stop()
 			}
-			_ = stop()
 
 			enrols := platform.requests("/v1/agent/enrol")
 			if len(enrols) != tc.wantEnrols {
