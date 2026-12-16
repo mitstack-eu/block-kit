@@ -6,8 +6,10 @@ package platformstandin_test
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -36,6 +38,7 @@ const (
 	neverAttaches            = `echo 'strace: still starting' >&2; exec tail -f /dev/null`
 	ignoresTheInterrupt      = `trap '' INT; echo 'strace: Process 4242 attached' >&2; echo 'strace: still tracing' >&2; exec tail -f /dev/null`
 	refusesAndKeepsRunning   = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exec 2>&-; exec tail -f /dev/null`
+	exitsCleanlyOnTerm       = `trap '' INT; trap 'kill $!; exit 0' TERM; tail -f /dev/null 2>/dev/null & echo 'strace: Process 4242 attached' >&2; wait`
 )
 
 // pidfdOpen is Linux's pidfd_open, which the syscall package does not name.
@@ -157,8 +160,8 @@ func TestCaptureConnects_KillsStraceAndFailsNamingTheRefusalWhenItsInterruptIsRe
 
 	connects, err := captureWithin(t, strace, func() {})
 
-	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "interrupting strace") || !strings.Contains(err.Error(), "killed it") || connects != nil {
-		t.Errorf("CaptureConnects with strace's interrupt refused = %v, %v; want no connects and an error naming the refused interrupt and saying the capture killed strace", connects, err)
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "interrupting strace") || !strings.Contains(err.Error(), "sent it a kill") || connects != nil {
+		t.Errorf("CaptureConnects with strace's interrupt refused = %v, %v; want no connects and an error naming the refused interrupt and saying the capture sent strace a kill", connects, err)
 	}
 	awaitExit(t, pidOf(t, strace))
 }
@@ -339,5 +342,94 @@ func TestCaptureConnects_DetachesStraceWhenTheFunctionEndsItsGoroutine(t *testin
 
 	if _, err := os.Stat(strace + ".stopped"); err != nil {
 		t.Errorf("strace was not interrupted once the function ended its goroutine, as t.Fatal does: %v; want it detached", err)
+	}
+}
+
+// endsCleanlyBefore makes the capture's sig to strace arrive only after strace has exited 0 on its own, refusing it when refuse is set.
+func endsCleanlyBefore(t *testing.T, sig os.Signal, refuse bool) {
+	platformstandin.SetSignalStrace(t, func(p *os.Process, got os.Signal) error {
+		if got != sig {
+			return p.Signal(got)
+		}
+		if err := p.Signal(syscall.SIGTERM); err != nil {
+			return err
+		}
+		awaitExit(t, p.Pid)
+		if refuse {
+			return platformstandin.ErrSignalRefused
+		}
+		return p.Signal(got)
+	})
+}
+
+func TestCaptureConnects_SaysStraceExitedCleanlyWhenItEndsBeforeTheKillThatFollowsARefusedInterrupt(t *testing.T) {
+	fakeStrace(t, tracedConnects, exitsCleanlyOnTerm)
+	endsCleanlyBefore(t, os.Interrupt, true)
+
+	_, err := platformstandin.CaptureConnects(func() {})
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "exited cleanly") || strings.Contains(err.Error(), "%!") {
+		t.Errorf("CaptureConnects with strace's interrupt refused and strace exiting 0 before the kill = %v; want an error naming the refusal and saying strace exited cleanly", err)
+	}
+}
+
+func TestCaptureConnects_SaysStraceExitedCleanlyWhenItEndsBeforeTheKillAtItsDetachLimit(t *testing.T) {
+	fakeStrace(t, tracedConnects, exitsCleanlyOnTerm)
+	endsCleanlyBefore(t, os.Kill, false)
+	platformstandin.SetCaptureLimits(t, time.Minute, 50*time.Millisecond)
+
+	_, err := platformstandin.CaptureConnects(func() {})
+
+	if err == nil || !strings.Contains(err.Error(), "did not detach within") || !strings.Contains(err.Error(), "exited cleanly") || strings.Contains(err.Error(), "%!") {
+		t.Errorf("CaptureConnects with strace ignoring the interrupt and exiting 0 before the kill = %v; want an error saying it did not detach within the limit and then exited cleanly", err)
+	}
+}
+
+func TestCaptureConnects_FailsOnARecordedLineItDoesNotRecognise(t *testing.T) {
+	fakeStrace(t, tracedConnects+"4245 connect(fd=7, addr=203.0.113.8:22) = 0\n", attachedUntilInterrupted)
+
+	connects, err := platformstandin.CaptureConnects(func() {})
+
+	if err == nil || !strings.Contains(err.Error(), "does not recognise") || !strings.Contains(err.Error(), "addr=203.0.113.8:22") || connects != nil {
+		t.Errorf("CaptureConnects over a trace with a line in an unknown format = %v, %v; want no connects and an error naming the line, since a changed format would otherwise read as no connect", connects, err)
+	}
+}
+
+func TestCaptureConnects_RecordsRealConnectsToLoopbackWithTheInstalledStrace(t *testing.T) {
+	if _, err := exec.LookPath("strace"); err != nil {
+		t.Skip("strace is not installed")
+	}
+	if scope, err := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope"); err == nil && strings.TrimSpace(string(scope)) > "1" {
+		t.Skipf("Yama's ptrace_scope is %s, which lets no strace attach to this process", strings.TrimSpace(string(scope)))
+	}
+	var want []netip.AddrPort
+	for _, network := range []string{"tcp4", "tcp6"} {
+		host := map[string]string{"tcp4": "127.0.0.1", "tcp6": "[::1]"}[network]
+		l, err := net.Listen(network, host+":0")
+		if err != nil {
+			t.Skipf("listening on %s: %v", host, err)
+		}
+		t.Cleanup(func() { l.Close() })
+		want = append(want, l.Addr().(*net.TCPAddr).AddrPort())
+	}
+
+	connects, err := platformstandin.CaptureConnects(func() {
+		for _, to := range want {
+			conn, err := net.Dial("tcp", to.String())
+			if err != nil {
+				t.Errorf("dialling %s: %v", to, err)
+				continue
+			}
+			conn.Close()
+		}
+	})
+
+	if err != nil {
+		t.Fatalf("CaptureConnects with the installed strace = %v", err)
+	}
+	for _, to := range want {
+		if !slices.Contains(connects, to) {
+			t.Errorf("CaptureConnects with the installed strace = %v; want it to hold %s", connects, to)
+		}
 	}
 }

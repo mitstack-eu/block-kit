@@ -26,6 +26,12 @@ func AwaitReapedStrace(t testing.TB) (await func()) {
 
 var ErrSignalRefused = errors.New("the test refused this signal")
 
+func SetSignalStrace(t testing.TB, signal func(p *os.Process, sig os.Signal) error) {
+	before := signalStrace
+	signalStrace = signal
+	t.Cleanup(func() { signalStrace = before })
+}
+
 func RefuseSignalsToStrace(t testing.TB, refused ...os.Signal) {
 	before := signalStrace
 	signalStrace = func(p *os.Process, sig os.Signal) error {
