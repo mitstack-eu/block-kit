@@ -176,5 +176,5 @@ func (o certificateOrder) answerChallenge(ctx context.Context, url string, chall
 			return err
 		})
 	}
-	return errors.New("Let's Encrypt offered no HTTP challenge for the address")
+	return errors.New("the certificate authority offered no HTTP challenge for the address")
 }

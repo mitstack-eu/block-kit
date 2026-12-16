@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
@@ -114,6 +113,9 @@ func (c Config) Start(ctx context.Context) (*Scratch, error) {
 		return nil, err
 	}
 	server, err := s.createServer(ctx, c.Run, userData, logf)
+	if err == nil && server.IPv4 == "" {
+		err = fmt.Errorf("the server Hetzner made, %d, has no public IPv4 address", server.ID)
+	}
 	if err != nil {
 		return nil, errors.Join(err, s.closeAfterFailure(ctx))
 	}
@@ -280,14 +282,15 @@ func deliverOverSSH(ctx context.Context, h host) error {
 	return nil
 }
 
-// buildProgram builds the stand-in's program in the caller's module, for the server's Linux on amd64.
+// buildProgram builds the stand-in's program in the caller's module, for the server's Linux on amd64, with the go command
+// go test puts first on the test's PATH.
 func buildProgram(ctx context.Context) (string, error) {
 	dir, err := os.MkdirTemp("", "platform-standin-")
 	if err != nil {
 		return "", err
 	}
 	binary := filepath.Join(dir, "platform-standin")
-	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", binary, program)
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, program)
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
