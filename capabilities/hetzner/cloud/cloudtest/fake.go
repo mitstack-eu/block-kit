@@ -1,4 +1,4 @@
-// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls and primary IPs that keeps state and answers as Hetzner documents.
+// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls, primary IPs and SSH keys that keeps state and answers as Hetzner documents.
 package cloudtest
 
 import (
@@ -21,9 +21,10 @@ const (
 	Servers    = "servers"
 	Firewalls  = "firewalls"
 	PrimaryIPs = "primary_ips"
+	SSHKeys    = "ssh_keys"
 )
 
-var singular = map[string]string{Servers: "server", Firewalls: "firewall", PrimaryIPs: "primary_ip"}
+var singular = map[string]string{Servers: "server", Firewalls: "firewall", PrimaryIPs: "primary_ip", SSHKeys: "ssh_key"}
 
 var inUseCodes = map[string]string{Firewalls: "resource_in_use", PrimaryIPs: "must_be_unassigned"}
 
@@ -234,7 +235,28 @@ func (f *Fake) create(w http.ResponseWriter, kind string, body map[string]any) {
 	case Servers:
 		f.nextID++
 		f.createServer(w, f.nextID, body, labels, now)
+	case SSHKeys:
+		id := f.addSSHKey(body["name"], body["public_key"], labels, now)
+		reply(w, http.StatusCreated, map[string]any{"ssh_key": f.kinds[kind][id]})
 	}
+}
+
+func (f *Fake) addSSHKey(name, publicKey any, labels map[string]any, now string) int64 {
+	f.nextID++
+	f.kinds[SSHKeys][f.nextID] = map[string]any{"id": f.nextID, "name": name, "public_key": publicKey, "labels": labels,
+		"fingerprint": fmt.Sprintf("fingerprint-%d", f.nextID), "created": now}
+	return f.nextID
+}
+
+// AddSSHKey seeds a key in the project's SSH key store, as another run or a person could have left one, and returns its id.
+func (f *Fake) AddSSHKey(name string, labels map[string]string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := map[string]any{}
+	for k, v := range labels {
+		held[k] = v
+	}
+	return f.addSSHKey(name, "ssh-ed25519 AAAAseeded "+name, held, time.Now().UTC().Format(time.RFC3339))
 }
 
 func (f *Fake) addPrimaryIP(name, location any, autoDelete bool, labels map[string]any, now string) int64 {
@@ -245,9 +267,13 @@ func (f *Fake) addPrimaryIP(name, location any, autoDelete bool, labels map[stri
 	return id
 }
 
+// createServer takes the primary IP the body names, or as Hetzner does for a body naming none, a new address that dies with the server.
 func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[string]any, now string) {
 	net, _ := body["public_net"].(map[string]any)
-	ipID, _ := net["ipv4"].(float64)
+	ipID, named := net["ipv4"].(float64)
+	if !named {
+		ipID = float64(f.addPrimaryIP(fmt.Sprintf("ip-%d", id), body["location"], true, map[string]any{}, now))
+	}
 	ip, ok := f.kinds[PrimaryIPs][int64(ipID)]
 	if !ok || ip["assignee_id"] != nil {
 		Refuse(w, http.StatusUnprocessableEntity, "primary_ip_assigned", "the primary IP is missing or assigned")
@@ -255,7 +281,7 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	}
 	ip["assignee_id"] = id
 	firewalls := []any{}
-	for _, fw := range body["firewalls"].([]any) {
+	for _, fw := range asList(body["firewalls"]) {
 		firewalls = append(firewalls, map[string]any{"id": int64(fw.(map[string]any)["firewall"].(float64)), "status": "applied"})
 	}
 	obj := map[string]any{
@@ -266,6 +292,25 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	}
 	f.kinds[Servers][id] = obj
 	reply(w, http.StatusCreated, map[string]any{"server": obj, "action": success(), "next_actions": []any{}, "root_password": "root-password-never-kept"})
+}
+
+func asList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// AddServer seeds a running server with an address that dies with it, as another run or a person could have left one, and returns its id.
+func (f *Fake) AddServer(name string, labels map[string]string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := map[string]any{}
+	for k, v := range labels {
+		held[k] = v
+	}
+	f.nextID++
+	id := f.nextID
+	f.createServer(httptest.NewRecorder(), id, map[string]any{"name": name, "location": "nbg1"}, held, time.Now().UTC().Format(time.RFC3339))
+	return id
 }
 
 // AddPrimaryIP seeds an address and returns its id.

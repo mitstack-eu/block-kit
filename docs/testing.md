@@ -679,3 +679,203 @@ if res.ExitCode != 0 {
 	t.Fatalf("script exited %d: %s", res.ExitCode, res.Stderr)
 }
 ```
+
+## Proving enrolment and signed reports on a scratch server
+
+Some blocks make a server that enrols with the platform: at first boot it
+trades a one-use enrolment token for a report token, the bearer token it then
+sends its [node reports](helpers.md#signing-a-node-report) under. Each report
+is signed, and carries the [key set](helpers.md#signing-a-node-report),
+meaning the public keys its signatures check against. A block like that proves
+the path end to end only against a platform the server can reach.
+
+`verify/platformstandin` gives your scratch test one: a stand-in, meaning a
+small program that answers the platform's enrolment, report and node-reports
+routes the way the platform does. It runs on a server in a scratch Hetzner
+project, a Hetzner Cloud project kept for tests that serves no user. So your
+test never calls the real platform. The stand-in judges each report's proof
+with block-kit's own `reportproof.Verify`, which the platform calls too.
+
+The scratch project is a Hetzner Cloud project of your own. In the Hetzner
+Cloud console, open the project, then Security, then API tokens, and make a
+token with read and write rights. The stand-in makes and deletes servers and
+SSH keys with it, so keep the project for tests alone.
+
+### How a run starts and ends
+
+A run is one start of the stand-in under the name your test gives it in
+`Config.Run`. The name labels everything the run makes, so the run deletes its
+own servers and keys and nothing else. It must be 1 to 32 lowercase letters,
+digits and hyphens, starting and ending with a letter or digit, since it is
+part of the server's name. `Start` refuses any other name. Give each test its
+own name: two tests that share one replace and delete each other's servers.
+
+1. `platformstandin.Config.Start` reads that API token from the process
+   environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset, `Start`
+   fails naming the variable before it calls Hetzner.
+2. It deletes any server and SSH key labelled `platform-standin-run=<run>`,
+   which an earlier start of the same run left.
+3. It registers a new SSH key with that label in the project's key store, and
+   makes a new server carrying the label, whose root account admits that key.
+   The server is a `cx23`.
+4. The server boots with an SSH host key `Start` made, so the first
+   connection checks the key instead of trusting whatever answers.
+5. `Start` builds the kit's `cmd/platform-standin` for Linux from your test's
+   own module, so the program comes from the block-kit version your `go.mod`
+   requires. It copies the program to the server with a fresh token, and
+   starts it.
+6. On the server, the program gets a short-lived Let's Encrypt certificate for
+   its own IPv4 address and then serves. `Start` returns once a call from your
+   machine reaches it over that certificate, which takes a few minutes.
+7. `Close` asks Hetzner to delete the servers and SSH keys labelled with the
+   run, and nothing else.
+
+A failed `Start` deletes the server and key it made, so only a test that never
+calls `Close` leaves them behind, and the next start of the same run deletes
+them.
+
+### What the stand-in answers
+
+Two routes, the enrolment digest `PUT` and the node reports `GET`, answer only
+under the stand-in's token, which is `standIn.Token`. `Start` makes it fresh
+for each run, and your test sends it as the bearer token, in the
+`Authorization: Bearer` header.
+
+| Route | Who calls it | What it answers |
+|---|---|---|
+| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Your test, through `standIn.Publish` | Records the enrolment token digest the block would publish, which your test publishes for it, under `standIn.Token`. The digest is the unpadded lowercase base32 SHA-256 of the token |
+| `POST /v1/cluster-enrolments` | The sender on your block's server, on its first timer run, and again each run until the stand-in accepts it or refuses it for good | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
+| `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
+| `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token` |
+
+The report judgement follows the platform, which
+[Signing a node report](helpers.md#signing-a-node-report) describes. The first
+key set a report carries is pinned, meaning recorded as the set every later
+report must be signed by. Each report carries a proof in its
+`Mitstack-Report-Proof` header. When a pinned key signed that proof, the report
+is listed `signed` in `verdict.reportSignature`. A proof signed by another key
+is listed `refused` with the reason `reportproof.Verify` gives. A report with
+no proof is `unsigned` until the server first signs one, and `refused` after
+that.
+
+The stand-in differs from the platform in five ways:
+
+1. It keeps a pinned key set against any other set. A report carrying a
+   different set is still kept, but its new set is ignored and its proof is
+   checked against the pinned set, so a report signed only by a new key is
+   listed `refused`. The platform takes a new set when the report's
+   `jwksProof` member, a signature over the new set by a pinned key, checks
+   out.
+2. It answers 401 for a subscription with no published digest, where the
+   platform answers 503.
+3. Its verdict holds `reportSignature` alone.
+4. `Close` returns once Hetzner accepts the deletes, not once the server is
+   gone, so the server may still be listed as `deleting` for a short while.
+5. It keeps a report whose JSON holds `\u0000`, where the platform answers 400.
+
+### Starting the stand-in from a test
+
+Put the test behind the `scratch` build tag, so CI never runs it:
+
+```go
+//go:build scratch
+
+package yourblock_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"strings"
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/reportsender"
+	"github.com/mitstack-eu/block-kit/verify/platformstandin"
+)
+
+// makeServer and deleteServer stand for your block's own code that makes its server, with userData as its cloud-init user
+// data, and deletes it.
+var (
+	makeServer   func(ctx context.Context, userData []reportsender.File) (serverID int64, err error)
+	deleteServer func(ctx context.Context, serverID int64) error
+)
+
+func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
+	ctx := t.Context()
+	standIn, err := platformstandin.Config{Run: "myblock-enrol"}.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := standIn.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+
+	subscriptionID := "sub_" + rand.Text()
+	enrolmentToken := rand.Text() + rand.Text()
+	sum := sha256.Sum256([]byte(enrolmentToken))
+	enrolmentDigest := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+	if err := standIn.Publish(ctx, subscriptionID, enrolmentDigest); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx = events.WithEnvelope(ctx, events.Envelope{SubscriptionID: subscriptionID, Callback: &events.Callback{
+		URL: standIn.Origin + "/v1/webhooks/operator-events", Token: standIn.Token,
+	}})
+	files, err := reportsender.Sender{EnrolmentToken: enrolmentToken, ReadinessCheck: `echo '{"ready": true}'`}.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverID, err := makeServer(ctx, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := deleteServer(context.Background(), serverID); err != nil {
+			t.Error(err)
+		}
+	})
+	// Then read standIn.Origin + "/v1/subscriptions/" + subscriptionID +
+	// "/node-reports" with standIn.Token as the bearer until the server's report is listed.
+}
+```
+
+Block-kit does every step of the example except two: making and deleting the
+server, and reading the reports at the end. Both are your test's. Put the same
+code your block's subscribe calls to make its server in place of `makeServer`,
+and its delete code in place of `deleteServer`. Give `makeServer` the value
+`files` as the server's cloud-init user data. That is the document the server
+runs once at first boot to write files and run commands.
+[Sending a server's own report](helpers.md#sending-a-servers-own-report) shows
+how `files` become `write_files` entries and how `reportsender.StartCommand`
+joins `runcmd`.
+
+Your block's server carries your block's labels, not the run's, so `Close`
+does not delete it. The example's own `t.Cleanup` deletes it through
+`deleteServer`.
+
+Then read the node reports until the server's report is listed. Block-kit
+sets no limit on that wait, so bound it by your test's own context. The first
+report comes about a second after the sender's timer starts, then one every
+`reportsender.ReportInterval`, five minutes.
+
+`subscriptionID` is any id your test makes up, since the stand-in serves only
+your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
+enrolment token, the form the platform publishes. The events envelope makes
+`standIn.Origin` the platform's origin for `reportsender`, which
+[Sending a server's own report](helpers.md#sending-a-servers-own-report)
+describes, so the server's sender enrols and reports there. The stand-in
+answers no events route, so make the server through your block's own server
+code rather than a whole lifecycle handler that reports progress.
+
+Run it with the scratch project's token in the environment:
+
+```bash
+HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 20m ./...
+```
+
+The code is in `verify/platformstandin`: `platform.go` holds the routes,
+`scratch.go` the start and close, and `serve.go` the certificate.

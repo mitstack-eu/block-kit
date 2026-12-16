@@ -3827,9 +3827,41 @@ err = ips.DeletePrimaryIPs(ctx, labels)
 
 `PrimaryIPSpec` names the address to make: its `Name`, its `Location` and the
 `Labels` every later call finds it by. The answer is a `PrimaryIP`, whose `IP`
-is the address as text for your server's configuration. The package creates no
-server, so your block creates it with its own Hetzner client and passes `ip.ID`
-as the server's `public_net.ipv4`.
+is the address as text for your server's configuration. Your block creates its
+server with its own Hetzner client and passes `ip.ID` as the server's
+`public_net.ipv4`.
+
+A `*cloud.Client`, the value `cloud.New(token)` returns, also makes servers
+whose address dies with them, for a server no hostname names, such as a test's
+scratch server. Its method `CreateServer(ctx, spec)` makes one, and returns it
+as Hetzner first reports it, which may be before it has booted.
+`Servers(ctx, labels)` lists the servers of the labels, and
+`DeleteServers(ctx, labels)` asks Hetzner to delete them. A server is gone only
+once Hetzner's delete action finishes. Both refuse no labels, as the address
+calls do.
+
+`ServerSpec` names the server to make:
+
+| Field | What it holds |
+|---|---|
+| `Name` | The server's name in the project |
+| `ServerType` | The Hetzner server type, such as `cx23` |
+| `Image` | The image it boots, such as `ubuntu-24.04` |
+| `Location` | The Hetzner location, such as `nbg1` |
+| `UserData` | The cloud-init document it boots with |
+| `SSHKeys` | The ids of keys in the project's SSH key store that root admits. Hetzner gives a server made with none a root password that must be changed at first login, so an SSH session that runs commands fails |
+| `Labels` | The labels every later call finds it by, which must not be empty |
+
+The client's `CreateSSHKey(ctx, spec)` registers a key in the project's SSH key
+store and returns its `ID`, which `ServerSpec.SSHKeys` takes.
+`DeleteSSHKeys(ctx, labels)` deletes the keys of the labels, and refuses no
+labels too. `SSHKeySpec` names the key:
+
+| Field | What it holds |
+|---|---|
+| `Name` | The key's name, which must be unique in the project |
+| `PublicKey` | The public key in OpenSSH's one-line `authorized_keys` form |
+| `Labels` | The labels `DeleteSSHKeys` finds it by, which must not be empty |
 
 `PrimaryIPForNewServer` deletes nothing. An address still assigned to a server
 answers an error naming both. The engine
