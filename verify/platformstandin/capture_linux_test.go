@@ -37,7 +37,7 @@ const (
 	neverAttaches            = `echo 'strace: still starting' >&2; exec tail -f /dev/null`
 	ignoresTheInterrupt      = `trap '' INT; echo 'strace: Process 4242 attached' >&2; echo 'strace: still tracing' >&2; exec tail -f /dev/null`
 	refusesAndKeepsRunning   = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exec 2>&-; exec tail -f /dev/null`
-	exitsCleanlyOnTerm       = `trap '' INT; trap 'kill $!; exit 0' TERM; tail -f /dev/null 2>/dev/null & echo 'strace: Process 4242 attached' >&2; wait`
+	exitsCleanlyOnTerm       = `trap '' INT; trap 'kill -KILL $!; exit 0' TERM; tail -f /dev/null 2>/dev/null & echo 'strace: Process 4242 attached' >&2; wait`
 	// The trap precedes the attach line, as a real strace handles SIGINT before it attaches, since the capture may interrupt as soon as it reads that line.
 	marksTheInterrupt = `trap 'kill $!; echo interrupted > "$0.stopped"; exit 0' INT; echo 'strace: Process 4242 attached' >&2; tail -f /dev/null & wait`
 )
