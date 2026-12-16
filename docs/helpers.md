@@ -308,13 +308,19 @@ copy gets once with an enrolment code. A copy with no enrolment keeps serving
 lifecycle calls unchanged: `sender.Run` returns at once, and the platform keeps
 calling its `/hook`.
 
-Event messages need a platform release that takes them. Until it ships, the
-platform's send route takes only the job's result and its claim renewals, so a
-copy fetching its own jobs loses its progress events. You can tell which case
-you are in from the copy's log: while the platform refuses event messages, the
-sender logs each one as not sent, with an answer of 400 whose text reads
-`the message must be a JSON object with job, claim and kind`. Give a copy an
-enrolment code only once that line stops appearing for a test copy.
+No platform release takes event messages yet. Today the platform's send route
+takes only a job's result and its claim renewals, so a copy that fetches its own
+jobs loses its progress events. The sender logs each refused event as not sent,
+with an answer of 400 whose text reads
+`the message must be a JSON object with job, claim and kind`.
+
+Try a scratch release first, a version of your block that no app uses.
+Enrol a copy of it with a code of its own, have it run a job that emits
+progress, and read its log for that line. Once a copy of a release has
+enrolled, the platform sends that release's jobs only to its copies, for good,
+so never try this on a release in use. A scratch copy whose progress
+draws no refusal shows that the platform release which takes event messages
+has shipped.
 
 ### Starting the sender
 
@@ -336,8 +342,15 @@ the platform enrols no copy with one.
 | Setting | What it holds |
 |---|---|
 | `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
-| `MITSTACK_ENROLMENT_CODE` | The one-hour code an admin of the block's org asks for, for one block and version, in the mitstack console, the API, or mitstack's MCP server, the tool interface an AI assistant uses |
+| `MITSTACK_ENROLMENT_CODE` | The one-hour code for one block and version, which only an org admin can ask for, a person whose role in the block's org is owner or admin |
 | `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
+
+An org admin asks for a code through mitstack's MCP server, the tool
+interface an AI assistant uses: the tool `create_agent_enrolment_code` takes the
+block's id and the version. The API route behind it is
+`POST /v1/blocks/{id}/versions/{version}/agent-enrolment-codes`, which takes a
+person's sign-in and refuses an org token, since its record names the admin
+who asked.
 
 `sender.Run` refuses an origin that is not https or that carries a user, a path
 or a query. It also refuses a code with no key file, and a key file another
@@ -394,11 +407,23 @@ it answers one.
 
 An event your code emits through `helpers/events` during a fetched job goes to
 `POST /v1/agent/send` as a message, in place of the request's events callback.
-Before it sends, the sender runs `events.CutMessage`, which applies
-`CutSecrets` with every secret value the job's request carries to the text and
-to each fact that holds text. When the job's body does not decode, its secret
-values cannot be read, so `events.CutWhole` replaces all that text with
-`[REDACTED]` instead. A progress message looks like this:
+Three functions in `helpers/events` keep secrets out of what the copy sends:
+
+| Function | What it does |
+|---|---|
+| `events.CutSecrets` | Replaces with `[REDACTED]`, in one text, each given secret value and each part shaped like a secret, such as a private key, a bearer token or the value after `password=` |
+| `events.CutMessage` | Runs `CutSecrets` over a message's text and over each of its facts that holds text |
+| `events.CutWhole` | Replaces all of a message's text with `[REDACTED]` |
+
+Before it sends an event, the sender runs `CutMessage` with every secret value
+the job's request carries. When the job's body does not decode, its secret
+values cannot be read, so the sender runs `CutWhole` instead. It runs
+`CutSecrets` with the same values over the result's text too: its error and
+status detail, its last error, the reason it cannot list replacements, and each
+resource's error, status detail, findings and health text. The result's outputs,
+secret outputs, own secrets, credential and lease go as your handler wrote them,
+since the platform seals the secret ones. A panic is logged through `CutSecrets` too. A
+renewal carries no text. A progress message looks like this:
 
 ```json
 {"kind": "progress", "job": "job_8f2c", "claim": 2, "sequence": 1797426820503582,
@@ -416,6 +441,11 @@ each `kind` may carry, the schema the platform checks a message against:
 | `completed` | None |
 | `failed` | None |
 | `unhealthy` | `resource` as text |
+
+`events.EmitProgress`, `events.EmitCompleted` and `events.EmitFailed` send the
+first three kinds. An `unhealthy` message reports that one of the operator's
+resources has failed, and it makes the platform judge that resource's health at
+once. No function in `helpers/events` sends it yet.
 
 ### When the platform cannot answer
 
