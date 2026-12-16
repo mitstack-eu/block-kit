@@ -23,7 +23,7 @@ package has [a page of its own](gitops.md).
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
-| `helpers/egressforward` | Calls out from a cluster copy, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
+| `helpers/egressforward` | Calls out from a cluster copy, or starts a program there such as `aws` or `tofu`, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
 | `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
 | `helpers/reportsender` | Builds a server with cloud-init and no Kubernetes that must enrol, its one first call that trades a one-use token for a report token, and then send its own signed report, as [Sending a server's own report](#sending-a-servers-own-report) describes |
@@ -1893,9 +1893,12 @@ When the first setting is empty, as on a host with no guard, `Start` starts
 nothing, logs that it found no guard and returns an empty string, and every
 call goes out directly. When it
 names a guard, `Start` serves a small forwarder on a loopback address and
-points `HTTPS_PROXY` at it. Go's standard HTTP client reads `HTTPS_PROXY` once,
-at its first call through a proxy, which is why `Start` comes first. `Start`
-fails when the guard's address is no `host:port` or no token file is named.
+points both `HTTPS_PROXY` and `https_proxy` at it. It also removes every
+`NO_PROXY` and `ALL_PROXY` from the process, whatever their case, because a
+host named in `NO_PROXY` would skip the forwarder. Go's standard HTTP client
+reads these settings once, at its first call through a proxy, which is why
+`Start` comes first. `Start` fails when the guard's address is no `host:port`
+or no token file is named.
 
 [Proving the hosts your block reaches](testing.md#proving-the-hosts-your-block-reaches)
 shows how a test proves that `main` calls `Start` first and that `reaches`
@@ -1914,10 +1917,45 @@ token. A missing or empty token file fails the call with an error naming
 gives no answer within ten seconds, fails the call with an error saying so,
 and the forwarder logs a tunnel that breaks with the cause.
 
-`Start` sets `HTTPS_PROXY` alone, so the forwarder carries HTTPS calls and a
+`Start` sets the HTTPS names alone, so the forwarder carries HTTPS calls and a
 plain HTTP call never reaches it. An HTTPS call to a service inside the
-cluster goes through the forwarder as well, and the guard refuses it, unless
-your block names that host in `NO_PROXY`.
+cluster goes through the forwarder as well, and the guard judges its host as
+it judges any other.
+
+### Starting a program behind the guard
+
+Your operator may run a program of its own, such as `aws` or `tofu`, and that
+program must also leave through the forwarder. Each tool reads a different
+proxy name: the `aws` CLI and curl read a lowercase name before the uppercase
+one, and Python reads any name ending in `_proxy` whatever its case. A child
+handed the copy's environment as it stands can therefore skip the forwarder.
+
+`egressforward.ChildEnv(env []string) ([]string, error)` builds the
+environment such a program needs. Your operator calls it on the environment
+it would hand the program, after `Start` has run:
+
+```go
+env, err := egressforward.ChildEnv(os.Environ())
+if err != nil {
+	return err
+}
+cmd.Env = append(env, "AWS_REGION="+region)
+```
+
+It works on the list it is handed and never reads the process environment.
+
+| What the list holds | What `ChildEnv` returns |
+|---|---|
+| No guard named in `MITSTACK_EGRESS_GUARD`, or an empty one | The list unchanged, as on a host with no guard |
+| A guard and the forwarder in `HTTPS_PROXY` | The list without any proxy setting or bypass, such as `NO_PROXY`, `no_proxy`, `No_Proxy` or `All_Proxy`, and with `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` all set to the forwarder |
+| A guard and no forwarder, or an empty `HTTPS_PROXY` | No list, and the error `egressforward.ErrNoForwarder`, because the program could reach nothing outside |
+
+`ChildEnv` keeps every other setting as it was. Settings one tool alone needs,
+such as `AWS_PROFILE` or `AWS_CONFIG_FILE`, stay your operator's to set or
+remove. `cloudid.Resolve` builds the environment of its own `aws` call this
+way and returns the same error. `cloudid.Env` returns the copy's environment
+with the credentials added, so pass its result through `ChildEnv` too before
+you hand it to a program.
 
 ### The names the copy, its cluster and the guard share
 
@@ -2931,7 +2969,10 @@ the role to assume and a short-lived web-identity token.
 `capabilities/aws/cloudid` turns it into temporary AWS credentials, with no
 stored key. `cloudid.Resolve(ctx, id)` assumes the role through the `aws`
 CLI, so the operator's image needs it, and passes the token by file so it
-never reaches a command line. `cloudid.Env(creds)` returns an environment for
+never reaches a command line. On a copy behind the egress guard it runs the
+CLI with the environment `egressforward.ChildEnv` builds, as
+[Starting a program behind the guard](#starting-a-program-behind-the-guard)
+describes. `cloudid.Env(creds)` returns an environment for
 a subprocess, and a `cloudid.Refresher` holds the credentials across calls,
 failing closed as `credrefresh` does. `Identity.Region` is required, because a
 default region that shifts would strand what already runs in the real one.
