@@ -212,10 +212,21 @@ downloads_at_both() {
   downloaded_files "$HEAD_IMAGE" "$base_files"
 }
 
+# base_layers prints the layers of the base image <ref>, first pulling it for <platform> when the store lacks it, since
+# BuildKit keeps the base images a build pulls out of the store docker image inspect reads.
+base_layers() {
+  local ref="$1" platform="$2" pull=(docker pull)
+  if ! docker image inspect "$ref" > /dev/null 2>&1; then
+    [ -z "$platform" ] || pull+=(--platform "$platform")
+    "${pull[@]}" "$ref" > /dev/null 2>&1 || return 1
+  fi
+  docker image inspect "$ref" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null
+}
+
 # third_party_layers sets LAYERS to the longest run of layers <ref> starts with from a digest-pinned base image in
 # <list> that another project publishes, adding none for the owner's image, a tag-only one or unreadable layers.
 third_party_layers() {
-  local name="$1" ref="$2" list="$3" image layers reference digest repo best='[]' from=""
+  local name="$1" ref="$2" list="$3" inspect image platform layers reference digest repo best='[]' from=""
   local owner="${GITHUB_REPOSITORY_OWNER:-}"
   owner="${owner,,}"
   LAYERS=()
@@ -223,10 +234,12 @@ third_party_layers() {
     echo "$name: GITHUB_REPOSITORY_OWNER is not set, so no base image counts as another project's"
     return 0
   fi
-  if ! image=$(docker image inspect "$ref" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null); then
+  if ! inspect=$(docker image inspect "$ref" 2>/dev/null) ||
+    ! image=$(jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' <<<"$inspect" 2>/dev/null); then
     echo "$name: the layers of $ref cannot be read, so no base image counts as another project's"
     return 0
   fi
+  platform=$(jq -r '.[0] | select(.Os and .Architecture) | [.Os, .Architecture, (.Variant // "" | select(. != ""))] | join("/")' <<<"$inspect" 2>/dev/null)
   while IFS=$'\t' read -r reference digest; do
     [ -n "$reference" ] || continue
     if [[ "$reference" != *@sha256:* ]]; then
@@ -239,7 +252,7 @@ third_party_layers() {
       echo "$name: $reference is the repository owner's own, so its layers stay strict"
       continue
     fi
-    if ! layers=$(docker image inspect "$repo@$digest" 2>/dev/null | jq -ce '.[0].RootFS.Layers | select(type == "array" and length > 0)' 2>/dev/null); then
+    if ! layers=$(base_layers "$repo@$digest" "$platform"); then
       echo "$name: the layers of $reference cannot be read, so they stay strict"
       continue
     fi

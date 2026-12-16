@@ -386,7 +386,10 @@ repository's owner. A mirror or proxy path such as
 owner's own image. Such a package is carried when the image built from the
 base commit held the same ID in the same package, also within the layers of
 its own pinned base image. A raise of the pin therefore stops on each ID the
-old base image did not hold.
+old base image did not hold. The gate reads the base image's layers from
+Docker's image store, pulling the image by its digest for the platform of the
+image it built. If that pull fails, the base image's layers stay strict, and
+the log says so.
 
 A file your `Dockerfile` downloads from another project is carried in the same
 way when its origin shows at both commits. Fetch it with `ADD` and pin its
