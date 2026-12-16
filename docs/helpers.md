@@ -1947,8 +1947,13 @@ It works on the list it is handed and never reads the process environment.
 | What the list holds | What `ChildEnv` returns |
 |---|---|
 | No guard named in `MITSTACK_EGRESS_GUARD`, or an empty one | The list unchanged, as on a host with no guard |
-| A guard and the forwarder in `HTTPS_PROXY` | The list without any proxy setting or bypass, such as `NO_PROXY`, `no_proxy`, `No_Proxy` or `All_Proxy`, and with `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` all set to the forwarder |
-| A guard and no forwarder, or an empty `HTTPS_PROXY` | No list, and the error `egressforward.ErrNoForwarder`, because the program could reach nothing outside |
+| A guard and the forwarder in `HTTPS_PROXY` | The list with every setting whose name ends in `_proxy`, in any case, removed, such as `NO_PROXY`, `No_Proxy`, `All_Proxy` or `ftp_proxy`, and then `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` and `http_proxy` added, all set to the forwarder |
+| A guard and no forwarder, or an empty `HTTPS_PROXY`, as when `Start` has not run | No list, and the error `egressforward.ErrNoForwarder`, because the program could reach nothing outside |
+
+When a name appears twice in the list, `ChildEnv` reads the last one, as the
+program would. Because `HTTP_PROXY` names the forwarder too, a plain HTTP call
+from the program reaches the forwarder and is refused, since the forwarder
+carries HTTPS tunnels alone.
 
 `ChildEnv` keeps every other setting as it was. Settings one tool alone needs,
 such as `AWS_PROFILE` or `AWS_CONFIG_FILE`, stay your operator's to set or
