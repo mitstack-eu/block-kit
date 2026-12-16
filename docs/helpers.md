@@ -311,18 +311,26 @@ calling its `/hook`.
 No platform release takes event messages yet. The one that will is the first
 platform release built on the kit release that ships this sender, since the
 platform checks each message against the kit's schema. Until then the platform's
-send route takes only a job's result and its claim renewals, so a copy that
-fetches its own jobs loses its progress events. The sender logs each refused event as not sent,
-with an answer of 400 whose text reads
+send route takes two kinds of message alone: a job's result, and the renewal
+that keeps a fetched job held by its copy. So a copy that fetches its own jobs
+loses its progress events. The sender logs each refused event as not sent, with
+an answer of 400 whose text reads
 `the message must be a JSON object with job, claim and kind`.
 
-Try a scratch release first, a version of your block that no app uses.
-Enrol a copy of it with a code of its own, have it run a job that emits
-progress, and read its log for that line. Once a copy of a release has
-enrolled, the platform sends that release's jobs only to its copies, for good,
-so never try this on a release in use. A scratch copy whose progress draws no
-refusal shows that the platform release which takes event messages has shipped,
-and only then give a copy of a release in use a code.
+The kit cannot tell you when that platform release ships, so test for it on a
+scratch release, a version of your block that only a test app of your own uses:
+
+1. Deploy a copy of the scratch release whose handler calls
+   `events.EmitProgress` during a subscribe.
+2. Enrol that copy with a code of its own.
+3. Subscribe the test app to the scratch release, so its subscribe reaches the
+   copy as a fetched job.
+4. Once the subscription settles, read the copy's log. A refusal line means the
+   platform still refuses event messages. No refusal means it takes them, and
+   only then give a copy of a release in use a code.
+
+Never run this test on a release in use. Once a copy of a release has enrolled,
+the platform sends that release's jobs only to its copies, for good.
 
 ### Starting the sender
 
@@ -344,15 +352,19 @@ the platform enrols no copy with one.
 | Setting | What it holds |
 |---|---|
 | `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
-| `MITSTACK_ENROLMENT_CODE` | The one-hour code for one block and version, which only an org admin can ask for, a person whose role in the block's org is owner or admin |
+| `MITSTACK_ENROLMENT_CODE` | The one-hour code for one block and version, which only an org admin can ask for |
 | `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
 
-An org admin asks for a code through mitstack's MCP server, the tool
-interface an AI assistant uses: the tool `create_agent_enrolment_code` takes the
-block's id and the version. The API route behind it is
-`POST /v1/blocks/{id}/versions/{version}/agent-enrolment-codes`, which takes a
-person's sign-in and refuses an org token, since its record names the admin
-who asked.
+An org is the account on mitstack that owns your block, and each person in it
+holds a role. An org admin is a person whose role in the block's org is owner
+or admin. To ask for a code, the admin connects an MCP client, such as an AI
+assistant, to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and
+signs in through the browser as themselves. The server's tool
+`create_agent_enrolment_code` then takes the block's id and the version, and
+answers the code. The API route behind it is
+`POST /v1/blocks/{id}/versions/{version}/agent-enrolment-codes`. It refuses an
+org token, a token that names no person, since its record names the admin who
+asked.
 
 `sender.Run` refuses an origin that is not https or that carries a user, a path
 or a query. It also refuses a code with no key file, and a key file another
@@ -376,7 +388,7 @@ copy logs that it needs a new enrolment code. The enrol request carries the
 code and the public key alone, with no header:
 
 ```json
-{"code": "<the console's code>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04"}
+{"code": "<the admin's code>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04"}
 ```
 
 ### How a copy serves a job
@@ -409,32 +421,42 @@ it answers one.
 
 An event your code emits through `helpers/events` during a fetched job goes to
 `POST /v1/agent/send` as a message, in place of the request's events callback.
-Three functions in `helpers/events` keep secrets out of what the copy sends:
+A message carries text for people and may carry facts, named values beside the
+text. Three functions in `helpers/events` keep secrets out of what the copy
+sends:
 
 | Function | What it does |
 |---|---|
-| `events.CutSecrets` | Replaces with `[REDACTED]`, in one text, each given secret value and each part shaped like a secret, such as a private key, a bearer token or the value after `password=` |
+| `events.CutSecrets` | Replaces with `[REDACTED]` each given secret value in one text, and each part shaped like a secret, such as a private key, a bearer token or the value after `password=` |
 | `events.CutMessage` | Runs `CutSecrets` over a message's text and over each of its facts that holds text |
 | `events.CutWhole` | Replaces all of a message's text with `[REDACTED]` |
 
 Before it sends an event, the sender runs `CutMessage` with every secret value
 the job's request carries. When the job's body does not decode, its secret
-values cannot be read, so the sender runs `CutWhole` instead. It runs
-`CutSecrets` with the same values over the result's text too: its error and
-status detail, its last error, the reason it cannot list replacements, and each
-resource's error, status detail, findings and health text. The result's outputs,
-secret outputs, own secrets, credential and lease go as your handler wrote them,
-since the platform seals the secret ones. A panic is logged through `CutSecrets` too. A
-renewal carries no text. A progress message looks like this:
+values cannot be read, so the sender runs `CutWhole` instead.
+
+The sender runs `CutSecrets` with the same values over the text of the result
+too. At its top level that is `error`, `statusDetail`, `lastError` and
+`replacesUnknown`. Under each resource's `ensure`, `observe` and `delete`
+outcome it is `error`, `statusDetail`, each finding's `text` and `fix`,
+`unhealthy`'s `cause` and `detail`, `waitingOnPerson`'s `action`, `removing`'s
+`waitsOn` and `kept`'s `reason`. The result's `outputs`, `secretOutputs`,
+`resourceSecretOutputs`, `ownSecrets`, `credential` and `lease` go as your
+handler wrote them, since the platform seals the secret ones. A body that is
+not a JSON object goes uncut, which only a handler of your own that answers in
+plain text would send. A handler's panic is logged through `CutSecrets` with the
+same values. A renewal carries no text.
+
+A progress message looks like this:
 
 ```json
 {"kind": "progress", "job": "job_8f2c", "claim": 2, "sequence": 1797426820503582,
  "at": "2026-12-01T17:02:11Z", "text": "Applied 3 of 7 resources"}
 ```
 
-A message's `kind` says what it reports, and its facts are named values beside
-its text. The emit functions in `helpers/events` take text alone, so a message
-the sender sends carries no facts today. `contract.CheckFacts` holds the facts
+A message's `kind` says what it reports. The emit functions in
+`helpers/events` take text alone, so a message the sender sends carries no
+facts today. `contract.CheckFacts` holds the facts
 each `kind` may carry, the schema the platform checks a message against:
 
 | A message of `kind` | May carry |
@@ -444,10 +466,13 @@ each `kind` may carry, the schema the platform checks a message against:
 | `failed` | None |
 | `unhealthy` | `resource` as text |
 
-`events.EmitProgress`, `events.EmitCompleted` and `events.EmitFailed` send the
-first three kinds. An `unhealthy` message reports that one of the operator's
-resources has failed, and it makes the platform judge that resource's health at
-once. No function in `helpers/events` sends it yet.
+Your operator's code sends the first three kinds, through
+`events.EmitProgress`, `events.EmitCompleted` and `events.EmitFailed`. An
+`unhealthy` message would also come from your operator's code, to report that
+one of its resources has failed and have the platform judge that resource's
+health at once. No function in `helpers/events` sends it yet, so no copy sends
+one today. It is apart from `contract.Unhealthy`, the field a resource's call
+outcome fills in within a result.
 
 ### When the platform cannot answer
 
