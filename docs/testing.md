@@ -719,7 +719,8 @@ own name: two tests that share one replace and delete each other's servers.
    Hetzner refuses to delete a firewall that still applies to one.
 3. It registers a new SSH key with that label in the project's key store, and
    makes a new server carrying the label, whose root account admits that key.
-   The server is a `cx23`. It is the stand-in's own server, and a different
+   The server is of Hetzner's server type `cx23`, the size and price plan
+   `Start` asks Hetzner for. It is the stand-in's own server, and a different
    one from the server your block makes, which your test makes later.
 4. The server boots with an SSH host key `Start` made, so the first
    connection checks the key instead of trusting whatever answers.
@@ -729,7 +730,10 @@ own name: two tests that share one replace and delete each other's servers.
    starts it.
 6. On the server, the program gets a short-lived Let's Encrypt certificate for
    its own IPv4 address and then serves. `Start` returns once a call from your
-   machine reaches it over that certificate, which takes a few minutes.
+   machine reaches it over that certificate, which takes a few minutes. When
+   building, copying and starting the program and getting the certificate
+   take more than ten minutes together, `Start` gives up, deletes the server
+   and key it made, and fails.
 7. `Close` asks Hetzner to delete the firewalls, servers and SSH keys labelled
    with the run, and nothing else, removing each firewall from its servers
    first.
@@ -893,7 +897,8 @@ shows both lists.
 
 `makeServer` must make the server in the scratch Hetzner project, with that
 project's token, the one `Start` reads from `platformstandin.TokenVariable`,
-which is `HCLOUD_SCRATCH_TOKEN`. `CutOutbound` makes its firewall in that
+which is `HCLOUD_SCRATCH_TOKEN`. `CutOutbound`, the cut described below,
+makes its firewall in that
 project, and a Hetzner token reaches only its own project's servers, so it
 cannot cut a server in any other. When your block's server code takes the
 kit's Hetzner Cloud client, build it as
@@ -955,12 +960,14 @@ Run it with the scratch project's token in the environment:
 HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 60m ./...
 ```
 
-The waits in this guide's examples add up to about 40 minutes at worst: ten
-for `Start`'s stand-in to serve, ten for the first report, five for the cut
-below, ten for the quiet wait after it, and a minute for each of `Close`'s
-three steps. An hour leaves room on top for building the stand-in and for
-your block's own make and delete. Go's default of ten minutes would stop the
-test part way.
+The limits in this guide's examples add up to about 43 minutes at worst. `Start`
+first clears what an earlier start left, a minute for each of `Close`'s three
+steps, then gets ten minutes to build the stand-in, copy it to its server and
+have it serve. Then come ten for the first report, five for the cut below, ten
+for the quiet wait after it, and three more for the final `Close`. No limit
+covers making the stand-in's server and SSH key through Hetzner, or your
+block's own make and delete, and an hour leaves room for those. Go's default
+of ten minutes would stop the test part way.
 
 ### Cutting a server's outbound traffic
 
