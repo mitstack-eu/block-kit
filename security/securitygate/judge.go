@@ -14,8 +14,7 @@ import (
 	"time"
 )
 
-// Finding is one scanner result under the standard's stop rule for that scanner; Fixed names the versions that fix a vulnerability.
-// Artifact names the binary, operating system or settings file the finding sits in, kept across versions, Layer the image layer that added it, and Carried marks a finding that artifact already held at the base commit.
+// Finding is one scanner result under the standard's stop rule for that scanner, naming the artifact and layer it sits in and whether the base commit held it there.
 type Finding struct {
 	Tool     string `json:"tool"`
 	Rule     string `json:"rule"`
@@ -453,6 +452,7 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 		in.ownModules = append(in.ownModules, m)
 		return nil
 	})
+	fs.StringVar(&in.owner, "owner", "", "the repository's owner, whose Go modules -baseline never carries")
 	fs.Func("downloaded-file", "a file in the image, as Trivy names its target, that the build downloaded at a pinned checksum at both commits, whose findings -baseline may carry; repeatable", func(p string) error {
 		if p == "" {
 			return errors.New("an empty path names no downloaded file")
@@ -479,8 +479,8 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "ERROR: %s: %v\n", *tool, err)
 			return 2
 		}
-	} else if *thirdParty != "" || len(in.ownModules) > 0 || len(in.layers) > 0 || len(in.downloads) > 0 {
-		fmt.Fprintf(stderr, "ERROR: %s: -third-party, -third-party-layer, -downloaded-file and -own-module only narrow -baseline, which is not given\n", *tool)
+	} else if *thirdParty != "" || in.owner != "" || len(in.ownModules) > 0 || len(in.layers) > 0 || len(in.downloads) > 0 {
+		fmt.Fprintf(stderr, "ERROR: %s: -third-party, -third-party-layer, -downloaded-file, -own-module and -owner only narrow -baseline, which is not given\n", *tool)
 		return 2
 	}
 	raw, err := os.ReadFile(*reportPath)

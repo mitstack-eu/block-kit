@@ -113,10 +113,8 @@ names_owner() {
   return 1
 }
 
-# remote_adds_pinned succeeds when every ADD of <dockerfile> that may fetch a URL pins it with --checksum, since an
-# unpinned URL fetches whatever it serves on the day. A source through a variable may name a URL, so it counts as
-# one. A Dockerfile that changes its escape character fails, since its continuation lines would be joined wrongly
-# here.
+# remote_adds_pinned succeeds when every ADD of <dockerfile> that may fetch a URL, a variable source included, pins
+# it with --checksum, and fails on a changed escape character, under which it would join continuation lines wrongly.
 remote_adds_pinned() {
   local unpinned
   ! grep -qiE '^#[[:space:]]*escape[[:space:]]*=' "$1" || return 1
@@ -129,9 +127,8 @@ remote_adds_pinned() {
   [ "$unpinned" = 0 ]
 }
 
-# pinned_downloads sets DOWNLOADS to the sha256 of each URL the build of <dockerfile> fetched, read from the provenance
-# in <metadata>, leaving out a URL that names the repository's owner. It sets none when the Dockerfile may fetch a URL
-# with no checksum, and says why.
+# pinned_downloads sets DOWNLOADS to the sha256 of each URL not naming the repository's owner that the build of
+# <dockerfile> fetched, read from the provenance in <metadata>, or to none, saying why, while an ADD fetches unpinned.
 pinned_downloads() {
   local name="$1" dockerfile="$2" metadata="$3" owner="${GITHUB_REPOSITORY_OWNER:-}" list uri sum
   DOWNLOADS=()
@@ -215,9 +212,8 @@ downloads_at_both() {
   downloaded_files "$HEAD_IMAGE" "$base_files"
 }
 
-# third_party_layers sets LAYERS to the layers the image <ref> starts with that come from a base image in the
-# record <list> another project publishes, pinned by its digest, the longest such when several do. Any base
-# image of the repository's owner, named by a tag alone, or whose layers cannot be read adds none.
+# third_party_layers sets LAYERS to the longest run of layers <ref> starts with from a digest-pinned base image in
+# <list> that another project publishes, adding none for the owner's image, a tag-only one or unreadable layers.
 third_party_layers() {
   local name="$1" ref="$2" list="$3" image layers reference digest repo best='[]' from=""
   local owner="${GITHUB_REPOSITORY_OWNER:-}"
@@ -260,10 +256,9 @@ third_party_layers() {
   echo "$name: the image starts with the ${#LAYERS[@]} layer(s) of $from, which another project publishes"
 }
 
-# against_base builds the image again from the base commit's files and scans it the same way, filling BASELINE
-# with the judge flags that record a finding a third-party artifact already held there. HEAD_LAYERS holds the
-# head image's layers from another project's base image. Any failure leaves BASELINE empty, so every finding
-# is judged as new.
+# against_base fills BASELINE with the judge flags that carry what a third-party artifact held in the same image built
+# from the base commit, and HEAD_LAYERS with the head's layers of another project's base image, or leaves BASELINE
+# empty on any failure.
 against_base() {
   local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module layer rc=0
   shift 7
@@ -315,6 +310,10 @@ against_base() {
     [ -z "$module" ] || BASELINE+=(-own-module "$module")
   done <<<"$modules"
   echo "$name: a finding a third-party binary or the operating system held in the image built from the base commit $base is recorded without stopping; the binaries of the $(((${#BASELINE[@]} - 2) / 2)) Go module(s) the repository declares stay strict"
+  if [ -n "${GITHUB_REPOSITORY_OWNER:-}" ]; then
+    BASELINE+=(-owner "${GITHUB_REPOSITORY_OWNER,,}")
+    echo "$name: the binaries of a Go module whose path names the owner ${GITHUB_REPOSITORY_OWNER,,} stay strict"
+  fi
   # A package of no other shown origin is carried only from another project's base image layers at both commits.
   if [ "${#base_layers[@]}" -gt 0 ]; then
     for layer in "${HEAD_LAYERS[@]}" "${base_layers[@]}"; do

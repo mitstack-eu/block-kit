@@ -133,10 +133,8 @@ scan_trivy_config() {
     --skip-dirs "$TEST_DIRS_GLOB" --format json --output "$report" "$repo"
 }
 
-# config_baseline scans the base commit's files the same way, filling BASELINE with the judge flags that record
-# a finding a third-party settings file held there. The listing command runs in the base commit's files, so a file
-# the change adds is never listed, though the command itself comes from the caller's workflow at the head. Any
-# failure leaves BASELINE empty, so every finding is judged as new.
+# config_baseline fills BASELINE with the judge flags that carry what a listed third-party settings file held at the
+# base commit, running the listing there so an added file is never listed, or leaves BASELINE empty on any failure.
 config_baseline() {
   local repo="$1" base status=0
   BASELINE=()

@@ -20,12 +20,12 @@ var thirdPartyLayer = regexp.MustCompile(`^sha256:[0-9a-f]+$`)
 // baselineTools are the scanners a gate judges against a base commit's scan.
 var baselineTools = []string{"trivy-image", "trivy-config"}
 
-// baseline is what a scan of the base commit found, and which of the head's artifacts the repository writes itself.
-// heldInLayers holds the base commit's findings that sat in a layer of another project's base image.
+// baseline is what a scan of the base commit found, and which of the head's artifacts the repository's owner writes.
 type baseline struct {
 	held         map[[3]string]bool
 	heldInLayers map[[3]string]bool
 	ownModules   []string
+	owner        string
 	thirdParty   map[string]bool
 	layers       map[string]bool
 	downloads    map[string]bool
@@ -35,6 +35,7 @@ type baseline struct {
 // baselineInputs are the flags that say which of a scan's artifacts come from another project.
 type baselineInputs struct {
 	thirdPartyPath                string
+	owner                         string
 	ownModules, layers, downloads []string
 }
 
@@ -68,7 +69,7 @@ func loadBaseline(tool, path string, in baselineInputs) (*baseline, error) {
 	if base.Tool != tool {
 		return nil, fmt.Errorf("-baseline %s holds %q findings, not %s ones", path, base.Tool, tool)
 	}
-	b := &baseline{held: map[[3]string]bool{}, heldInLayers: map[[3]string]bool{}, ownModules: in.ownModules,
+	b := &baseline{held: map[[3]string]bool{}, heldInLayers: map[[3]string]bool{}, ownModules: in.ownModules, owner: in.owner,
 		layers: map[string]bool{}, downloads: map[string]bool{}, configScans: tool == "trivy-config"}
 	for _, l := range in.layers {
 		b.layers[l] = true
@@ -117,10 +118,7 @@ func (b *baseline) key(f Finding) [3]string {
 	return [3]string{f.Artifact, f.Rule, pkg}
 }
 
-// carries reports whether the base commit held f in an artifact another project wrote: a listed settings file, the
-// operating system, a binary whose root module is known and is none of the repository's own, a file the build
-// downloaded at a pinned checksum at both commits, or a package that sat in a layer of another project's base image
-// at both commits.
+// carries reports whether the base commit held f in an artifact another project wrote.
 func (b *baseline) carries(f Finding) bool {
 	k := b.key(f)
 	switch {
@@ -129,7 +127,7 @@ func (b *baseline) carries(f Finding) bool {
 	case f.Artifact == osPackages:
 		return b.held[k]
 	case f.module != "":
-		return !slices.Contains(b.ownModules, f.module) && b.held[k]
+		return !b.ownersModule(f.module) && b.held[k]
 	case b.downloads[f.Artifact]:
 		return b.held[k]
 	default:
@@ -137,8 +135,17 @@ func (b *baseline) carries(f Finding) bool {
 	}
 }
 
-// carry marks each stopping finding its artifact already held at the base commit, unless the repository writes that
-// artifact itself or its exception is refused, and prints each one it marks.
+// ownersModule reports whether the repository declares module, or module's path names the repository's owner.
+func (b *baseline) ownersModule(module string) bool {
+	if slices.Contains(b.ownModules, module) {
+		return true
+	}
+	return b.owner != "" && slices.ContainsFunc(strings.Split(module, "/"), func(part string) bool {
+		return strings.EqualFold(part, b.owner)
+	})
+}
+
+// carry marks and prints each stopping finding carries accepts, unless its exception is refused.
 func (b *baseline) carry(findings []Finding, refused []int, stdout io.Writer) int {
 	carried := 0
 	for i, f := range findings {

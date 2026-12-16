@@ -410,6 +410,8 @@ These stay strict:
 
 - a binary whose Go module is declared in any `go.mod` your repository tracks,
   at the head or the base, wherever it sits, even when it was downloaded
+- a binary whose Go module path names your repository's owner, such as another
+  of your own repositories, since its code is your own as well
 - a package of no shown origin: a file whose report names no Go module it was
   built from, outside the base image's layers, that is no download pinned by its
   checksum at both commits, since only a `go.mod`, a base image or a recorded
