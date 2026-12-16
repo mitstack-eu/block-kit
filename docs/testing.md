@@ -682,16 +682,24 @@ if res.ExitCode != 0 {
 
 ## Proving enrolment and signed reports on a scratch server
 
-A block whose server enrols with the platform and sends signed node reports
-proves that path end to end only against a platform reachable from the server.
+Some blocks make a server that enrols with the platform: at first boot it
+trades a one-use enrolment token for a report token, the bearer token it then
+sends its node reports under. Each report is signed, and carries the key set,
+meaning the public keys its signatures check against. A block like that proves
+the path end to end only against a platform the server can reach.
+
 `verify/platformstandin` gives your scratch test one: a stand-in, meaning a
 small program that answers the platform's enrolment, report and node-reports
 routes the way the platform does. It runs on a server in a scratch Hetzner
-project, so your test never calls the real platform, and it judges each
-report's proof with the kit's own `reportproof.Verify`, which the platform
-calls too.
+project, a Hetzner Cloud project kept for tests that serves no user. So your
+test never calls the real platform. The stand-in judges each report's proof
+with the kit's own `reportproof.Verify`, which the platform calls too.
 
 ### How a run starts and ends
+
+A run is one start of the stand-in under the name your test gives it in
+`Config.Run`. The name labels everything the run makes, so the run deletes its
+own servers and keys and nothing else.
 
 1. `platformstandin.Config.Start` reads the scratch project's API token from
    the process environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset,
@@ -703,13 +711,15 @@ calls too.
    key. A server made with no key from the store gets a root password instead.
 4. The server boots with an SSH host key `Start` made, so the first
    connection checks the key instead of trusting whatever answers.
-5. `Start` builds `cmd/platform-standin` in your module for Linux, copies it to
-   the server with a fresh token, and starts it.
+5. `Start` builds the kit's `cmd/platform-standin` for Linux from your test's
+   own module, so the program comes from the block-kit version your `go.mod`
+   requires. It copies the program to the server with a fresh token, and
+   starts it.
 6. On the server, the program gets a short-lived Let's Encrypt certificate for
    its own IPv4 address and then serves. `Start` returns once a call from your
    machine reaches it over that certificate, which takes a few minutes.
-7. `Close` deletes the servers and SSH keys labelled with the run, and nothing
-   else.
+7. `Close` asks Hetzner to delete the servers and SSH keys labelled with the
+   run, and nothing else.
 
 A failed `Start` deletes the server and key it made, so only a test that never
 calls `Close` leaves them behind, and the next start of the same run deletes
@@ -725,16 +735,23 @@ them.
 | `GET /v1/subscriptions/{id}/node-reports` | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under the stand-in's token |
 
 The report judgement follows the platform. The first key set a report carries
-is pinned, and a report whose `Mitstack-Report-Proof` header a pinned key signs
-is listed `signed`. A proof signed by another key is listed `refused` with the
-reason `reportproof.Verify` gives. A report with no proof is `unsigned` until
-the server first signs one, and `refused` after that.
+is pinned, meaning recorded as the set every later report must be signed by.
+A report whose `Mitstack-Report-Proof` header a pinned key signs is listed
+`signed`. A proof signed by another key is listed `refused` with the reason
+`reportproof.Verify` gives. A report with no proof is `unsigned` until the
+server first signs one, and `refused` after that.
 
-The stand-in differs from the platform in three ways. It keeps a pinned key
-set against any other set, while the platform takes a change that a pinned
-key's `jwksProof` signs. It answers 401 for a subscription with no published
-digest, where the platform answers 503. Its verdict holds `reportSignature`
-alone.
+The stand-in differs from the platform in five ways:
+
+1. It keeps a pinned key set against any other set. The platform takes a new
+   set when the report's `jwksProof` member, a signature over the new set by a
+   pinned key, checks out.
+2. It answers 401 for a subscription with no published digest, where the
+   platform answers 503.
+3. Its verdict holds `reportSignature` alone.
+4. `Close` returns once Hetzner accepts the deletes, not once the server is
+   gone, so the server may still be listed as `deleting` for a short while.
+5. It keeps a report whose JSON holds `\u0000`, where the platform answers 400.
 
 ### Starting the stand-in from a test
 
@@ -754,14 +771,36 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 			t.Error(err)
 		}
 	})
+
+	subscriptionID := "sub_" + rand.Text()
+	enrolmentToken := rand.Text() + rand.Text()
+	sum := sha256.Sum256([]byte(enrolmentToken))
+	enrolmentDigest := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
 	if err := standIn.Publish(ctx, subscriptionID, enrolmentDigest); err != nil {
 		t.Fatal(err)
 	}
-	// Give your block standIn.Origin as the platform, then read
+
+	ctx = events.WithEnvelope(ctx, events.Envelope{SubscriptionID: subscriptionID, Callback: &events.Callback{
+		URL: standIn.Origin + "/v1/webhooks/operator-events", Token: standIn.Token,
+	}})
+	files, err := reportsender.Sender{EnrolmentToken: enrolmentToken, ReadinessCheck: `echo '{"ready": true}'`}.Render(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make your block's server from files as its subscribe does, then read
 	// standIn.Origin + "/v1/subscriptions/" + subscriptionID + "/node-reports"
-	// with standIn.Token as the bearer.
+	// with standIn.Token as the bearer until its report is listed.
 }
 ```
+
+`subscriptionID` is any id your test makes up, since the stand-in serves only
+your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
+enrolment token, the form the platform publishes. The events envelope makes
+`standIn.Origin` the platform's origin for `reportsender`, which
+[Sending a server's own report](helpers.md#sending-a-servers-own-report)
+describes, so the server's sender enrols and reports there. The stand-in
+answers no events route, so make the server through your block's own server
+code rather than a whole lifecycle handler that reports progress.
 
 Run it with the scratch project's token in the environment:
 
