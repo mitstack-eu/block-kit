@@ -1,0 +1,203 @@
+package sender
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and a hash of the code that made it, so a new code enrols the copy again.
+type storedKey struct {
+	EnrolmentID string             `json:"enrolmentId"`
+	PrivateKey  ed25519.PrivateKey `json:"privateKey"`
+	CodeHash    string             `json:"codeHash"`
+}
+
+func codeHash(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+// loadKey answers nil when no key is stored, and refuses a file that is not a regular file only its owner can access, since it holds the copy's private key.
+func loadKey(path string) (*storedKey, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sender: reading the key file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("sender: the key file %s must be a regular file only its owner can read, mode 0600, and is %v", path, info.Mode())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("sender: reading the key file: %w", err)
+	}
+	var k storedKey
+	if err := json.Unmarshal(raw, &k); err != nil {
+		return nil, fmt.Errorf("sender: the key file %s does not decode: %w", path, err)
+	}
+	if k.EnrolmentID == "" || len(k.PrivateKey) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("sender: the key file %s holds no enrolment and private key", path)
+	}
+	return &k, nil
+}
+
+// saveKey writes the key beside its final path and renames it, so a crash never leaves half a key.
+func saveKey(path string, k storedKey) error {
+	raw, err := json.Marshal(k)
+	if err != nil {
+		return fmt.Errorf("sender: encoding the key file: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sender-key-*")
+	if err != nil {
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("sender: writing the key file: %w", err)
+	}
+	return nil
+}
+
+type enrolRequest struct {
+	Code      string `json:"code"`
+	PublicKey string `json:"publicKey"`
+	BlockID   string `json:"blockId,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+// enrol makes the copy's key pair, enrols its public half with the code and stores the private key with the enrolment it proves, waiting out a platform that cannot answer.
+func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("sender: making the copy's key: %w", err)
+	}
+	body, err := json.Marshal(enrolRequest{Code: c.cfg.EnrolmentCode, PublicKey: base64.RawURLEncoding.EncodeToString(pub),
+		BlockID: c.cfg.BlockID, Version: c.cfg.Version})
+	if err != nil {
+		return nil, err
+	}
+	backOff := backOff{clock: c.cfg.Clock}
+	for {
+		status, raw, err := c.post(ctx, "/v1/agent/enrol", "", body, callTimeout)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil || status >= 500:
+			c.cfg.Logf("sender: enrolling: %s", describe(status, raw, err))
+			if !backOff.wait(ctx) {
+				return nil, ctx.Err()
+			}
+			continue
+		case status == http.StatusUnauthorized:
+			c.cfg.Logf("sender: the platform refused the enrolment code; this copy needs a new enrolment code from the console")
+			return nil, ErrEnrolmentRefused
+		case status != http.StatusCreated:
+			return nil, fmt.Errorf("sender: enrolling: %s", describe(status, raw, nil))
+		}
+		var answer struct {
+			EnrolmentID string `json:"enrolmentId"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || answer.EnrolmentID == "" {
+			return nil, fmt.Errorf("sender: the platform's enrolment answer names no enrolment: %s", describe(status, raw, err))
+		}
+		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv, CodeHash: codeHash(c.cfg.EnrolmentCode)}
+		if err := saveKey(c.cfg.KeyFile, k); err != nil {
+			return nil, fmt.Errorf("sender: enrolled as %s, but its key was not stored, so a restart needs a code again: %w", answer.EnrolmentID, err)
+		}
+		c.cfg.Logf("sender: enrolled as %s", answer.EnrolmentID)
+		return &k, nil
+	}
+}
+
+// copyToken answers a token the copy's key signs, minting a new one a minute before the last expires, since the platform records a copy's request once per new token.
+func (c *copyClient) copyToken() (string, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	now := c.cfg.Clock.Now()
+	if c.token != "" && now.Add(time.Minute).Before(c.expires) {
+		return c.token, nil
+	}
+	header, err := json.Marshal(map[string]string{"alg": "EdDSA", "kid": c.key.EnrolmentID, "typ": "JWT"})
+	if err != nil {
+		return "", err
+	}
+	expires := now.Add(TokenLifetime)
+	claims, err := json.Marshal(map[string]any{"sub": c.key.EnrolmentID, "aud": c.origin + "/v1/agent", "iat": now.Unix(), "exp": expires.Unix()})
+	if err != nil {
+		return "", err
+	}
+	signed := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	c.token = signed + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(c.key.PrivateKey, []byte(signed)))
+	c.expires = expires
+	return c.token, nil
+}
+
+// maxAnswerBytes bounds what the copy reads of any answer, far above a job's largest body.
+const maxAnswerBytes = 16 << 20
+
+func (c *copyClient) post(ctx context.Context, path, token string, body []byte, timeout time.Duration) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.cfg.Client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	return resp.StatusCode, raw, err
+}
+
+// describe names a failed call for a log line, trimming the platform's answer so a long one cannot flood the log.
+func describe(status int, raw []byte, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if len(raw) > 200 {
+		raw = raw[:200]
+	}
+	return fmt.Sprintf("the platform answered %d %s", status, bytes.TrimSpace(raw))
+}

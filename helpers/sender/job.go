@@ -1,0 +1,252 @@
+package sender
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/events"
+)
+
+// job is one job a fetch hands out, signed by the platform as the webhook delivers it.
+type job struct {
+	Job            string `json:"job"`
+	Claim          int    `json:"claim"`
+	Operation      string `json:"operation"`
+	Body           []byte `json:"body"`
+	KeyID          string `json:"keyId"`
+	Signature      string `json:"signature"`
+	IdempotencyKey string `json:"idempotencyKey"`
+}
+
+// running is a job this copy serves; any message the platform accepts about it renews its claim, so accepted marks when the claim was last renewed.
+type running struct {
+	job
+	cancel   context.CancelFunc
+	accepted atomic.Int64
+}
+
+func (c *copyClient) claimHeld(r *running) bool {
+	return c.cfg.Clock.Now().Before(time.Unix(0, r.accepted.Load()).Add(ClaimLifetime))
+}
+
+// fetch carries nothing but the copy's token, so the platform alone decides which line the copy reaches; it answers nil when the hold ends empty.
+func (c *copyClient) fetch(ctx context.Context) (*job, error) {
+	token, err := c.copyToken()
+	if err != nil {
+		return nil, fmt.Errorf("sender: signing the copy token: %w", err)
+	}
+	status, raw, err := c.post(ctx, "/v1/agent/fetch", token, nil, fetchHold+callTimeout)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%w: %v", errRetry, err)
+	case status == http.StatusNoContent:
+		return nil, nil
+	case status == http.StatusOK:
+	case status == http.StatusUnauthorized:
+		c.cfg.Logf("sender: the platform refused this copy's token; its enrolment is gone, so it needs a new enrolment code and its key file removed")
+		return nil, fmt.Errorf("sender: fetching: %s", describe(status, raw, nil))
+	case status >= 500 || status == http.StatusForbidden || status == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("%w: %s", errRetry, describe(status, raw, nil))
+	default:
+		return nil, fmt.Errorf("sender: fetching: %s", describe(status, raw, nil))
+	}
+	var j job
+	if err := json.Unmarshal(raw, &j); err != nil || j.Job == "" {
+		if err == nil {
+			err = errors.New("it names no job")
+		}
+		return nil, fmt.Errorf("%w: a job answer that does not decode: %v", errRetry, err)
+	}
+	return &j, nil
+}
+
+// serve runs j through the operator's handler, renewing its claim until it answers; a copy stopping lets the claim lapse, which returns j to its line.
+func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
+	ctx, cancel := context.WithCancel(runCtx)
+	defer cancel()
+	r := &running{job: j, cancel: cancel}
+	r.accepted.Store(c.cfg.Clock.Now().UnixNano())
+	req, err := contract.DecodeRequest(j.Body)
+	var secrets []string
+	cut := func(msg *contract.Message) { events.CutWhole(msg) }
+	if err == nil {
+		secrets = req.SecretValues().All()
+		cut = func(msg *contract.Message) { events.CutMessage(msg, secrets...) }
+	} else {
+		c.cfg.Logf("sender: job %s: its body does not decode, so its events carry no text", j.Job)
+	}
+	var renewing sync.WaitGroup
+	renewing.Add(1)
+	go func() {
+		defer renewing.Done()
+		c.renew(ctx, r)
+	}()
+
+	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j, secrets)
+	cancel()
+	renewing.Wait()
+	c.sendResult(runCtx, r, status, cutResult(body, secrets))
+}
+
+// call answers what the handler answers, a logs read within LogsDeadline, and 500 for a handler that panics, as net/http's server answers one.
+func (c *copyClient) call(ctx context.Context, h http.Handler, j job, secrets []string) (int, []byte) {
+	path := "/hook"
+	if j.Operation == "logs" || j.Operation == "log-values" {
+		path = "/logs"
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, LogsDeadline)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(j.Body))
+	if err != nil {
+		c.cfg.Logf("sender: job %s: building its request: %v", j.Job, err)
+		return http.StatusInternalServerError, nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Mitstack-Key-Id", j.KeyID)
+	req.Header.Set("X-Mitstack-Signature-Ed25519", j.Signature)
+	if j.IdempotencyKey != "" {
+		req.Header.Set("X-Mitstack-Idempotency-Key", j.IdempotencyKey)
+	}
+	rec := &recorder{header: http.Header{}}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				detail, _ := events.CutSecrets(fmt.Sprint(p), secrets...)
+				c.cfg.Logf("sender: job %s: the handler panicked: %s", j.Job, detail)
+				rec = &recorder{status: http.StatusInternalServerError}
+			}
+		}()
+		h.ServeHTTP(rec, req)
+	}()
+	if rec.status == 0 {
+		rec.status = http.StatusOK
+	}
+	return rec.status, rec.body.Bytes()
+}
+
+// recorder keeps the status and body a handler writes.
+type recorder struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (r *recorder) Header() http.Header { return r.header }
+
+func (r *recorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+}
+
+func (r *recorder) Write(p []byte) (int, error) {
+	r.WriteHeader(http.StatusOK)
+	return r.body.Write(p)
+}
+
+// sink sends each event the job emits as a message, once cut has taken out every secret, and logs one the platform does not take, since an emitter drops the error.
+func (c *copyClient) sink(r *running, cut func(*contract.Message)) events.Sink {
+	return func(ctx context.Context, e events.Event) error {
+		msg := contract.Message{Kind: e.Status, Job: r.Job, Claim: r.Claim, Sequence: e.Sequence, At: c.cfg.Clock.Now().UTC(), Text: e.Detail}
+		cut(&msg)
+		body, err := json.Marshal(msg)
+		if err == nil {
+			err = c.send(ctx, r, body)
+		}
+		if err != nil && !errors.Is(err, errClaimGone) {
+			c.cfg.Logf("sender: job %s: its %s event was not sent: %v", r.Job, msg.Kind, err)
+		}
+		return err
+	}
+}
+
+// renew keeps r's claim alive every RenewEvery until ctx ends, and stops r once no message has renewed its claim for ClaimLifetime, since the platform then hands it to another copy.
+func (c *copyClient) renew(ctx context.Context, r *running) {
+	body, _ := json.Marshal(map[string]any{"job": r.Job, "claim": r.Claim, "kind": "renew"})
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.cfg.Clock.After(RenewEvery):
+		}
+		err := c.send(ctx, r, body)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case !c.claimHeld(r):
+			c.cfg.Logf("sender: job %s: no message renewed its claim for %v, so this copy stops it: %v", r.Job, ClaimLifetime, err)
+			r.cancel()
+			return
+		default:
+			c.cfg.Logf("sender: renewing job %s: %v", r.Job, err)
+		}
+	}
+}
+
+// errClaimGone is the platform's 409: the claim this copy sent under is no longer current, so this copy stops the job.
+var errClaimGone = errors.New("the job's claim has lapsed")
+
+// send posts one message about r, marks its claim renewed when the platform takes it, and stops r when its claim is gone.
+func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
+	token, err := c.copyToken()
+	if err != nil {
+		return err
+	}
+	status, raw, err := c.post(ctx, "/v1/agent/send", token, body, callTimeout)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %v", errRetry, err)
+	case status == http.StatusNoContent:
+		r.accepted.Store(c.cfg.Clock.Now().UnixNano())
+		return nil
+	case status == http.StatusConflict:
+		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
+		r.cancel()
+		return errClaimGone
+	case status >= 500:
+		return fmt.Errorf("%w: %s", errRetry, describe(status, raw, nil))
+	default:
+		return fmt.Errorf("sender: sending: %s", describe(status, raw, nil))
+	}
+}
+
+type resultMessage struct {
+	Job    string `json:"job"`
+	Claim  int    `json:"claim"`
+	Kind   string `json:"kind"`
+	Status int    `json:"status"`
+	Body   []byte `json:"body"`
+}
+
+// sendResult tries again while the claim may still hold, after which the platform hands the job to another copy.
+func (c *copyClient) sendResult(ctx context.Context, r *running, status int, body []byte) {
+	raw, err := json.Marshal(resultMessage{Job: r.Job, Claim: r.Claim, Kind: "result", Status: status, Body: body})
+	if err != nil {
+		c.cfg.Logf("sender: job %s: encoding its result: %v", r.Job, err)
+		return
+	}
+	backOff := backOff{clock: c.cfg.Clock}
+	for {
+		err := c.send(ctx, r, raw)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, errRetry) || !c.claimHeld(r) {
+			c.cfg.Logf("sender: job %s: its result was not sent: %v", r.Job, err)
+			return
+		}
+		c.cfg.Logf("sender: job %s: sending its result: %v", r.Job, err)
+		if !backOff.wait(ctx) {
+			c.cfg.Logf("sender: job %s: the copy stopped before its result was sent", r.Job)
+			return
+		}
+	}
+}
