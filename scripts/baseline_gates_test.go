@@ -113,7 +113,9 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	}
 }
 
-// layerDocker is recordDocker answering docker image inspect of an image the gate built from $STUB_LOG/image.json.
+// layerDocker is recordDocker answering docker image inspect of an image the gate built from $STUB_LOG/image.json, and
+// of any other image from $STUB_LOG/inspect.json, which with $STUB_LOG/absent the store holds only once pulled, as a
+// runner's store holds no base image BuildKit pulled.
 const layerDocker = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 prev=""
@@ -123,9 +125,14 @@ case "$1" in
       if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
       prev=$a
     done ;;
+  pull) touch "$STUB_LOG/pulled" ;;
   image)
     [ "$2" = inspect ] || exit 0
-    case "${@: -1}" in block-kit-ci/*) cat "$STUB_LOG/image.json" ;; *) cat "$STUB_LOG/inspect.json" ;; esac ;;
+    case "${@: -1}" in
+      block-kit-ci/*) cat "$STUB_LOG/image.json" ;;
+      *) if [ -e "$STUB_LOG/absent" ] && [ ! -e "$STUB_LOG/pulled" ]; then echo "Error: No such image: ${@: -1}" >&2; exit 1; fi
+         cat "$STUB_LOG/inspect.json" ;;
+    esac ;;
   save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
 esac
 exit 0
@@ -146,12 +153,14 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 	}
 	cases := []struct {
 		name, layer, from, layers string
-		tagOnly                   bool
+		tagOnly, absent           bool
 		exit                      int
 		naming                    []string
 	}{
 		{name: "a package in the base image's layers carrying its base's finding ID passes", layer: "sha256:a1", from: "node", layers: `["sha256:a1"]`,
 			naming: []string{"1 carried", "1 layer(s) of node:22@" + digest}},
+		{name: "a base image the runner's store lacks is pulled by its digest for the image's platform, and its layers carry", layer: "sha256:a1", from: "node", layers: `["sha256:a1"]`,
+			absent: true, naming: []string{"1 carried", "1 layer(s) of node:22@" + digest}},
 		{name: "the same package in a layer the Dockerfile adds stops", layer: "sha256:b2", from: "node", layers: `["sha256:a1"]`, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-70"}},
 		{name: "a base image of the repository's own owner is no other project's, so its layers stay strict", layer: "sha256:a1", from: "ghcr.io/example/base", layers: `["sha256:a1"]`, exit: 1,
@@ -176,16 +185,22 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 			writeFile(t, filepath.Join(g.bin, "docker"), layerDocker)
 			g.stub("trivy", stubTrivyByTarget)
 			g.answer("trivy", npm(c.layer), "0")
-			writeFile(t, filepath.Join(g.log, "image.json"), `[{"RootFS":{"Layers":["sha256:a1","sha256:b2"]}}]`)
+			writeFile(t, filepath.Join(g.log, "image.json"), `[{"Os":"linux","Architecture":"arm64","RootFS":{"Layers":["sha256:a1","sha256:b2"]}}]`)
 			writeFile(t, filepath.Join(g.log, "trivy-base.report"), npm(c.layer))
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
 			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata(c.from, c.tagOnly))
 			writeFile(t, filepath.Join(g.log, "inspect.json"), `[{"RepoDigests":["`+c.from+`@`+digest+`"],"RootFS":{"Layers":`+c.layers+`}}]`)
+			if c.absent {
+				writeFile(t, filepath.Join(g.log, "absent"), "")
+			}
 			env := []string{"STUB_BASE=*:base", "SCAN_RANGE=" + shas[1] + ".." + shas[2], "JUDGE_AGAINST_BASE=true", "GITHUB_REPOSITORY_OWNER=Example"}
 
 			text, exit := g.run(env, "image-gates.sh", repo, `{"name":"app","dockerfile":"Dockerfile","context":"."}`, t.TempDir())
 
 			wantNaming(t, "image-gates.sh", text, exit, c.exit, c.naming...)
+			if pull := "pull --platform linux/arm64 " + c.from + "@" + digest; c.absent && !strings.Contains(g.calls(), pull) {
+				t.Errorf("docker calls:\n%s\nwant %q, the base image fetched for the platform the image was built for", g.calls(), pull)
+			}
 		})
 	}
 }
