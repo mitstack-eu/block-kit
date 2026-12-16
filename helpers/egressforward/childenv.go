@@ -34,7 +34,6 @@ func ChildEnv(env []string) ([]string, error) {
 	return child, nil
 }
 
-// pointProcessAt leaves proxy the only https proxy the process, and any child inheriting its environment, can take.
 func pointProcessAt(proxy string) error {
 	for _, setting := range os.Environ() {
 		if !namesAnyOf(setting, "https_proxy", "no_proxy", "all_proxy") {
