@@ -898,9 +898,8 @@ shows both lists.
 `makeServer` must make the server in the scratch Hetzner project, with that
 project's token, the one `Start` reads from `platformstandin.TokenVariable`,
 which is `HCLOUD_SCRATCH_TOKEN`. `CutOutbound`, the cut described below,
-makes its firewall in that
-project, and a Hetzner token reaches only its own project's servers, so it
-cannot cut a server in any other. When your block's server code takes the
+makes its firewall in that project, and a Hetzner token reaches only its own
+project's servers, so it cannot cut a server in any other. When your block's server code takes the
 kit's Hetzner Cloud client, build it as
 `cloud.New(os.Getenv(platformstandin.TokenVariable))`, from
 `capabilities/hetzner/cloud`, and use the same client in `deleteServer`.
@@ -960,7 +959,7 @@ Run it with the scratch project's token in the environment:
 HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 60m ./...
 ```
 
-The limits in this guide's examples add up to about 43 minutes at worst. `Start`
+The limits in this guide's examples add up to about 41 minutes at worst. `Start`
 first clears what an earlier start left, a minute for each of `Close`'s three
 steps, then gets ten minutes to build the stand-in, copy it to its server and
 have it serve. Then come ten for the first report, five for the cut below, ten
