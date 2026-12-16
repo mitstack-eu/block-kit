@@ -254,7 +254,7 @@ func TestStart_RemovesAFirewallAnEarlierStartOfTheRunLeftAppliedToAServer(t *tes
 	}
 }
 
-func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersWhateverContextTheCallerPasses(t *testing.T) {
+func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersUnderACallerContextWithNoDeadline(t *testing.T) {
 	f := cloudtest.New(t, hetznerToken)
 	f.Hook = func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/firewalls" {
@@ -276,7 +276,7 @@ func TestCutOutbound_GivesUpAtItsOwnLimitWhenHetznerNeverAnswersWhateverContextT
 	}
 }
 
-func TestClose_GivesUpAtItsOwnLimitWhenHetznerNeverFinishesRemovingTheCutWhateverContextTheCallerPasses(t *testing.T) {
+func TestClose_GivesUpOnACutRemovalHetznerNeverFinishesAndStillDeletesTheRunsServerAndKeyUnderTheirOwnLimit(t *testing.T) {
 	f := cloudtest.New(t, hetznerToken)
 	server := f.AddServer("block-server", map[string]string{"role": "web"})
 	standIn := started(t, f, "run-a")
@@ -296,6 +296,9 @@ func TestClose_GivesUpAtItsOwnLimitWhenHetznerNeverFinishesRemovingTheCutWhateve
 	err := standIn.Close(context.Background())
 
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Close while Hetzner never finishes removing the cut = %v; want context.DeadlineExceeded from Close's own limit", err)
+		t.Errorf("Close while Hetzner never finishes removing the cut = %v; want context.DeadlineExceeded from the removal's own limit", err)
+	}
+	if left := f.Held(platformstandin.RunLabel + "=run-a"); len(left[cloudtest.Servers])+len(left[cloudtest.SSHKeys]) != 0 {
+		t.Errorf("after Close the run still holds %v; want its server and SSH key deleted though removing the cut ran out of time", left)
 	}
 }

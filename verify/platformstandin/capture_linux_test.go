@@ -34,6 +34,7 @@ const (
 	marksTheInterrupt        = `echo 'strace: Process 4242 attached' >&2; trap 'kill $!; echo interrupted > "$0.stopped"; exit 0' INT; tail -f /dev/null & wait`
 	neverAttaches            = `echo 'strace: still starting' >&2; exec tail -f /dev/null`
 	ignoresTheInterrupt      = `trap '' INT; echo 'strace: Process 4242 attached' >&2; echo 'strace: still tracing' >&2; exec tail -f /dev/null`
+	refusesAndKeepsRunning   = `echo 'strace: attach: ptrace(PTRACE_SEIZE, 4242): Operation not permitted' >&2; exec 2>&-; exec tail -f /dev/null`
 )
 
 // pidfdOpen is Linux's pidfd_open, which the syscall package does not name.
@@ -94,6 +95,50 @@ func awaitExit(t *testing.T, pid int) {
 		}
 		return
 	}
+}
+
+// captureWithin fails the test, and kills the fake strace so the capture can end, when the capture hangs.
+func captureWithin(t *testing.T, strace string, during func()) ([]netip.AddrPort, error) {
+	t.Helper()
+	type result struct {
+		connects []netip.AddrPort
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		connects, err := platformstandin.CaptureConnects(during)
+		done <- result{connects, err}
+	}()
+	select {
+	case r := <-done:
+		return r.connects, r.err
+	case <-time.After(10 * time.Second):
+		_ = syscall.Kill(pidOf(t, strace), syscall.SIGKILL)
+		t.Fatal("CaptureConnects did not return within 10s")
+		return nil, nil
+	}
+}
+
+func TestCaptureConnects_InterruptsALiveStraceWhoseKernelRecordCannotBeRead(t *testing.T) {
+	strace := fakeStrace(t, tracedConnects, attachedUntilInterrupted)
+	platformstandin.SetProcDir(t, t.TempDir())
+
+	connects, err := captureWithin(t, strace, func() {})
+
+	if err != nil || len(connects) != 3 {
+		t.Errorf("CaptureConnects with strace's process record unreadable = %v, %v; want the three connects, since an unreadable record does not mean strace exited", connects, err)
+	}
+}
+
+func TestCaptureConnects_StopsAStraceThatRefusedTheAttachButKeepsRunning(t *testing.T) {
+	strace := fakeStrace(t, "", refusesAndKeepsRunning)
+
+	_, err := captureWithin(t, strace, func() { t.Error("the function ran though strace never attached") })
+
+	if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Errorf("CaptureConnects with a strace that refused the attach and kept running = %v; want an error naming what strace said", err)
+	}
+	awaitExit(t, pidOf(t, strace))
 }
 
 func TestCaptureConnects_ReturnsEachConnectStraceRecordedOfThisProcessWhileTheFunctionRan(t *testing.T) {
