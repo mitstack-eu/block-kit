@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -25,6 +26,15 @@ func writes(path, content string) change { return change{write: map[string]strin
 
 func removes(path string) change { return change{remove: []string{path}} }
 
+// goBuildCache is the build cache of the go running these tests, which a script's own Go builds share however its test sets XDG_CACHE_HOME.
+var goBuildCache = sync.OnceValue(func() string {
+	out, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		panic("go env GOCACHE: " + err.Error())
+	}
+	return strings.TrimSpace(string(out))
+})
+
 // hermeticEnv keeps the caller's git settings and a CI runner's own variables out of the throwaway repository and the scripts.
 func hermeticEnv() []string {
 	var env []string
@@ -33,7 +43,7 @@ func hermeticEnv() []string {
 			env = append(env, kv)
 		}
 	}
-	return append(env,
+	return append(env, "GOCACHE="+goBuildCache(),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=block-kit test", "GIT_AUTHOR_EMAIL=test@block-kit.invalid",
 		"GIT_COMMITTER_NAME=block-kit test", "GIT_COMMITTER_EMAIL=test@block-kit.invalid")
