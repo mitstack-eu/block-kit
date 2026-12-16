@@ -146,17 +146,17 @@ func TestCutSecrets(t *testing.T) {
 
 func TestCutMessage_CutsEveryTextFieldAndNamesOneFieldPerCut(t *testing.T) {
 	msg := contract.Message{Kind: contract.MessageProgress, Job: "job_1", Claim: 1,
-		Facts: map[string]any{"step": "apply with abcd1234", "done": 3.0, "of": 7.0},
+		Facts: map[string]any{"stage": "apply with abcd1234", "done": 3.0, "of": 7.0},
 		Text:  "token=xyz987 and abcd1234"}
 
 	fields := events.CutMessage(&msg, "abcd1234")
 
-	wantFacts := map[string]any{"step": "apply with [REDACTED]", "done": 3.0, "of": 7.0}
+	wantFacts := map[string]any{"stage": "apply with [REDACTED]", "done": 3.0, "of": 7.0}
 	if msg.Text != "token= [REDACTED] and [REDACTED]" || !reflect.DeepEqual(msg.Facts, wantFacts) {
 		t.Errorf("CutMessage left text %q and facts %v; want %q and %v", msg.Text, msg.Facts, "token= [REDACTED] and [REDACTED]", wantFacts)
 	}
 	slices.Sort(fields)
-	if want := []string{"facts.step", "text", "text"}; !slices.Equal(fields, want) {
+	if want := []string{"facts.stage", "text", "text"}; !slices.Equal(fields, want) {
 		t.Errorf("CutMessage named fields %q; want %q", fields, want)
 	}
 }
