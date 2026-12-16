@@ -107,6 +107,7 @@ func TestScrubDetail(t *testing.T) {
 		{"private_key=-----BEGIN", "private_key= [REDACTED]"},
 		{"credential:abc123", "credential: [REDACTED]"},
 		{"instance i-abc123 is running", "instance i-abc123 is running"},
+		{"the bearer of the request was refused", "the bearer of the request was refused"},
 	} {
 		if got := events.ScrubDetail(tc.in); got != tc.want {
 			t.Errorf("ScrubDetail(%q) = %q, want %q", tc.in, got, tc.want)
@@ -131,6 +132,8 @@ func TestCutSecrets(t *testing.T) {
 		{"a JSON web token is cut", "token eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2ln seen", nil, "token [REDACTED] seen", 1},
 		{"a private key block is cut whole", "key -----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEI\n-----END PRIVATE KEY----- end", nil, "key [REDACTED] end", 1},
 		{"a password in a URL is cut and its user kept", "cloning https://deploy:pa55word@git.example/repo", nil, "cloning https://deploy:[REDACTED]@git.example/repo", 1},
+		{"a URL password holding a slash is cut whole", "to postgres://app:Xy/9+Qz@db:5432 now", nil, "to postgres://app:[REDACTED]@db:5432 now", 1},
+		{"a URL password holding an at sign is cut whole", "to postgres://app:p@ss@db:5432/app", nil, "to postgres://app:[REDACTED]@db:5432/app", 1},
 		{"text holding nothing secret is unchanged", "Applied 3 of 7 resources", []string{"abcd"}, "Applied 3 of 7 resources", 0},
 	}
 	for _, tc := range cases {

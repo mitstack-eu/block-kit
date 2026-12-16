@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,10 +30,10 @@ type fakeJob struct {
 
 // taken is one request the fake platform took, its body decoded as a JSON object when it is one.
 type taken struct {
-	path, query string
-	raw         []byte
-	body        map[string]any
-	enrolment   string
+	path, query, auth string
+	raw               []byte
+	body              map[string]any
+	enrolment         string
 }
 
 // fakePlatform stands in for the platform's agent routes, which no kit fake models yet: it enrols with the codes it holds, verifies each copy token, hands out the jobs a test places and records every message.
@@ -48,8 +49,10 @@ type fakePlatform struct {
 	answered  int
 	// fetchedWhileFull is set when a fetch arrives while its copy holds sender.MaxJobs unanswered jobs.
 	fetchedWhileFull bool
-	// failFetches answers that many fetches 503 before handing out any job.
-	failFetches int
+	// fetchAnswers answers the first fetches with these statuses, at once, before handing out any job.
+	fetchAnswers []int
+	// failKinds answers that many messages of each kind 503.
+	failKinds map[string]int
 
 	jobs     chan fakeJob
 	fetches  chan struct{}
@@ -97,7 +100,6 @@ func (p *fakePlatform) agentRequests() int {
 	return n
 }
 
-// nextMessage waits for the next message of kind, failing the test when none arrives in five seconds.
 func (p *fakePlatform) nextMessage(kind string) map[string]any {
 	p.t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -127,7 +129,7 @@ func (p *fakePlatform) awaitFetches(n int) {
 
 func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
-	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, raw: raw}
+	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), raw: raw}
 	_ = json.Unmarshal(raw, &rec.body)
 	if r.URL.Path != "/v1/agent/enrol" {
 		rec.enrolment = p.copyOf(r.Header.Get("Authorization"))
@@ -171,18 +173,22 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	if p.handedOut-p.answered >= sender.MaxJobs {
 		p.fetchedWhileFull = true
 	}
-	failing := p.failFetches > 0
-	if failing {
-		p.failFetches--
+	var answer int
+	if len(p.fetchAnswers) > 0 {
+		answer, p.fetchAnswers = p.fetchAnswers[0], p.fetchAnswers[1:]
 	}
 	p.mu.Unlock()
 	p.fetches <- struct{}{}
-	if failing {
-		http.Error(w, `{"error":"unavailable"}`, http.StatusServiceUnavailable)
+	if answer != 0 {
+		w.WriteHeader(answer)
 		return
 	}
 	select {
 	case j := <-p.jobs:
+		if r.Context().Err() != nil {
+			p.jobs <- j
+			return
+		}
 		p.mu.Lock()
 		p.handedOut++
 		p.mu.Unlock()
@@ -193,10 +199,18 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *fakePlatform) send(w http.ResponseWriter, body map[string]any) {
-	if body["kind"] == "result" {
-		p.mu.Lock()
+	kind, _ := body["kind"].(string)
+	p.mu.Lock()
+	failing := p.failKinds[kind] > 0
+	if failing {
+		p.failKinds[kind]--
+	} else if kind == "result" {
 		p.answered++
-		p.mu.Unlock()
+	}
+	p.mu.Unlock()
+	if failing {
+		http.Error(w, `{"error":"unavailable"}`, http.StatusServiceUnavailable)
+		return
 	}
 	p.messages <- body
 	w.WriteHeader(http.StatusNoContent)
@@ -239,8 +253,11 @@ func decodeSegment(segment string, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
-// fakeClock fires a timer only when a test fires it, so a renewal or a back-off runs without waiting.
-type fakeClock struct{ asked chan fakeTimer }
+// fakeClock fires a timer only when a test fires it, and moves its time on by that timer, so a renewal or a back-off runs without waiting.
+type fakeClock struct {
+	asked  chan fakeTimer
+	offset atomic.Int64
+}
 
 type fakeTimer struct {
 	d    time.Duration
@@ -249,7 +266,7 @@ type fakeTimer struct {
 
 func newFakeClock() *fakeClock { return &fakeClock{asked: make(chan fakeTimer, 256)} }
 
-func (c *fakeClock) Now() time.Time { return time.Now() }
+func (c *fakeClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
 
 func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	tm := fakeTimer{d: d, fire: make(chan time.Time, 1)}
@@ -257,7 +274,6 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	return tm.fire
 }
 
-// fire waits for the code under test to ask for a timer of d and fires it, failing the test after five seconds.
 func (c *fakeClock) fire(t *testing.T, d time.Duration) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -265,7 +281,8 @@ func (c *fakeClock) fire(t *testing.T, d time.Duration) {
 		select {
 		case tm := <-c.asked:
 			if tm.d == d {
-				tm.fire <- time.Now()
+				c.offset.Add(int64(d))
+				tm.fire <- c.Now()
 				return
 			}
 		case <-deadline:
