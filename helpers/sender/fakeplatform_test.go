@@ -50,7 +50,8 @@ type fakePlatform struct {
 	fetchedWhileFull bool
 	// fetchAnswers answers the first fetches with these statuses, at once, before handing out any job.
 	fetchAnswers []int
-	failKinds    map[string]int
+	refuse       map[string][]int
+	moved        string
 
 	jobs     chan fakeJob
 	fetches  chan struct{}
@@ -137,6 +138,8 @@ func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 
 	switch {
+	case r.URL.Path == p.moved:
+		http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
 	case r.URL.Path == "/v1/agent/enrol":
 		p.enrol(w, rec.body)
 	case rec.enrolment == "":
@@ -199,15 +202,15 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 func (p *fakePlatform) send(w http.ResponseWriter, body map[string]any) {
 	kind, _ := body["kind"].(string)
 	p.mu.Lock()
-	failing := p.failKinds[kind] > 0
-	if failing {
-		p.failKinds[kind]--
+	var answer int
+	if q := p.refuse[kind]; len(q) > 0 {
+		answer, p.refuse[kind] = q[0], q[1:]
 	} else if kind == "result" {
 		p.answered++
 	}
 	p.mu.Unlock()
-	if failing {
-		http.Error(w, `{"error":"unavailable"}`, http.StatusServiceUnavailable)
+	if answer != 0 {
+		http.Error(w, `{"error":"refused"}`, answer)
 		return
 	}
 	p.messages <- body

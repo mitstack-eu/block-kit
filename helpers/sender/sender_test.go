@@ -195,22 +195,16 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 	status, raw := op.call(op.body(map[string]any{"eventsCallback": map[string]any{
 		"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
 
-	require(t, err == nil, "Run with no enrolment and a service-account token mounted = %v; want nil, returned on its own", err)
+	require(t, err == nil, "Run with no enrolment inside a Kubernetes service = %v; want nil, returned on its own", err)
 	resp, decodeErr := contract.DecodeResponse(raw)
-	if status != http.StatusOK || decodeErr != nil || resp.Pending {
-		t.Errorf("today's subscribe answered %d %s; want 200 with a settled answer", status, raw)
-	}
+	require(t, status == http.StatusOK && decodeErr == nil && !resp.Pending, "today's subscribe answered %d %s; want 200 with a settled answer", status, raw)
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"/v1/webhooks/operator-events completed"}; !slices.Equal(posted, want) {
-		t.Errorf("today's callback took %q; want %q", posted, want)
-	}
-	if n := platform.agentRequests(); n != 0 {
-		t.Errorf("the copy with no enrolment made %d requests to /v1/agent/*; want 0", n)
-	}
+	require(t, slices.Equal(posted, []string{"/v1/webhooks/operator-events completed"}), "today's callback took %q; want its completed event alone", posted)
+	require(t, platform.agentRequests() == 0, "the copy with no enrolment made %d requests to /v1/agent/*; want 0", platform.agentRequests())
 }
 
-func TestRun_AnOperatorWithACodeAndAServiceAccountTokenMountedEnrolsWithTheCodeAloneAndAnswersAJob(t *testing.T) {
+func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyAloneAndAnswersAJob(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	fake := &kittest.FakeResource{}
 	op := newTestOperator(t, fake, fake)
@@ -225,18 +219,13 @@ func TestRun_AnOperatorWithACodeAndAServiceAccountTokenMountedEnrolsWithTheCodeA
 
 	status, body := resultOf(t, result)
 	resp, err := contract.DecodeResponse(body)
-	if result["job"] != "job_1" || result["claim"] != 1.0 || status != http.StatusOK || err != nil || resp.Pending {
-		t.Errorf("the copy answered %v with %d %s; want job_1 under claim 1 answered 200 and settled", result, status, body)
-	}
+	require(t, result["job"] == "job_1" && result["claim"] == 1.0 && status == http.StatusOK && err == nil && !resp.Pending, "the copy answered %v with %d %s; want job_1 under claim 1 answered 200 and settled", result, status, body)
 	enrols := platform.requests("/v1/agent/enrol")
 	require(t, len(enrols) == 1, "the copy enrolled %d times; want 1", len(enrols))
-	if e := enrols[0]; len(e.body) != 2 || e.body["code"] != "code-1" || e.body["publicKey"] == nil || e.auth != "" {
-		t.Errorf("the enrol request carried %s under Authorization %q; want the code and public key alone, and no header", e.raw, e.auth)
-	}
+	e := enrols[0]
+	require(t, len(e.body) == 2 && e.body["code"] == "code-1" && e.body["publicKey"] != nil && e.auth == "", "the enrol request carried %s under Authorization %q; want the code and public key alone, and no header", e.raw, e.auth)
 	info, statErr := os.Stat(path)
-	if statErr != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("the stored key file is %v, %v; want it written with mode 0600", info, statErr)
-	}
+	require(t, statErr == nil && info.Mode().Perm() == 0o600, "the stored key file is %v, %v; want it written with mode 0600", info, statErr)
 }
 
 func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentAndEnrolsAgainOnlyWithANewCode(t *testing.T) {
@@ -261,12 +250,9 @@ func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentAndEnrolsAgainOnlyW
 	startSender(t, op.h, platform.config("code-2", path))
 	result := platform.nextMessage("result")
 
-	if restarted["job"] != "job_2" || restartEnrols != 1 {
-		t.Errorf("the restart with the expired code answered %v after %d enrolments; want job_2 after 1, since its stored key keeps its enrolment", restarted, restartEnrols)
-	}
-	if fetches := platform.requests("/v1/agent/fetch"); result["job"] != "job_3" || fetches[len(fetches)-1].enrolment != "enr_2" {
-		t.Errorf("the copy given code-2 answered %v and last fetched under %q; want job_3 under a new enrolment enr_2", result, fetches[len(fetches)-1].enrolment)
-	}
+	require(t, restarted["job"] == "job_2" && restartEnrols == 1, "the restart with the expired code answered %v after %d enrolments; want job_2 after 1, since its stored key keeps its enrolment", restarted, restartEnrols)
+	fetches := platform.requests("/v1/agent/fetch")
+	require(t, result["job"] == "job_3" && fetches[len(fetches)-1].enrolment == "enr_2", "the copy given code-2 answered %v and last fetched under %q; want job_3 under a new enrolment enr_2", result, fetches[len(fetches)-1].enrolment)
 }
 
 func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeAndMakesNoFetch(t *testing.T) {
@@ -280,15 +266,9 @@ func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeA
 
 	err := sender.Run(ctx, op.h, cfg)
 
-	if !errors.Is(err, sender.ErrEnrolmentRefused) || strings.Contains(err.Error(), "code-expired") {
-		t.Errorf("Run = %v; want ErrEnrolmentRefused, never quoting the code", err)
-	}
-	if !logged.has("new enrolment code") {
-		t.Errorf("the copy logged %q; want a line saying it needs a new enrolment code", logged.all())
-	}
-	if n := len(platform.requests("/v1/agent/fetch")); n != 0 {
-		t.Errorf("the copy made %d fetches; want 0", n)
-	}
+	require(t, errors.Is(err, sender.ErrEnrolmentRefused) && !strings.Contains(err.Error(), "code-expired"), "Run = %v; want ErrEnrolmentRefused, never quoting the code", err)
+	require(t, logged.has("new enrolment code"), "the copy logged %q; want a line saying it needs a new enrolment code", logged.all())
+	require(t, len(platform.requests("/v1/agent/fetch")) == 0, "the copy made %d fetches; want 0", len(platform.requests("/v1/agent/fetch")))
 }
 
 // chattyResource reports progress naming a secret value its request carries, as a careless block might.
@@ -372,7 +352,7 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 
 func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSentAgain(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.failKinds = map[string]int{"result": 1}
+	platform.refuse = map[string][]int{"result": {http.StatusServiceUnavailable}}
 	held := newHeldResource()
 	op := newTestOperator(t, held, held.FakeResource)
 	clock := newFakeClock()
@@ -399,28 +379,32 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 	require(t, result["job"] == "job_1", "the long job's result was %v; want job_1's, sent again after its refusal", result)
 }
 
-func TestRun_AJobWhoseClaimNoMessageRenewsForAMinuteIsStopped(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
-	platform.failKinds = map[string]int{"renew": 3}
-	held := newHeldResource()
-	op := newTestOperator(t, held, held.FakeResource)
-	clock := newFakeClock()
-	cfg := platform.config("code-1", keyFile(t))
-	cfg.Clock = clock
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+func TestRun_AJobWhoseClaimLapsesOrIsAnswered409IsStopped(t *testing.T) {
+	for name, renewals := range map[string][]int{"no renewal taken for a minute": {503, 503, 503}, "a renewal answered 409": {409}} {
+		t.Run(name, func(t *testing.T) {
+			platform := newFakePlatform(t, "code-1")
+			platform.refuse = map[string][]int{"renew": renewals}
+			held := newHeldResource()
+			op := newTestOperator(t, held, held.FakeResource)
+			clock := newFakeClock()
+			cfg := platform.config("code-1", keyFile(t))
+			cfg.Clock = clock
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
-	startSender(t, op.h, cfg)
-	held.awaitStarted(t, 1)
-	for range 3 {
-		clock.fire(t, sender.RenewEvery)
+			startSender(t, op.h, cfg)
+			held.awaitStarted(t, 1)
+			for range renewals {
+				clock.fire(t, sender.RenewEvery)
+			}
+
+			require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
+		})
 	}
-
-	require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
 }
 
 func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.failKinds = map[string]int{"progress": 1}
+	platform.refuse = map[string][]int{"progress": {http.StatusBadRequest}}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = events.EmitProgress(r.Context(), "first")
 		_ = events.EmitProgress(r.Context(), "dialled with hunter2 as its password")
@@ -469,9 +453,7 @@ func TestRun_AFetchedJobIsAnsweredWithTheStatusAndBodyTodaysCallAnswers(t *testi
 			startSender(t, fetchedOp.h, platform.config("code-1", keyFile(t)))
 			status, got := resultOf(t, platform.nextMessage("result"))
 
-			if status != wantStatus || !bytes.Equal(got, wantBody) {
-				t.Errorf("the fetched %s answered %d %s; want what today's call answered, %d %s", name, status, got, wantStatus, wantBody)
-			}
+			require(t, status == wantStatus && bytes.Equal(got, wantBody), "the fetched %s answered %d %s; want what today's call answered, %d %s", name, status, got, wantStatus, wantBody)
 		})
 	}
 }
@@ -486,14 +468,12 @@ func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) 
 	_ = stop()
 
 	for _, f := range platform.requests("/v1/agent/fetch") {
-		if len(f.raw) != 0 || f.query != "" || f.enrolment != "enr_1" {
-			t.Errorf("a fetch carried body %q and query %q under enrolment %q; want neither, under enr_1's token alone", f.raw, f.query, f.enrolment)
-		}
+		require(t, len(f.raw) == 0 && f.query == "" && f.enrolment == "enr_1", "a fetch carried body %q and query %q under enrolment %q; want neither, under enr_1's token alone", f.raw, f.query, f.enrolment)
 	}
 }
 
-func TestRun_AFetchAnswered503OrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *testing.T) {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNoContent} {
+func TestRun_AFetchAnswered503403429OrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusForbidden, http.StatusTooManyRequests, http.StatusNoContent} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
 			platform.fetchAnswers = []int{status}
@@ -514,6 +494,25 @@ func TestRun_AFetchAnswered503OrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *test
 	}
 }
 
+func TestRun_AnAnswerThatRedirectsOrRefusesTheTokenEndsTheRunAndNoRedirectIsFollowed(t *testing.T) {
+	for _, setup := range []func(*fakePlatform){
+		func(p *fakePlatform) { p.moved = "/v1/agent/enrol" },
+		func(p *fakePlatform) { p.moved = "/v1/agent/fetch" },
+		func(p *fakePlatform) { p.fetchAnswers = []int{http.StatusUnauthorized} },
+	} {
+		platform := newFakePlatform(t, "code-1")
+		setup(platform)
+		fake := &kittest.FakeResource{}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+
+		err := sender.Run(ctx, newTestOperator(t, fake, fake).h, platform.config("code-1", keyFile(t)))
+		cancel()
+
+		moved := len(platform.requests("/moved"))
+		require(t, err != nil && !errors.Is(err, context.DeadlineExceeded) && moved == 0, "Run = %v after %d requests to %s's redirect; want an error and none", err, moved, platform.moved)
+	}
+}
+
 func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -521,6 +520,9 @@ func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 	}{
 		{"an origin that is not https", func(_ *testing.T, cfg *sender.Config) {
 			cfg.Origin = strings.Replace(cfg.Origin, "https://", "http://", 1)
+		}},
+		{"an origin carrying a password", func(_ *testing.T, cfg *sender.Config) {
+			cfg.Origin = strings.Replace(cfg.Origin, "https://", "https://user:pw-secret@", 1)
 		}},
 		{"a code with no key file to keep the key in", func(_ *testing.T, cfg *sender.Config) { cfg.KeyFile = "" }},
 		{"a stored key file others can read", func(t *testing.T, cfg *sender.Config) {
@@ -539,9 +541,7 @@ func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 
 			err := sender.Run(ctx, op.h, cfg)
 
-			if err == nil || errors.Is(err, context.DeadlineExceeded) || platform.agentRequests() != 0 {
-				t.Errorf("Run = %v after %d agent requests; want a refusal before any request", err, platform.agentRequests())
-			}
+			require(t, err != nil && !errors.Is(err, context.DeadlineExceeded) && platform.agentRequests() == 0 && !strings.Contains(err.Error(), "pw-secret"), "Run = %v after %d agent requests; want a refusal before any request, quoting no password", err, platform.agentRequests())
 		})
 	}
 }

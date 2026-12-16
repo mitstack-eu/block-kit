@@ -108,6 +108,8 @@ func TestScrubDetail(t *testing.T) {
 		{"credential:abc123", "credential: [REDACTED]"},
 		{"instance i-abc123 is running", "instance i-abc123 is running"},
 		{"the bearer of the request was refused", "the bearer of the request was refused"},
+		{"token=[REDACTED]", "token= [REDACTED]"},
+		{"password: [REDACTED]x", "password: [REDACTED]"},
 	} {
 		if got := events.ScrubDetail(tc.in); got != tc.want {
 			t.Errorf("ScrubDetail(%q) = %q, want %q", tc.in, got, tc.want)
