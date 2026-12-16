@@ -47,6 +47,13 @@ type ReachLabel struct {
 // IsReachLabel reports whether value fills a placeholder: one lowercase DNS label, so never a dot, a `*` or an address.
 func IsReachLabel(value string) bool { return reachLabelPattern.MatchString(value) }
 
+// Handover is the body of a reach admission, naming the host an operator is about to call and, under Outputs, each value its provider made while the operation runs, keyed by the output name the block declares.
+type Handover struct {
+	Host    string            `json:"host"`
+	Port    int               `json:"port"`
+	Outputs map[string]string `json:"outputs,omitempty"`
+}
+
 // IsReachHost reports whether a copy may reach host on port: an exact lowercase DNS name of two or more labels whose
 // last starts with a letter, on a TCP port other than 22.
 func IsReachHost(host string, port int) bool {

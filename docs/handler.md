@@ -818,6 +818,74 @@ outcomes. While nothing is in flight, return an empty detail, false and no error
 and the validate observes as usual. An OpenTofu module's apply is
 such work, since the bucket it makes is named only once the apply has run.
 
+## Handing over a value your provider just made
+
+An egress guard is the proxy every outside call of an operator passes through
+where mitstack runs one. It lets your operator reach only the hosts its
+manifest lists under `reaches`, as
+[the hosts an operator calls](manifest.md#the-hosts-an-operator-calls) sets
+out. A template there, such as `{logsSourceId}.logs.example.cloud`, holds a
+placeholder in curly braces that yields a host only once the platform stores a
+value for `logsSourceId`. Some providers name a resource only as they create
+it, so your code learns the id from the provider's answer and must call the
+host built from it in the same operation, such as a `subscribe` or an
+`upgrade`. Until the operation ends, nothing stores that value, and the guard
+refuses the call. A host on a provider's shared domain, one the Public Suffix
+List's private section names, is refused for a stronger reason: the guard
+serves it only as stored values yield it.
+
+`handler.HandOver` closes that gap. Call it after the provider answers and
+before your first call to the new host. In this sample from an
+`EnsureResources`, `c.createLogsSource` and `project` stand for your own
+client and value:
+
+```go
+source, err := c.createLogsSource(ctx, project)
+if err != nil {
+	return nil, err
+}
+host := source.ID + ".logs.example.cloud"
+if err := handler.HandOver(ctx, contract.Handover{
+	Host:    host,
+	Port:    443,
+	Outputs: map[string]string{"logsSourceId": source.ID},
+}); err != nil {
+	return nil, err
+}
+```
+
+It sends one `POST /v1/subscriptions/{id}/reach-admissions` to the platform,
+with the events-callback token of the call your code serves as its bearer. The
+body is the `contract.Handover` above, encoded as
+`{"host": "a1b2c3.logs.example.cloud", "port": 443, "outputs": {"logsSourceId": "a1b2c3"}}`.
+The platform stores each value as the subscription's output at once and admits
+the host, and the answer returns once a guard serving your block holds it.
+
+Each value must be one lowercase DNS label, the one shape a placeholder takes,
+and each name must be an output your block's types declare and none marks
+secret. `HandOver` sends nothing and returns an error when the hand-over names
+no output, when a value is no single label, when the call is a validate that
+settles no verb, or when the request carries no events callback or names no
+subscription.
+
+| The platform answers | `HandOver` returns |
+|---|---|
+| 200 | `nil`, and the guard admits the host |
+| 503, while no guard holds the host yet | Nothing yet: it sends the admission again after the `Retry-After` seconds, five tries at most |
+| 403 with a code, such as `secret-output`, `undeclared-output` or `operation-ended` | A `*handler.Refused` whose class is the code. Return it as it is, and the call answers it as a refusal, as [Errors, refusals and panics](#errors-refusals-and-panics) describes |
+| Any other status | An error naming the status. Return it as it is, and the call answers it as the block's error, which the engine may send again |
+
+The operation's final outputs replace the stored outputs whole when it
+succeeds. So return each value you handed over among your outputs too. Otherwise the
+stored value is gone once the operation ends, and with it the guard's reason to
+serve a host on a shared domain. A failed
+operation keeps the handed-over values, so a retry or a removal still reaches
+what the provider made.
+
+Use a plain output in `reaches` instead when your code knows the value before
+it calls, such as a param or a value an earlier operation returned. A
+hand-over is for a value your provider makes while the operation runs.
+
 ## What the answer carries
 
 An answer's `resources` map holds, for each resource the call reached, the
