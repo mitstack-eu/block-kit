@@ -2,7 +2,6 @@
 package cloudid_test
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -57,9 +56,8 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 
 	raw, _ := os.ReadFile(record)
 	call := awsCall{vars: map[string]string{}, raw: string(raw)}
-	sc := bufio.NewScanner(strings.NewReader(call.raw))
-	for sc.Scan() {
-		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+	for line := range strings.Lines(call.raw) {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "="); ok {
 			call.vars[k] = v
 		}
 	}
@@ -67,9 +65,7 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 }
 
 func TestProviderARN(t *testing.T) {
-	cases := []struct {
-		name, account, issuer, want string
-	}{
+	cases := []struct{ name, account, issuer, want string }{
 		{"an issuer URL becomes the provider ARN without a discovery call", "123456789012", "https://api.mitstack.dev", "arn:aws:iam::123456789012:oidc-provider/api.mitstack.dev"},
 		{"an issuer without a scheme is taken as the host", "123456789012", "api.mitstack.dev", "arn:aws:iam::123456789012:oidc-provider/api.mitstack.dev"},
 		{"a trailing slash is stripped and the path kept", "123456789012", "https://issuer.example.com/tenant/", "arn:aws:iam::123456789012:oidc-provider/issuer.example.com/tenant"},
@@ -81,14 +77,8 @@ func TestProviderARN(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := cloudid.ProviderARN(tc.account, tc.issuer)
 
-			if tc.want == "" {
-				if err == nil {
-					t.Errorf("ProviderARN(%q, %q) = %q; want an error rather than a malformed ARN", tc.account, tc.issuer, got)
-				}
-				return
-			}
-			if err != nil || got != tc.want {
-				t.Errorf("ProviderARN(%q, %q) = %q, %v; want %q", tc.account, tc.issuer, got, err, tc.want)
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("ProviderARN(%q, %q) = %q, %v; want %q, an error if empty", tc.account, tc.issuer, got, err, tc.want)
 			}
 		})
 	}
@@ -155,10 +145,9 @@ func TestResolve_Succeeds(t *testing.T) {
 
 func TestResolve_FailsWithoutLeakingTheToken(t *testing.T) {
 	cases := []struct {
-		name      string
-		script    string
-		mutate    func(*cloudid.Identity)
-		wantInErr string
+		name, script string
+		mutate       func(*cloudid.Identity)
+		wantInErr    string
 	}{
 		{"the AWS error is surfaced, not a bare failure", `echo "An error occurred (AccessDenied) when calling AssumeRoleWithWebIdentity" >&2; exit 254`, nil, "AccessDenied"},
 		{"a CLI failure naming the token's rejection", `echo "An error occurred (InvalidIdentityToken)" >&2; exit 254`, nil, "InvalidIdentityToken"},
@@ -204,10 +193,8 @@ func TestEnv_CarriesCredentialsAndRegion(t *testing.T) {
 
 	env := cloudid.Env(creds)
 
-	for _, want := range []string{
-		"AWS_ACCESS_KEY_ID=A", "AWS_SECRET_ACCESS_KEY=B", "AWS_SESSION_TOKEN=C",
-		"AWS_REGION=eu-central-1", "AWS_DEFAULT_REGION=eu-central-1",
-	} {
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=A", "AWS_SECRET_ACCESS_KEY=B", "AWS_SESSION_TOKEN=C",
+		"AWS_REGION=eu-central-1", "AWS_DEFAULT_REGION=eu-central-1"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("Env(%+v) lacks %q", creds, want)
 		}
@@ -304,9 +291,8 @@ func TestClassify(t *testing.T) {
 	unknown := errors.New("something nobody predicted")
 	sentinels := []error{cloudid.ErrQuotaExceeded, cloudid.ErrNoDefaultVPC, cloudid.ErrInstanceTypeUnavailable, cloudid.ErrNoSubnet}
 	cases := []struct {
-		name string
-		in   error
-		want error
+		name     string
+		in, want error
 	}{
 		{"an EIP quota is a quota failure, keeping the detail", errors.New("AddressLimitExceeded: maximum number of addresses reached in eu-central-1"), cloudid.ErrQuotaExceeded},
 		{"a generic limit is a quota failure", errors.New("LimitExceeded: you have requested more instances"), cloudid.ErrQuotaExceeded},
