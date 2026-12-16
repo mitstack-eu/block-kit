@@ -256,7 +256,6 @@ func (f *Fake) inUse(kind string, id int64) string {
 	return ""
 }
 
-// remove deletes a resource of any kind; the fake also drops a deleted server from each firewall's applied_to, and deletes its address while auto_delete is on or leaves it unassigned otherwise.
 func (f *Fake) remove(kind string, id int64) {
 	obj := f.kinds[kind][id]
 	delete(f.kinds[kind], id)
@@ -326,6 +325,10 @@ func (f *Fake) addPrimaryIP(name, location any, autoDelete bool, labels map[stri
 
 // createServer takes the primary IP the body names, or as Hetzner does for a body naming none, a new address that dies with the server.
 func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[string]any, now string) {
+	fwIDs, ok := f.firewallIDs(w, asList(body["firewalls"]))
+	if !ok {
+		return
+	}
 	net, _ := body["public_net"].(map[string]any)
 	ipID, named := net["ipv4"].(float64)
 	if !named {
@@ -338,8 +341,7 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	}
 	ip["assignee_id"] = id
 	firewalls := []any{}
-	for _, fw := range asList(body["firewalls"]) {
-		fwID := int64(fw.(map[string]any)["firewall"].(float64))
+	for _, fwID := range fwIDs {
 		firewalls = append(firewalls, map[string]any{"id": fwID, "status": "applied"})
 		if held, ok := f.kinds[Firewalls][fwID]; ok {
 			held["applied_to"] = append(held["applied_to"].([]any), map[string]any{"type": "server", "server": map[string]any{"id": id}})
@@ -360,29 +362,46 @@ func asList(v any) []any {
 	return list
 }
 
-// appliedServerIDs reads the server ids of an apply_to or remove_from list, refusing a resource of another type or an unknown server.
-func (f *Fake) appliedServerIDs(resources []any) ([]int64, string) {
+func (f *Fake) firewallIDs(w http.ResponseWriter, entries []any) ([]int64, bool) {
+	var ids []int64
+	for _, entry := range entries {
+		fw, _ := entry.(map[string]any)
+		id, ok := fw["firewall"].(float64)
+		if !ok {
+			f.t.Errorf("the Hetzner fake received a server create whose firewalls entry %v names no firewall id", entry)
+			Refuse(w, http.StatusBadRequest, "invalid_input", "each firewalls entry needs a firewall id")
+			return nil, false
+		}
+		ids = append(ids, int64(id))
+	}
+	return ids, true
+}
+
+// appliedServerIDs reads the server ids of an apply_to or remove_from list, answering 404 to an unknown server and failing the test on a resource it does not model.
+func (f *Fake) appliedServerIDs(w http.ResponseWriter, resources []any) ([]int64, bool) {
 	var ids []int64
 	for _, resource := range resources {
 		entry, _ := resource.(map[string]any)
 		server, _ := entry["server"].(map[string]any)
-		id, _ := server["id"].(float64)
-		if entry["type"] != "server" {
-			return nil, fmt.Sprintf("resource type %v is not modelled", entry["type"])
+		id, ok := server["id"].(float64)
+		if entry["type"] != "server" || !ok {
+			f.t.Errorf("the Hetzner fake received a firewall resource it does not model: %v", resource)
+			Refuse(w, http.StatusNotImplemented, "not_implemented", "only a server named by id is modelled")
+			return nil, false
 		}
 		if _, ok := f.kinds[Servers][int64(id)]; !ok {
-			return nil, fmt.Sprintf("server %d not found", int64(id))
+			Refuse(w, http.StatusNotFound, "not_found", fmt.Sprintf("server %d not found", int64(id)))
+			return nil, false
 		}
 		ids = append(ids, int64(id))
 	}
-	return ids, ""
+	return ids, true
 }
 
 // createFirewall applies the firewall to each server its apply_to names, through an action that runs until its first read.
 func (f *Fake) createFirewall(w http.ResponseWriter, body, labels map[string]any, now string) {
-	servers, refusal := f.appliedServerIDs(asList(body["apply_to"]))
-	if refusal != "" {
-		Refuse(w, http.StatusNotFound, "not_found", refusal)
+	servers, ok := f.appliedServerIDs(w, asList(body["apply_to"]))
+	if !ok {
 		return
 	}
 	f.nextID++
@@ -409,9 +428,8 @@ func (f *Fake) removeFirewallFrom(w http.ResponseWriter, rawID string, body map[
 		Refuse(w, http.StatusNotFound, "not_found", "firewall not found")
 		return
 	}
-	servers, refusal := f.appliedServerIDs(asList(body["remove_from"]))
-	if refusal != "" {
-		Refuse(w, http.StatusNotFound, "not_found", refusal)
+	servers, ok := f.appliedServerIDs(w, asList(body["remove_from"]))
+	if !ok {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -536,7 +554,7 @@ func (f *Fake) Drop(kind string, id int64) {
 	delete(f.kinds[kind], id)
 }
 
-// Writes lists each write the fake received, as "METHOD /v1/path", including one it went on to refuse, except a refused delete or update of an object.
+// Writes lists each modelled write the fake received, as "METHOD /v1/path", including one it went on to refuse, except a refused delete or update of an object.
 func (f *Fake) Writes() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

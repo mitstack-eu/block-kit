@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,8 +31,9 @@ var (
 )
 
 var (
-	onAttach = func(*straceRun) {}
-	procDir  = "/proc"
+	onAttach     = func(*straceRun) {}
+	procDir      = "/proc"
+	signalStrace = func(p *os.Process, sig os.Signal) error { return p.Signal(sig) }
 )
 
 // CaptureConnects runs during with strace attached to this process and returns the address and port of every connect(2) any of its threads or children made meanwhile.
@@ -61,12 +63,29 @@ func CaptureConnects(during func()) ([]netip.AddrPort, error) {
 }
 
 type straceRun struct {
-	cmd *exec.Cmd
-	// stderr is read only once exited has been received, which is after the copy into it ends.
-	stderr bytes.Buffer
+	cmd    *exec.Cmd
+	stderr lockedBuffer
 	exited chan error
 	once   sync.Once
 	err    error
+}
+
+// lockedBuffer lets the capture read what strace said while strace still runs, as it does after a refused kill.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) said() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.TrimSpace(slices.Clone(b.buf.Bytes()))
 }
 
 type attachAnswer struct {
@@ -92,14 +111,12 @@ func attachStrace(trace string) (*straceRun, error) {
 		return nil, fmt.Errorf("starting the connect capture: %w", err)
 	}
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetPtracer, uintptr(c.cmd.Process.Pid), 0); errno != 0 {
-		_ = c.cmd.Process.Kill()
-		return nil, errors.Join(fmt.Errorf("letting strace attach to this process: %w", errno), c.cmd.Wait())
+		return nil, errors.Join(fmt.Errorf("letting strace attach to this process: %w", errno), c.killAndWait())
 	}
 	_, err = io.WriteString(stdin, "go\n")
 	stdin.Close()
 	if err != nil {
-		_ = c.cmd.Process.Kill()
-		return nil, errors.Join(fmt.Errorf("telling strace to attach: %w", err), c.cmd.Wait())
+		return nil, errors.Join(fmt.Errorf("telling strace to attach: %w", err), c.killAndWait())
 	}
 	stderr := bufio.NewReader(pipe)
 	answered := make(chan attachAnswer, 1)
@@ -107,21 +124,39 @@ func attachStrace(trace string) (*straceRun, error) {
 	select {
 	case answer := <-answered:
 		if !answer.attached {
-			_ = c.cmd.Process.Kill()
 			return nil, fmt.Errorf("strace ended before it attached, and the capture needs %s installed and leave to trace this process: %s: %w",
-				stracePath, strings.Join(answer.said, "; "), cmp.Or(errors.Join(answer.err, c.cmd.Wait()), errors.New("it exited cleanly")))
+				stracePath, strings.Join(answer.said, "; "), cmp.Or(errors.Join(answer.err, c.killAndWait()), errors.New("it exited cleanly")))
 		}
 	case <-time.After(attachLimit):
-		_ = c.cmd.Process.Kill()
+		if err := c.kill(); err != nil {
+			return nil, fmt.Errorf("strace did not attach within %s: %w", attachLimit, err)
+		}
 		answer := <-answered
 		_ = c.cmd.Wait()
 		return nil, fmt.Errorf("strace did not attach within %s, so the capture killed it: %s", attachLimit, strings.Join(answer.said, "; "))
 	}
 	go func() {
-		_, _ = io.Copy(&c.stderr, stderr)
+		if _, err := io.Copy(&c.stderr, stderr); err != nil {
+			fmt.Fprintf(&c.stderr, "\nreading what strace said failed: %v", err)
+		}
 		c.exited <- c.cmd.Wait()
 	}()
 	return c, nil
+}
+
+// kill fails on a kill that did not reach strace, after which no caller waits, since strace may then never exit.
+func (c *straceRun) kill() error {
+	if err := signalStrace(c.cmd.Process, os.Kill); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("killing strace: %w", err)
+	}
+	return nil
+}
+
+func (c *straceRun) killAndWait() error {
+	if err := c.kill(); err != nil {
+		return err
+	}
+	return c.cmd.Wait()
 }
 
 func awaitAttached(stderr *bufio.Reader) attachAnswer {
@@ -148,26 +183,28 @@ func (c *straceRun) stop() error {
 	return c.err
 }
 
-// detach interrupts strace, which detaches and exits on SIGINT, and fails on any exit it sees before sending that interrupt; a SIGINT from another process in the instant before its own still reads as a clean stop.
+// detach interrupts strace, which detaches and exits on SIGINT, and fails on any exit it sees before sending that interrupt; an interrupt from another process that strace has not finished exiting on when detach checks still reads as detach's own.
 func (c *straceRun) detach() error {
 	if c.exitedAlready() {
 		exit, _ := c.reaped()
 		return c.endedEarly(exit)
 	}
-	if err := c.cmd.Process.Signal(os.Interrupt); err != nil {
-		if errors.Is(err, os.ErrProcessDone) {
-			err = nil
-		} else {
-			_ = c.cmd.Process.Kill()
-			err = fmt.Errorf("interrupting strace: %w", err)
+	err := signalStrace(c.cmd.Process, os.Interrupt)
+	switch {
+	case errors.Is(err, os.ErrProcessDone):
+		exit, _ := c.reaped()
+		return c.endedEarly(exit)
+	case err != nil:
+		if killErr := c.kill(); killErr != nil {
+			return fmt.Errorf("interrupting strace: %w", errors.Join(err, killErr))
 		}
 		exit, _ := c.reaped()
-		return c.endedEarly(errors.Join(err, exit))
+		return fmt.Errorf("interrupting strace: %w, so the capture killed it: %w\n%s", err, exit, c.stderr.said())
 	}
 	exit, inTime := c.reaped()
 	switch {
 	case !inTime:
-		return fmt.Errorf("strace did not detach within %s of the interrupt, so the capture killed it: %s", detachLimit, bytes.TrimSpace(c.stderr.Bytes()))
+		return fmt.Errorf("strace did not detach within %s of the interrupt: %w\n%s", detachLimit, exit, c.stderr.said())
 	case interrupted(exit):
 		return nil
 	default:
@@ -175,13 +212,15 @@ func (c *straceRun) detach() error {
 	}
 }
 
-// reaped returns strace's exit, and kills strace when that takes longer than detachLimit.
+// reaped returns strace's exit, killing strace when that takes longer than detachLimit, and returns a failed kill at once as the exit.
 func (c *straceRun) reaped() (exit error, inTime bool) {
 	select {
 	case exit := <-c.exited:
 		return exit, true
 	case <-time.After(detachLimit):
-		_ = c.cmd.Process.Kill()
+		if err := c.kill(); err != nil {
+			return err, false
+		}
 		return <-c.exited, false
 	}
 }
@@ -201,7 +240,7 @@ func (c *straceRun) exitedAlready() bool {
 
 func (c *straceRun) endedEarly(err error) error {
 	return fmt.Errorf("strace exited before the run ended, so part of the run went unrecorded: %w\n%s",
-		cmp.Or(err, errors.New("it exited cleanly")), bytes.TrimSpace(c.stderr.Bytes()))
+		cmp.Or(err, errors.New("it exited cleanly")), c.stderr.said())
 }
 
 func interrupted(err error) bool {
