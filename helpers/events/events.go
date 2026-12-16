@@ -248,6 +248,7 @@ func CutWhole(msg *contract.Message) {
 
 // ScrubDetail cuts only secret-shaped assignments from a detail for the events callback, so a copy with no enrolment sends the events it sent before CutSecrets existed.
 func ScrubDetail(detail string) string {
-	text, _ := assignment.cut(detail)
-	return text
+	return assignment.pattern.ReplaceAllStringFunc(detail, func(match string) string {
+		return match[:strings.IndexAny(match, ":=")+1] + " " + redacted
+	})
 }

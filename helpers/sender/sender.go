@@ -4,7 +4,6 @@ package sender
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -96,9 +95,13 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 }
 
 func (cfg Config) withDefaults() Config {
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
+	client := http.Client{}
+	if cfg.Client != nil {
+		client = *cfg.Client
 	}
+	// A redirect would carry the enrolment code or the copy's token to an address the platform never named.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.Client = &client
 	if cfg.Clock == nil {
 		cfg.Clock = realClock{}
 	}
@@ -111,7 +114,7 @@ func (cfg Config) withDefaults() Config {
 func httpsOrigin(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
-		return "", fmt.Errorf("sender: MITSTACK_API_ORIGIN %q must be an https origin with no path", raw)
+		return "", errors.New("sender: MITSTACK_API_ORIGIN must be an https origin with no user, path or query")
 	}
 	return "https://" + u.Host, nil
 }
