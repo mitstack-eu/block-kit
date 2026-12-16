@@ -5,13 +5,16 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +27,18 @@ import (
 )
 
 const target = "example.com:443"
+
+// printProxyFor makes the test binary print the proxy a fresh Go client takes to the https host it names, as a copy's client reads it once after Start.
+const printProxyFor = "EGRESSFORWARD_TEST_PRINT_PROXY_FOR"
+
+func TestMain(m *testing.M) {
+	if host := os.Getenv(printProxyFor); host != "" {
+		proxy, _ := http.ProxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: "https", Host: host}})
+		fmt.Print(proxy)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // standIn plays the guard: it notes each request with its token, then refuses it, ignores it, breaks the tunnel or echoes its bytes, and it keeps the forwarder's log.
 type standIn struct {
@@ -68,7 +83,7 @@ func (g *standIn) seen() (asked []string, logged string) {
 	return slices.Clone(g.asked), g.log.String()
 }
 
-func startCopy(t *testing.T, guard *standIn, token, tokenName string) (proxyAddr, tokenFile string) {
+func startCopy(t *testing.T, guard *standIn, token, tokenName string, presets ...string) (proxyAddr, tokenFile string) {
 	t.Helper()
 	server := httptest.NewServer(guard)
 	t.Cleanup(server.Close)
@@ -77,6 +92,10 @@ func startCopy(t *testing.T, guard *standIn, token, tokenName string) (proxyAddr
 		writeToken(t, tokenFile, token)
 	}
 	settings(t, server.Listener.Addr().String(), tokenFile)
+	for _, preset := range presets {
+		name, value, _ := strings.Cut(preset, "=")
+		t.Setenv(name, value)
+	}
 	if guard.down {
 		server.Close()
 	}
@@ -91,6 +110,7 @@ func settings(t *testing.T, guard, tokenFile string) {
 	t.Setenv(egressnames.GuardAddressSetting, guard)
 	t.Setenv(egressnames.TokenFileSetting, tokenFile)
 	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
 }
 
 func writeToken(t *testing.T, file, token string) {
@@ -133,6 +153,66 @@ func TestStart_StartsNothingWithoutAGuardAndRefusesSettingsNoTunnelCouldUse(t *t
 
 			if proxy != "" || os.Getenv("HTTPS_PROXY") != "" || (err == nil) != (tc.wantErr == "") || !strings.Contains(fmt.Sprint(err), tc.wantErr) || !strings.Contains(logged.String(), tc.wantLogged) {
 				t.Fatalf("Start = %q, %v with HTTPS_PROXY %q, logging %q; want no forwarder, an error holding %q and a log holding %q", proxy, err, os.Getenv("HTTPS_PROXY"), logged.String(), tc.wantErr, tc.wantLogged)
+			}
+		})
+	}
+}
+
+func TestStart_LeavesTheCopyAndAnyChildItStartsNoSettingThatSkipsTheForwarder(t *testing.T) {
+	const host = "api.example.com"
+	cases := []struct{ name, preset string }{
+		{"a NO_PROXY naming the host no longer sends the copy's own client around the forwarder", "NO_PROXY=" + host},
+		{"a lowercase no_proxy naming the host no longer sends it around either", "no_proxy=" + host},
+		{"a mixed-case No_Proxy, which a Python child reads, is gone", "No_Proxy=" + host},
+		{"a mixed-case All_Proxy naming another proxy, which a child reads, is gone", "All_Proxy=socks5://elsewhere:1080"},
+		{"a lowercase https_proxy naming another proxy, which a child reads first, names the forwarder", "https_proxy=http://elsewhere:3128"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxyAddr, _ := startCopy(t, &standIn{}, "token-one", "", tc.preset)
+
+			proxy, name := "http://"+proxyAddr, strings.Split(tc.preset, "=")[0]
+			child := exec.Command(os.Args[0])
+			child.Env = append(os.Environ(), printProxyFor+"="+host)
+			viaGo, err := child.Output()
+			left, kept := os.LookupEnv(name)
+			if err != nil || string(viaGo) != proxy || os.Getenv("https_proxy") != proxy || (kept && left != proxy) {
+				t.Errorf("with %s, Go's client calls %s through %q, %v, and a child inherits https_proxy %q and %s %q; want the forwarder %s alone", tc.preset, host, viaGo, err, os.Getenv("https_proxy"), name, left, proxy)
+			}
+		})
+	}
+}
+
+func TestChildEnv_GivesAChildTheForwarderUnderEveryProxyNameAndNoBypassWhileAGuardIsNamed(t *testing.T) {
+	const forwarder = "http://127.0.0.1:4750"
+	t.Setenv(egressnames.GuardAddressSetting, "guard:4750")
+	t.Setenv("HTTPS_PROXY", forwarder)
+	guard, kept, fromStart := egressnames.GuardAddressSetting+"=guard:4750", "AWS_PROFILE=builder", "HTTPS_PROXY="+forwarder
+	onForwarder := []string{guard, kept, fromStart, "https_proxy=" + forwarder, "HTTP_PROXY=" + forwarder, "http_proxy=" + forwarder}
+	unguarded := []string{kept, "NO_PROXY=api.example.com", "https_proxy=http://elsewhere:3128"}
+	cases := []struct {
+		name      string
+		env, want []string
+		wantErr   error
+	}{
+		{"a guard and the forwarder named give all four proxy names the forwarder and keep every other setting", []string{guard, kept, fromStart}, onForwarder, nil},
+		{"a bypass in any case, as NO_PROXY, no_proxy, No_Proxy, ALL_PROXY or All_Proxy, is dropped",
+			[]string{guard, kept, fromStart, "NO_PROXY=api.example.com", "no_proxy=api.example.com", "No_Proxy=api.example.com", "ALL_PROXY=socks5://elsewhere:1080", "All_Proxy=socks5://elsewhere:1080"}, onForwarder, nil},
+		{"a proxy name in any case naming another proxy, as https_proxy, Https_Proxy or Http_Proxy, is replaced",
+			[]string{guard, kept, "https_proxy=http://elsewhere:3128", "Https_Proxy=http://elsewhere:3128", "Http_Proxy=http://elsewhere:3128", fromStart}, onForwarder, nil},
+		{"no guard named in the argument leaves it as it is, though the process names one", unguarded, unguarded, nil},
+		{"a guard named as empty counts as none", append([]string{egressnames.GuardAddressSetting + "="}, unguarded...), append([]string{egressnames.GuardAddressSetting + "="}, unguarded...), nil},
+		{"a guard with no forwarder in the argument is refused, though the process names one", []string{guard, kept}, nil, egressforward.ErrNoForwarder},
+		{"a guard with an empty forwarder is refused", []string{guard, kept, "HTTPS_PROXY="}, nil, egressforward.ErrNoForwarder},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			given := slices.Clone(tc.env)
+
+			got, err := egressforward.ChildEnv(tc.env)
+
+			if !errors.Is(err, tc.wantErr) || (got == nil) != (tc.want == nil) || !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(tc.want))) || !slices.Equal(tc.env, given) {
+				t.Errorf("ChildEnv(%q) = %q, %v; want %q, %v and the argument left as it was", given, got, err, tc.want, tc.wantErr)
 			}
 		})
 	}
