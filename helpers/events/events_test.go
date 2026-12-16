@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
 
@@ -109,6 +111,74 @@ func TestScrubDetail(t *testing.T) {
 		if got := events.ScrubDetail(tc.in); got != tc.want {
 			t.Errorf("ScrubDetail(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestCutSecrets(t *testing.T) {
+	cases := []struct {
+		name, text string
+		secrets    []string
+		want       string
+		wantCuts   int
+	}{
+		{"a secret value of four characters the job carries is cut", "pushed with abcd to the host", []string{"abcd"}, "pushed with [REDACTED] to the host", 1},
+		{"each occurrence of a secret value is its own cut", "s3cr3tvalue then s3cr3tvalue", []string{"s3cr3tvalue"}, "[REDACTED] then [REDACTED]", 2},
+		{"a value under four characters is kept, since it cannot be told from text", "the abc step", []string{"abc"}, "the abc step", 0},
+		{"a secret-shaped assignment is cut after its separator", "auth failed: password=hunter22", nil, "auth failed: password= [REDACTED]", 1},
+		{"a GitHub token is cut", "cloned with ghp_abcdefghijklmnopqrstuvwxyz0123", nil, "cloned with [REDACTED]", 1},
+		{"an AWS access key id is cut", "key AKIAIOSFODNN7EXAMPLE was used", nil, "key [REDACTED] was used", 1},
+		{"a bearer token is cut after the word bearer", "sent Bearer abc.def-ghi", nil, "sent Bearer [REDACTED]", 1},
+		{"a JSON web token is cut", "token eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2ln seen", nil, "token [REDACTED] seen", 1},
+		{"a private key block is cut whole", "key -----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEI\n-----END PRIVATE KEY----- end", nil, "key [REDACTED] end", 1},
+		{"a password in a URL is cut and its user kept", "cloning https://deploy:pa55word@git.example/repo", nil, "cloning https://deploy:[REDACTED]@git.example/repo", 1},
+		{"text holding nothing secret is unchanged", "Applied 3 of 7 resources", []string{"abcd"}, "Applied 3 of 7 resources", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, cuts := events.CutSecrets(tc.text, tc.secrets...)
+
+			if got != tc.want || cuts != tc.wantCuts {
+				t.Errorf("CutSecrets(%q, %q) = %q, %d cuts; want %q, %d cuts", tc.text, tc.secrets, got, cuts, tc.want, tc.wantCuts)
+			}
+		})
+	}
+}
+
+func TestCutMessage_CutsEveryTextFieldAndNamesOneFieldPerCut(t *testing.T) {
+	msg := contract.Message{Kind: contract.MessageProgress, Job: "job_1", Claim: 1,
+		Facts: map[string]any{"step": "apply with abcd1234", "done": 3.0, "of": 7.0},
+		Text:  "token=xyz987 and abcd1234"}
+
+	fields := events.CutMessage(&msg, "abcd1234")
+
+	wantFacts := map[string]any{"step": "apply with [REDACTED]", "done": 3.0, "of": 7.0}
+	if msg.Text != "token= [REDACTED] and [REDACTED]" || !reflect.DeepEqual(msg.Facts, wantFacts) {
+		t.Errorf("CutMessage left text %q and facts %v; want %q and %v", msg.Text, msg.Facts, "token= [REDACTED] and [REDACTED]", wantFacts)
+	}
+	slices.Sort(fields)
+	if want := []string{"facts.step", "text", "text"}; !slices.Equal(fields, want) {
+		t.Errorf("CutMessage named fields %q; want %q", fields, want)
+	}
+}
+
+func TestEmit_AnEventUnderASinkGoesToTheSinkAndNotToTheCallback(t *testing.T) {
+	var posted int
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posted++ }))
+	defer srv.Close()
+	var sunk []events.Event
+	ctx := events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: "sub-1", Callback: &events.Callback{URL: srv.URL}})
+	ctx = events.WithSink(ctx, func(_ context.Context, e events.Event) error {
+		sunk = append(sunk, e)
+		return nil
+	})
+
+	err := events.EmitProgress(ctx, "creating instance")
+
+	if err != nil || posted != 0 || len(sunk) != 1 {
+		t.Fatalf("EmitProgress under a sink = %v, posted %d to the callback, sank %d; want nil, 0 and 1", err, posted, len(sunk))
+	}
+	if sunk[0].Status != "progress" || sunk[0].Detail != "creating instance" || sunk[0].Sequence < 1 {
+		t.Errorf("the sink took %+v; want status progress, detail %q and a sequence of at least 1", sunk[0], "creating instance")
 	}
 }
 
