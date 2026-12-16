@@ -696,20 +696,24 @@ calls too.
 1. `platformstandin.Config.Start` reads the scratch project's API token from
    the process environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset,
    `Start` fails naming the variable before it calls Hetzner.
-2. It deletes any server labelled `platform-standin-run=<run>`, which an
-   earlier start of the same run left, and makes a new `cx23` server carrying
-   that label.
-3. The server boots with an SSH host key `Start` made, so the first
+2. It deletes any server and SSH key labelled `platform-standin-run=<run>`,
+   which an earlier start of the same run left.
+3. It registers a new SSH key with that label in the project's key store, and
+   makes a new `cx23` server carrying the label, whose root account admits that
+   key. A server made with no key from the store gets a root password instead.
+4. The server boots with an SSH host key `Start` made, so the first
    connection checks the key instead of trusting whatever answers.
-4. `Start` builds `cmd/platform-standin` in your module for Linux, copies it to
+5. `Start` builds `cmd/platform-standin` in your module for Linux, copies it to
    the server with a fresh token, and starts it.
-5. On the server, the program gets a short-lived Let's Encrypt certificate for
+6. On the server, the program gets a short-lived Let's Encrypt certificate for
    its own IPv4 address and then serves. `Start` returns once a call from your
    machine reaches it over that certificate, which takes a few minutes.
-6. `Close` deletes the servers labelled with the run and no other server.
+7. `Close` deletes the servers and SSH keys labelled with the run, and nothing
+   else.
 
-A failed `Start` deletes the server it made, so only a test that never calls
-`Close` leaves one behind, and the next start of the same run deletes it.
+A failed `Start` deletes the server and key it made, so only a test that never
+calls `Close` leaves them behind, and the next start of the same run deletes
+them.
 
 ### What the stand-in answers
 

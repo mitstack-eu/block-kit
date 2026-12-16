@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,7 +21,9 @@ type Server struct {
 // ServerSpec names a server to make. It takes an IPv4 address that dies with it and no firewall, and Labels are how every later call finds it.
 type ServerSpec struct {
 	Name, ServerType, Image, Location, UserData string
-	Labels                                      map[string]string
+	// SSHKeys are ids of keys in the project's store that root admits; Hetzner gives a server made with none a root password instead.
+	SSHKeys []int64
+	Labels  map[string]string
 }
 
 type wireServer struct {
@@ -48,6 +51,9 @@ func (c *Client) CreateServer(ctx context.Context, spec ServerSpec) (Server, err
 		"user_data": spec.UserData, "labels": spec.Labels, "start_after_create": true,
 		"public_net": map[string]any{"enable_ipv4": true, "enable_ipv6": false},
 	}
+	if len(spec.SSHKeys) > 0 {
+		body["ssh_keys"] = spec.SSHKeys
+	}
 	var answer struct {
 		Server wireServer `json:"server"`
 	}
@@ -59,28 +65,13 @@ func (c *Client) CreateServer(ctx context.Context, spec ServerSpec) (Server, err
 
 // Servers lists every server of these labels, and refuses no labels.
 func (c *Client) Servers(ctx context.Context, labels map[string]string) ([]Server, error) {
-	sel, err := selector(labels)
+	wires, err := listLabelled[wireServer](ctx, c, "servers", labels)
 	if err != nil {
 		return nil, err
 	}
-	var servers []Server
-	for page := 1; page != 0; {
-		var answer struct {
-			Servers []wireServer `json:"servers"`
-			Meta    struct {
-				Pagination struct {
-					NextPage int `json:"next_page"`
-				} `json:"pagination"`
-			} `json:"meta"`
-		}
-		query := url.Values{"label_selector": {sel}, "page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(primaryIPsPerPage)}}
-		if err := c.do(ctx, http.MethodGet, "/servers", query, nil, &answer); err != nil {
-			return nil, fmt.Errorf("listing servers: %w", err)
-		}
-		for _, w := range answer.Servers {
-			servers = append(servers, w.server())
-		}
-		page = answer.Meta.Pagination.NextPage
+	servers := make([]Server, 0, len(wires))
+	for _, w := range wires {
+		servers = append(servers, w.server())
 	}
 	return servers, nil
 }
@@ -99,4 +90,32 @@ func (c *Client) DeleteServers(ctx context.Context, labels map[string]string) er
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// listLabelled reads every page of the resources of kind whose labels match, and refuses no labels.
+func listLabelled[W any](ctx context.Context, c *Client, kind string, labels map[string]string) ([]W, error) {
+	sel, err := selector(labels)
+	if err != nil {
+		return nil, err
+	}
+	var all []W
+	for page := 1; page != 0; {
+		var answer map[string]json.RawMessage
+		query := url.Values{"label_selector": {sel}, "page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(primaryIPsPerPage)}}
+		if err := c.do(ctx, http.MethodGet, "/"+kind, query, nil, &answer); err != nil {
+			return nil, fmt.Errorf("listing %s: %w", kind, err)
+		}
+		var items []W
+		var meta struct {
+			Pagination struct {
+				NextPage int `json:"next_page"`
+			} `json:"pagination"`
+		}
+		if err := errors.Join(json.Unmarshal(answer[kind], &items), json.Unmarshal(answer["meta"], &meta)); err != nil {
+			return nil, fmt.Errorf("decoding Hetzner's list of %s: %w", kind, err)
+		}
+		all = append(all, items...)
+		page = meta.Pagination.NextPage
+	}
+	return all, nil
 }

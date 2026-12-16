@@ -3835,7 +3835,10 @@ The package's `CreateServer(ctx, spec)` makes a server whose address dies with
 it, for a server no hostname names, such as a test's scratch server.
 `Servers(ctx, labels)` lists the servers of the labels, and
 `DeleteServers(ctx, labels)` deletes them. Both refuse no labels, as the
-address calls do.
+address calls do. `CreateSSHKey(ctx, spec)` registers a labelled key in the
+project's SSH key store, and a server whose `ServerSpec.SSHKeys` names its id
+admits that key for root. `DeleteSSHKeys(ctx, labels)` deletes the keys of the
+labels, and refuses no labels too.
 
 `PrimaryIPForNewServer` deletes nothing. An address still assigned to a server
 answers an error naming both. The engine

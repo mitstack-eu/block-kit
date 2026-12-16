@@ -29,7 +29,7 @@ import (
 const (
 	// TokenVariable is the process environment variable Start reads the scratch Hetzner project's API token from.
 	TokenVariable = "HCLOUD_SCRATCH_TOKEN"
-	// RunLabel is the Hetzner label that names a run's server, the only server Start replaces and Close deletes.
+	// RunLabel is the Hetzner label that names a run's server and SSH key, the only ones Start replaces and Close deletes.
 	RunLabel = "platform-standin-run"
 
 	program      = "github.com/mitstack-eu/block-kit/cmd/platform-standin"
@@ -80,8 +80,8 @@ type host struct {
 	logf    func(string, ...any)
 }
 
-// Start deletes any server a past start of the run left, makes a new one, and returns once the stand-in on it serves
-// under a certificate this machine trusts. A failed start deletes the server it made.
+// Start deletes any server and SSH key a past start of the run left, makes new ones, and returns once the stand-in on the
+// server serves under a certificate this machine trusts. A failed start deletes the server and key it made.
 func (c Config) Start(ctx context.Context) (*Scratch, error) {
 	getenv := c.Getenv
 	if getenv == nil {
@@ -107,14 +107,24 @@ func (c Config) Start(ctx context.Context) (*Scratch, error) {
 		deliver = deliverOverSSH
 	}
 	s := &Scratch{hetzner: cloud.NewAt(endpoint, token), labels: map[string]string{RunLabel: c.Run}}
-	if err := s.hetzner.DeleteServers(ctx, s.labels); err != nil {
-		return nil, fmt.Errorf("deleting the servers an earlier start of run %s left: %w", c.Run, err)
+	if err := s.Close(ctx); err != nil {
+		return nil, fmt.Errorf("clearing what an earlier start of run %s left: %w", c.Run, err)
 	}
 	h, userData, err := newHost(logf)
 	if err != nil {
 		return nil, err
 	}
-	server, err := s.createServer(ctx, c.Run, userData, logf)
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, err
+	}
+	name := "platform-standin-" + c.Run + "-" + hex.EncodeToString(suffix)
+	key, err := s.hetzner.CreateSSHKey(ctx, cloud.SSHKeySpec{Name: name, Labels: s.labels,
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(h.signer.PublicKey())))})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("registering the run's SSH key: %w", err), s.closeAfterFailure(ctx))
+	}
+	server, err := s.createServer(ctx, name, key.ID, userData, logf)
 	if err == nil && server.IPv4 == "" {
 		err = fmt.Errorf("the server Hetzner made, %d, has no public IPv4 address", server.ID)
 	}
@@ -137,12 +147,16 @@ func (s *Scratch) closeAfterFailure(ctx context.Context) error {
 	return s.Close(ctx)
 }
 
-// Close asks Hetzner to delete the run's server, and touches no server without the run's label.
+// Close asks Hetzner to delete the run's server and SSH key, and touches nothing without the run's label.
 func (s *Scratch) Close(ctx context.Context) error {
+	var errs []error
 	if err := s.hetzner.DeleteServers(ctx, s.labels); err != nil {
-		return fmt.Errorf("deleting the stand-in's server: %w", err)
+		errs = append(errs, fmt.Errorf("deleting the stand-in's server: %w", err))
 	}
-	return nil
+	if err := s.hetzner.DeleteSSHKeys(ctx, s.labels); err != nil {
+		errs = append(errs, fmt.Errorf("deleting the run's SSH key: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 // Publish gives the stand-in a subscription's enrolment token digest, as a block's outputs give it to the platform.
@@ -169,15 +183,11 @@ func (s *Scratch) Publish(ctx context.Context, subscriptionID, digest string) er
 	return nil
 }
 
-func (s *Scratch) createServer(ctx context.Context, run, userData string, logf func(string, ...any)) (cloud.Server, error) {
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
-		return cloud.Server{}, err
-	}
+func (s *Scratch) createServer(ctx context.Context, name string, key int64, userData string, logf func(string, ...any)) (cloud.Server, error) {
 	var errs []error
 	for _, location := range locations {
-		spec := cloud.ServerSpec{Name: "platform-standin-" + run + "-" + hex.EncodeToString(suffix), ServerType: serverType, Image: image,
-			Location: location, UserData: userData, Labels: s.labels}
+		spec := cloud.ServerSpec{Name: name, ServerType: serverType, Image: image, Location: location, UserData: userData,
+			SSHKeys: []int64{key}, Labels: s.labels}
 		server, err := s.hetzner.CreateServer(ctx, spec)
 		if err == nil {
 			logf("made server %s at %s in %s", spec.Name, server.IPv4, location)
@@ -191,8 +201,8 @@ func (s *Scratch) createServer(ctx context.Context, run, userData string, logf f
 	return cloud.Server{}, fmt.Errorf("making the stand-in's server: %w", errors.Join(errs...))
 }
 
-// newHost makes the keys the server boots with: the client key root admits, and the host key the client pins, so the
-// first connection needs no trust on first use.
+// newHost makes the client key the run registers with Hetzner for root, and the host key the server boots with and the
+// client pins, so the first connection needs no trust on first use.
 func newHost(logf func(string, ...any)) (host, string, error) {
 	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -224,10 +234,6 @@ func newHost(logf func(string, ...any)) (host, string, error) {
 			"ed25519_private": string(pem.EncodeToMemory(hostPEM)),
 			"ed25519_public":  strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pinned))),
 		},
-		"write_files": []map[string]string{{
-			"path": "/root/.ssh/authorized_keys", "permissions": "0600",
-			"content": string(ssh.MarshalAuthorizedKey(signer.PublicKey())),
-		}},
 	})
 	if err != nil {
 		return host{}, "", err

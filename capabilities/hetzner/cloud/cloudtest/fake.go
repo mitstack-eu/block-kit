@@ -1,4 +1,4 @@
-// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls and primary IPs that keeps state and answers as Hetzner documents.
+// Package cloudtest is a fake of the Hetzner Cloud API's servers, firewalls, primary IPs and SSH keys that keeps state and answers as Hetzner documents.
 package cloudtest
 
 import (
@@ -21,9 +21,10 @@ const (
 	Servers    = "servers"
 	Firewalls  = "firewalls"
 	PrimaryIPs = "primary_ips"
+	SSHKeys    = "ssh_keys"
 )
 
-var singular = map[string]string{Servers: "server", Firewalls: "firewall", PrimaryIPs: "primary_ip"}
+var singular = map[string]string{Servers: "server", Firewalls: "firewall", PrimaryIPs: "primary_ip", SSHKeys: "ssh_key"}
 
 var inUseCodes = map[string]string{Firewalls: "resource_in_use", PrimaryIPs: "must_be_unassigned"}
 
@@ -234,7 +235,28 @@ func (f *Fake) create(w http.ResponseWriter, kind string, body map[string]any) {
 	case Servers:
 		f.nextID++
 		f.createServer(w, f.nextID, body, labels, now)
+	case SSHKeys:
+		id := f.addSSHKey(body["name"], body["public_key"], labels, now)
+		reply(w, http.StatusCreated, map[string]any{"ssh_key": f.kinds[kind][id]})
 	}
+}
+
+func (f *Fake) addSSHKey(name, publicKey any, labels map[string]any, now string) int64 {
+	f.nextID++
+	f.kinds[SSHKeys][f.nextID] = map[string]any{"id": f.nextID, "name": name, "public_key": publicKey, "labels": labels,
+		"fingerprint": fmt.Sprintf("fingerprint-%d", f.nextID), "created": now}
+	return f.nextID
+}
+
+// AddSSHKey seeds a key in the project's SSH key store, as another run or a person could have left one, and returns its id.
+func (f *Fake) AddSSHKey(name string, labels map[string]string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := map[string]any{}
+	for k, v := range labels {
+		held[k] = v
+	}
+	return f.addSSHKey(name, "ssh-ed25519 AAAAseeded "+name, held, time.Now().UTC().Format(time.RFC3339))
 }
 
 func (f *Fake) addPrimaryIP(name, location any, autoDelete bool, labels map[string]any, now string) int64 {
