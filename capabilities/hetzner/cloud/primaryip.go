@@ -51,10 +51,10 @@ func (w wirePrimaryIP) primaryIP() PrimaryIP {
 	return ip
 }
 
-// selector refuses no labels, which would select every address in the project.
+// selector refuses no labels, which would select every resource of a kind in the project.
 func selector(labels map[string]string) (string, error) {
 	if len(labels) == 0 {
-		return "", errors.New("no labels name the subscription's primary IPs, and an empty selector reaches every address in the project")
+		return "", errors.New("no labels name the caller's resources, and an empty selector reaches every resource of the kind in the project")
 	}
 	terms := make([]string, 0, len(labels))
 	for k, v := range labels {

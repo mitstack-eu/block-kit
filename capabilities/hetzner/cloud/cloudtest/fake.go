@@ -245,9 +245,13 @@ func (f *Fake) addPrimaryIP(name, location any, autoDelete bool, labels map[stri
 	return id
 }
 
+// createServer takes the primary IP the body names, or as Hetzner does for a body naming none, a new address that dies with the server.
 func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[string]any, now string) {
 	net, _ := body["public_net"].(map[string]any)
-	ipID, _ := net["ipv4"].(float64)
+	ipID, named := net["ipv4"].(float64)
+	if !named {
+		ipID = float64(f.addPrimaryIP(fmt.Sprintf("ip-%d", id), body["location"], true, map[string]any{}, now))
+	}
 	ip, ok := f.kinds[PrimaryIPs][int64(ipID)]
 	if !ok || ip["assignee_id"] != nil {
 		Refuse(w, http.StatusUnprocessableEntity, "primary_ip_assigned", "the primary IP is missing or assigned")
@@ -255,7 +259,7 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	}
 	ip["assignee_id"] = id
 	firewalls := []any{}
-	for _, fw := range body["firewalls"].([]any) {
+	for _, fw := range asList(body["firewalls"]) {
 		firewalls = append(firewalls, map[string]any{"id": int64(fw.(map[string]any)["firewall"].(float64)), "status": "applied"})
 	}
 	obj := map[string]any{
@@ -266,6 +270,25 @@ func (f *Fake) createServer(w http.ResponseWriter, id int64, body, labels map[st
 	}
 	f.kinds[Servers][id] = obj
 	reply(w, http.StatusCreated, map[string]any{"server": obj, "action": success(), "next_actions": []any{}, "root_password": "root-password-never-kept"})
+}
+
+func asList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// AddServer seeds a running server with an address that dies with it, as another run or a person could have left one, and returns its id.
+func (f *Fake) AddServer(name string, labels map[string]string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := map[string]any{}
+	for k, v := range labels {
+		held[k] = v
+	}
+	f.nextID++
+	id := f.nextID
+	f.createServer(httptest.NewRecorder(), id, map[string]any{"name": name, "location": "nbg1"}, held, time.Now().UTC().Format(time.RFC3339))
+	return id
 }
 
 // AddPrimaryIP seeds an address and returns its id.

@@ -3827,9 +3827,15 @@ err = ips.DeletePrimaryIPs(ctx, labels)
 
 `PrimaryIPSpec` names the address to make: its `Name`, its `Location` and the
 `Labels` every later call finds it by. The answer is a `PrimaryIP`, whose `IP`
-is the address as text for your server's configuration. The package creates no
-server, so your block creates it with its own Hetzner client and passes `ip.ID`
-as the server's `public_net.ipv4`.
+is the address as text for your server's configuration. Your block creates its
+server with its own Hetzner client and passes `ip.ID` as the server's
+`public_net.ipv4`.
+
+The package's `CreateServer(ctx, spec)` makes a server whose address dies with
+it, for a server no hostname names, such as a test's scratch server.
+`Servers(ctx, labels)` lists the servers of the labels, and
+`DeleteServers(ctx, labels)` deletes them. Both refuse no labels, as the
+address calls do.
 
 `PrimaryIPForNewServer` deletes nothing. An address still assigned to a server
 answers an error naming both. The engine

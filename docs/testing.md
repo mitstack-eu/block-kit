@@ -679,3 +679,91 @@ if res.ExitCode != 0 {
 	t.Fatalf("script exited %d: %s", res.ExitCode, res.Stderr)
 }
 ```
+
+## Proving enrolment and signed reports on a scratch server
+
+A block whose server enrols with the platform and sends signed node reports
+proves that path end to end only against a platform reachable from the server.
+`verify/platformstandin` gives your scratch test one: a stand-in, meaning a
+small program that answers the platform's enrolment, report and node-reports
+routes the way the platform does. It runs on a server in a scratch Hetzner
+project, so your test never calls the real platform, and it judges each
+report's proof with the kit's own `reportproof.Verify`, which the platform
+calls too.
+
+### How a run starts and ends
+
+1. `platformstandin.Config.Start` reads the scratch project's API token from
+   the process environment variable `HCLOUD_SCRATCH_TOKEN`. When it is unset,
+   `Start` fails naming the variable before it calls Hetzner.
+2. It deletes any server labelled `platform-standin-run=<run>`, which an
+   earlier start of the same run left, and makes a new `cx23` server carrying
+   that label.
+3. The server boots with an SSH host key `Start` made, so the first
+   connection checks the key instead of trusting whatever answers.
+4. `Start` builds `cmd/platform-standin` in your module for Linux, copies it to
+   the server with a fresh token, and starts it.
+5. On the server, the program gets a short-lived Let's Encrypt certificate for
+   its own IPv4 address and then serves. `Start` returns once a call from your
+   machine reaches it over that certificate, which takes a few minutes.
+6. `Close` deletes the servers labelled with the run and no other server.
+
+A failed `Start` deletes the server it made, so only a test that never calls
+`Close` leaves one behind, and the next start of the same run deletes it.
+
+### What the stand-in answers
+
+| Route | What it answers |
+|---|---|
+| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Records the enrolment token digest the block publishes, under the stand-in's token. The digest is the unpadded lowercase base32 SHA-256 of the token |
+| `POST /v1/cluster-enrolments` | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, and a spent one gets 409 |
+| `POST /v1/cluster-reports` | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
+| `GET /v1/subscriptions/{id}/node-reports` | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under the stand-in's token |
+
+The report judgement follows the platform. The first key set a report carries
+is pinned, and a report whose `Mitstack-Report-Proof` header a pinned key signs
+is listed `signed`. A proof signed by another key is listed `refused` with the
+reason `reportproof.Verify` gives. A report with no proof is `unsigned` until
+the server first signs one, and `refused` after that.
+
+The stand-in differs from the platform in three ways. It keeps a pinned key
+set against any other set, while the platform takes a change that a pinned
+key's `jwksProof` signs. It answers 401 for a subscription with no published
+digest, where the platform answers 503. Its verdict holds `reportSignature`
+alone.
+
+### Starting the stand-in from a test
+
+Put the test behind the `scratch` build tag, so CI never runs it:
+
+```go
+//go:build scratch
+
+func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
+	ctx := t.Context()
+	standIn, err := platformstandin.Config{Run: "myblock-enrol"}.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := standIn.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := standIn.Publish(ctx, subscriptionID, enrolmentDigest); err != nil {
+		t.Fatal(err)
+	}
+	// Give your block standIn.Origin as the platform, then read
+	// standIn.Origin + "/v1/subscriptions/" + subscriptionID + "/node-reports"
+	// with standIn.Token as the bearer.
+}
+```
+
+Run it with the scratch project's token in the environment:
+
+```bash
+HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 20m ./...
+```
+
+The code is in `verify/platformstandin`: `platform.go` holds the routes,
+`scratch.go` the start and close, and `serve.go` the certificate.
