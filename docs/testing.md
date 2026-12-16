@@ -743,8 +743,8 @@ for each run, and your test sends it as the bearer token, in the
 
 | Route | Who calls it | What it answers |
 |---|---|---|
-| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Your test, through `standIn.Publish` | Records the enrolment token digest the block publishes, under `standIn.Token`. The digest is the unpadded lowercase base32 SHA-256 of the token |
-| `POST /v1/cluster-enrolments` | The sender on your block's server, once at first boot | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
+| `PUT /stand-in/v1/subscriptions/{id}/enrolment-digest` | Your test, through `standIn.Publish` | Records the enrolment token digest the block would publish, which your test publishes for it, under `standIn.Token`. The digest is the unpadded lowercase base32 SHA-256 of the token |
+| `POST /v1/cluster-enrolments` | The sender on your block's server, on its first timer run, and again each run until the stand-in accepts it or refuses it for good | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
 | `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised` |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token` |
 
@@ -795,8 +795,12 @@ import (
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
 )
 
-// makeServer stands for your block's own code that makes its server with userData as its cloud-init user data.
-var makeServer func(ctx context.Context, userData []reportsender.File) error
+// makeServer and deleteServer stand for your block's own code that makes its server, with userData as its cloud-init user
+// data, and deletes it.
+var (
+	makeServer   func(ctx context.Context, userData []reportsender.File) (serverID int64, err error)
+	deleteServer func(ctx context.Context, serverID int64) error
+)
 
 func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 	ctx := t.Context()
@@ -825,17 +829,24 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := makeServer(ctx, files); err != nil {
+	serverID, err := makeServer(ctx, files)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := deleteServer(context.Background(), serverID); err != nil {
+			t.Error(err)
+		}
+	})
 	// Then read standIn.Origin + "/v1/subscriptions/" + subscriptionID +
-	// "/node-reports" with standIn.Token as the bearer.
+	// "/node-reports" with standIn.Token as the bearer until the server's report is listed.
 }
 ```
 
-Block-kit does every step of the example except `makeServer`. Making the
-server is the part left to your block: put the same code your block's
-subscribe calls to make its server in place of `makeServer`, and give it
+Block-kit does every step of the example except two: making and deleting the
+server, and reading the reports at the end. Both are your test's. Put the same
+code your block's subscribe calls to make its server in place of `makeServer`,
+and its delete code in place of `deleteServer`. Give `makeServer` the value
 `files` as the server's cloud-init user data. That is the document the server
 runs once at first boot to write files and run commands.
 [Sending a server's own report](helpers.md#sending-a-servers-own-report) shows
@@ -843,8 +854,8 @@ how `files` become `write_files` entries and how `reportsender.StartCommand`
 joins `runcmd`.
 
 Your block's server carries your block's labels, not the run's, so `Close`
-does not delete it. Delete it in a `t.Cleanup` of its own, through your
-block's own delete code.
+does not delete it. The example's own `t.Cleanup` deletes it through
+`deleteServer`.
 
 Then read the node reports until the server's report is listed. Block-kit
 sets no limit on that wait, so bound it by your test's own context. The first
