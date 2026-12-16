@@ -45,6 +45,9 @@ func HandOver(ctx context.Context, h contract.Handover) error {
 		return fmt.Errorf("handing over for %s: %w", h.Host, err)
 	}
 	env, _ := events.EnvelopeFrom(ctx)
+	if env.SubscriptionID == "" {
+		return fmt.Errorf("handing over for %s: the request names no subscription to hand the value to", h.Host)
+	}
 	route := base + "/v1/subscriptions/" + url.PathEscape(env.SubscriptionID) + "/reach-admissions"
 	body, err := json.Marshal(h)
 	if err != nil {
@@ -94,7 +97,7 @@ func admit(ctx context.Context, route, token string, body []byte, host string) (
 	return 0, fmt.Errorf("handing over for %s: the platform answered %d: %s", host, resp.StatusCode, oneLine(answer))
 }
 
-// retryAfter reads the seconds a 503 names, bounded so a long answer cannot outlast the operation's own budget.
+// retryAfter caps a long Retry-After, so a slow platform cannot stall the operation.
 func retryAfter(header string) time.Duration {
 	seconds, err := strconv.Atoi(strings.TrimSpace(header))
 	switch {

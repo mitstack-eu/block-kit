@@ -442,6 +442,11 @@ kinds:
 - or an [output](#requirements-resources-and-what-a-block-provides), a value
   the block's resources report once they exist, such as `{bucket}`.
 
+An output your provider names only while an operation runs reaches the
+platform early through `handler.HandOver`, as
+[the handler guide](handler.md#handing-over-a-value-your-provider-just-made)
+explains.
+
 A placeholder whose name matches neither is to fill no host until a value of
 that name exists. The subscription's own id is planned as a source too, but no
 placeholder name stands for it yet, so write templates from inputs and outputs
