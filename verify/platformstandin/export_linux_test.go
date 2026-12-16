@@ -1,6 +1,11 @@
 package platformstandin
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"slices"
+	"testing"
+)
 
 func SetProcDir(t testing.TB, dir string) {
 	before := procDir
@@ -17,4 +22,17 @@ func AwaitReapedStrace(t testing.TB) (await func()) {
 		exit := <-run.exited
 		run.exited <- exit
 	}
+}
+
+var ErrSignalRefused = errors.New("the test refused this signal")
+
+func RefuseSignalsToStrace(t testing.TB, refused ...os.Signal) {
+	before := signalStrace
+	signalStrace = func(p *os.Process, sig os.Signal) error {
+		if slices.Contains(refused, sig) {
+			return ErrSignalRefused
+		}
+		return before(p, sig)
+	}
+	t.Cleanup(func() { signalStrace = before })
 }

@@ -5,6 +5,7 @@ package platformstandin_test
 // The connect capture returns each connect strace records of this process while a function runs, and fails when strace never attaches or stops before the function returns.
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -139,6 +140,78 @@ func TestCaptureConnects_StopsAStraceThatRefusedTheAttachButKeepsRunning(t *test
 		t.Errorf("CaptureConnects with a strace that refused the attach and kept running = %v; want an error naming what strace said", err)
 	}
 	awaitExit(t, pidOf(t, strace))
+}
+
+// killOnCleanup kills and reaps a fake strace the capture was refused leave to kill.
+func killOnCleanup(t *testing.T, strace string) {
+	t.Cleanup(func() {
+		pid := pidOf(t, strace)
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		_, _ = syscall.Wait4(pid, nil, 0, nil)
+	})
+}
+
+func TestCaptureConnects_KillsStraceAndFailsNamingTheRefusalWhenItsInterruptIsRefused(t *testing.T) {
+	strace := fakeStrace(t, tracedConnects, attachedUntilInterrupted)
+	platformstandin.RefuseSignalsToStrace(t, os.Interrupt)
+
+	connects, err := captureWithin(t, strace, func() {})
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "interrupting strace") || !strings.Contains(err.Error(), "killed it") || connects != nil {
+		t.Errorf("CaptureConnects with strace's interrupt refused = %v, %v; want no connects and an error naming the refused interrupt and saying the capture killed strace", connects, err)
+	}
+	awaitExit(t, pidOf(t, strace))
+}
+
+func TestCaptureConnects_ReturnsWithoutWaitingWhenStraceCanBeNeitherInterruptedNorKilled(t *testing.T) {
+	strace := fakeStrace(t, tracedConnects, attachedUntilInterrupted)
+	killOnCleanup(t, strace)
+	platformstandin.RefuseSignalsToStrace(t, os.Interrupt, os.Kill)
+	platformstandin.SetCaptureLimits(t, time.Minute, time.Minute)
+
+	_, err := captureWithin(t, strace, func() {})
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "interrupting strace") || !strings.Contains(err.Error(), "killing strace") {
+		t.Errorf("CaptureConnects with strace's interrupt and kill refused = %v; want an error naming both refusals", err)
+	}
+}
+
+func TestCaptureConnects_ReturnsAtItsDetachLimitWhenStraceIgnoresTheInterruptAndCannotBeKilled(t *testing.T) {
+	strace := fakeStrace(t, "", ignoresTheInterrupt)
+	killOnCleanup(t, strace)
+	platformstandin.RefuseSignalsToStrace(t, os.Kill)
+	platformstandin.SetCaptureLimits(t, time.Minute, 50*time.Millisecond)
+
+	_, err := captureWithin(t, strace, func() {})
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "did not detach within") || !strings.Contains(err.Error(), "killing strace") {
+		t.Errorf("CaptureConnects with a strace that ignores the interrupt and whose kill is refused = %v; want an error saying it did not detach within the limit, naming the refused kill", err)
+	}
+}
+
+func TestCaptureConnects_ReturnsWhenStraceRefusedTheAttachKeepsRunningAndCannotBeKilled(t *testing.T) {
+	strace := fakeStrace(t, "", refusesAndKeepsRunning)
+	killOnCleanup(t, strace)
+	platformstandin.RefuseSignalsToStrace(t, os.Kill)
+
+	_, err := captureWithin(t, strace, func() { t.Error("the function ran though strace never attached") })
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "Operation not permitted") || !strings.Contains(err.Error(), "killing strace") {
+		t.Errorf("CaptureConnects with a strace that refused the attach, kept running and whose kill is refused = %v; want an error naming what strace said and the refused kill", err)
+	}
+}
+
+func TestCaptureConnects_ReturnsAtItsAttachLimitWhenStraceCannotBeKilled(t *testing.T) {
+	strace := fakeStrace(t, "", neverAttaches)
+	killOnCleanup(t, strace)
+	platformstandin.RefuseSignalsToStrace(t, os.Kill)
+	platformstandin.SetCaptureLimits(t, 50*time.Millisecond, time.Minute)
+
+	_, err := captureWithin(t, strace, func() { t.Error("the function ran though strace never attached") })
+
+	if !errors.Is(err, platformstandin.ErrSignalRefused) || !strings.Contains(err.Error(), "did not attach within") || !strings.Contains(err.Error(), "killing strace") {
+		t.Errorf("CaptureConnects with a strace that never attaches and whose kill is refused = %v; want an error saying it did not attach within the limit, naming the refused kill", err)
+	}
 }
 
 func TestCaptureConnects_ReturnsEachConnectStraceRecordedOfThisProcessWhileTheFunctionRan(t *testing.T) {
