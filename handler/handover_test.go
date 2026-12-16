@@ -1,6 +1,5 @@
+// HandOver hands a provider-made value to the platform's reach-admission route, retrying only while no guard holds the host.
 package handler_test
-
-// handover_test.go pins how HandOver hands a provider-made value to the platform's reach-admission route.
 
 import (
 	"context"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -35,14 +35,15 @@ type admissionTaken struct {
 // fakeAdmissions answers each admission as the platform's route does, after the statuses it is told to answer first.
 type fakeAdmissions struct {
 	*httptest.Server
-	mu    sync.Mutex
-	first []int
-	taken []admissionTaken
+	mu         sync.Mutex
+	first      []int
+	retryAfter string
+	taken      []admissionTaken
 }
 
 func newFakeAdmissions(t *testing.T, first ...int) *fakeAdmissions {
 	t.Helper()
-	f := &fakeAdmissions{first: first}
+	f := &fakeAdmissions{first: first, retryAfter: "0"}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.admit))
 	t.Cleanup(f.Close)
 	return f
@@ -69,7 +70,7 @@ func (f *fakeAdmissions) admit(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	switch {
 	case status == http.StatusServiceUnavailable:
-		w.Header().Set("Retry-After", "0")
+		w.Header().Set("Retry-After", f.retryAfter)
 		http.Error(w, "no guard serving the block has applied the host yet; send the admission again", status)
 	case status != 0:
 		http.Error(w, "could not admit the host", status)
@@ -166,6 +167,47 @@ func TestHandOver_SendsTheAdmissionAgainWhileTheRouteAnswersThatNoGuardAppliedTh
 	}
 }
 
+func TestHandOver_GivesUpAfterFiveAdmissionsWhileNoGuardHoldsTheHost(t *testing.T) {
+	unavailable := http.StatusServiceUnavailable
+	platform := newFakeAdmissions(t, unavailable, unavailable, unavailable, unavailable, unavailable, unavailable)
+
+	err := handler.HandOver(platform.call(context.Background()), logsSourceHandover)
+
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("HandOver = %v, want an error naming 503", err)
+	}
+	if got := len(platform.requests()); got != 5 {
+		t.Errorf("the platform took %d admissions, want 5", got)
+	}
+}
+
+func TestHandOver_WaitsTheSecondsTheRoutesRetryAfterNamesBeforeSendingAgain(t *testing.T) {
+	platform := newFakeAdmissions(t, http.StatusServiceUnavailable)
+	platform.retryAfter = "1"
+	start := time.Now()
+
+	if err := handler.HandOver(platform.call(context.Background()), logsSourceHandover); err != nil {
+		t.Fatalf("HandOver = %v, want nil once the second admission is answered 200", err)
+	}
+
+	if waited := time.Since(start); waited < time.Second {
+		t.Errorf("HandOver sent the admission again after %s, want at least the 1s Retry-After names", waited)
+	}
+}
+
+func TestHandOver_APlatformItCannotReachIsAnErrorAndNoRefusal(t *testing.T) {
+	platform := newFakeAdmissions(t)
+	ctx := platform.call(context.Background())
+	platform.Close()
+
+	err := handler.HandOver(ctx, logsSourceHandover)
+
+	var refused *handler.Refused
+	if err == nil || errors.As(err, &refused) {
+		t.Errorf("HandOver = %v, want an error that is no refusal", err)
+	}
+}
+
 func TestHandOver_SendsNothingForACallThatMayNotHandOver(t *testing.T) {
 	platform := newFakeAdmissions(t)
 	cases := []struct {
@@ -176,6 +218,9 @@ func TestHandOver_SendsNothingForACallThatMayNotHandOver(t *testing.T) {
 	}{
 		{"a validate that settles no verb", contract.WithReadOnly(platform.call(context.Background())), logsSourceHandover, contract.ErrReadOnly},
 		{"a call with no events callback", events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: handoverSubscription}), logsSourceHandover, nil},
+		{"a call naming no subscription", events.WithEnvelope(context.Background(), events.Envelope{
+			Callback: &events.Callback{URL: platform.URL + "/v1/webhooks/operator-events", Token: handoverToken},
+		}), logsSourceHandover, nil},
 		{"a hand-over naming no value", platform.call(context.Background()), contract.Handover{Host: "api.example.cloud", Port: 443}, nil},
 		{"a value that is no single DNS label", platform.call(context.Background()),
 			contract.Handover{Host: "a1b2c3.logs.example.cloud", Port: 443, Outputs: map[string]string{"logsSourceId": "A1B2C3.example"}}, nil},
