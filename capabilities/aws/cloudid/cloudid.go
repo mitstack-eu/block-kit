@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/credrefresh"
+	"github.com/mitstack-eu/block-kit/helpers/egressforward"
 )
 
 type Identity struct {
@@ -79,6 +80,10 @@ func Resolve(ctx context.Context, id Identity) (Credentials, error) {
 		return Credentials{}, errors.New("cloudid: Region is required (use the subscription's pinned region, never a package default)")
 	}
 
+	env, err := egressforward.ChildEnv(os.Environ())
+	if err != nil {
+		return Credentials{}, fmt.Errorf("cloudid: %w", err)
+	}
 	tf, err := os.CreateTemp("", "wi-token-*")
 	if err != nil {
 		return Credentials{}, fmt.Errorf("cloudid: create web-identity token file: %w", err)
@@ -96,7 +101,7 @@ func Resolve(ctx context.Context, id Identity) (Credentials, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, "aws", "configure", "export-credentials", "--format", "process")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(env,
 		"AWS_ROLE_ARN="+id.RoleARN,
 		"AWS_WEB_IDENTITY_TOKEN_FILE="+tf.Name(),
 		"AWS_ROLE_SESSION_NAME="+sessionName,

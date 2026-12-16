@@ -2,7 +2,6 @@
 package cloudid_test
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/aws/cloudid"
+	"github.com/mitstack-eu/block-kit/helpers/egressforward"
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
 
@@ -43,7 +44,8 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 	dir := t.TempDir()
 	record := filepath.Join(dir, "record")
 	stub := "#!/usr/bin/env bash\n" +
-		"printf 'ARGV=%s\\nROLE=%s\\nTOKENFILE=%s\\nSESSION=%s\\nREGION=%s\\n' \"$*\" \"$AWS_ROLE_ARN\" \"$AWS_WEB_IDENTITY_TOKEN_FILE\" \"$AWS_ROLE_SESSION_NAME\" \"$AWS_REGION\" >> " + record + "\n" +
+		"printf 'ARGV=%s\\nROLE=%s\\nTOKENFILE=%s\\nSESSION=%s\\nREGION=%s\\nPROXIES=%s\\n' \"$*\" \"$AWS_ROLE_ARN\" \"$AWS_WEB_IDENTITY_TOKEN_FILE\" \"$AWS_ROLE_SESSION_NAME\" \"$AWS_REGION\" " +
+		"\"$(env | grep -iE '^(https?|no|all)_proxy=' | LC_ALL=C sort | tr '\\n' ' ')\" >> " + record + "\n" +
 		script + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "aws"), []byte(stub), 0o755); err != nil {
 		t.Fatalf("write stub aws: %v", err)
@@ -54,9 +56,8 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 
 	raw, _ := os.ReadFile(record)
 	call := awsCall{vars: map[string]string{}, raw: string(raw)}
-	sc := bufio.NewScanner(strings.NewReader(call.raw))
-	for sc.Scan() {
-		if k, v, ok := strings.Cut(sc.Text(), "="); ok {
+	for line := range strings.Lines(call.raw) {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "="); ok {
 			call.vars[k] = v
 		}
 	}
@@ -64,9 +65,7 @@ func resolve(t *testing.T, script string, id cloudid.Identity) (cloudid.Credenti
 }
 
 func TestProviderARN(t *testing.T) {
-	cases := []struct {
-		name, account, issuer, want string
-	}{
+	cases := []struct{ name, account, issuer, want string }{
 		{"an issuer URL becomes the provider ARN without a discovery call", "123456789012", "https://api.mitstack.dev", "arn:aws:iam::123456789012:oidc-provider/api.mitstack.dev"},
 		{"an issuer without a scheme is taken as the host", "123456789012", "api.mitstack.dev", "arn:aws:iam::123456789012:oidc-provider/api.mitstack.dev"},
 		{"a trailing slash is stripped and the path kept", "123456789012", "https://issuer.example.com/tenant/", "arn:aws:iam::123456789012:oidc-provider/issuer.example.com/tenant"},
@@ -78,20 +77,19 @@ func TestProviderARN(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := cloudid.ProviderARN(tc.account, tc.issuer)
 
-			if tc.want == "" {
-				if err == nil {
-					t.Errorf("ProviderARN(%q, %q) = %q; want an error rather than a malformed ARN", tc.account, tc.issuer, got)
-				}
-				return
-			}
-			if err != nil || got != tc.want {
-				t.Errorf("ProviderARN(%q, %q) = %q, %v; want %q", tc.account, tc.issuer, got, err, tc.want)
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("ProviderARN(%q, %q) = %q, %v; want %q, an error if empty", tc.account, tc.issuer, got, err, tc.want)
 			}
 		})
 	}
 }
 
 func TestResolve_Succeeds(t *testing.T) {
+	const forwarder = "http://127.0.0.1:4750"
+	for _, setting := range []string{egressnames.GuardAddressSetting + "=guard:4750", "HTTPS_PROXY=" + forwarder, "No_Proxy=sts.example.com", "https_proxy=http://elsewhere:3128"} {
+		name, value, _ := strings.Cut(setting, "=")
+		t.Setenv(name, value)
+	}
 	cases := []struct {
 		name  string
 		check func(t *testing.T, creds cloudid.Credentials, call awsCall)
@@ -127,6 +125,11 @@ func TestResolve_Succeeds(t *testing.T) {
 				t.Errorf("AWS_ROLE_SESSION_NAME = %q, want %q", got, want)
 			}
 		}},
+		{"a copy behind a guard runs aws with the forwarder under every proxy name and no bypass in any case", func(t *testing.T, _ cloudid.Credentials, call awsCall) {
+			if got, want := call.vars["PROXIES"], "HTTPS_PROXY="+forwarder+" HTTP_PROXY="+forwarder+" http_proxy="+forwarder+" https_proxy="+forwarder+" "; got != want {
+				t.Errorf("aws saw the proxy settings %q; want %q", got, want)
+			}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,10 +145,9 @@ func TestResolve_Succeeds(t *testing.T) {
 
 func TestResolve_FailsWithoutLeakingTheToken(t *testing.T) {
 	cases := []struct {
-		name      string
-		script    string
-		mutate    func(*cloudid.Identity)
-		wantInErr string
+		name, script string
+		mutate       func(*cloudid.Identity)
+		wantInErr    string
 	}{
 		{"the AWS error is surfaced, not a bare failure", `echo "An error occurred (AccessDenied) when calling AssumeRoleWithWebIdentity" >&2; exit 254`, nil, "AccessDenied"},
 		{"a CLI failure naming the token's rejection", `echo "An error occurred (InvalidIdentityToken)" >&2; exit 254`, nil, "InvalidIdentityToken"},
@@ -175,15 +177,24 @@ func TestResolve_FailsWithoutLeakingTheToken(t *testing.T) {
 	}
 }
 
+func TestResolve_RefusesAGuardWithNoForwarderBeforeAwsRuns(t *testing.T) {
+	t.Setenv(egressnames.GuardAddressSetting, "guard:4750")
+	t.Setenv("HTTPS_PROXY", "")
+
+	_, call, err := resolve(t, exportOK, identity())
+
+	if !errors.Is(err, egressforward.ErrNoForwarder) || call.raw != "" {
+		t.Errorf("Resolve with a guard and no forwarder = %v, with aws run as %q; want %v and aws never run", err, call.raw, egressforward.ErrNoForwarder)
+	}
+}
+
 func TestEnv_CarriesCredentialsAndRegion(t *testing.T) {
 	creds := cloudid.Credentials{AccessKeyID: "A", SecretAccessKey: "B", SessionToken: "C", Region: "eu-central-1"}
 
 	env := cloudid.Env(creds)
 
-	for _, want := range []string{
-		"AWS_ACCESS_KEY_ID=A", "AWS_SECRET_ACCESS_KEY=B", "AWS_SESSION_TOKEN=C",
-		"AWS_REGION=eu-central-1", "AWS_DEFAULT_REGION=eu-central-1",
-	} {
+	for _, want := range []string{"AWS_ACCESS_KEY_ID=A", "AWS_SECRET_ACCESS_KEY=B", "AWS_SESSION_TOKEN=C",
+		"AWS_REGION=eu-central-1", "AWS_DEFAULT_REGION=eu-central-1"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("Env(%+v) lacks %q", creds, want)
 		}
@@ -280,9 +291,8 @@ func TestClassify(t *testing.T) {
 	unknown := errors.New("something nobody predicted")
 	sentinels := []error{cloudid.ErrQuotaExceeded, cloudid.ErrNoDefaultVPC, cloudid.ErrInstanceTypeUnavailable, cloudid.ErrNoSubnet}
 	cases := []struct {
-		name string
-		in   error
-		want error
+		name     string
+		in, want error
 	}{
 		{"an EIP quota is a quota failure, keeping the detail", errors.New("AddressLimitExceeded: maximum number of addresses reached in eu-central-1"), cloudid.ErrQuotaExceeded},
 		{"a generic limit is a quota failure", errors.New("LimitExceeded: you have requested more instances"), cloudid.ErrQuotaExceeded},
