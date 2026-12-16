@@ -719,7 +719,8 @@ own name: two tests that share one replace and delete each other's servers.
    Hetzner refuses to delete a firewall that still applies to one.
 3. It registers a new SSH key with that label in the project's key store, and
    makes a new server carrying the label, whose root account admits that key.
-   The server is a `cx23`.
+   The server is a `cx23`. It is the stand-in's own server, and a different
+   one from the server your block makes, which your test makes later.
 4. The server boots with an SSH host key `Start` made, so the first
    connection checks the key instead of trusting whatever answers.
 5. `Start` builds the kit's `cmd/platform-standin` for Linux from your test's
@@ -750,9 +751,12 @@ the `Authorization: Bearer` header.
 
 The other two routes are called by the sender, the program `send-report.py`
 that the kit's `helpers/reportsender` puts on your block's server. Its timer
-is a systemd timer on the server that runs it once at first boot and then
-every five minutes. Your block's server has neither until your block's own
-server code writes `reportsender`'s files into the server's cloud-init, as
+is a systemd timer, a unit of the server's service manager that starts a
+program on a schedule. This one runs the sender once at first boot and then
+every five minutes. Both reach the server through cloud-init, the tool that
+sets a new server up at its first boot from the files and commands its maker
+hands it. Your block's server has neither until your block's own server code
+puts `reportsender`'s files and start command into that cloud-init, as
 [Sending a server's own report](helpers.md#sending-a-servers-own-report)
 describes and the example below shows.
 
@@ -818,9 +822,9 @@ import (
 )
 
 // makeServer and deleteServer stand for your block's own code that makes its server in the scratch Hetzner project,
-// with userData as its cloud-init user data, and deletes it.
+// with writeFiles as cloud-init's write_files entries and runcmd as its runcmd lines, and deletes it.
 var (
-	makeServer   func(ctx context.Context, userData []reportsender.File) (serverID int64, err error)
+	makeServer   func(ctx context.Context, writeFiles []reportsender.File, runcmd []string) (serverID int64, err error)
 	deleteServer func(ctx context.Context, serverID int64) error
 )
 
@@ -851,7 +855,7 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverID, err := makeServer(ctx, files)
+	serverID, err := makeServer(ctx, files, []string{reportsender.StartCommand})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,25 +879,26 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 Block-kit does every step of the example except making and deleting the
 server, which are your test's. Put the same code your block's subscribe calls
 to make its server in place of `makeServer`, and its delete code in place of
-`deleteServer`. Give `makeServer` the value `files` as the server's cloud-init
-user data. That is the document the server runs once at first boot to write
-files and run commands.
+`deleteServer`.
+
+`makeServer` hands the server's cloud-init two lists. `files` holds the
+sender and everything it needs on the server, the systemd timer included, and
+each one becomes a `write_files` entry, a file cloud-init writes at first
+boot. `reportsender.StartCommand` is the one shell command that starts the
+timer, and it goes in `runcmd`, the commands cloud-init runs once the files
+are written. Without that command nothing starts the timer, so the server
+sends no report and the wait below runs out with no other sign of why.
+[Sending a server's own report](helpers.md#sending-a-servers-own-report)
+shows both lists.
 
 `makeServer` must make the server in the scratch Hetzner project, with that
-project's token, the one `Start` reads from `platformstandin.TokenVariable`.
-`CutOutbound` makes its firewall in that project, and a Hetzner token reaches
-only its own project's servers, so it cannot cut a server in any other. When
-your block's server code takes the kit's Hetzner Cloud client, build it as
+project's token, the one `Start` reads from `platformstandin.TokenVariable`,
+which is `HCLOUD_SCRATCH_TOKEN`. `CutOutbound` makes its firewall in that
+project, and a Hetzner token reaches only its own project's servers, so it
+cannot cut a server in any other. When your block's server code takes the
+kit's Hetzner Cloud client, build it as
 `cloud.New(os.Getenv(platformstandin.TokenVariable))`, from
 `capabilities/hetzner/cloud`, and use the same client in `deleteServer`.
-
-`files` holds the sender and everything it needs on the server, the systemd
-timer that runs it included. `reportsender.StartCommand` is the one shell
-command that starts that timer. Your block's server code adds each file to
-cloud-init's `write_files` list and that command to its `runcmd` list, the
-commands cloud-init runs once the files are written.
-[Sending a server's own report](helpers.md#sending-a-servers-own-report)
-shows both.
 
 `ReadinessCheck` is a shell command of your block's that says whether its
 server is ready. The JSON object it prints becomes the report's `state`. The
@@ -947,8 +952,15 @@ code rather than a whole lifecycle handler that reports progress.
 Run it with the scratch project's token in the environment:
 
 ```bash
-HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 20m ./...
+HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScratch_ -count=1 -timeout 60m ./...
 ```
+
+The waits in this guide's examples add up to about 40 minutes at worst: ten
+for `Start`'s stand-in to serve, ten for the first report, five for the cut
+below, ten for the quiet wait after it, and a minute for each of `Close`'s
+three steps. An hour leaves room on top for building the stand-in and for
+your block's own make and delete. Go's default of ten minutes would stop the
+test part way.
 
 ### Cutting a server's outbound traffic
 
@@ -999,7 +1011,8 @@ func CaptureConnects(during func()) ([]netip.AddrPort, error)
 and port of every connection your test's process, its threads and the
 children it starts opened while `during` ran, whether or not each succeeded.
 An address mapped from IPv4 into IPv6 comes back as plain IPv4. A test checks
-with it that the code it calls reaches only the hosts it should:
+with it that the code it calls reaches only the hosts it should. This example
+checks that the code reaches only the stand-in:
 
 ```go
 standInAddr := netip.MustParseAddr(strings.TrimPrefix(standIn.Origin, "https://"))
@@ -1016,7 +1029,13 @@ for _, c := range connects {
 }
 ```
 
-`callYourBlock` stands for the code whose connections you check.
+`callYourBlock` stands for the code whose connections you check. `Start` sets
+`standIn.Origin` to `https://` followed by the stand-in server's IPv4
+address, so trimming the scheme leaves that address. The check suits code
+that dials IP addresses only. Code that looks a name up also connects to the
+DNS name server, as the list below says, and this loop would report that as
+a stray connection.
+
 `CaptureConnects` is built on Linux alone, so a test that calls it does not
 build on any other system. Put such a test behind the `linux` build
 constraint as well as `scratch`.
@@ -1028,20 +1047,26 @@ What the slice holds, and what it never holds:
   other machine.
 - Only a connection to an IPv4 or IPv6 address and port appears, so a Unix
   socket never does.
-- A UDP socket appears when the code connects it. Go's own DNS resolver does
-  that to the resolver and to each address a name resolves to, so an address
-  in the slice does not by itself mean your test sent it anything.
+- A UDP socket appears when the code connects it. Go's own DNS resolver
+  connects one to the name server it asks, such as `127.0.0.53:53`. When a
+  name resolves to two or more addresses, it also connects one to each of them
+  at port 53, which sends nothing, to learn which local address would reach
+  each and so order the answers. So an address in the slice does not by
+  itself mean your test sent it anything.
 - A hostname never appears, only the address it resolved to.
 
-It needs `strace` on the machine, and leave from Yama, a Linux security module
-that limits which process may trace another. Check its setting with
-`cat /proc/sys/kernel/yama/ptrace_scope`. At 1, the usual default, only a
-process's ancestors may trace it, and `strace` is your test's child. So the
-capture calls `prctl(PR_SET_PTRACER)` to give that one `strace` leave to
-trace your test's process. At 2 only a tracer holding `CAP_SYS_PTRACE` may
-attach, which root holds, so run the test as root. At 3 no process may trace
-another, and the capture cannot work. A container's own security settings
-may refuse tracing too.
+It needs `strace` on the machine. It also needs Yama, a Linux security module
+that limits which process may trace another, to let `strace` trace your test.
+Check Yama's setting with `cat /proc/sys/kernel/yama/ptrace_scope`:
+
+| Setting | Who may trace a process | What the capture does |
+|---|---|---|
+| 0 | Any process of the same user | Works as is |
+| 1, the usual default | Only the process's ancestors, and `strace` is your test's child | Calls `prctl(PR_SET_PTRACER)` to name that one `strace` as allowed, and works |
+| 2 | Only a tracer holding `CAP_SYS_PTRACE`, which root holds | Works only when the test runs as root |
+| 3 | No process | Cannot work |
+
+A container's own security settings may refuse tracing too.
 
 The capture fails without running `during` when `strace` has not attached 30
 seconds after the capture started it, naming what `strace` said. It fails
@@ -1049,18 +1074,20 @@ when `strace` exits before `during` returns, since a part of `during` then
 went unrecorded. That holds for an interrupt another process sends while
 `during` runs, too.
 
-When `during` returns, the capture checks that `strace` still runs, then
-interrupts it, and `strace` detaches. One narrow window remains. It opens
-when an interrupt from another process arrives, and closes once `strace` has
-finished exiting on that interrupt. If the capture checks before the window
-closes, `strace` still looks alive, so its exit reads the same as one the
-capture's own interrupt caused, and the capture passes.
+When `during` returns, the capture checks that `strace` is still running,
+then sends it an interrupt, on which `strace` stops tracing and exits.
 
-For you, that means a capture can pass while missing the connections made in
-the last moments before `during` returned, those after the outside interrupt
-arrived. It happens only when some other process interrupts `strace`, and the
-kit sends `strace` no interrupt but the capture's own. So you need do nothing
-unless something else on the machine signals processes while your test runs.
+One case slips through. Suppose another process interrupts `strace` just
+before `during` returns. `strace` then stops tracing and exits, which takes a
+moment. If the capture checks within that moment, `strace` still looks alive,
+so the capture takes the exit for one its own interrupt caused and passes.
+The connections made after `strace` stopped tracing and before `during` ended
+are then missing from the slice.
+
+Only another process interrupting `strace` causes this, and nothing in the
+kit sends `strace` an interrupt except the capture itself. So you need do
+nothing unless something else on the machine signals processes while your
+test runs.
 
 A `strace` still running 30 seconds after the capture's interrupt is killed,
 and the capture fails naming what it said. When the system refuses the
