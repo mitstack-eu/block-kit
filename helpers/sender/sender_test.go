@@ -224,6 +224,11 @@ func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyA
 	require(t, len(enrols) == 1, "the copy enrolled %d times; want 1", len(enrols))
 	e := enrols[0]
 	require(t, len(e.body) == 2 && e.body["code"] == "code-1" && e.body["publicKey"] != nil && e.auth == "", "the enrol request carried %s under Authorization %q; want the code and public key alone, and no header", e.raw, e.auth)
+	for _, r := range platform.requests("") {
+		carried := fmt.Sprint(r.header) + string(r.raw)
+		require(t, slices.Contains([]string{"/v1/agent/enrol", "/v1/agent/fetch", "/v1/agent/send"}, r.path) && !strings.Contains(carried, "serviceaccount") && !strings.Contains(carried, "eyJhbGciOiJSUzI1NiIs"),
+			"the copy sent %s with %s; want only the three agent routes and no service-account token", r.path, carried)
+	}
 	info, statErr := os.Stat(path)
 	require(t, statErr == nil && info.Mode().Perm() == 0o600, "the stored key file is %v, %v; want it written with mode 0600", info, statErr)
 }
@@ -422,14 +427,37 @@ func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(
 	require(t, logged.has("job_1", "progress"), "the copy logged %q; want a line naming job_1's refused progress", logged.all())
 }
 
-func TestRun_AHandlerThatPanicsHasItsJobAnswered500(t *testing.T) {
+func TestRun_AHandlerThatPanicsHasItsJobAnswered500AndItsPanicLoggedWithoutTheJobsSecrets(t *testing.T) {
+	const secret = "hunter2-database-password"
 	platform := newFakePlatform(t, "code-1")
-	platform.place(fakeJob{Job: "job_1", Claim: 1, Operation: "subscribe", Body: []byte("{}")})
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "secretInputs": map[string]any{"dbPassword": secret}})))
+	cfg := platform.config("code-1", keyFile(t))
+	logged := captureLog(&cfg)
 
-	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("a nil map") }), platform.config("code-1", keyFile(t)))
+	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("dialled with " + secret) }), cfg)
 	status, _ := resultOf(t, platform.nextMessage("result"))
 
 	require(t, status == http.StatusInternalServerError, "the panicking job answered %d; want 500", status)
+	require(t, logged.has("job_1", "panicked", "dialled with [REDACTED]"), "the copy logged %q; want the panic logged with the job's secret cut", logged.all())
+}
+
+func TestRun_AResultHasTheJobsSecretsCutFromItsTextAndCarriesItsOutputsAsTheHandlerWroteThem(t *testing.T) {
+	const secret = "hunter2-database-password"
+	platform := newFakePlatform(t, "code-1")
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "secretInputs": map[string]any{"dbPassword": secret}})))
+	answer, _ := json.Marshal(contract.Response{Outputs: map[string]string{"host": "db"}, SecretOutputs: map[string]string{"password": secret},
+		Error: "dialled with " + secret, StatusDetail: "at " + secret, LastError: "was " + secret, Resources: map[string]contract.ResourceOutcome{"r": {Ensure: &contract.CallOutcome{
+			Error: "refused " + secret, StatusDetail: "at " + secret, Findings: []contract.Finding{{Kind: contract.FindingBlocker, Text: "uses " + secret, Fix: "rotate " + secret}}}}}})
+
+	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(answer) }), platform.config("code-1", keyFile(t)))
+	_, body := resultOf(t, platform.nextMessage("result"))
+
+	var got contract.Response
+	require(t, json.Unmarshal(body, &got) == nil && got.Resources["r"].Ensure != nil, "the result body %s does not decode", body)
+	require(t, strings.Count(string(body), secret) == 1, "the result carried %s; want the secret in its secret output alone", body)
+	require(t, got.SecretOutputs["password"] == secret && got.Outputs["host"] == "db", "the result carried outputs %v and secret outputs %v; want them as the handler wrote them", got.Outputs, got.SecretOutputs)
 }
 
 func TestRun_AFetchedJobIsAnsweredWithTheStatusAndBodyTodaysCallAnswers(t *testing.T) {

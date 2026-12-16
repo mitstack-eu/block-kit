@@ -31,6 +31,7 @@ type fakeJob struct {
 // taken is one request the fake platform took, its body decoded as a JSON object when it is one.
 type taken struct {
 	path, query, auth string
+	header            http.Header
 	raw               []byte
 	body              map[string]any
 	enrolment         string
@@ -128,7 +129,7 @@ func (p *fakePlatform) awaitFetches(n int) {
 
 func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
-	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), raw: raw}
+	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), header: r.Header.Clone(), raw: raw}
 	_ = json.Unmarshal(raw, &rec.body)
 	if r.URL.Path != "/v1/agent/enrol" {
 		rec.enrolment = p.copyOf(r.Header.Get("Authorization"))
