@@ -144,6 +144,7 @@ func TestEmbeddedFrontends_NamesTheNodeVersionTheFirstFrontendDeclaresOrTheKitsD
 
 // The proof the template needs: the Go build and tests of a module embedding a frontend fail before the frontend is built and pass once it is.
 func TestEmbeddedFrontends_BuildsEachFrontendSoTheTemplatesBuildAndTestPassesItsEmbed(t *testing.T) {
+	t.Parallel()
 	f := newFrontendRun(t, append(goModule("", "example.com/m"), embeddingPackage("ui.go", "all:ui/dist"), writes("ui/package.json", builtFrontend), writes("ui/package-lock.json", "{}\n"))...)
 	g := newGateRun(t, f.repo, []string{"golangci-lint"})
 	g.answer("golangci-lint", "", "0")

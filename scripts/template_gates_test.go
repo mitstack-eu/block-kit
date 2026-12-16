@@ -183,6 +183,7 @@ func writePin(t *testing.T, line string) string {
 const nolint = "/" + "/nolint"
 
 func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		repo   []change
@@ -222,6 +223,7 @@ func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t 
 }
 
 func TestScanSource_RunsGitleaksWithTheKitsConfigOverTheRangeAndRefusesALeak(t *testing.T) {
+	t.Parallel()
 	repo, shas := gitRepo(t, writes("README.md", "# app\n"), writes("main.go", "package main\n"))
 	out := t.TempDir()
 	cases := []struct {
@@ -262,6 +264,7 @@ func TestScanSource_RunsGitleaksWithTheKitsConfigOverTheRangeAndRefusesALeak(t *
 }
 
 func TestScanSource_GitleaksScansOnlyCommitsAndNeverTheWholeTree(t *testing.T) {
+	t.Parallel()
 	const gone = "ffffffffffffffffffffffffffffffffffffffff"
 	repo, shas := gitRepo(t, writes("README.md", "# app\n"), writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n"))
 	single, root := gitRepo(t, writes("main.go", "package main\n"))
@@ -308,6 +311,7 @@ func TestScanSource_GitleaksFailsADefaultBranchItCannotFind(t *testing.T) {
 }
 
 func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing.T) {
+	t.Parallel()
 	repo, _ := gitRepo(t, writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n\ngo 1.26\n"),
 		writes("Dockerfile", "FROM scratch\n"), writes(".github/workflows/ci.yml", "on: push\n"), writes("run.sh", "#!/bin/sh\necho hi\n"))
 	cases := []struct {
@@ -353,6 +357,7 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 
 // The real zizmor runs here, since only it decides which files it reads.
 func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t *testing.T) {
+	t.Parallel()
 	const clean = "name: ci\non: push\npermissions: {}\njobs:\n  a:\n    name: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
 	const action = "name: a\ndescription: a\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-go@v5\n"
 	unpinned := strings.Replace(clean, "run: echo", "uses: actions/setup-go@v5", 1)
@@ -402,6 +407,7 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 }
 
 func TestScanSource_StopsWhenZizmorCollectedNothingThoughAFileItReadsIsTracked(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{".github/workflows/é.yaml", "setup/action.yaml", ".github/dependabot.yml", ".pre-commit-config.yaml", ".pre-commit-hooks.yaml"} {
 		repo, _ := gitRepo(t, writes(path, "on: push\n"))
 		g, _ := scannerStub(t, repo, "zizmor", "", "3")
@@ -436,6 +442,7 @@ func emptyFlag(args []string, flag string) bool {
 }
 
 func TestScanSource_JudgesAScannerByItsExitItsReportAndWhatItRead(t *testing.T) {
+	t.Parallel()
 	repo, _ := gitRepo(t, writes("main.go", "package main\n"), writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", "FROM scratch\n"))
 	const vulnerable = `{"results":[{"source":{"path":"go.mod"},"packages":[{"package":{"name":"golang.org/x/text","version":"0.2.0"},"vulnerabilities":[{"id":"GO-2026-7"}],"groups":[]}]}]}`
 	cases := []struct {
@@ -503,6 +510,7 @@ func goModule(dir, module string) []change {
 }
 
 func TestBuildGo_BuildsVetsLintsAndTestsEveryModuleAgainstTheFloor(t *testing.T) {
+	t.Parallel()
 	failing := writes("nested/m_test.go", "package m\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { t.Fatal(\"broken on purpose\") }\n")
 	cases := []struct {
 		name, floor, lintExit string
@@ -538,6 +546,7 @@ func TestBuildGo_BuildsVetsLintsAndTestsEveryModuleAgainstTheFloor(t *testing.T)
 }
 
 func TestScanGovulncheck_FailsAModuleCallingAVulnerableFunction(t *testing.T) {
+	t.Parallel()
 	const called = `{"finding":{"osv":"GO-2026-7","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}`
 	cases := []struct {
 		name, report string
@@ -575,6 +584,7 @@ func TestScanGovulncheck_FailsAModuleWhoseScanExitedWithAnError(t *testing.T) {
 }
 
 func TestImageGates_FailsAnImageWhoseScanExitedWithAnErrorAndReadsNoTrivyFileWhereItRuns(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, exit string
 		wantExit   int
@@ -620,6 +630,7 @@ func TestSignImages_FailsADigestListHoldingAnImageNotNamedByDigest(t *testing.T)
 const fixableImage = `{"Results":[{"Target":"app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}]}]}`
 
 func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnlyAPassingImageToPush(t *testing.T) {
+	t.Parallel()
 	const app, prebuilt, clean, sbom = `{"name":"app","dockerfile":"Dockerfile","context":"."}`, `{"name":"app","image":"app:c0ffee"}`, `{"Results":[]}`, `{"bomFormat":"CycloneDX","components":[]}`
 	cases := []struct {
 		name, spec, report, sbom, check, scanned string
@@ -678,6 +689,7 @@ func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnl
 }
 
 func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *testing.T) {
+	t.Parallel()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
 	cases := []struct {
@@ -834,6 +846,7 @@ func gitSpy(t *testing.T, bin string) {
 }
 
 func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNamedCommitWithNoStoredCredential(t *testing.T) {
+	t.Parallel()
 	repo, shas := gitRepo(t, writes("main.go", "package main\n"), writes("README.md", "later\n"))
 	server := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(server, "owner"), 0o755); err != nil {
@@ -906,6 +919,7 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 var toolsModule = writes("tools/go.mod", "module example.com/tools\n\ngo 1.26\n\ntool golang.org/x/text/cmd/gotext\n\nrequire golang.org/x/text v0.3.7 // indirect\n")
 
 func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.T) {
+	t.Parallel()
 	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
 	g := newGateRun(t, repo, []string{"golangci-lint"})
 	g.answer("golangci-lint", "", "0")
@@ -916,6 +930,7 @@ func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.
 }
 
 func TestBuildGo_RunsTheTestsUnderTheRaceDetectorOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	raceOnly := writes("race_test.go", "//go:build race\n\npackage m\n\nimport \"testing\"\n\nfunc TestUnderTheRaceDetector(t *testing.T) { t.Fatal(\"built with the race detector\") }\n")
 	for race, naming := range map[string][]string{"true": {"built with the race detector"}, "false": nil} {
 		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), raceOnly)...)
@@ -931,6 +946,7 @@ func TestBuildGo_RunsTheTestsUnderTheRaceDetectorOnlyWhenAsked(t *testing.T) {
 var coverageOutput = regexp.MustCompile(`(?m)^coverage=\d+\.\d$`)
 
 func TestBuildGo_WritesTheJoinedCoverageAsAnOutputWhetherOrNotItMeetsTheFloor(t *testing.T) {
+	t.Parallel()
 	var figures [2]string
 	for i, floor := range []string{"0", "99"} {
 		repo, _ := gitRepo(t, goModule("", "example.com/m")...)
@@ -960,6 +976,7 @@ echo '{"config":{"scanner_name":"govulncheck"}}'
 `
 
 func TestScanGovulncheck_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.T) {
+	t.Parallel()
 	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
 	g := newGateRun(t, repo, []string{"govulncheck"})
 	g.stub("govulncheck", govulncheckStub)
@@ -970,6 +987,7 @@ func TestScanGovulncheck_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *
 }
 
 func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVersionWhenStrict(t *testing.T) {
+	t.Parallel()
 	const called = `{"finding":{"osv":"GO-2026-7","fixed_version":"v0.3.0","trace":[{"module":"golang.org/x/text","version":"v0.2.0","package":"golang.org/x/text/language","function":"Parse"}]}}`
 	const exception = "exceptions:\n  - rule: govulncheck:GO-2026-7\n    object: golang.org/x/text@v0.2.0\n    reason: r\n    proof: https://example.com/issue\n    expires: 9999-12-31\n"
 	for strict, naming := range map[string][]string{"true": {"GO-2026-7", "v0.3.0"}, "false": nil} {
@@ -984,6 +1002,7 @@ func TestScanGovulncheck_RefusesAnExceptionForACalledVulnerabilityWithAFixedVers
 }
 
 func TestScanSource_TrivyConfigMustReadEverySettingsFileOutsideATestdataOrTestsFolder(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ path, refusal string }{{"tests/y.tf", ""}, {"latests/Dockerfile", "zero files where 1 exist"}} {
 		repo, _ := gitRepo(t, writes("testdata/Dockerfile", "FROM scratch\n"), writes("policies/tests/case/Dockerfile", "FROM scratch\n"),
 			writes("a/testdata/x/main.tf", "resource \"x\" \"y\" {}\n"), writes(c.path, "FROM scratch\n"))
@@ -997,6 +1016,7 @@ func TestScanSource_TrivyConfigMustReadEverySettingsFileOutsideATestdataOrTestsF
 }
 
 func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWritablePath(t *testing.T) {
+	t.Parallel()
 	const app = `{"name":"app","dockerfile":"Dockerfile","context":"."`
 	const spec = app + `,"platform":"linux/arm64","build-args":{"WRITABLE_PATHS":"/data var/cache"},"writable-paths":["/data","var/cache"]}`
 	cases := []struct {
@@ -1046,6 +1066,7 @@ func TestImageGates_BuildsWithEachBuildArgAndProvesTheImagesUserCanWriteEveryWri
 }
 
 func TestImageGates_BuildsTheCommitsOwnFilesWithoutTheGitFolderAndStopsWhenItHasNone(t *testing.T) {
+	t.Parallel()
 	for context, want := range map[string]string{".": "./.gitattributes\n./Dockerfile\n./web/run.sh\nFROM scratch\n", "web": "./run.sh\nFROM scratch\n"} {
 		repo, _ := gitRepo(t, writes("Dockerfile", "FROM scratch\n"), writes("web/run.sh", "echo\n"), writes(".gitattributes", "run.sh export-ignore filter=lfs\n"))
 		writeFile(t, filepath.Join(repo, "Dockerfile"), "FROM uncommitted\n")
@@ -1086,6 +1107,7 @@ exit 0
 `
 
 func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnTheRecord(t *testing.T) {
+	t.Parallel()
 	golang := "sha256:" + strings.Repeat("a", 64)
 	metadata := `{"buildx.build.provenance":{"materials":[` +
 		`{"uri":"pkg:docker/docker/dockerfile@1?platform=linux%2Famd64","digest":{"sha256":"` + strings.Repeat("f", 64) + `"}},` +
@@ -1118,6 +1140,7 @@ func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnThe
 }
 
 func TestPushImages_KeepsAPrivatePushFromAnAnonymousReaderBeforeAndAfterIt(t *testing.T) {
+	t.Parallel()
 	const commit, denied, offline = "0123456789abcdef0123456789abcdef01234567", "UNAUTHORIZED: authentication required", `Get "https://ghcr.io/v2/example/app-404/tags/list": dial tcp: connection refused`
 	cases := []struct {
 		// before and after are the registry's refusals to an anonymous reader around the push; an empty one serves the read.
