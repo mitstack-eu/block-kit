@@ -27,10 +27,15 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.27.5'
-      - run: go vet ./...
-      # The Semgrep rule tests run once, verbosely in the next step, so the
-      # log names each rule's test as passing.
-      - run: go test -skip '^TestSemgrepRules_' ./...
+      - name: Time the scripts package's tests
+        run: |
+          nproc; grep -m1 'model name' /proc/cpuinfo; free -g | head -2
+          go test -count=1 -json -timeout 40m -skip '^TestSemgrepRules_' ./scripts > "$RUNNER_TEMP/s.json" || true
+          jq -r 'select(.Action=="pass" or .Action=="fail") | select(.Test==null) | "PACKAGE \(.Action) \(.Elapsed)"' "$RUNNER_TEMP/s.json"
+          jq -r 'select(.Action=="pass" or .Action=="fail") | select(.Test!=null) | "\(.Elapsed) \(.Action) \(.Test)"' "$RUNNER_TEMP/s.json" | sort -rn | head -80
+          jq -r 'select(.Action=="pass" or .Action=="fail") | select(.Test!=null) | select(.Test|contains("/")|not) | .Elapsed' "$RUNNER_TEMP/s.json" | awk '{s+=$1} END {print "SUM-TOP-LEVEL", s}'
+      - name: Stop after the timing
+        run: exit 1
       - name: Test each Semgrep rule against its test file
         run: go test -v -count=1 -run '^TestSemgrepRules_' ./scripts
       # The job main requires runs it, so the kit's own pull requests meet
