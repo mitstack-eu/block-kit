@@ -37,6 +37,7 @@ cp "$report" "$out"
 `
 
 func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBaseCommit(t *testing.T) {
+	t.Parallel()
 	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
 	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
 	sibling := gobinary("usr/local/bin/tool", "github.com/acme/tool", "CVE-2026-21")
@@ -76,6 +77,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			modPath, mod, image := "go.mod", goMod, spec
 			if c.modPath != "" {
 				modPath = c.modPath
@@ -139,6 +141,7 @@ exit 0
 `
 
 func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhateverItsLanguage(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("c", 64)
 	npm := func(layer string) string {
 		return `{"Results":[{"Target":"Node.js","Class":"lang-pkgs","Type":"node-pkg","Vulnerabilities":[` +
@@ -176,6 +179,7 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			from := "FROM " + c.from + ":22@" + digest + "\n"
 			if c.tagOnly {
 				from = "FROM " + c.from + ":22\n"
@@ -237,6 +241,7 @@ func hashingSha256sum(t *testing.T) string {
 }
 
 func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtBothCommits(t *testing.T) {
+	t.Parallel()
 	rustAt := func(extraTargets int, ids ...string) string {
 		var v []string
 		for _, id := range ids {
@@ -304,6 +309,7 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			url := upstream
 			if c.url != "" {
 				url = c.url
@@ -346,6 +352,7 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 }
 
 func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *testing.T) {
+	t.Parallel()
 	config := func(file string) string {
 		return `{"Results":[{"Target":"` + file + `","Class":"config","Misconfigurations":[{"ID":"KSV-0041","Status":"FAIL","Severity":"HIGH"}]}]}`
 	}
@@ -362,6 +369,7 @@ func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			repo, shas := gitRepo(t, writes(c.file, "kind: Pod\n"), writes(c.file, "kind: Pod\nmetadata: {}\n"))
 			g := newGateRun(t, repo, []string{"trivy"})
 			g.stub("trivy", stubTrivyByTarget)
@@ -389,6 +397,7 @@ exit 3
 `
 
 func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
+	t.Parallel()
 	carried := finding{"vuln", "usr/bin/app", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}
 	added := finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"}
 	cases := []struct {
@@ -410,6 +419,7 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			cache, bin, log := t.TempDir(), t.TempDir(), t.TempDir()
 			writeFile(t, filepath.Join(cache, "block-kit", "trivy-0.76.0", "trivy"), stubTrivyByImage)
 			writeFile(t, filepath.Join(bin, "docker"), stubDocker)
@@ -429,6 +439,7 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 }
 
 func TestScanRange_NamesTheCommitsOnlyAnEventWithAKnownBaseBrings(t *testing.T) {
+	t.Parallel()
 	const base, head = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	cases := []struct{ name, event, before, ref, want string }{
 		{"a pull request names its base and head", "pull_request", "", "refs/pull/1/merge", "SCAN_RANGE=" + base + ".." + head},
@@ -439,6 +450,7 @@ func TestScanRange_NamesTheCommitsOnlyAnEventWithAKnownBaseBrings(t *testing.T) 
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			env := filepath.Join(t.TempDir(), "env")
 			writeFile(t, env, "")
 
