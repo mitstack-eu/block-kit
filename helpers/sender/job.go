@@ -75,9 +75,10 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 	r := &running{job: j, cancel: cancel}
 	r.accepted.Store(c.cfg.Clock.Now().UnixNano())
 	req, err := contract.DecodeRequest(j.Body)
+	var secrets []string
 	cut := func(msg *contract.Message) { events.CutWhole(msg) }
 	if err == nil {
-		secrets := req.SecretValues().All()
+		secrets = req.SecretValues().All()
 		cut = func(msg *contract.Message) { events.CutMessage(msg, secrets...) }
 	} else {
 		c.cfg.Logf("sender: job %s: its body does not decode, so its events carry no text", j.Job)
@@ -89,14 +90,14 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 		c.renew(ctx, r)
 	}()
 
-	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j)
+	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j, secrets)
 	cancel()
 	renewing.Wait()
-	c.sendResult(runCtx, r, status, body)
+	c.sendResult(runCtx, r, status, cutResult(body, secrets))
 }
 
 // call answers what the handler answers, a logs read within LogsDeadline, and 500 for a handler that panics, as net/http's server answers one.
-func (c *copyClient) call(ctx context.Context, h http.Handler, j job) (int, []byte) {
+func (c *copyClient) call(ctx context.Context, h http.Handler, j job, secrets []string) (int, []byte) {
 	path := "/hook"
 	if j.Operation == "logs" || j.Operation == "log-values" {
 		path = "/logs"
@@ -119,7 +120,7 @@ func (c *copyClient) call(ctx context.Context, h http.Handler, j job) (int, []by
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
-				detail, _ := events.CutSecrets(fmt.Sprint(p))
+				detail, _ := events.CutSecrets(fmt.Sprint(p), secrets...)
 				c.cfg.Logf("sender: job %s: the handler panicked: %s", j.Job, detail)
 				rec = &recorder{status: http.StatusInternalServerError}
 			}
