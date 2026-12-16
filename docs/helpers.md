@@ -243,13 +243,18 @@ an advisory event to the request's events callback, the URL and token the
 platform puts in every request. They do nothing when the request carries no
 callback.
 
-`events.ScrubDetail` cuts each secret shape the kit knows from a detail before
-it leaves the process. The shapes are a `key=value` pair whose key names a
-secret, a bearer token, a JSON web token, a private key block, a GitHub, AWS,
-Stripe or Slack token, and the password in a URL. `events.CutSecrets(text,
-secrets...)` is that one filter. It also cuts each value of four characters or
-more you pass it, and returns how many cuts it made. The platform runs the same
-function on every message a copy sends.
+An event is advisory: the platform shows it, and no decision waits on it.
+`events.ScrubDetail` cuts each `key=value` or `key: value` pair whose key names
+a secret from a detail before the callback sends it.
+
+`events.CutSecrets(text, secrets...)` is the kit's one secret filter for a
+message a copy sends, which [Fetching a copy's jobs from the
+platform](#fetching-a-copys-jobs-from-the-platform) describes. It cuts each
+value of four characters or more you pass it, then each secret shape it knows,
+and returns how many cuts it made. The shapes are those pairs, a bearer token,
+a JSON web token, a private key block, a GitHub, AWS, Stripe or Slack token,
+and the password in a URL. The callback keeps the narrower `ScrubDetail`, so an
+operator with no enrolment sends the events it sent before.
 
 Each event carries a `sequence`, a whole number the helper sets, so your code
 passes nothing for it. Every call the platform sends carries an idempotency
@@ -294,9 +299,15 @@ each commit it lands on a host's repository this way.
 
 `helpers/sender` lets a copy of your operator fetch its own jobs from the
 platform and send back each answer, so the platform never has to open a
-connection to it. A copy is one running process of your operator. A copy with
-no enrolment behaves as it does today: `sender.Run` returns at once, and the
-platform keeps calling its `/hook`.
+connection to it. A copy is one running process of your operator. A job is one
+signed request the platform would otherwise send to the operator's `/hook` as
+a webhook call. A copy with no enrolment keeps serving those webhook calls
+unchanged: `sender.Run` returns at once, and the platform keeps calling its
+`/hook`.
+
+The platform's send route takes `result` and `renew` messages today. It takes
+the event messages below once its own change lands, so until then the sender
+logs each event the platform refuses and carries on with the job.
 
 ### Starting the sender
 
@@ -316,7 +327,7 @@ service-account token, since the platform enrols no copy with one.
 | Setting | What it holds |
 |---|---|
 | `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
-| `MITSTACK_ENROLMENT_CODE` | The one-hour code the console issues for your block's release |
+| `MITSTACK_ENROLMENT_CODE` | The one-hour code an admin of the block's org asks for in the mitstack console, the API or MCP, for one block and version |
 | `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
 
 `sender.Run` refuses an origin that is not https, a code with no key file, and
@@ -326,14 +337,17 @@ a key file another user can read, all before it sends any request.
 
 1. With a code and no stored key, the copy makes an Ed25519 key pair.
 2. It sends the public half and the code to `POST /v1/agent/enrol`.
-3. It writes the private key and the enrolment id the platform answers to the
-   key file, with mode 0600.
+3. It writes the private key, the enrolment id the platform answers and a hash
+   of the code to the key file, with mode 0600.
 4. From then on the key proves the copy, so a restart after the code's hour
    keeps its enrolment.
+5. A copy given a different code enrols again, so a new release deployed with
+   its own code fetches that release's jobs. A copy that keeps the old code
+   keeps the old release's enrolment until that release leaves use.
 
 A refused code ends `sender.Run` with `sender.ErrEnrolmentRefused`, and the
-copy logs that it needs a new enrolment code. The enrol request looks like
-this:
+copy logs that it needs a new enrolment code. The enrol request carries the
+code and the public key alone, with no header:
 
 ```json
 {"code": "<the console's code>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04"}
@@ -341,18 +355,25 @@ this:
 
 ### How a copy serves a job
 
+The platform keeps one line of waiting jobs for each release. A copy that
+takes a job holds a claim on it, a numbered hold that lapses unless renewed.
+
 1. The copy asks `POST /v1/agent/fetch`, carrying nothing but a token its key
    signs. The platform alone decides which release's line the copy reaches.
 2. The platform holds that request up to 50 seconds while no job waits. That
-   held request is the loop's only wait, so the copy never asks on a timer.
-3. A job arrives as the signed body today's call carries. The sender runs it
-   through your handler inside the process, at `/hook`, or at `/logs` for a
-   logs read, which has 10 seconds as it does today.
+   held request is the loop's wait, so the copy never asks on a timer. An empty
+   answer that comes back within a second waits a second before the next ask.
+3. A job arrives as the signed body the webhook call would carry. The sender
+   runs it through your handler inside the process, at `/hook`, or at `/logs`
+   for a logs read, which has 10 seconds as the webhook call does. A handler
+   that panics answers 500.
 4. While the job runs, the sender renews its claim every 20 seconds. A claim
-   lasts 60 seconds, so a copy that dies returns its jobs to the line within a
-   minute.
+   lasts 60 seconds from the last message the platform took, so a copy that
+   dies returns its jobs to the line within a minute. A copy whose messages
+   the platform has taken none of for 60 seconds stops the job, since the
+   platform hands it to another copy.
 5. The sender sends your handler's status and body back as the job's result,
-   which the platform treats as today's answer.
+   which the platform treats as the webhook call's answer.
 
 A copy holds at most eight jobs, `sender.MaxJobs`, and asks for no other until
 it answers one.
@@ -363,7 +384,9 @@ An event your code emits through `helpers/events` during a fetched job goes to
 `POST /v1/agent/send` as a message, in place of the request's events callback.
 The sender runs `events.CutMessage` on each message first. It cuts every secret
 value the job's request carries, and every secret shape, from the text and
-from each fact that holds text. A progress message looks like this:
+from each fact that holds text. When the job's body does not decode, its secret
+values cannot be read, so `events.CutWhole` replaces all that text. A progress
+message looks like this:
 
 ```json
 {"kind": "progress", "job": "job_8f2c", "claim": 2, "sequence": 1797426820503582,
@@ -371,8 +394,8 @@ from each fact that holds text. A progress message looks like this:
 ```
 
 A message's `kind` says what it reports, and its facts are named values beside
-its text. `contract.CheckFacts` holds the facts each `kind` may carry, and the
-platform refuses a message whose facts fail it:
+its text. `contract.CheckFacts` holds the facts each `kind` may carry, so the
+platform can refuse a message whose facts fail it:
 
 | A message of `kind` | May carry |
 |---|---|
@@ -384,10 +407,13 @@ platform refuses a message whose facts fail it:
 ### When the platform cannot answer
 
 A fetch, an enrolment or a result that the network or a 5xx answer fails is
-asked again after a wait. The wait starts at one second and doubles up to a
-minute. A result is sent again only while its claim can still hold. A 401 on a
-fetch ends `sender.Run`, since the copy's enrolment is gone. A 409 on any
-message stops the job, since another copy holds it now.
+asked again after a wait. A fetch answered 403, while the release has no
+verified release record, or 429 is asked again the same way. The wait starts at
+one second and doubles up to a minute. A result is sent again only while its
+claim can still hold. A 401 on a fetch ends `sender.Run`, since the copy's
+enrolment is gone. A 409 on any message stops the job, since the claim it was
+sent under is no longer current. An event the platform refuses is logged and
+not sent again.
 
 The code lives in `helpers/sender/sender.go`, `enrol.go` and `job.go`, and
 `helpers/sender/sender_test.go` drives it against a fake of the platform's

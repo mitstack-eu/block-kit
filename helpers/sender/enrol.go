@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,13 +19,19 @@ import (
 	"time"
 )
 
-// storedKey is what the key file holds: the copy's private key and the enrolment it proves.
+// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and a hash of the code that made it, so a new code enrols the copy again.
 type storedKey struct {
 	EnrolmentID string             `json:"enrolmentId"`
 	PrivateKey  ed25519.PrivateKey `json:"privateKey"`
+	CodeHash    string             `json:"codeHash"`
 }
 
-// loadKey answers nil when no key is stored, and refuses a file another user could read, since it holds the copy's private key.
+func codeHash(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+// loadKey answers nil when no key is stored, and refuses a file that is not a regular file only its owner can access, since it holds the copy's private key.
 func loadKey(path string) (*storedKey, error) {
 	if path == "" {
 		return nil, nil
@@ -43,7 +51,10 @@ func loadKey(path string) (*storedKey, error) {
 		return nil, fmt.Errorf("sender: reading the key file: %w", err)
 	}
 	var k storedKey
-	if err := json.Unmarshal(raw, &k); err != nil || k.EnrolmentID == "" || len(k.PrivateKey) != ed25519.PrivateKeySize {
+	if err := json.Unmarshal(raw, &k); err != nil {
+		return nil, fmt.Errorf("sender: the key file %s does not decode: %w", path, err)
+	}
+	if k.EnrolmentID == "" || len(k.PrivateKey) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("sender: the key file %s holds no enrolment and private key", path)
 	}
 	return &k, nil
@@ -53,7 +64,7 @@ func loadKey(path string) (*storedKey, error) {
 func saveKey(path string, k storedKey) error {
 	raw, err := json.Marshal(k)
 	if err != nil {
-		return err
+		return fmt.Errorf("sender: encoding the key file: %w", err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".sender-key-*")
 	if err != nil {
@@ -88,7 +99,7 @@ type enrolRequest struct {
 	Version   string `json:"version,omitempty"`
 }
 
-// enrol makes the copy's key pair, enrols its public half with the code and stores both, waiting out a platform that cannot answer.
+// enrol makes the copy's key pair, enrols its public half with the code and stores the private key with the enrolment it proves, waiting out a platform that cannot answer.
 func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -123,9 +134,9 @@ func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 		if err := json.Unmarshal(raw, &answer); err != nil || answer.EnrolmentID == "" {
 			return nil, fmt.Errorf("sender: the platform's enrolment answer names no enrolment: %s", describe(status, raw, err))
 		}
-		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv}
+		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv, CodeHash: codeHash(c.cfg.EnrolmentCode)}
 		if err := saveKey(c.cfg.KeyFile, k); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("sender: enrolled as %s, but its key was not stored, so a restart needs a code again: %w", answer.EnrolmentID, err)
 		}
 		c.cfg.Logf("sender: enrolled as %s", answer.EnrolmentID)
 		return &k, nil
@@ -158,7 +169,6 @@ func (c *copyClient) copyToken() (string, error) {
 // maxAnswerBytes bounds what the copy reads of any answer, far above a job's largest body.
 const maxAnswerBytes = 16 << 20
 
-// post sends body to path, as the enrolled copy when token is set, and reads the answer within timeout.
 func (c *copyClient) post(ctx context.Context, path, token string, body []byte, timeout time.Duration) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -181,7 +191,7 @@ func (c *copyClient) post(ctx context.Context, path, token string, body []byte, 
 	return resp.StatusCode, raw, err
 }
 
-// describe names a failed call for a log line, with at most the first 200 bytes of what the platform answered.
+// describe names a failed call for a log line, trimming the platform's answer so a long one cannot flood the log.
 func describe(status int, raw []byte, err error) string {
 	if err != nil {
 		return err.Error()

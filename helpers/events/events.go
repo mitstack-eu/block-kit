@@ -1,4 +1,4 @@
-// Package events, an optional helper, lets an operator push advisory lifecycle events back to mitstack's ingest endpoint, as a no-op when the envelope carries no callback.
+// Package events, an optional helper, lets an operator emit advisory lifecycle events to the request's events callback, or to a sink when one is set, and does nothing when neither is.
 package events
 
 import (
@@ -167,15 +167,17 @@ type secretShape struct {
 // secretShapes runs a private key block first, so no shorter shape splits one and leaves the rest readable.
 var secretShapes = []secretShape{
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), 0, redacted},
-	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s@/]+)@`), 1, redacted},
+	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(\S+?)@[^\s@/]+(?:[/\s]|$)`), 1, redacted},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`), 0, redacted},
 	{regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}`), 0, redacted},
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), 0, redacted},
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), 0, redacted},
 	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0, redacted},
 	{regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)`), 1, redacted},
-	{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted},
+	assignment,
 }
+
+var assignment = secretShape{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted}
 
 // CutSecrets is the one secret filter: it cuts each of secrets the text holds, then each secret shape, and counts the cuts it made.
 func CutSecrets(text string, secrets ...string) (string, int) {
@@ -232,8 +234,20 @@ func CutMessage(msg *contract.Message, secrets ...string) []string {
 	return fields
 }
 
-// ScrubDetail cuts every secret shape from a detail before it leaves the process.
+// CutWhole replaces msg's text and each text fact its kind declares with the marker, for a job whose secret values cannot be read.
+func CutWhole(msg *contract.Message) {
+	if msg.Text != "" {
+		msg.Text = redacted
+	}
+	for _, name := range contract.TextFacts(msg.Kind) {
+		if _, ok := msg.Facts[name]; ok {
+			msg.Facts[name] = redacted
+		}
+	}
+}
+
+// ScrubDetail cuts only secret-shaped assignments from a detail for the events callback, so a copy with no enrolment sends the events it sent before CutSecrets existed.
 func ScrubDetail(detail string) string {
-	text, _ := CutSecrets(detail)
+	text, _ := assignment.cut(detail)
 	return text
 }

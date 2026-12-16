@@ -82,6 +82,10 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 		return err
 	}
 	c := &copyClient{cfg: cfg, origin: origin}
+	if stored != nil && cfg.EnrolmentCode != "" && stored.CodeHash != codeHash(cfg.EnrolmentCode) {
+		cfg.Logf("sender: this copy was given a new enrolment code, so it enrols again")
+		stored = nil
+	}
 	if stored == nil {
 		if stored, err = c.enrol(ctx); err != nil {
 			return err
@@ -122,7 +126,7 @@ type copyClient struct {
 	expires time.Time
 }
 
-// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs, and the platform's held answer is its only wait.
+// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, or on a back-off after an answer it could not use.
 func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
@@ -134,6 +138,7 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		case <-ctx.Done():
 			return nil
 		}
+		asked := c.cfg.Clock.Now()
 		j, err := c.fetch(ctx)
 		switch {
 		case ctx.Err() != nil:
@@ -151,6 +156,9 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		backOff.reset()
 		if j == nil {
 			<-slots
+			if c.cfg.Clock.Now().Sub(asked) < FirstBackOff && !backOff.wait(ctx) {
+				return nil
+			}
 			continue
 		}
 		jobs.Add(1)
