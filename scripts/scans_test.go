@@ -103,6 +103,18 @@ func runBash(t *testing.T, env []string, args ...string) (string, int) {
 	return "", 0
 }
 
+// A runner exports no GOCACHE, so Go would place its build cache under a test's XDG_CACHE_HOME and every gate's Go build start cold.
+func TestRunBash_KeepsTheRunsGoBuildCacheWhenATestMovesTheCacheHome(t *testing.T) {
+	t.Setenv("GOCACHE", "")
+	home := t.TempDir()
+
+	out, exit := runBash(t, []string{"XDG_CACHE_HOME=" + home}, "-c", "go env GOCACHE")
+
+	if exit != 0 || strings.HasPrefix(out, home) {
+		t.Errorf("go env GOCACHE = %q (exit %d); want the run's own build cache, not one under the test's %s", out, exit, home)
+	}
+}
+
 func TestScanSecrets_FailsNamingTheCommitThatAddedAKey(t *testing.T) {
 	repo, shas := gitRepo(t,
 		writes("README.md", "# block\n"),
