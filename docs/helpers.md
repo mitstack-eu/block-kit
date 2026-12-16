@@ -318,13 +318,18 @@ an answer of 400 whose text reads
 `the message must be a JSON object with job, claim and kind`.
 
 The kit cannot tell you when that platform release ships, so test for it on a
-scratch release, a version of your block that only a test app of your own uses:
+scratch block, your block published under an id of its own that no app uses
+yet. A subscribe takes a block's current release, so a scratch version of your
+own block would reach every app that upgrades. The steps below use the tools of
+mitstack's MCP server, which the next section explains how to reach:
 
-1. Deploy a copy of the scratch release whose handler calls
-   `events.EmitProgress` during a subscribe.
-2. Enrol that copy with a code of its own.
-3. Subscribe the test app to the scratch release, so its subscribe reaches the
-   copy as a fetched job.
+1. Publish the scratch block with a handler that calls `events.EmitProgress`
+   during a subscribe, and deploy a copy of its release.
+2. Enrol that copy with a code of its own, asked for under the scratch block's
+   id.
+3. Create a test app with the tool `create_app`. Then call the tool
+   `subscribe` with the scratch block's id as `blockId` and the test app's id
+   as `appId`, so the subscribe reaches the copy as a fetched job.
 4. Once the subscription settles, read the copy's log. A refusal line means the
    platform still refuses event messages. No refusal means it takes them, and
    only then give a copy of a release in use a code.
@@ -345,7 +350,9 @@ go func() {
 }()
 ```
 
-`sender.ConfigFromEnv` reads three settings. It reads no Kubernetes
+An org is the account on mitstack that owns your block, and each person in it
+holds a role. An org admin is a person whose role in the block's org is owner
+or admin. `sender.ConfigFromEnv` reads three settings. It reads no Kubernetes
 service-account token, the credential Kubernetes mounts into each pod, since
 the platform enrols no copy with one.
 
@@ -355,13 +362,13 @@ the platform enrols no copy with one.
 | `MITSTACK_ENROLMENT_CODE` | The one-hour code for one block and version, which only an org admin can ask for |
 | `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
 
-An org is the account on mitstack that owns your block, and each person in it
-holds a role. An org admin is a person whose role in the block's org is owner
-or admin. To ask for a code, the admin connects an MCP client, such as an AI
-assistant, to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and
-signs in through the browser as themselves. The server's tool
-`create_agent_enrolment_code` then takes the block's id and the version, and
-answers the code. The API route behind it is
+To ask for a code, the admin connects an MCP client, such as an AI assistant,
+to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and signs in
+through the browser as themselves. The tool `list_blocks` gives each block's
+`id`. The tool `create_agent_enrolment_code` then takes that id and the
+version, and answers the code. The admin hands the code to whoever deploys the
+copy, who sets it as `MITSTACK_ENROLMENT_CODE` within its hour. The API route
+behind that tool is
 `POST /v1/blocks/{id}/versions/{version}/agent-enrolment-codes`. It refuses an
 org token, a token that names no person, since its record names the admin who
 asked.
@@ -471,8 +478,8 @@ Your operator's code sends the first three kinds, through
 `unhealthy` message would also come from your operator's code, to report that
 one of its resources has failed and have the platform judge that resource's
 health at once. No function in `helpers/events` sends it yet, so no copy sends
-one today. It is apart from `contract.Unhealthy`, the field a resource's call
-outcome fills in within a result.
+one today. It is apart from `contract.Unhealthy`, the field your handler fills
+in on a resource's call outcome within a result.
 
 ### When the platform cannot answer
 
