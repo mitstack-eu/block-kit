@@ -744,9 +744,17 @@ that comes sooner still applies. The error says what `Close` could not delete.
 ### What the stand-in answers
 
 Three routes, the enrolment digest `PUT` and the two node report `GET` routes,
-answer only under the stand-in's token, which is `standIn.Token`. `Start` makes it fresh
-for each run, and your test sends it as the bearer token, in the
-`Authorization: Bearer` header.
+answer only under the stand-in's token, which is `standIn.Token`. `Start`
+makes it fresh for each run, and your test sends it as the bearer token, in
+the `Authorization: Bearer` header.
+
+The other two routes are called by the sender, the program `send-report.py`
+that the kit's `helpers/reportsender` puts on your block's server. Its timer
+is a systemd timer on the server that runs it once at first boot and then
+every five minutes. Your block's server has neither until your block's own
+server code writes `reportsender`'s files into the server's cloud-init, as
+[Sending a server's own report](helpers.md#sending-a-servers-own-report)
+describes and the example below shows.
 
 | Route | Who calls it | What it answers |
 |---|---|---|
@@ -754,7 +762,7 @@ for each run, and your test sends it as the bearer token, in the
 | `POST /v1/cluster-enrolments` | The sender on your block's server, on its first timer run, and again each run until the stand-in accepts it or refuses it for good | A report token for the published digest, once. A token of another digest gets 401 `enrolment refused`, a spent one gets 409, and a body over 4 KiB gets 413 |
 | `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised`, and a report whose sender address the stand-in cannot read gets 500 and is not kept |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token`. This route answers 404 `subscription not found` for a subscription with no published digest |
-| `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, from the address `?from` names when given, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and this route too answers 404 `subscription not found` for a subscription with no published digest |
+| `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, a whole number of 0 or more, from the IP address `?from` names when given, written as dotted IPv4 or as IPv6, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and this route too answers 404 `subscription not found` for a subscription with no published digest |
 
 The report judgement follows the platform, which
 [Signing a node report](helpers.md#signing-a-node-report) describes. The first
@@ -802,14 +810,15 @@ import (
 	"encoding/base32"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/reportsender"
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
 )
 
-// makeServer and deleteServer stand for your block's own code that makes its server, with userData as its cloud-init user
-// data, and deletes it.
+// makeServer and deleteServer stand for your block's own code that makes its server in the scratch Hetzner project,
+// with userData as its cloud-init user data, and deletes it.
 var (
 	makeServer   func(ctx context.Context, userData []reportsender.File) (serverID int64, err error)
 	deleteServer func(ctx context.Context, serverID int64) error
@@ -851,7 +860,9 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	report, err := standIn.AwaitNodeReport(ctx, platformstandin.ReportWait{SubscriptionID: subscriptionID})
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	report, err := standIn.AwaitNodeReport(waitCtx, platformstandin.ReportWait{SubscriptionID: subscriptionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,14 +873,34 @@ func TestScratch_ServerEnrolsAndSignsItsReports(t *testing.T) {
 ```
 
 Block-kit does every step of the example except making and deleting the
-server, which are your test's. Put the same
-code your block's subscribe calls to make its server in place of `makeServer`,
-and its delete code in place of `deleteServer`. Give `makeServer` the value
-`files` as the server's cloud-init user data. That is the document the server
-runs once at first boot to write files and run commands.
-[Sending a server's own report](helpers.md#sending-a-servers-own-report) shows
-how `files` become `write_files` entries and how `reportsender.StartCommand`
-joins `runcmd`.
+server, which are your test's. Put the same code your block's subscribe calls
+to make its server in place of `makeServer`, and its delete code in place of
+`deleteServer`. Give `makeServer` the value `files` as the server's cloud-init
+user data. That is the document the server runs once at first boot to write
+files and run commands.
+
+`makeServer` must make the server in the scratch Hetzner project, with that
+project's token, the one `Start` reads from `platformstandin.TokenVariable`.
+`CutOutbound` makes its firewall in that project, and a Hetzner token reaches
+only its own project's servers, so it cannot cut a server in any other. When
+your block's server code takes the kit's Hetzner Cloud client, build it as
+`cloud.New(os.Getenv(platformstandin.TokenVariable))`, from
+`capabilities/hetzner/cloud`, and use the same client in `deleteServer`.
+
+`files` holds the sender and everything it needs on the server, the systemd
+timer that runs it included. `reportsender.StartCommand` is the one shell
+command that starts that timer. Your block's server code adds each file to
+cloud-init's `write_files` list and that command to its `runcmd` list, the
+commands cloud-init runs once the files are written.
+[Sending a server's own report](helpers.md#sending-a-servers-own-report)
+shows both.
+
+`ReadinessCheck` is a shell command of your block's that says whether its
+server is ready. The JSON object it prints becomes the report's `state`. The
+example's `echo` prints `{"ready": true}` every time, so its server always
+reports ready. A check that fails, by exiting non-zero or printing no JSON
+object, still sends a report, whose `state` holds only an `unreadable` member
+saying why, as in `{"unreadable": "the readiness check exited 3"}`.
 
 Your block's server carries your block's labels, not the run's, so `Close`
 does not delete it. The example's own `t.Cleanup` deletes it through
@@ -877,9 +908,17 @@ does not delete it. The example's own `t.Cleanup` deletes it through
 
 `AwaitNodeReport` returns when the report lands, since the stand-in holds the
 request open until then rather than your test asking again and again. It
-sets no limit of its own, so bound the wait by your test's own context. The
-first report comes about a second after the sender's timer starts, then one
-every `reportsender.ReportInterval`, five minutes.
+sets no limit of its own, so bound the wait with a context that has a
+deadline, as the example's `context.WithTimeout` does: `t.Context()` has none.
+When that context ends first, `AwaitNodeReport` returns an error that wraps
+the context's own, `context.DeadlineExceeded` for a timeout, so
+`errors.Is` tells it apart from a refusal, which names the status the
+stand-in answered.
+
+The sender's timer starts when cloud-init runs `reportsender.StartCommand`,
+once it has written the files at the server's first boot. The first report
+comes about a second later, then one every `reportsender.ReportInterval`,
+five minutes.
 
 The report it returns carries a `Sequence`, which counts the subscription's
 reports from 1, and `From`, the address the server sent it from. To wait for
@@ -889,6 +928,12 @@ none. When two servers report under one subscription, set `ReportWait.From`
 to one server's public address to wait for that server's report alone. The
 stand-in serves with nothing in front of it, so the address it sees is the
 server's own.
+
+`ReportWait.From` is a `netip.Addr`, such as
+`netip.MustParseAddr("203.0.113.5")`, and its zero value waits for a report
+from any address. On the route it is the `?from` query value, the address as
+text, IPv4 in dotted form or IPv6. An IPv4 address written in IPv6 form, as
+`::ffff:203.0.113.5`, matches the same server as `203.0.113.5`.
 
 `subscriptionID` is any id your test makes up, since the stand-in serves only
 your test. `enrolmentDigest` is the unpadded lowercase base32 SHA-256 of the
@@ -908,43 +953,114 @@ HCLOUD_SCRATCH_TOKEN=<scratch project token> go test -tags scratch -run TestScra
 ### Cutting a server's outbound traffic
 
 A test of what a server does when it cannot reach the platform calls
-`standIn.CutOutbound(ctx, serverID)`. It applies a firewall labelled with the
-run to that server, and returns once Hetzner has applied it. The firewall's
-one rule admits outbound ICMP, and Hetzner drops every outbound packet a
-firewall with an outbound rule does not admit, so every connection the server
-opens fails. `CutOutbound` gives up after five minutes, or sooner when your
-test's context has an earlier deadline, and its error names the server.
-`Close` removes the firewall from the server and deletes it, and leaves the
-server, which is your block's.
+`CutOutbound`:
 
-### Recording the connections a run opens
+```go
+func (s *Scratch) CutOutbound(ctx context.Context, serverID int64) error
+```
 
-On Linux, `platformstandin.CaptureConnects(during)` takes a function,
-`during`, which takes no arguments and returns nothing, and returns a
-`[]netip.AddrPort` and an error. It runs `during` with `strace` attached to
-your test's process. The slice holds the address
-and port of every connection any thread or child of the process opened
-meanwhile, whether or not it succeeded, so a test can check that its run
-called only the hosts it should. An address mapped from IPv4 into IPv6 comes
-back as plain IPv4.
+It applies a firewall labelled with the run to that server, and returns once
+Hetzner has applied it. The firewall's one rule admits outbound ICMP, and
+Hetzner drops every outbound packet a firewall with an outbound rule does not
+admit, so every connection the server opens fails. `CutOutbound` gives up
+after five minutes, or sooner when your test's context has an earlier
+deadline, and its error names the server. `Close` removes the firewall from
+the server and deletes it, and leaves the server, which is your block's.
 
-It needs `strace` on the machine. Many Linux kernels set the Yama security
-module's `ptrace_scope` to 1, under which only a process's ancestors may
-trace it. `strace` here is your test's child, so the capture calls
-`prctl(PR_SET_PTRACER)` to give that one `strace` leave to trace your test's
-process. Under a `ptrace_scope` of 2 or 3 no such leave helps, and the
-capture fails. It also fails without running `during` when `strace` has not
-attached 30 seconds after the capture started it, naming what `strace` said.
-And it fails when `strace` exits before `during` returns, since part of the
-run then went unrecorded. That holds for an interrupt another process sends
-while `during` runs, too.
+To prove the server stops reporting, cut it straight after a report, then
+wait for the next with `After` set to that report's `Sequence` and expect
+none. Continuing the example above, with `errors` imported:
+
+```go
+if err := standIn.CutOutbound(ctx, serverID); err != nil {
+	t.Fatal(err)
+}
+quiet, cancelQuiet := context.WithTimeout(ctx, 2*reportsender.ReportInterval)
+defer cancelQuiet()
+late, err := standIn.AwaitNodeReport(quiet, platformstandin.ReportWait{SubscriptionID: subscriptionID, After: report.Sequence})
+if !errors.Is(err, context.DeadlineExceeded) {
+	t.Errorf("after the cut, AwaitNodeReport = report %d, %v; want no report", late.Sequence, err)
+}
+```
+
+Two report intervals cover the sender's next run, even when systemd starts it
+up to a minute late.
+
+### Recording the connections your test opens
+
+`platformstandin.CaptureConnects` runs a function, `during`, with `strace`
+attached to your test's process:
+
+```go
+func CaptureConnects(during func()) ([]netip.AddrPort, error)
+```
+
+`during` takes no arguments and returns nothing. The slice holds the address
+and port of every connection your test's process, its threads and the
+children it starts opened while `during` ran, whether or not each succeeded.
+An address mapped from IPv4 into IPv6 comes back as plain IPv4. A test checks
+with it that the code it calls reaches only the hosts it should:
+
+```go
+standInAddr := netip.MustParseAddr(strings.TrimPrefix(standIn.Origin, "https://"))
+connects, err := platformstandin.CaptureConnects(func() {
+	callYourBlock(ctx)
+})
+if err != nil {
+	t.Fatal(err)
+}
+for _, c := range connects {
+	if c.Addr() != standInAddr {
+		t.Errorf("the block connected to %s; want only the stand-in at %s", c, standInAddr)
+	}
+}
+```
+
+`callYourBlock` stands for the code whose connections you check.
+`CaptureConnects` is built on Linux alone, so a test that calls it does not
+build on any other system. Put such a test behind the `linux` build
+constraint as well as `scratch`.
+
+What the slice holds, and what it never holds:
+
+- It records only what your test's process opens, never the connections your
+  block's server opens. `strace` traces the process it attached to and no
+  other machine.
+- Only a connection to an IPv4 or IPv6 address and port appears, so a Unix
+  socket never does.
+- A UDP socket appears when the code connects it. Go's own DNS resolver does
+  that to the resolver and to each address a name resolves to, so an address
+  in the slice does not by itself mean your test sent it anything.
+- A hostname never appears, only the address it resolved to.
+
+It needs `strace` on the machine, and leave from Yama, a Linux security module
+that limits which process may trace another. Check its setting with
+`cat /proc/sys/kernel/yama/ptrace_scope`. At 1, the usual default, only a
+process's ancestors may trace it, and `strace` is your test's child. So the
+capture calls `prctl(PR_SET_PTRACER)` to give that one `strace` leave to
+trace your test's process. At 2 only a tracer holding `CAP_SYS_PTRACE` may
+attach, which root holds, so run the test as root. At 3 no process may trace
+another, and the capture cannot work. A container's own security settings
+may refuse tracing too.
+
+The capture fails without running `during` when `strace` has not attached 30
+seconds after the capture started it, naming what `strace` said. It fails
+when `strace` exits before `during` returns, since a part of `during` then
+went unrecorded. That holds for an interrupt another process sends while
+`during` runs, too.
 
 When `during` returns, the capture checks that `strace` still runs, then
 interrupts it, and `strace` detaches. One narrow window remains. It opens
 when an interrupt from another process arrives, and closes once `strace` has
 finished exiting on that interrupt. If the capture checks before the window
 closes, `strace` still looks alive, so its exit reads the same as one the
-capture's own interrupt caused, and that run passes.
+capture's own interrupt caused, and the capture passes.
+
+For you, that means a capture can pass while missing the connections made in
+the last moments before `during` returned, those after the outside interrupt
+arrived. It happens only when some other process interrupts `strace`, and the
+kit sends `strace` no interrupt but the capture's own. So you need do nothing
+unless something else on the machine signals processes while your test runs.
 
 A `strace` still running 30 seconds after the capture's interrupt is killed,
 and the capture fails naming what it said. When the system refuses the
@@ -954,8 +1070,8 @@ refusal, rather than wait on a `strace` that may never exit.
 
 The capture also fails when `strace` recorded a connection to an IP address
 that the capture could not read, and when it recorded a line in a form the
-capture does not recognise, since a changed `strace` format would otherwise
-read as a run with no connection. When `during` ends its goroutine, as
+capture does not recognise. A changed `strace` format would otherwise read as
+a `during` that opened no connection. When `during` ends its goroutine, as
 `t.Fatal` does, the capture still detaches `strace`.
 
 The code is in `verify/platformstandin`: `platform.go` holds the routes,
