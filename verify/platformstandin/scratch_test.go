@@ -2,7 +2,7 @@
 
 package platformstandin_test
 
-// On the scratch Hetzner account, the stand-in serves over a trusted certificate, lists a signed report as signed, and its close deletes its own server alone.
+// On the scratch Hetzner account, the stand-in serves over a trusted certificate, lists a signed report as signed, and its close deletes its own server and SSH key alone.
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -23,14 +24,14 @@ import (
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
 )
 
-func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServer(t *testing.T) {
+func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServerAndKey(t *testing.T) {
 	token := os.Getenv(platformstandin.TokenVariable)
 	if token == "" {
 		t.Fatalf("%s is not set in the environment", platformstandin.TokenVariable)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	before := projectServers(ctx, t, token)
+	before, keysBefore := projectResources(ctx, t, token, "servers", ""), projectResources(ctx, t, token, "ssh_keys", "")
 	cfg := platformstandin.Config{Run: "scratch-" + hex.EncodeToString(randomBytes(t, 4)), Getenv: os.Getenv}
 
 	standIn, err := cfg.Start(ctx)
@@ -50,7 +51,7 @@ func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServer(t
 	post(ctx, t, standIn.Origin+"/v1/cluster-reports", reportToken, body, reportproof.Sign(key, kid, body, standIn.Origin, time.Now()), http.StatusNoContent)
 	verdict := newestVerdict(ctx, t, standIn)
 	closeErr := standIn.Close(ctx)
-	after := projectServers(ctx, t, token)
+	after, keysAfter := projectResources(ctx, t, token, "servers", ""), projectResources(ctx, t, token, "ssh_keys", "")
 
 	if verdict.Status != "signed" || !verdict.ProvesAbsence {
 		t.Errorf("the newest report's reportSignature = %+v; want signed, proving absence", verdict)
@@ -64,6 +65,14 @@ func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServer(t
 			t.Errorf("server %d (%s), which the run did not make, is gone", id, name)
 		}
 	}
+	for id, name := range keysBefore {
+		if _, ok := keysAfter[id]; !ok {
+			t.Errorf("SSH key %d (%s), which the run did not make, is gone", id, name)
+		}
+	}
+	if runKeys := projectResources(ctx, t, token, "ssh_keys", platformstandin.RunLabel+"="+cfg.Run); len(runKeys) != 0 {
+		t.Errorf("the run's SSH keys %v are still held after Close; want them deleted", runKeys)
+	}
 	ours, err := cloud.New(token).Servers(ctx, map[string]string{platformstandin.RunLabel: cfg.Run})
 	if err != nil {
 		t.Fatalf("listing the run's servers = %v", err)
@@ -73,7 +82,7 @@ func TestScratch_StandInListsASignedReportAsSignedAndCloseDeletesOnlyItsServer(t
 			t.Errorf("the run's server %d is %s after Close; want it gone or deleting", s.ID, s.Status)
 		}
 	}
-	t.Logf("%d servers were in the project before the run and %d after; the run's own servers left: %d", len(before), len(after), len(ours))
+	t.Logf("%d servers and %d SSH keys were in the project before the run and %d and %d after; the run's own servers left: %d", len(before), len(keysBefore), len(after), len(keysAfter), len(ours))
 }
 
 func randomBytes(t *testing.T, n int) []byte {
@@ -85,43 +94,48 @@ func randomBytes(t *testing.T, n int) []byte {
 	return b
 }
 
-// projectServers lists every server in the project, read straight from Hetzner since the capability refuses a list with no labels.
-func projectServers(ctx context.Context, t *testing.T, token string) map[int64]string {
+// projectResources lists the resources of kind that selector matches, every one when it is empty, read straight from Hetzner since
+// the capability refuses a list with no labels.
+func projectResources(ctx context.Context, t *testing.T, token, kind, selector string) map[int64]string {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, cloud.Endpoint+"/servers?per_page=50", nil)
+	query := url.Values{"per_page": {"50"}}
+	if selector != "" {
+		query.Set("label_selector", selector)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, cloud.Endpoint+"/"+kind+"?"+query.Encode(), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("listing the project's servers = %v", err)
+		t.Fatalf("listing the project's %s = %v", kind, err)
 	}
 	defer resp.Body.Close()
-	var page struct {
-		Servers []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		} `json:"servers"`
-		Meta struct {
-			Pagination struct {
-				TotalEntries int `json:"total_entries"`
-			} `json:"pagination"`
-		} `json:"meta"`
+	var page map[string]json.RawMessage
+	var items []struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&page) != nil {
-		t.Fatalf("listing the project's servers answered %d", resp.StatusCode)
+	var meta struct {
+		Pagination struct {
+			TotalEntries int `json:"total_entries"`
+		} `json:"pagination"`
 	}
-	if page.Meta.Pagination.TotalEntries > len(page.Servers) {
-		t.Fatalf("the project holds %d servers, more than one page; this check reads one page", page.Meta.Pagination.TotalEntries)
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&page) != nil ||
+		json.Unmarshal(page[kind], &items) != nil || json.Unmarshal(page["meta"], &meta) != nil {
+		t.Fatalf("listing the project's %s answered %d", kind, resp.StatusCode)
+	}
+	if meta.Pagination.TotalEntries > len(items) {
+		t.Fatalf("the project holds %d %s, more than one page; this check reads one page", meta.Pagination.TotalEntries, kind)
 	}
 	out := map[int64]string{}
-	for _, s := range page.Servers {
-		out[s.ID] = s.Name
+	for _, item := range items {
+		out[item.ID] = item.Name
 	}
 	return out
 }
 
-func post(ctx context.Context, t *testing.T, url, bearer string, body []byte, proof string, want int) []byte {
+func post(ctx context.Context, t *testing.T, target, bearer string, body []byte, proof string, want int) []byte {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Content-Type", "application/json")
 	if proof != "" {
@@ -129,13 +143,13 @@ func post(ctx context.Context, t *testing.T, url, bearer string, body []byte, pr
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("POST %s = %v", url, err)
+		t.Fatalf("POST %s = %v", target, err)
 	}
 	defer resp.Body.Close()
 	var answer bytes.Buffer
 	_, _ = answer.ReadFrom(resp.Body)
 	if resp.StatusCode != want {
-		t.Fatalf("POST %s answered %d %s; want %d", url, resp.StatusCode, answer.String(), want)
+		t.Fatalf("POST %s answered %d %s; want %d", target, resp.StatusCode, answer.String(), want)
 	}
 	return answer.Bytes()
 }

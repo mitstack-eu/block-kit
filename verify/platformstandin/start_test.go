@@ -1,11 +1,13 @@
 package platformstandin_test
 
-// A scratch run refuses a missing token before calling Hetzner, replaces only its own leftover server, and deletes only that server on close.
+// A scratch run refuses a missing token before calling Hetzner, makes its server with its own labelled SSH key, and replaces and deletes only its own server and key.
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,15 @@ import (
 )
 
 const hetznerToken = "scratch-hetzner-token"
+
+func scratchConfig(f *cloudtest.Fake, run string) platformstandin.Config {
+	return platformstandin.Config{Run: run, HetznerEndpoint: f.URL(), Getenv: func(name string) string {
+		if name == platformstandin.TokenVariable {
+			return hetznerToken
+		}
+		return ""
+	}}
+}
 
 func TestStart_RefusesAMissingHetznerTokenBeforeAnyHetznerCallAndNamesTheVariable(t *testing.T) {
 	var calls atomic.Int32
@@ -40,14 +51,9 @@ func TestStart_ReplacesALeftoverServerOfTheSameRunAndCloseDeletesOnlyItsOwnServe
 	leftover := f.AddServer("platform-standin-run-a", map[string]string{platformstandin.RunLabel: "run-a"})
 	otherRun := f.AddServer("platform-standin-run-b", map[string]string{platformstandin.RunLabel: "run-b"})
 	unrelated := f.AddServer("someone-elses", map[string]string{"role": "web"})
-	cfg := platformstandin.Config{Run: "run-a", HetznerEndpoint: f.URL(), Getenv: func(name string) string {
-		if name == platformstandin.TokenVariable {
-			return hetznerToken
-		}
-		return ""
-	}}
+	cfg := scratchConfig(f, "run-a")
 	var deliveredTo []string
-	platformstandin.SetDelivery(&cfg, func(_ context.Context, address string) error {
+	platformstandin.SetDelivery(&cfg, func(_ context.Context, address, _ string) error {
 		deliveredTo = append(deliveredTo, address)
 		return nil
 	})
@@ -72,5 +78,61 @@ func TestStart_ReplacesALeftoverServerOfTheSameRunAndCloseDeletesOnlyItsOwnServe
 		if _, ok := f.Object(cloudtest.Servers, id); !ok {
 			t.Errorf("server %d of another run or owner was deleted", id)
 		}
+	}
+}
+
+func TestStart_MakesTheServerWithTheRunsLabelledKeyAndCloseDeletesOnlyThatKey(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	leftover := f.AddSSHKey("platform-standin-run-a", map[string]string{platformstandin.RunLabel: "run-a"})
+	otherRun := f.AddSSHKey("platform-standin-run-b", map[string]string{platformstandin.RunLabel: "run-b"})
+	cfg := scratchConfig(f, "run-a")
+	var loggedInWith string
+	platformstandin.SetDelivery(&cfg, func(_ context.Context, _, authorizedKey string) error {
+		loggedInWith = authorizedKey
+		return nil
+	})
+
+	standIn, err := cfg.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	keys := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.SSHKeys]
+	closeErr := standIn.Close(context.Background())
+
+	if len(keys) != 1 || keys[0] == leftover {
+		t.Fatalf("run-a held SSH keys %v after Start; want one new key in place of leftover %d", keys, leftover)
+	}
+	key, _ := f.Object(cloudtest.SSHKeys, keys[0])
+	if loggedInWith == "" || key["public_key"] != loggedInWith {
+		t.Errorf("run-a's key at Hetzner is %v; want the public key the delivery logs in with, %q", key["public_key"], loggedInWith)
+	}
+	if admitted := f.Created(cloudtest.Servers)[0]["ssh_keys"]; !slices.Equal(admitted.([]any), []any{float64(keys[0])}) {
+		t.Errorf("the server's create body names ssh_keys %v; want run-a's key %d alone", admitted, keys[0])
+	}
+	if remaining := f.Held(platformstandin.RunLabel + "=run-a")[cloudtest.SSHKeys]; closeErr != nil || len(remaining) != 0 {
+		t.Errorf("Close = %v and left run-a's SSH keys %v; want them deleted", closeErr, remaining)
+	}
+	if _, ok := f.Object(cloudtest.SSHKeys, otherRun); !ok {
+		t.Errorf("SSH key %d of another run was deleted", otherRun)
+	}
+}
+
+func TestStart_AFailedStartDeletesTheServerAndKeyItMade(t *testing.T) {
+	f := cloudtest.New(t, hetznerToken)
+	cfg := scratchConfig(f, "run-a")
+	platformstandin.SetDelivery(&cfg, func(context.Context, string, string) error {
+		return errors.New("the server never answered SSH")
+	})
+
+	_, err := cfg.Start(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "the server never answered SSH") {
+		t.Errorf("Start with a failed delivery = %v; want the delivery's error", err)
+	}
+	if made := len(f.Created(cloudtest.Servers)) + len(f.Created(cloudtest.SSHKeys)); made != 2 {
+		t.Fatalf("Start made %d servers and keys before the delivery; want one of each", made)
+	}
+	if left := f.Held(platformstandin.RunLabel + "=run-a"); len(left[cloudtest.Servers])+len(left[cloudtest.SSHKeys]) != 0 {
+		t.Errorf("a failed Start left run-a's resources %v; want its server and key deleted", left)
 	}
 }
