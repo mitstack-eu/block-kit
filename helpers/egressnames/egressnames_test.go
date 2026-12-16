@@ -27,6 +27,14 @@ func TestGuardAuthorizationPrefix_IsTheBearerSchemeTheGuardAlreadyRunningReads(t
 	}
 }
 
+func TestGuardNamespaceLabel_IsEgressGuardTrueAndDistinctFromTheGuardOnlyLabel(t *testing.T) {
+	got := [3]string{egressnames.GuardNamespaceLabel, egressnames.GuardNamespaceValue, egressnames.GuardOnlyNamespaceLabel}
+
+	if want := [3]string{"mitstack.dev/egress-guard", "true", "mitstack.dev/egress-guard-only"}; got != want {
+		t.Errorf("guard namespace label, its value and the guard-only label = %q; want %q, two labels so a namespace may reach the guard without the guard being its one way out", got, want)
+	}
+}
+
 func TestCheckBlockID_AcceptsOnlyALowercaseDNSLabelOfAtMost63Characters(t *testing.T) {
 	accepted := map[string]bool{"a": true, "0": true, "store-2-eu": true, strings.Repeat("a", 63): true,
 		"store_db": false, "store.db": false, "Store-db": false, "-store": false, "store-": false,
