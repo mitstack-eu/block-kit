@@ -215,11 +215,10 @@ func TestObservePass_ReadsInASnapshotOfItsOwnWhileTheBlocksOwnStepReadsAfresh(t 
 		removal error
 		reads   int64
 	}{{"subscribe", nil, 3}, {"unsubscribe", nil, 2}, {"unsubscribe", handler.WaitOnRemoval("removing"), 2}} {
-		var gone atomic.Bool
-		var reads atomic.Int64
+		gone, reads := new(atomic.Bool), new(atomic.Int64)
 		read := func(ctx context.Context) bool {
-			g, _ := reqcache.Viewed(ctx, viewedKey{}, func() (bool, error) { reads.Add(1); return gone.Load(), nil })
-			return g
+			was, _ := reqcache.Viewed(ctx, viewedKey{}, func() (bool, error) { reads.Add(1); return gone.Load(), nil })
+			return was
 		}
 		b := cloudBlock(func(ctx context.Context, step string) error {
 			if step == "block" && tc.op == "unsubscribe" {
