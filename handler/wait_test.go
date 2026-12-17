@@ -362,6 +362,30 @@ func TestServe_AVerbThatReturnsOnceItsCallEndsIsAnsweredStillWorkingOnlyAfterItR
 	}
 }
 
+// reporterCutOffMidStep reports the resource it made, then fails on its context ending while it waits for that resource.
+type reporterCutOffMidStep struct{ waitingBlock }
+
+func (reporterCutOffMidStep) Ensure(context.Context, contract.Desired) error { return nil }
+
+func (reporterCutOffMidStep) EnsureResources(ctx context.Context, _ contract.Desired) ([]contract.CreatedResource, error) {
+	return []contract.CreatedResource{{Name: "r", Type: "aws.vpc", Identity: map[string]string{"vpcId": "vpc-1"}}}, untilTheCallEnds(ctx)
+}
+
+func TestServe_AStillWorkingAnswerKeepsTheIdentityOfAResourceTheStepMadeBeforeItsTimeRanOut(t *testing.T) {
+	x := newHarness(t, reporterCutOffMidStep{}, func(c *handler.Config) {
+		c.Observers = map[string]handler.Observer{"r": fixed(contract.Observation{State: contract.Present})}
+	})
+
+	status, resp := x.answer(map[string]any{"operation": "subscribe", "answerWithin": stillWorkingWithin})
+
+	if status != http.StatusOK || resp.Error != "" || !resp.Pending || !strings.HasPrefix(resp.StatusDetail, "still working") {
+		t.Errorf("the subscribe answered %d, error %q, pending %v and statusDetail %q; want 200 still working", status, resp.Error, resp.Pending, resp.StatusDetail)
+	}
+	if ensure := resp.Resources["r"].Ensure; ensure == nil || ensure.Identity["vpcId"] != "vpc-1" {
+		t.Errorf("the subscribe answered resource r's ensure %+v, want the identity the step reported before its time ran out", ensure)
+	}
+}
+
 // slowLeasingBlock mints its lease half a second past the time a verb with a pending answer is given, unless its context ends first.
 type slowLeasingBlock struct{ *leasingBlock }
 
