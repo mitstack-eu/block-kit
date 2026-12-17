@@ -85,10 +85,14 @@ traefik:v3.7.13`, and a change leaving the image alone names it twice. Trivy, th
 script runs, then scans each predecessor too. A vulnerability with the same ID
 in the same package of the same binary, or of the operating system, in any
 predecessor is recorded on a `scan-image: carried` line and does not stop the
-scan. Any other vulnerability stops it as before. A predecessor Trivy cannot
-scan holds nothing, so every finding then stops. The repository's own images
-pass the Go template's image gates instead, since their own binaries would be
-recorded the same way here.
+scan. A secret that Trivy's secret scanner finds in the same file under the
+same rule, such as the stock key a Debian base image ships, is recorded the
+same way. The key is only the file and the rule, so a second key added to that
+file under the same rule is recorded too. Any other vulnerability or secret
+stops the scan. A predecessor Trivy cannot scan holds nothing, so every
+finding then stops. The repository's own images pass the Go template's image
+gates instead, since their own binaries would be recorded the same way here.
+Those gates stop on every secret, whatever the base commit's image held.
 
 No block's workflow runs the script,
 since a block's image passes the Go template's image gates, as
