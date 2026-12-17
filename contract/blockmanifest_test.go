@@ -868,14 +868,42 @@ func TestCheckScanRules_RefusesARulingNoParserReadNamingTheCheck(t *testing.T) {
 }
 
 func TestCheckScanRules_RefusesASourceAddressWithCredentialsWithoutRepeatingThem(t *testing.T) {
-	rules := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
-		{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: "https://reader:hunter2@example.test/cis-guide"}}}
+	for _, document := range []string{
+		"https://reader:hunter2@example.test/cis-guide",
+		"https://reader:hunter2@example.test/@scope/cis-guide",
+		"http://reader:hunter2@example.test/cis-guide",
+		"https://reader:hunter2@example.test",
+	} {
+		t.Run(document, func(t *testing.T) {
+			rules := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: document}}}
 
-	err := contract.CheckScanRules(rules)
+			err := contract.CheckScanRules(rules)
 
-	requireErrorNaming(t, "CheckScanRules", err, "spec.scanRules.cisInapplicable[0].document", "1.1.16", "credentials")
-	if strings.Contains(err.Error(), "hunter2") {
-		t.Errorf("CheckScanRules refused with %q, which repeats the address's password", err)
+			requireErrorNaming(t, "CheckScanRules", err, "spec.scanRules.cisInapplicable[0].document", "1.1.16", "credentials")
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("CheckScanRules refused with %q, which repeats the address's password", err)
+			}
+		})
+	}
+}
+
+func TestCheckScanRules_AcceptsASourceAddressWithAnAtSignAfterItsHost(t *testing.T) {
+	for _, document := range []string{
+		"https://example.test/@scope/cis-guide",
+		"https://example.test/cis-guide?by=@reader",
+		"https://example.test/cis-guide#@1.1.16",
+	} {
+		t.Run(document, func(t *testing.T) {
+			rules := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: document}}}
+
+			if err := contract.CheckScanRules(rules); err != nil {
+				t.Errorf("CheckScanRules = %v, want nil for an address whose host part holds no credentials", err)
+			}
+			b := parseBeta(t, scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, "document: "+document)))
+			wantField(t, "spec.scanRules", b.Spec.ScanRules, rules)
+		})
 	}
 }
 

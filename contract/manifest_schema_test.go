@@ -190,7 +190,7 @@ func TestManifestSchema_HoldsACISRulingToTheShapesTheParserAccepts(t *testing.T)
 	patterns := map[string]string{
 		"check":     `^[0-9]+(\.[0-9]+)+$`,
 		"benchmark": `^[a-z0-9]+([.-][a-z0-9]+)*$`,
-		"document":  `^https://[^\s@]+$`,
+		"document":  `^https://[^\s/?#@]+([/?#]\S*)?$`,
 	}
 	for label, raw := range map[string][]byte{"committed": contract.ManifestSchema, "generated": generated} {
 		for field, want := range patterns {
