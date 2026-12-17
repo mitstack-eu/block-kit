@@ -802,8 +802,9 @@ the next piece of work from what it observes at the provider, and running it
 against finished work changes nothing. Report `Redrive` from the provider's
 state alone, never from a clock or a count of calls. The handler reads it only
 beside `Unknown`. A subscribe's own pending answer carries `redrive` only when
-the block returns `handler.WaitForSignal`, or when the call's time ran out, as
-the next section sets out.
+the block returns `handler.WaitForSignal`, or when the handler cut the call
+short, as the next section sets out. That `redrive` comes from the handler,
+never from your code.
 
 A resource the kit observer reads has no observer of yours to report this. Give
 your `Resource` a method `Converging(ctx, d)` instead, which makes it a
@@ -838,7 +839,7 @@ sent with `"answerWithin": 120` and today's margin of 15 seconds:
 2. At 105 seconds the context ends, and your code returns its error.
 3. The handler answers 200 with `pending:true`, `redrive:true` and a
    `statusDetail` opening `still working`, well inside the 120 seconds.
-4. The platform sends the subscribe again, and your code carries on from what
+4. The engine sends the subscribe again, and your code carries on from what
    it observes at the provider.
 
 The answer waits for your code to return, so the next call never runs beside
@@ -846,14 +847,25 @@ a step still writing. Code that ignores its context runs past the limit, and
 the platform counts that call as failed, so pass the context to every
 provider call.
 
-The still-working answer takes the form each verb's wait takes. A `validate`
-answers `pending:true` with no `redrive`, and an `unsubscribe` answers
-`absent:false`. A pending answer your code gave keeps its outputs, own secrets
-and resource outcomes, with its detail after `still working`. An error your
-code returned once the time ran out is dropped. A verb that finishes in time
-answers as it always does. A `lease`, an `issue` or any other verb with no
-pending form keeps the request's own context, so it is never answered still
-working. `dispatchVerbWithinLimit` in `handler/dispatch.go` holds this rule.
+The still-working answer takes the form each verb's wait takes:
+
+- A `subscribe` or an `upgrade` answers `pending:true` with `redrive:true`, so
+  the engine sends the subscribe again.
+- A `validate` answers `pending:true` with no `redrive`, because a validate's
+  `redrive` would send the subscribe again, and a check that only ran out of
+  time has nothing new to report.
+- An `unsubscribe` answers `absent:false`, and the engine sends it again.
+
+A pending answer your code gave keeps its outputs and its detail, which
+follows `still working`. An error your code returned once the time ran out is
+dropped, since a step fails once its context ends, and the handler logs it.
+Either way the answer keeps what a resource reported making, its identity
+included, and any secret the answer carried, so the engine still records them.
+A verb that finishes in time answers as it always does.
+
+Every other verb keeps the request's own context and is never answered still
+working: `lease`, `issue`, `snapshot`, `restore` and the rest.
+`dispatchVerbWithinLimit` in `handler/dispatch.go` holds this rule.
 
 ## Handing over a value your provider just made
 

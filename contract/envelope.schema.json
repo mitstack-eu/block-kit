@@ -174,7 +174,7 @@
     "answerWithin": {
       "type": "integer",
       "minimum": 1,
-      "description": "How many whole seconds the platform waits for this call's answer, the limit contract.TimeoutFor gives the verb. block-kit's handler answers a subscribe, upgrade, validate or unsubscribe still running contract.AnswerMargin before it with a still-working answer. Omitted by an older platform, when the handler takes contract.TimeoutFor's limit for the verb."
+      "description": "How many whole seconds the platform waits for this call's answer. block-kit's handler answers a subscribe, upgrade, validate or unsubscribe still running contract.AnswerMargin before that limit with a still-working answer. Omitted by an older platform, when the handler takes contract.TimeoutFor's limit for the verb."
     },
     "absences": {
       "type": "object",

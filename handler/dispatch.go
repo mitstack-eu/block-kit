@@ -111,7 +111,7 @@ func (h *Handler) dispatchVerbRecovering(ctx context.Context, req contract.Reque
 // stillWorkingDetail opens the detail of an answer given because the verb's time ran out before the call's limit.
 const stillWorkingDetail = "still working: the call's time ran out before the verb finished, so the next call carries on"
 
-// answersStillWorking is true of the verbs whose answer has a pending form, so one whose time runs out can be answered still working and sent again.
+// answersStillWorking is true of the lifecycle verbs, whose wait the platform reads as pending or absent:false and sends again.
 func answersStillWorking(operation string) bool {
 	switch operation {
 	case "subscribe", "upgrade", "validate", "unsubscribe":
@@ -120,9 +120,7 @@ func answersStillWorking(operation string) bool {
 	return false
 }
 
-// dispatchVerbWithinLimit gives a verb with a pending form until AnswerMargin before the call's limit, and answers it still working when that time ran out before it settled.
-//
-// The answer waits for the verb to return, so the platform's next call never overlaps a verb still writing, and a request whose limit leaves no time past the margin runs as if it carried none.
+// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled; a limit no longer than the margin sets no deadline.
 func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Request, secrets []string) (int, contract.Response) {
 	budget := req.CallLimit() - contract.AnswerMargin
 	if !answersStillWorking(req.Operation) || budget <= 0 {
@@ -137,18 +135,27 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 	if !ranOut || succeeded(status) && answerSettled(req.Operation, resp) {
 		return status, resp
 	}
+	if !succeeded(status) {
+		log.Printf("handler: block %s subscription %s: %s ran out of time and answers still working in place of %d: %s",
+			safe.LogSafe(req.BlockID, secrets...),
+			safe.LogSafe(req.SubscriptionID, secrets...),
+			req.Operation, status, safe.LogSafe(resp.Error, secrets...))
+	}
 	return http.StatusOK, stillWorking(req.Operation, status, resp)
 }
 
 func succeeded(status int) bool { return status >= 200 && status < 300 }
 
-// stillWorking keeps what an unsettled answer carries, its own secrets and resource outcomes included, and drops a failed answer whole, because a step whose context ended fails on that end.
-//
-// Only a subscribe and an upgrade answer redrive, since the platform reads a subscribe's redrive as sending it again, while a validate's would send the subscribe again too.
+// stillWorking keeps an answer's secrets and resource outcomes, and an unsettled answer's detail too, but drops a failed answer's error, since a step fails once its context ends; only a subscribe and an upgrade answer redrive, as a validate's would send the subscribe again.
 func stillWorking(operation string, status int, resp contract.Response) contract.Response {
 	detail := stillWorkingDetail
 	if !succeeded(status) {
-		resp = contract.Response{}
+		resp = contract.Response{
+			SecretOutputs:         resp.SecretOutputs,
+			Resources:             resp.Resources,
+			ResourceSecretOutputs: resp.ResourceSecretOutputs,
+			OwnSecrets:            resp.OwnSecrets,
+		}
 	} else if resp.StatusDetail != "" {
 		detail += ": " + resp.StatusDetail
 	}
