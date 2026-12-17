@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -112,27 +114,27 @@ func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 	}
 	backOff := backOff{clock: c.cfg.Clock}
 	for {
-		status, raw, err := c.post(ctx, "/v1/agent/enrol", "", body, callTimeout)
+		a, err := c.post(ctx, "/v1/agent/enrol", "", body, callTimeout)
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case err != nil || status >= 500:
-			c.cfg.Logf("sender: enrolling: %s", describe(status, raw, err))
-			if !backOff.wait(ctx) {
+		case err != nil || a.status >= 500 || a.status == http.StatusTooManyRequests:
+			c.cfg.Logf("sender: enrolling: %s", describe(a.status, a.raw, err))
+			if !backOff.wait(ctx, a.retryAfter) {
 				return nil, ctx.Err()
 			}
 			continue
-		case status == http.StatusUnauthorized:
+		case a.status == http.StatusUnauthorized:
 			c.cfg.Logf("sender: the platform refused the enrolment code; this copy needs a new enrolment code from the console")
 			return nil, ErrEnrolmentRefused
-		case status != http.StatusCreated:
-			return nil, fmt.Errorf("sender: enrolling: %s", describe(status, raw, nil))
+		case a.status != http.StatusCreated:
+			return nil, fmt.Errorf("sender: enrolling: %s", describe(a.status, a.raw, nil))
 		}
 		var answer struct {
 			EnrolmentID string `json:"enrolmentId"`
 		}
-		if err := json.Unmarshal(raw, &answer); err != nil || answer.EnrolmentID == "" {
-			return nil, fmt.Errorf("sender: the platform's enrolment answer names no enrolment: %s", describe(status, raw, err))
+		if err := json.Unmarshal(a.raw, &answer); err != nil || answer.EnrolmentID == "" {
+			return nil, fmt.Errorf("sender: the platform's enrolment answer names no enrolment: %s", describe(a.status, a.raw, err))
 		}
 		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv, CodeHash: codeHash(c.cfg.EnrolmentCode)}
 		if err := saveKey(c.cfg.KeyFile, k); err != nil {
@@ -169,12 +171,19 @@ func (c *copyClient) copyToken() (string, error) {
 // maxAnswerBytes bounds what the copy reads of any answer, far above a job's largest body.
 const maxAnswerBytes = 16 << 20
 
-func (c *copyClient) post(ctx context.Context, path, token string, body []byte, timeout time.Duration) (int, []byte, error) {
+// answer is what the platform answered a post: its status, its body, and the wait a 429 names, zero when it names none.
+type answer struct {
+	status     int
+	raw        []byte
+	retryAfter time.Duration
+}
+
+func (c *copyClient) post(ctx context.Context, path, token string, body []byte, timeout time.Duration) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return answer{}, err
 	}
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
@@ -184,11 +193,23 @@ func (c *copyClient) post(ctx context.Context, path, token string, body []byte, 
 	}
 	resp, err := c.cfg.Client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return answer{}, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
-	return resp.StatusCode, raw, err
+	return answer{status: resp.StatusCode, raw: raw, retryAfter: retryAfterOf(resp)}, err
+}
+
+// retryAfterOf reads a 429's Retry-After in whole seconds, as the platform writes it, held to LongestRetryAfter.
+func retryAfterOf(resp *http.Response) time.Duration {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return 0
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After")))
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return time.Duration(min(seconds, int(LongestRetryAfter/time.Second))) * time.Second
 }
 
 // describe names a failed call for a log line, trimming the platform's answer so a long one cannot flood the log.

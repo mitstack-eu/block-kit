@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // TypeSnapshot is one versioned snapshot of the resource types the platform serves, which manifests are judged against rather than the kit's own catalogue.
@@ -51,6 +52,25 @@ type SnapshotType struct {
 
 	// ObserveSpec is served apart from Observe, since every earlier kit reads observe as a string.
 	ObserveSpec *SnapshotObserve `json:"observeSpec,omitempty"`
+
+	Health *SnapshotHealth `json:"health,omitempty"`
+}
+
+// SnapshotHealth holds the age, as a Go duration, at which a health verdict on a resource of the type reads stale.
+type SnapshotHealth struct {
+	Freshness string `json:"freshness"`
+}
+
+// FreshnessLimit answers the type's own freshness limit, and false for a type that declares none, whose limit the platform alone sets.
+func (t SnapshotType) FreshnessLimit() (time.Duration, bool) {
+	if t.Health == nil || t.Health.Freshness == "" {
+		return 0, false
+	}
+	limit, err := time.ParseDuration(t.Health.Freshness)
+	if err != nil || limit <= 0 {
+		return 0, false
+	}
+	return limit, true
 }
 
 // SnapshotObserve says how the kit observer finds and reads a resource of the type, and the usable reads proving its consumers can use it: find, probe, usable and fullRead together, or a named kit check alone.
@@ -163,6 +183,9 @@ func ParseTypeSnapshot(raw []byte) (TypeSnapshot, error) {
 		}
 		if err := checkObserveSpec(t); err != nil {
 			return TypeSnapshot{}, err
+		}
+		if _, ok := t.FreshnessLimit(); !ok && t.Health != nil && t.Health.Freshness != "" {
+			return TypeSnapshot{}, fmt.Errorf("contract: type %q has a health freshness %q that is no positive duration", t.ID, t.Health.Freshness)
 		}
 	}
 	return snap, nil

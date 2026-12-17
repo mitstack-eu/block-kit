@@ -256,9 +256,10 @@ type Response struct {
 
 // ResourceOutcome is what a verb's calls did to one declared resource; a nil call did not run.
 type ResourceOutcome struct {
-	Ensure  *CallOutcome `json:"ensure,omitempty"`
-	Observe *CallOutcome `json:"observe,omitempty"`
-	Delete  *CallOutcome `json:"delete,omitempty"`
+	Ensure     *CallOutcome `json:"ensure,omitempty"`
+	Observe    *CallOutcome `json:"observe,omitempty"`
+	Delete     *CallOutcome `json:"delete,omitempty"`
+	NextReadAt *time.Time   `json:"nextReadAt,omitempty"`
 }
 
 // CallOutcome is the result of one ensure, observe or delete call; the zero value is a call that ran and succeeded with nothing to report.

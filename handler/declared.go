@@ -364,6 +364,17 @@ func (r *declaredRun) blockers() []string {
 	return out
 }
 
+// nextRead is when the platform should next read the named resource, nil for a type declaring no freshness limit, whose limit the platform alone keeps.
+func (r *declaredRun) nextRead(name string) *time.Time {
+	t, _ := r.h.types.Lookup(r.refs[name].Type)
+	limit, ok := t.FreshnessLimit()
+	if !ok {
+		return nil
+	}
+	at := r.h.now().Add(limit)
+	return &at
+}
+
 // validateObserved never polls, answers redrive when any resource observed Unknown reports its work finished, and stops the probe at an Observe error, which a wait answers unknown and anything else classifies; a wait from the convergence read answers every resource unknown.
 func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Response) {
 	ctx = reqcache.Snapshot(ctx)
@@ -393,6 +404,7 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 		if err != nil {
 			return r.fail(nr.name, &entry, &entry.Observe, secretOutputs, err)
 		}
+		entry.NextReadAt = r.nextRead(nr.name)
 		r.outcomes[nr.name] = entry
 
 		switch obs.State {

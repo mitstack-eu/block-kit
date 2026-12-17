@@ -962,6 +962,17 @@ like this:
  "resources": {"aws.ebs-volume": {"observe": {"state": "present", "type": "aws.ebs-volume", "identity": {"volumeId": "vol-0abc"}}}}}
 ```
 
+In a validate's answer, each resource the handler observed whose type declares
+a health freshness limit also carries `nextReadAt`. That is the time the
+platform should next read the resource, the limit after the answer, as [The
+type snapshot](manifest.md#the-type-snapshot) describes. A resource whose type
+declares no limit carries none, and the platform then applies its own default:
+
+```json
+{"resources": {"deploy-role": {"nextReadAt": "2026-10-07T18:00:00Z",
+ "observe": {"state": "present", "type": "aws.iam-role", "identity": {"roleName": "deploy"}}}}}
+```
+
 The answer's top-level `outputs` and `secretOutputs` merge the outputs of the
 resources `spec.provides` names, and a later resource wins a key two share.
 An observer returns a secret value, such as a cluster's credential, in
