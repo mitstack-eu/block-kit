@@ -61,3 +61,27 @@ func TestWith_KeepsTheScopeTheContextAlreadyHolds(t *testing.T) {
 		t.Errorf("a read through With of a context already holding a scope made %d reads, want the first one's answer", calls.Load())
 	}
 }
+
+func TestSnapshot_EachViewReadsAfreshAndKeepsItsOwnAnswer(t *testing.T) {
+	var calls atomic.Int64
+	ctx := reqcache.With(context.Background())
+	before := reqcache.Snapshot(ctx)
+	first, _ := reqcache.Viewed(before, "server", counted(&calls))
+	after := reqcache.Snapshot(ctx)
+	second, _ := reqcache.Viewed(after, "server", counted(&calls))
+	again, _ := reqcache.Viewed(before, "server", counted(&calls))
+	if first != 1 || second != 2 || again != 1 {
+		t.Errorf("a view, a second view opened after it, then the first again read %d, %d and %d, want 1, 2 and 1: each view reads once for itself", first, second, again)
+	}
+}
+
+func TestSnapshot_SharesTheRequestsImmutableReadsBetweenViews(t *testing.T) {
+	var calls atomic.Int64
+	ctx := reqcache.With(context.Background())
+	_, _ = reqcache.Immutable(reqcache.Snapshot(ctx), "commit", counted(&calls))
+	_, _ = reqcache.Immutable(reqcache.Snapshot(ctx), "commit", counted(&calls))
+	_, _ = reqcache.Immutable(ctx, "commit", counted(&calls))
+	if calls.Load() != 1 {
+		t.Errorf("an unchanging read in two views and outside them made %d reads, want 1 for the whole request", calls.Load())
+	}
+}
