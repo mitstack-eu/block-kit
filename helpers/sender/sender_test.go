@@ -357,7 +357,7 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 
 func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSentAgain(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.refuse = map[string][]int{"result": {http.StatusServiceUnavailable}}
+	platform.refuse, platform.retryAfter = map[string][]int{"result": {http.StatusServiceUnavailable, http.StatusTooManyRequests}}, "7"
 	held := newHeldResource()
 	op := newTestOperator(t, held, held.FakeResource)
 	clock := newFakeClock()
@@ -374,6 +374,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 	}
 	held.release <- struct{}{}
 	clock.fire(t, sender.FirstBackOff)
+	clock.fire(t, 7*time.Second)
 	result := platform.nextMessage("result")
 
 	for i, r := range renewals {

@@ -171,7 +171,6 @@ func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answeredAtOnce writes the next status of answers, if any is left, and a 429 with the Retry-After the test set.
 func (p *fakePlatform) answeredAtOnce(w http.ResponseWriter, answers *[]int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -254,6 +253,9 @@ func (p *fakePlatform) send(w http.ResponseWriter, r *http.Request, body map[str
 	}
 	p.mu.Unlock()
 	if answer != 0 {
+		if answer == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", p.retryAfter)
+		}
 		http.Error(w, `{"error":"refused"}`, answer)
 		return
 	}
