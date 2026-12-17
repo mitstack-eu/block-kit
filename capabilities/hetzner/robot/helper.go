@@ -83,8 +83,7 @@ func (e *StepFailed) Error() string {
 	return withOutput(fmt.Errorf("the rescue step exited %d", e.Status), strings.TrimSpace(e.Output)).Error()
 }
 
-// Begin adopts, couples and firewalls the server in stages, answering *Settling while Robot applies one, then launches
-// the helper; a failed launch leaves no helper, mailbox, key or rescue window, and resets only once a helper stands.
+// Begin adopts, couples and firewalls the server in stages, answering *Settling while Robot applies one, then launches.
 func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, error) {
 	for _, a := range args {
 		if !stepArgRe.MatchString(a) {
@@ -185,8 +184,7 @@ func (h Helper) launch(ctx context.Context, t Target, server Server, current Fir
 	if err := h.Robot.Reset(ctx, t.Server); err != nil {
 		return fmt.Errorf("resetting server %d into the rescue system: %w", t.Server, err)
 	}
-	window := withCurrentOutput(rescueWindow(current, server.IP, public), current)
-	if err := h.Robot.SetFirewall(ctx, t.Server, window); err != nil {
+	if err := h.Robot.SetFirewall(ctx, t.Server, rescueWindow(current, server.IP, public)); err != nil {
 		return fmt.Errorf("opening port 22 for the rescue session: %w", err)
 	}
 	return nil
@@ -248,7 +246,8 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 		return p, errors.Join(append(errs, fmt.Errorf("clearing the rescue activation of server %d: %w", t.Server, err))...)
 	}
 	if p.Prepared {
-		err := h.Robot.PutBackFirewall(ctx, t.Server, t.Firewall)
+		// A write Robot accepted needs no later call, since Robot applies it on its own.
+		_, err := h.Robot.putBackFirewall(ctx, t.Server, t.Firewall)
 		if errors.As(err, new(*Settling)) {
 			// The restore stays owed through Left.Prepared, and must not read as a stage of Begin to call again.
 			err = errors.New(err.Error())

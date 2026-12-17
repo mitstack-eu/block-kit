@@ -74,8 +74,8 @@ func (c *Client) adoptable(ctx context.Context, number int64, name string) (Serv
 	return server, firewall, nil
 }
 
-// Release clears the rescue, keys and name, and opens a firewall Robot will not disable; it spares other names' servers.
-// While Robot applies another firewall change it keeps the name and answers *Settling, so a later call finishes.
+// Release clears the rescue, keys and name of a server named name, keeping the name until Robot reads applied the open
+// firewall it writes, which Robot will not disable, and answering *Settling until then.
 func (c *Client) Release(ctx context.Context, number int64, name string) error {
 	ctx = afresh(ctx)
 	server, err := c.GetServer(ctx, number)
@@ -95,8 +95,12 @@ func (c *Client) Release(ctx context.Context, number int64, name string) error {
 		return err
 	}
 	released := Firewall{Status: "active", WhitelistHOS: true, Input: []Rule{{Name: "allow all", Action: "accept"}}}
-	if err := c.PutBackFirewall(ctx, number, released); err != nil {
+	wrote, err := c.putBackFirewall(ctx, number, released)
+	if err != nil {
 		return fmt.Errorf("resetting the firewall of dedicated server %d: %w", number, err)
+	}
+	if wrote {
+		return firewallSettling(number)
 	}
 	if err := c.SetServerName(ctx, number, ""); err != nil {
 		return fmt.Errorf("clearing the name of dedicated server %d: %w", number, err)

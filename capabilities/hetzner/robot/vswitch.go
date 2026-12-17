@@ -17,6 +17,9 @@ const (
 	LastVLAN  = 4091
 )
 
+// codeVSwitchInProcess is Robot's refusal of a server added to or taken off a vSwitch while another update runs.
+const codeVSwitchInProcess = "VSWITCH_IN_PROCESS"
+
 type vswitchAnswer struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
@@ -124,12 +127,18 @@ func (c *Client) startCouple(ctx context.Context, name string, number int64) (VS
 	i := slices.IndexFunc(vs.Servers, func(s VSwitchServer) bool { return s.Number == number })
 	switch {
 	case i < 0:
-		if err := c.AddVSwitchServer(ctx, vs.ID, number); err != nil {
+		err := c.AddVSwitchServer(ctx, vs.ID, number)
+		switch {
+		case ErrorCode(err) == codeVSwitchInProcess:
+			return vs, &Settling{What: fmt.Sprintf("an update of vSwitch %d", vs.ID)}
+		case err != nil:
 			return vs, fmt.Errorf("adding server %d to vSwitch %d: %w", number, vs.ID, err)
 		}
 		return vs, joining
-	case vs.Servers[i].Status != "ready":
+	case vs.Servers[i].Status == statusInProcess:
 		return vs, joining
+	case vs.Servers[i].Status != "ready":
+		return vs, fmt.Errorf("Robot reads server %d %s on vSwitch %d, which no later call would see settle", number, vs.Servers[i].Status, vs.ID)
 	}
 	return vs, nil
 }
@@ -179,8 +188,9 @@ func (c *Client) Uncouple(ctx context.Context, id, number int64) error {
 	switch {
 	case i < 0:
 		return nil
-	case vs.Servers[i].Status == "ready":
-		if err := c.RemoveVSwitchServer(ctx, id, number); err != nil {
+	case vs.Servers[i].Status != statusInProcess:
+		err := c.RemoveVSwitchServer(ctx, id, number)
+		if err != nil && ErrorCode(err) != codeVSwitchInProcess {
 			return fmt.Errorf("taking server %d off vSwitch %d: %w", number, id, err)
 		}
 	}

@@ -4508,9 +4508,9 @@ recorded in the workspace note
 | `Name(subscriptionID)` | Gives the name a block adopts a server under: `robot.NamePrefix` and the whole subscription id, lowered, with any character outside a-z and 0-9 written as a hyphen, such as `mitstack-sub-0123456789ab` |
 | `Adopt(ctx, number, name)` | Names a ready server, whose name begins with `robot.NamePrefix`, and refuses one that is cancelled, absent, without a firewall or named by another subscription, before any write |
 | `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes before its write and writes nothing, so a caller can refuse a server before its first write of another kind |
-| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name`. It waits on no firewall change: while Robot still applies one, it keeps the name and returns a `*robot.Settling`, and a later call finishes the release |
+| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name`. It waits on no firewall change. While Robot still applies one, and right after it writes the open firewall, it keeps the name and returns a `*robot.Settling`. A later call that reads the open firewall applied clears the name and returns nil |
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
-| `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds, so the block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
+| `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once, whether Robot reads it `ready` or `failed`, and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds. While Robot refuses the change with `VSWITCH_IN_PROCESS`, because it still applies another update of the vSwitch, it returns a `*robot.Settling` too. The block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
 | `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found |
 | `NewRescueKey()` and `BootRescue(ctx, number, keyName, key)` | Mints a one-time ed25519 key, registers it and resets the server into a rescue system that admits that key alone |
@@ -4643,13 +4643,19 @@ a proxy the test puts in front of the fake. `fake.Calls(method, path)` counts th
 `fake.SetRateLimited(true)` answers every request `403 RATE_LIMIT_EXCEEDED`
 until it is set false.
 
-A test can also count how often the code under test waits on Robot. A poll is
+A test can also count how often the code under test waits on Robot. Here a
+call means one call of the code under test, such as one `Begin`. A poll is
 a second read, within one call, of a firewall or a vSwitch that an earlier
 read of that call found in process. `fake.NewCall()` marks the start of a
-call, and `fake.Polls()` returns the polls counted so far. `fake.Settle()`
-applies every firewall and vSwitch change still in process, as the minutes
-between two calls do. The fields `SettleReads` and `JoinReads` set how many
-reads a firewall write and a vSwitch join stay in process, one when zero.
+call, and `fake.Polls()` returns every poll counted since the fake was made,
+so a test compares it before and after a call. `fake.Settle()` applies every
+firewall and vSwitch change still in process, as the minutes between two
+calls do. The fields `SettleReads` and `JoinReads` set how many reads a
+firewall write and a vSwitch join stay in process, one when zero.
+`fake.PutVSwitchServer(id, number, status)` lists a server on a vSwitch as
+`ready`, `in process` or `failed`. While a server of a vSwitch is in process,
+the fake refuses any join or leave on it with `VSWITCH_IN_PROCESS`, as
+Robot's documentation says it does.
 
 ### Running the rescue script from a helper server
 
@@ -4720,11 +4726,18 @@ step does:
    applies a change: it adopts the server, couples its vSwitch and writes
    the target's firewall. Each stage reads Robot afresh, so a stage whose
    change already landed writes nothing again. When a stage writes a change
-   Robot still has to apply, or finds one still applying, `Begin` returns a
-   `*robot.Settling` and an empty `Pending`. The block treats that as a wait
-   and calls `Begin` again on a later request, such as after returning
-   `handler.Wait`. No call waits on Robot, and each writes at most one change
-   Robot applies, so every call ends within seconds.
+   Robot still has to apply, or finds one still applying, `Begin` returns an
+   error that `errors.As` reads as a `*robot.Settling`, and an empty
+   `Pending`. Robot refusing the vSwitch change with `VSWITCH_IN_PROCESS`
+   counts as a change still applying. The block treats that as a wait and
+   calls `Begin` again on a later request, such as after returning
+   `handler.Wait`, which asks the platform to call the block again later.
+   No call waits on Robot, and each writes at most one change Robot
+   applies, so every call ends within seconds. Nothing in the `robot`
+   package bounds how many calls answer `*robot.Settling`, so a block that
+   needs a limit keeps the time of the first one and gives up past it. A
+   server Robot reads `failed` on its vSwitch is an error naming that
+   status, since no later call would find it ready.
 
    Once the firewall stands, the same call launches the step. It registers
    a one-time key and activates the rescue system for it, which the server
@@ -4760,16 +4773,21 @@ step does:
 Cleaning up deletes the helper and the mailbox and clears the rescue boot
 and its key. For a `Prepared` step it also writes the target's firewall back
 without waiting for Robot to apply it, and for a `Booted` one it resets the
-server into its disk. While Robot still applies another firewall change, the
-clean-up writes nothing and fails with `Left` still `Prepared`, so the next
-`Abandon` writes the firewall back.
+server into its disk. While Robot reads the firewall `in process`, the
+clean-up writes nothing and fails with `Left` still `Prepared`, so a later
+`Abandon` writes the firewall back. It does so even when that read lists the
+target's own rules, because Robot's documentation does not say whether a read
+during a change lists the rules before it or after it.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
-on, and a repeat call returns nil. A block that lost its `Pending` passes
+on, and a repeat call once Robot applied the restored firewall returns nil.
+A block that lost its `Pending` passes
 one with `Prepared` and `Booted` set, since the lost step may have left the
 server in rescue. A `Pending` with no `Helper` or `Mailbox` deletes no
 helper and closes no mailbox, so the block deletes a helper it lost track of
-itself. A `Begin`
-that fails halfway cleans up before it returns.
+itself. A `Begin` whose launch fails cleans up before it returns. A `Begin`
+whose stage fails returns the error alone. The name, the vSwitch and the
+firewall that earlier calls wrote stay, so `Release` and `Uncouple` undo them
+when the block lets the server go.
 When a clean-up fails, `Begin`, `Finish` and `Abandon` return a
 `*robot.CleanUpFailed`, whose `Left` is the step as the clean-up left it.
 The block records `Left` and calls `Abandon` with it again. `Left` owes no
