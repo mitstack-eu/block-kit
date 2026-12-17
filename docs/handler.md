@@ -584,11 +584,13 @@ This wait is an exception to the settle check described above, which
 polls a pending answer with `validate`. The engine handles it on a
 `subscribe` in these steps:
 
-1. The engine sends no `validate`, since nothing landed for one to observe.
-   It sends nothing more for this subscription until step 2 or step 3 happens.
+1. The engine sends no `validate`, since the block has not finished what a
+   `validate` would check. It sets the `subscribe` aside and sends it again
+   after a pause that starts at 15 seconds and doubles each time, up to two
+   minutes, until step 2 or step 3 happens.
 2. When the host's next node report reaches mitstack, the engine sends the
-   `subscribe` again. Your block registers nothing for this, because the
-   engine itself links the report to each subscription bound to the host.
+   `subscribe` again at once. Your block registers nothing for this, because
+   the engine itself links the report to each subscription bound to the host.
 3. If no report has ended the wait when the settle budget runs out, the
    subscription fails, naming the wait. The settle budget is the time the
    block's manifest, or else the engine's default, gives a subscription to
@@ -823,11 +825,13 @@ such work, since the bucket it makes is named only once the apply has run.
 ### When a call's time runs out
 
 The platform waits a fixed time for each call's answer and counts a call it
-stops waiting for as failed. Each request names that time as `answerWithin`,
-in whole seconds. A request from an older platform leaves the field out, and
-the handler then takes the limit `contract.TimeoutFor` gives the verb, longer
-for `unsubscribe` than for the rest. `Request.CallLimit` in
-`contract/types.go` reads the limit either way.
+stops waiting for as failed. The engine is the part of the platform that
+sends these calls and reads their answers. Each request names that time as
+`answerWithin`, in whole seconds. A request from an older platform leaves the
+field out, and the handler then takes the contract's limit for the verb: ten
+minutes for an `unsubscribe`, in `contract.UnsubscribeTimeout`, and two
+minutes for the rest, in `contract.VerbTimeout`. `Request.CallLimit` in `contract/types.go` reads the limit
+either way.
 
 On a `subscribe`, `upgrade`, `validate` or `unsubscribe`, the handler gives
 your code a context that ends `contract.AnswerMargin` before that limit. The
@@ -839,8 +843,11 @@ sent with `"answerWithin": 120` and today's margin of 15 seconds:
 2. At 105 seconds the context ends, and your code returns its error.
 3. The handler answers 200 with `pending:true`, `redrive:true` and a
    `statusDetail` opening `still working`, well inside the 120 seconds.
-4. The engine sends the subscribe again, and your code carries on from what
-   it observes at the provider.
+4. The engine handles that answer as it handles `handler.WaitForSignal`, as
+   [Errors, refusals and panics](#errors-refusals-and-panics) sets out. It
+   sends the subscribe again after a pause of at most two minutes, with no
+   signal needed, and your code carries on from what it observes at the
+   provider. The subscription fails only if its settle budget runs out first.
 
 The answer waits for your code to return, so the next call never runs beside
 a step still writing. Code that ignores its context runs past the limit, and
@@ -849,15 +856,17 @@ provider call.
 
 The still-working answer takes the form each verb's wait takes:
 
-- A `subscribe` or an `upgrade` answers `pending:true` with `redrive:true`, so
-  the engine sends the subscribe again.
+- A `subscribe` or an `upgrade` answers `pending:true` with `redrive:true`,
+  and the engine sends the subscribe again. It ignores an upgrade's
+  `redrive`, but it follows every pending `upgrade` with a `subscribe`.
 - A `validate` answers `pending:true` with no `redrive`, because a validate's
   `redrive` would send the subscribe again, and a check that only ran out of
   time has nothing new to report.
 - An `unsubscribe` answers `absent:false`, and the engine sends it again.
 
-A pending answer your code gave keeps its outputs and its detail, which
-follows `still working`. An error your code returned once the time ran out is
+When your code gave a pending answer, the still-working answer keeps its
+outputs, and its `statusDetail` reads `still working: ` followed by the
+detail your code gave. An error your code returned once the time ran out is
 dropped, since a step fails once its context ends, and the handler logs it.
 Either way the answer keeps what a resource reported making, its identity
 included, and any secret the answer carried, so the engine still records them.

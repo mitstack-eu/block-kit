@@ -120,9 +120,10 @@ func answersStillWorking(operation string) bool {
 	return false
 }
 
-// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled; a limit no longer than the margin sets no deadline.
+// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled.
 func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Request, secrets []string) (int, contract.Response) {
 	budget := req.CallLimit() - contract.AnswerMargin
+	// A limit no longer than the margin leaves no time to answer early, so it sets no deadline.
 	if !answersStillWorking(req.Operation) || budget <= 0 {
 		return h.dispatchVerb(ctx, req, secrets)
 	}
@@ -146,7 +147,7 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 
 func succeeded(status int) bool { return status >= 200 && status < 300 }
 
-// stillWorking keeps an answer's secrets and resource outcomes, and an unsettled answer's detail too, but drops a failed answer's error, since a step fails once its context ends; only a subscribe and an upgrade answer redrive, as a validate's would send the subscribe again.
+// stillWorking keeps an answer's secrets and resource outcomes, and an unsettled answer's detail too, but drops a failed answer's error, since a step fails once its context ends.
 func stillWorking(operation string, status int, resp contract.Response) contract.Response {
 	detail := stillWorkingDetail
 	if !succeeded(status) {
@@ -165,6 +166,7 @@ func stillWorking(operation string, status int, resp contract.Response) contract
 		absent := false
 		resp.Absent = &absent
 	case "validate":
+		// A validate's redrive would send the subscribe again, which a check that only ran out of time has no cause for.
 		resp.Pending = true
 	default:
 		resp.Pending, resp.Redrive = true, true

@@ -100,29 +100,23 @@ type Request struct {
 	LogValues   string      `json:"logValues,omitempty"`
 }
 
-// VerbTimeout is how long the platform waits for one call of any verb but unsubscribe, which a provisioning block answers with pending before its work settles through validate.
-const VerbTimeout = 2 * time.Minute
+// The platform waits VerbTimeout for one call of any verb but unsubscribe, and the longer UnsubscribeTimeout for an unsubscribe, which may destroy its resources inside the call, and the handler answers a verb still running AnswerMargin before that limit.
+const (
+	VerbTimeout        = 2 * time.Minute
+	UnsubscribeTimeout = 10 * time.Minute
+	AnswerMargin       = 15 * time.Second
+)
 
-// UnsubscribeTimeout is how long the platform waits for one unsubscribe, longer because a block may destroy its resources inside the call.
-const UnsubscribeTimeout = 10 * time.Minute
-
-// AnswerMargin is how long before a call's limit the handler answers a verb still running, leaving its answer time to reach the platform.
-const AnswerMargin = 15 * time.Second
-
-// TimeoutFor is how long the platform waits for one call of operation.
-func TimeoutFor(operation string) time.Duration {
-	if operation == "unsubscribe" {
-		return UnsubscribeTimeout
-	}
-	return VerbTimeout
-}
-
-// CallLimit is how long the platform waits for this call: AnswerWithin, its whole seconds, when the request carries it, and TimeoutFor its operation from an older platform that leaves it out.
+// CallLimit is how long the platform waits for this call, AnswerWithin when the request carries it, or the contract's limit for its operation when an older platform leaves the field out.
 func (r Request) CallLimit() time.Duration {
-	if r.AnswerWithin > 0 {
+	switch {
+	case r.AnswerWithin > 0:
 		return time.Duration(r.AnswerWithin) * time.Second
+	case r.Operation == "unsubscribe":
+		return UnsubscribeTimeout
+	default:
+		return VerbTimeout
 	}
-	return TimeoutFor(r.Operation)
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
