@@ -597,23 +597,34 @@ func TestRun_ARenewalThePlatformIsSlowToTakeDelaysNotTheNextOneTwentySecondsLate
 	require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
 }
 
-func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit(t *testing.T) {
+func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimitAndItsSlotTakesTheNextJob(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	stuck := make(chan struct{})
+	var calls atomic.Int32
 	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
 	clock := newFakeClock()
 	cfg := platform.config("code-1", keyFile(t))
 	cfg.Clock = clock
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 30})))
+	for i := 1; i <= sender.MaxJobs; i++ {
+		platform.place(op.job(fmt.Sprintf("job_%d", i), op.body(map[string]any{"idempotencyKey": fmt.Sprintf("idem-%d", i), "answerWithin": 30})))
+	}
+	platform.place(op.job("job_next", op.body(map[string]any{"idempotencyKey": "idem-next"})))
 
-	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }), cfg)
+	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if calls.Add(1) <= sender.MaxJobs {
+			<-stuck
+		}
+	}), cfg)
 	t.Cleanup(func() { close(stuck) })
 	clock.fire(t, 30*time.Second)
 	status, body := resultOf(t, platform.nextMessage("result"))
+	next := platform.nextMessage("result")
+	nextStatus, _ := resultOf(t, next)
 
 	var resp contract.Response
 	require(t, status == http.StatusGatewayTimeout && json.Unmarshal(body, &resp) == nil && strings.Contains(resp.Error, "30s"),
 		"the job whose handler never answered was answered %d %s; want 504 with an error naming its 30s limit", status, body)
+	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
 
 func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCallback(t *testing.T) {
