@@ -486,6 +486,14 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 				t.Errorf("response.schema.json version = %q, want at least 1.18.0, the version that adds replacesUnknown", version)
 			}
 		}},
+		{"a resource's nextReadAt is an optional date-time beside its calls from version 1.20.0", func(t *testing.T) {
+			if f := schemaAt(t, doc, calls, "nextReadAt"); !hasType(f, "string") || f["format"] != "date-time" {
+				t.Errorf("resources.*.nextReadAt = %v, want a string of format date-time", f)
+			}
+			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 20, 0) {
+				t.Errorf("response.schema.json version = %q, want at least 1.20.0, the version that adds nextReadAt", version)
+			}
+		}},
 		{"failedAt is an optional name of where a logs read failed, store alone, from version 1.19.0", func(t *testing.T) {
 			if slices.Contains(sortedStrings(doc["required"]), "failedAt") {
 				t.Error(`response.schema.json requires "failedAt", but a verb's answer, or one from a block on an older kit, must stay valid`)
@@ -570,9 +578,8 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 					t.Errorf("contract.ResourceOutcome encodes %q, which response.schema.json does not declare", name)
 				}
 			}
-			for verb, raw := range calls {
-				call, _ := raw.(map[string]any)
-				fields, _ := call["properties"].(map[string]any)
+			for _, verb := range []string{"ensure", "observe", "delete"} {
+				fields, _ := schemaAt(t, doc, calls, verb)["properties"].(map[string]any)
 				for _, name := range jsonNames(reflect.TypeOf(contract.CallOutcome{})) {
 					if _, ok := fields[name]; !ok {
 						t.Errorf("contract.CallOutcome encodes %q, which response.schema.json does not declare under %q", name, verb)
