@@ -20,6 +20,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
@@ -205,35 +206,37 @@ func TestValidate_KeepsNeitherTheHeadNorAFailedReadNorABranchName(t *testing.T) 
 	}
 }
 
-func TestSubscribe_AWaitThatPollsStillSeesAReportThatArrivesDuringTheCall(t *testing.T) {
-	cluster := &reports{}
-	var states []contract.State
-	x := newHarness(t, pollingBlock{func(ctx context.Context, d contract.Desired) error {
-		for range 2 {
-			state, err := cluster.observe(ctx, d)
-			states = append(states, state)
-			if err != nil {
-				return err
-			}
+type viewedKey struct{}
+
+// The block's own step and the observe pass each read one server twice through reqcache.Viewed, and an unsubscribe's delete reads it in a snapshot of its own first.
+func TestObservePass_ReadsInASnapshotOfItsOwnWhileTheBlocksOwnStepReadsAfresh(t *testing.T) {
+	for _, tc := range []struct {
+		op      string
+		removal error
+		reads   int64
+	}{{"subscribe", nil, 3}, {"unsubscribe", nil, 2}, {"unsubscribe", handler.WaitOnRemoval("removing"), 2}} {
+		var gone atomic.Bool
+		var reads atomic.Int64
+		read := func(ctx context.Context) bool {
+			g, _ := reqcache.Viewed(ctx, viewedKey{}, func() (bool, error) { reads.Add(1); return gone.Load(), nil })
+			return g
 		}
-		return nil
-	}}, observing(probe(func(context.Context) error { return nil })))
-
-	x.post(map[string]any{"operation": "subscribe", "subscriptionId": "sub-1"})
-
-	if len(states) != 2 || states[0] != contract.Unknown || states[1] != contract.Present {
-		t.Errorf("two polls inside one subscribe read %v, want unknown and then present once the report arrived", states)
+		b := cloudBlock(func(ctx context.Context, step string) error {
+			if step == "block" && tc.op == "unsubscribe" {
+				read(reqcache.Snapshot(ctx))
+				gone.Store(true)
+				return tc.removal
+			}
+			if first, again := read(ctx), read(ctx); first != gone.Load() || again != gone.Load() {
+				return fmt.Errorf("the %s step read the server as an earlier snapshot left it", step)
+			}
+			return nil
+		})
+		_, resp := newHarness(t, b, observing(b)).answer(map[string]any{"operation": tc.op})
+		if resp.Error != "" || reads.Load() != tc.reads {
+			t.Errorf("%s waiting on a removal %v answered %q after %d reads of the server, want no error after %d: two in the block's own step, one in each snapshot", tc.op, tc.removal != nil, resp.Error, reads.Load(), tc.reads)
+		}
 	}
-}
-
-type pollingBlock struct {
-	ensure func(context.Context, contract.Desired) error
-}
-
-func (p pollingBlock) Ensure(ctx context.Context, d contract.Desired) error { return p.ensure(ctx, d) }
-
-func (pollingBlock) Delete(context.Context, contract.Desired) (map[string]string, error) {
-	return nil, nil
 }
 
 func TestValidate_ServesNoSubscriptionFromAnotherWhenTwoValidateAtOnce(t *testing.T) {

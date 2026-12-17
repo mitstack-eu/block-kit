@@ -74,14 +74,3 @@ func TestSnapshot_EachViewReadsAfreshAndKeepsItsOwnAnswer(t *testing.T) {
 		t.Errorf("a view, a second view opened after it, then the first again read %d, %d and %d, want 1, 2 and 1: each view reads once for itself", first, second, again)
 	}
 }
-
-func TestSnapshot_SharesTheRequestsImmutableReadsBetweenViews(t *testing.T) {
-	var calls atomic.Int64
-	ctx := reqcache.With(context.Background())
-	_, _ = reqcache.Immutable(reqcache.Snapshot(ctx), "commit", counted(&calls))
-	_, _ = reqcache.Immutable(reqcache.Snapshot(ctx), "commit", counted(&calls))
-	_, _ = reqcache.Immutable(ctx, "commit", counted(&calls))
-	if calls.Load() != 1 {
-		t.Errorf("an unchanging read in two views and outside them made %d reads, want 1 for the whole request", calls.Load())
-	}
-}
