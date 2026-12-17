@@ -853,6 +853,10 @@ func TestCheckScanRules_RefusesARulingNoParserReadNamingTheCheck(t *testing.T) {
 			[]string{"spec.scanRules.cisInapplicable[0].restsOn", "1.1.16"}},
 		{"a ruling on the scan's freshness check", with(func(r *contract.ManifestCISRuling) { r.Check = "freshness" }),
 			[]string{"spec.scanRules.cisInapplicable[0].check", `"freshness"`, "no ruling lowers the scan's own freshness, completeness or tool checks"}},
+		{"a ruling whose source address holds a space", with(func(r *contract.ManifestCISRuling) { r.Document = "https://example.test/cis guide" }),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16", "https"}},
+		{"a ruling whose benchmark is not shaped like a kube-bench id", with(func(r *contract.ManifestCISRuling) { r.Benchmark = "CIS 1.10" }),
+			[]string{"spec.scanRules.cisInapplicable[0].benchmark", "1.1.16", "is not shaped like a kube-bench benchmark id"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -861,6 +865,40 @@ func TestCheckScanRules_RefusesARulingNoParserReadNamingTheCheck(t *testing.T) {
 			requireErrorNaming(t, "CheckScanRules", err, tc.wants...)
 		})
 	}
+}
+
+func TestCheckScanRules_RefusesASourceAddressWithCredentialsWithoutRepeatingThem(t *testing.T) {
+	rules := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+		{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: "https://reader:hunter2@example.test/cis-guide"}}}
+
+	err := contract.CheckScanRules(rules)
+
+	requireErrorNaming(t, "CheckScanRules", err, "spec.scanRules.cisInapplicable[0].document", "1.1.16", "credentials")
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("CheckScanRules refused with %q, which repeats the address's password", err)
+	}
+}
+
+func TestCheckManifest_RefusesARulingCheckScanRulesRefusesNamingTheCheck(t *testing.T) {
+	var accepted contract.ManifestVerdict
+	for _, row := range verdictRows(t) {
+		if row.Name == "accepted.yaml" {
+			accepted = row
+		}
+	}
+	if accepted.Manifest == nil {
+		t.Fatal("the verdict table has no accepted.yaml row")
+	}
+	m, err := contract.ParseManifest(accepted.Manifest)
+	if err != nil {
+		t.Fatalf("ParseManifest(accepted.yaml): %v", err)
+	}
+	m.Block.Spec.ScanRules = &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+		{Benchmark: "cis-1.10", Check: "completeness", Reason: "a reason", Document: rulingSource}}}
+
+	err = contract.CheckManifest(m.Block, platformSnapshot(t), contract.CheckOptions{})
+
+	requireErrorNaming(t, "CheckManifest", err, "spec.scanRules.cisInapplicable[0].check", `"completeness"`)
 }
 
 func TestCheckScanRules_AcceptsNoSectionAnEmptyOneAndASoundRuling(t *testing.T) {

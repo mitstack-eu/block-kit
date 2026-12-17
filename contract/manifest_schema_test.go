@@ -181,3 +181,29 @@ func TestManifestSchema_ListsEachOptionalFieldWithItsType(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestSchema_HoldsACISRulingToTheShapesTheParserAccepts(t *testing.T) {
+	generated, err := contract.GenerateManifestSchema()
+	if err != nil {
+		t.Fatalf("contract.GenerateManifestSchema(): %v", err)
+	}
+	patterns := map[string]string{
+		"check":     `^[0-9]+(\.[0-9]+)+$`,
+		"benchmark": `^[a-z0-9]+([.-][a-z0-9]+)*$`,
+		"document":  `^https://[^\s@]+$`,
+	}
+	for label, raw := range map[string][]byte{"committed": contract.ManifestSchema, "generated": generated} {
+		for field, want := range patterns {
+			t.Run(label+"/"+field, func(t *testing.T) {
+				d := jsonObject(t, raw)
+
+				prop := schemaAt(t, d, d, "properties", "spec", "properties", "scanRules", "properties", "cisInapplicable",
+					"items", "properties", field)
+
+				if prop["pattern"] != want {
+					t.Errorf("%s schema %s pattern = %v, want %s", label, field, prop["pattern"], want)
+				}
+			})
+		}
+	}
+}
