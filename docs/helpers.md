@@ -4508,7 +4508,7 @@ recorded in the workspace note
 | `Name(subscriptionID)` | Gives the name a block adopts a server under: `robot.NamePrefix` and the whole subscription id, lowered, with any character outside a-z and 0-9 written as a hyphen, such as `mitstack-sub-0123456789ab` |
 | `Adopt(ctx, number, name)` | Names a ready server, whose name begins with `robot.NamePrefix`, and refuses one that is cancelled, absent, without a firewall or named by another subscription, before any write |
 | `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes before its write and writes nothing, so a caller can refuse a server before its first write of another kind |
-| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name`. It waits on no firewall change. While Robot still applies one, and right after it writes the open firewall, it keeps the name and returns a `*robot.Settling`. A later call that reads the open firewall applied clears the name and returns nil |
+| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name`. It waits on no firewall change. While Robot still applies one, and right after it writes the open firewall, it keeps the name and returns a `*robot.Settling`. That error means Robot is still applying a change, and a later call will find it done. A later call that reads the open firewall applied clears the name and returns nil |
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
 | `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once, whether Robot reads it `ready` or `failed`, and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds. While Robot refuses the change with `VSWITCH_IN_PROCESS`, because it still applies another update of the vSwitch, it returns a `*robot.Settling` too. The block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
@@ -4739,7 +4739,8 @@ step does:
    server Robot reads `failed` on its vSwitch is an error naming that
    status, since no later call would find it ready.
 
-   Once the firewall stands, the same call launches the step. It registers
+   The first call that finds the target's firewall already applied goes on
+   to launch the step in that same call. It registers
    a one-time key and activates the rescue system for it, which the server
    boots only at its next reset. Next it opens a mailbox and creates the
    helper, whose outbound rules admit the rescue system's SSH port and the
@@ -4753,9 +4754,15 @@ step does:
 
    A helper the Cloud refuses, such as one past the project's server limit,
    resets nothing, and the error `Begin` returns wraps the Cloud's own. The
-   server then stays adopted, coupled and behind the target's firewall. The
-   block keeps the `Pending` somewhere a later request reads, such as a
-   label on its own resources. Its `Prepared` field says whether this
+   server then stays adopted, coupled and behind the target's firewall.
+
+   `Begin` returns a filled `Pending` in two cases. A launch that succeeds
+   returns it with no error. A launch that fails and whose clean-up also
+   fails returns it beside an error holding a `*robot.CleanUpFailed`, and
+   then the `Pending` says what the clean-up left. Every other error comes
+   with an empty `Pending`. The block keeps a filled `Pending` somewhere a
+   later request reads, such as a label on its own resources. Its
+   `Prepared` field says whether this
    subscription adopted the server, so its clean-up restores the target's
    firewall. Its `Booted` field says whether the server was reset into the
    rescue system and so still needs a reset back into its disk.
