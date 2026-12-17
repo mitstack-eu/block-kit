@@ -86,9 +86,7 @@ var (
 	cisBenchmarkPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
 )
 
-// CheckScanRules refuses a CIS ruling with no benchmark, reason or https source document, one whose check is no CIS
-// check id, since the scan's own freshness, completeness and tool checks are never a ruling's to lower, and one
-// written twice. A reader holding rules no parser read runs it before trusting them.
+// CheckScanRules refuses a check that is no CIS check id, since a ruling never lowers the scan's own freshness, completeness or tool checks; a reader holding rules no parser read runs it first.
 func CheckScanRules(rules *ManifestScanRules) error {
 	if rules == nil {
 		return nil
@@ -130,19 +128,30 @@ func checkCISRuling(r ManifestCISRuling, path string) error {
 	case !isHTTPSAddress(r.Document):
 		return fmt.Errorf("%s: %q is not an https address, and the ruling on CIS check %s of %s names its source "+
 			"document by one", fieldPath(path, "document"), r.Document, r.Check, r.Benchmark)
+	case r.RestsOn != "" && strings.TrimSpace(r.RestsOn) == "":
+		return blankRestsOn(r, path)
 	}
 	return nil
 }
 
-func isHTTPSAddress(s string) bool {
-	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+func blankRestsOn(r ManifestCISRuling, path string) error {
+	return fmt.Errorf("%s: the ruling on CIS check %s of %s names a blank release fact; leave restsOn out, or say the fact "+
+		"the ruling rests on", fieldPath(path, "restsOn"), r.Check, r.Benchmark)
 }
 
-// cisRuling names the check a ruling covers in each refusal, since the entry's path alone says only where it sits.
+func isHTTPSAddress(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+// cisRuling names the check a ruling covers in a refusal when the entry gives one, since the entry's path alone says
+// only where it sits, and refuses a restsOn written empty, which would otherwise read as none.
 func (d manifestDecoder) cisRuling(n *yamlNode, path string) (ManifestCISRuling, error) {
 	var r ManifestCISRuling
 	err := d.structure(n, reflect.ValueOf(&r).Elem(), path)
+	if err == nil && n.get("restsOn") != nil && r.RestsOn == "" {
+		err = blankRestsOn(r, path)
+	}
 	if err == nil {
 		return r, nil
 	}
