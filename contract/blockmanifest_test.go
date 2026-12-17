@@ -709,3 +709,161 @@ func TestParseManifest_RefusesAnUnknownOrMissingAPIVersionNamingTheKnownVersion(
 		})
 	}
 }
+
+func scanRulesOf(t *testing.T, rulings string) []byte {
+	t.Helper()
+	return edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  scanRules:\n    cisInapplicable:\n"+rulings)
+}
+
+func cisRuling(lines ...string) string {
+	return "      - " + strings.Join(lines, "\n        ") + "\n"
+}
+
+const (
+	rulingBenchmark = "benchmark: cis-1.10"
+	rulingCheck     = `check: "1.1.16"`
+	rulingReason    = "reason: The distribution keeps no file at the path the check audits."
+	rulingDocument  = "document: https://example.test/cis-guide"
+	rulingWhy       = "The distribution keeps no file at the path the check audits."
+	rulingSource    = "https://example.test/cis-guide"
+)
+
+func TestParseManifest_V1BetaReadsEachCISRulingUnderScanRules(t *testing.T) {
+	cases := []struct {
+		label string
+		raw   []byte
+		want  *contract.ManifestScanRules
+	}{
+		{"a ruling with its benchmark, check, reason and source document",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument)),
+			&contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: rulingWhy, Document: rulingSource}}}},
+		{"a ruling that names the release fact it rests on",
+			scanRulesOf(t, cisRuling(rulingBenchmark, `check: "4.3.1"`, rulingReason, rulingDocument,
+				"restsOn: The release turns kube-proxy off and offers no input that turns it on.")),
+			&contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "4.3.1", Reason: rulingWhy, Document: rulingSource,
+					RestsOn: "The release turns kube-proxy off and offers no input that turns it on."}}}},
+		{"two rulings on different checks, read in the order written",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument)+
+				cisRuling(rulingBenchmark, `check: "1.1.18"`, rulingReason, rulingDocument)),
+			&contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: rulingWhy, Document: rulingSource},
+				{Benchmark: "cis-1.10", Check: "1.1.18", Reason: rulingWhy, Document: rulingSource}}}},
+		{"one check ruled under two benchmarks",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument)+
+				cisRuling("benchmark: k3s-cis-1.11", rulingCheck, rulingReason, rulingDocument)),
+			&contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: rulingWhy, Document: rulingSource},
+				{Benchmark: "k3s-cis-1.11", Check: "1.1.16", Reason: rulingWhy, Document: rulingSource}}}},
+		{"a manifest without the section, which parses as before the section existed", []byte(betaManifest), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			b := parseBeta(t, tc.raw)
+
+			wantField(t, "spec.scanRules", b.Spec.ScanRules, tc.want)
+		})
+	}
+}
+
+func TestParseManifest_V1BetaRefusesACISRulingNamingTheCheckAndWhatIsWrong(t *testing.T) {
+	const platformChecks = "no ruling lowers the scan's own freshness, completeness or tool checks"
+	cases := []struct {
+		label string
+		raw   []byte
+		wants []string
+	}{
+		{"a ruling with no source document",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason)),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16", "required"}},
+		{"a ruling with an empty source document",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, `document: ""`)),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16", "must not be empty"}},
+		{"a ruling whose source document is no https address",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, "document: http://example.test/cis-guide")),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16", "https"}},
+		{"a ruling whose source document is a title in place of an address",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, "document: The vendor's hardening guide")),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16", "https"}},
+		{"a ruling with no reason",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].reason", "1.1.16", "required"}},
+		{"a ruling with no benchmark",
+			scanRulesOf(t, cisRuling(rulingCheck, rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].benchmark", "1.1.16", "required"}},
+		{"a ruling whose benchmark is no kube-bench benchmark id",
+			scanRulesOf(t, cisRuling(`benchmark: "CIS 1.10"`, rulingCheck, rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].benchmark", `"CIS 1.10"`, "1.1.16"}},
+		{"a ruling on the scan's freshness check",
+			scanRulesOf(t, cisRuling(rulingBenchmark, "check: freshness", rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].check", `"freshness"`, platformChecks}},
+		{"a ruling on the scan's completeness check",
+			scanRulesOf(t, cisRuling(rulingBenchmark, "check: completeness", rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].check", `"completeness"`, platformChecks}},
+		{"a ruling whose check id carries a wildcard",
+			scanRulesOf(t, cisRuling(rulingBenchmark, `check: "1.1.*"`, rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].check", `"1.1.*"`, "CIS check id"}},
+		{"a ruling whose check id YAML reads as a number",
+			scanRulesOf(t, cisRuling(rulingBenchmark, "check: 1.1", rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[0].check", "quote it"}},
+		{"a second ruling on the same check of the same benchmark",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument)+
+				cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument)),
+			[]string{"spec.scanRules.cisInapplicable[1]", "1.1.16", "spec.scanRules.cisInapplicable[0]"}},
+		{"a ruling with a field no ruling has",
+			scanRulesOf(t, cisRuling(rulingBenchmark, rulingCheck, rulingReason, rulingDocument, "result: exempt")),
+			[]string{"spec.scanRules.cisInapplicable[0].result", "is not a field"}},
+		{"a section that holds a key the kit does not know",
+			edit(t, betaManifest, "  version: 1.0.0\n", "  version: 1.0.0\n  scanRules:\n    nsaExempt: []\n"),
+			[]string{"spec.scanRules.nsaExempt", "is not a field"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			requireRefusedNaming(t, tc.raw, tc.wants...)
+		})
+	}
+}
+
+func TestCheckScanRules_RefusesARulingNoParserReadNamingTheCheck(t *testing.T) {
+	sound := contract.ManifestCISRuling{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: rulingSource}
+	with := func(change func(*contract.ManifestCISRuling)) *contract.ManifestScanRules {
+		r := sound
+		change(&r)
+		return &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{r}}
+	}
+	cases := []struct {
+		label string
+		rules *contract.ManifestScanRules
+		wants []string
+	}{
+		{"a ruling with no source document", with(func(r *contract.ManifestCISRuling) { r.Document = "" }),
+			[]string{"spec.scanRules.cisInapplicable[0].document", "1.1.16"}},
+		{"a ruling with no reason", with(func(r *contract.ManifestCISRuling) { r.Reason = "" }),
+			[]string{"spec.scanRules.cisInapplicable[0].reason", "1.1.16"}},
+		{"a ruling with no benchmark", with(func(r *contract.ManifestCISRuling) { r.Benchmark = "" }),
+			[]string{"spec.scanRules.cisInapplicable[0].benchmark", "1.1.16"}},
+		{"a ruling on the scan's freshness check", with(func(r *contract.ManifestCISRuling) { r.Check = "freshness" }),
+			[]string{"spec.scanRules.cisInapplicable[0].check", `"freshness"`, "no ruling lowers the scan's own freshness, completeness or tool checks"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			err := contract.CheckScanRules(tc.rules)
+
+			requireErrorNaming(t, "CheckScanRules", err, tc.wants...)
+		})
+	}
+}
+
+func TestCheckScanRules_AcceptsNoSectionAnEmptyOneAndASoundRuling(t *testing.T) {
+	sound := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
+		{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: rulingSource}}}
+
+	for label, rules := range map[string]*contract.ManifestScanRules{"no section": nil, "an empty section": {}, "a sound ruling": sound} {
+		t.Run(label, func(t *testing.T) {
+			if err := contract.CheckScanRules(rules); err != nil {
+				t.Errorf("CheckScanRules(%+v) = %v, want nil", rules, err)
+			}
+		})
+	}
+}
