@@ -103,6 +103,14 @@ func TestEmit(t *testing.T) {
 	}
 }
 
+func TestScrubDetail_AnOperatorBuiltAgainstItGetsWhatTheOneFilterCuts(t *testing.T) {
+	text := "the bearer of the code sent Bearer abc1234 with password=hunter2"
+	want, _ := events.CutSecrets(text)
+	if got := events.ScrubDetail(text); got != want {
+		t.Errorf("ScrubDetail(%q) = %q; want what CutSecrets cuts, %q", text, got, want)
+	}
+}
+
 func TestCutSecrets(t *testing.T) {
 	cases := []struct {
 		name, text string
