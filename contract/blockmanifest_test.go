@@ -896,7 +896,7 @@ func TestCheckScanRules_AcceptsASourceAddressWithAnAtSignAfterItsHost(t *testing
 	} {
 		t.Run(document, func(t *testing.T) {
 			rules := &contract.ManifestScanRules{CISInapplicable: []contract.ManifestCISRuling{
-				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: "a reason", Document: document}}}
+				{Benchmark: "cis-1.10", Check: "1.1.16", Reason: rulingWhy, Document: document}}}
 
 			if err := contract.CheckScanRules(rules); err != nil {
 				t.Errorf("CheckScanRules = %v, want nil for an address whose host part holds no credentials", err)
