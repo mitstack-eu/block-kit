@@ -105,7 +105,62 @@ func (h *Handler) dispatchVerbRecovering(ctx context.Context, req contract.Reque
 		status = http.StatusInternalServerError
 		resp = contract.Response{Error: "handler: the block panicked during " + req.Operation}
 	}()
-	return h.dispatchVerb(ctx, req, secrets)
+	return h.dispatchVerbWithinLimit(ctx, req, secrets)
+}
+
+// stillWorkingDetail opens the detail of an answer given because the verb's time ran out before the call's limit.
+const stillWorkingDetail = "still working: the call's time ran out before the verb finished, so the next call carries on"
+
+// answersStillWorking is true of the verbs whose answer has a pending form, so one whose time runs out can be answered still working and sent again.
+func answersStillWorking(operation string) bool {
+	switch operation {
+	case "subscribe", "upgrade", "validate", "unsubscribe":
+		return true
+	}
+	return false
+}
+
+// dispatchVerbWithinLimit gives a verb with a pending form until AnswerMargin before the call's limit, and answers it still working when that time ran out before it settled.
+//
+// The answer waits for the verb to return, so the platform's next call never overlaps a verb still writing, and a request whose limit leaves no time past the margin runs as if it carried none.
+func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Request, secrets []string) (int, contract.Response) {
+	budget := req.CallLimit() - contract.AnswerMargin
+	if !answersStillWorking(req.Operation) || budget <= 0 {
+		return h.dispatchVerb(ctx, req, secrets)
+	}
+	verbCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	status, resp := h.dispatchVerb(verbCtx, req, secrets)
+
+	ranOut := errors.Is(verbCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	if !ranOut || answered(status) && answerSettled(req.Operation, resp) {
+		return status, resp
+	}
+	return http.StatusOK, stillWorking(req.Operation, status, resp)
+}
+
+func answered(status int) bool { return status >= 200 && status < 300 }
+
+// stillWorking keeps whatever an unsettled answer carries, its own secrets and resource outcomes included, and drops a failed one whole, since the failure is the time running out; only a subscribe and an upgrade ask for the subscribe again, the one verb whose redrive the platform reads.
+func stillWorking(operation string, status int, resp contract.Response) contract.Response {
+	detail := stillWorkingDetail
+	if !answered(status) {
+		resp = contract.Response{}
+	} else if resp.StatusDetail != "" {
+		detail += ": " + resp.StatusDetail
+	}
+	resp.StatusDetail = detail
+	switch operation {
+	case "unsubscribe":
+		absent := false
+		resp.Absent = &absent
+	case "validate":
+		resp.Pending = true
+	default:
+		resp.Pending, resp.Redrive = true, true
+	}
+	return resp
 }
 
 // panicValueForLog renders any value but a string or an error only as its type, because formatting it could print a secret a literal scrub cannot find, such as a []byte printed as decimal bytes.

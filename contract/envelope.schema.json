@@ -171,6 +171,11 @@
       "type": "boolean",
       "description": "True only on the settle probe of a subscribe or an upgrade, the validate that names no resource and asks whether that verb's work is done. Every other validate omits it: a dry run, the check before a verb, a health probe, a teardown probe, an absence probe, and every validate that names a resource."
     },
+    "answerWithin": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many whole seconds the platform waits for this call's answer, the limit contract.TimeoutFor gives the verb. block-kit's handler answers a subscribe, upgrade, validate or unsubscribe still running contract.AnswerMargin before it with a still-working answer. Omitted by an older platform, when the handler takes contract.TimeoutFor's limit for the verb."
+    },
     "absences": {
       "type": "object",
       "description": "The platform's attestation, keyed by the requirement's reference, that its own observer read the bound provider's resource absent. Each entry names the observer, the resource and the time it read absent, and provesAbsence takes the meaning of a node report's reportSignature.provesAbsence. A block honours an entry only when provesAbsence is true and the three are named. Omitted, nothing is attested.",

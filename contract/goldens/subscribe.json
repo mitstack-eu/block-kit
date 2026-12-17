@@ -38,5 +38,6 @@
     "accountRef": "acct-ref-placeholder"
   },
   "createdAt": "2026-07-15T21:15:06Z",
-  "nonce": "n0nce-subscribe-0001"
+  "nonce": "n0nce-subscribe-0001",
+  "answerWithin": 120
 }

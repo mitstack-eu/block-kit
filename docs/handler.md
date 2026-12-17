@@ -802,7 +802,8 @@ the next piece of work from what it observes at the provider, and running it
 against finished work changes nothing. Report `Redrive` from the provider's
 state alone, never from a clock or a count of calls. The handler reads it only
 beside `Unknown`. A subscribe's own pending answer carries `redrive` only when
-the block returns `handler.WaitForSignal`.
+the block returns `handler.WaitForSignal`, or when the call's time ran out, as
+the next section sets out.
 
 A resource the kit observer reads has no observer of yours to report this. Give
 your `Resource` a method `Converging(ctx, d)` instead, which makes it a
@@ -817,6 +818,42 @@ failed, and the validate answers it as the block's error, with no resource
 outcomes. While nothing is in flight, return an empty detail, false and no error,
 and the validate observes as usual. An OpenTofu module's apply is
 such work, since the bucket it makes is named only once the apply has run.
+
+### When a call's time runs out
+
+The platform waits a fixed time for each call's answer and counts a call it
+stops waiting for as failed. Each request names that time as `answerWithin`,
+in whole seconds. A request from an older platform leaves the field out, and
+the handler then takes the limit `contract.TimeoutFor` gives the verb, longer
+for `unsubscribe` than for the rest. `Request.CallLimit` in
+`contract/types.go` reads the limit either way.
+
+On a `subscribe`, `upgrade`, `validate` or `unsubscribe`, the handler gives
+your code a context that ends `contract.AnswerMargin` before that limit. The
+steps below show one subscribe whose server takes three minutes to create,
+sent with `"answerWithin": 120` and today's margin of 15 seconds:
+
+1. Your `EnsureResources` starts the server and waits on it with the context
+   it was handed.
+2. At 105 seconds the context ends, and your code returns its error.
+3. The handler answers 200 with `pending:true`, `redrive:true` and a
+   `statusDetail` opening `still working`, well inside the 120 seconds.
+4. The platform sends the subscribe again, and your code carries on from what
+   it observes at the provider.
+
+The answer waits for your code to return, so the next call never runs beside
+a step still writing. Code that ignores its context runs past the limit, and
+the platform counts that call as failed, so pass the context to every
+provider call.
+
+The still-working answer takes the form each verb's wait takes. A `validate`
+answers `pending:true` with no `redrive`, and an `unsubscribe` answers
+`absent:false`. A pending answer your code gave keeps its outputs, own secrets
+and resource outcomes, with its detail after `still working`. An error your
+code returned once the time ran out is dropped. A verb that finishes in time
+answers as it always does. A `lease`, an `issue` or any other verb with no
+pending form keeps the request's own context, so it is never answered still
+working. `dispatchVerbWithinLimit` in `handler/dispatch.go` holds this rule.
 
 ## Handing over a value your provider just made
 

@@ -59,6 +59,7 @@ type Request struct {
 	CloudIdentity    *CloudIdentity                 `json:"cloudIdentity,omitempty"`
 	CreatedAt        time.Time                      `json:"createdAt"`
 	Nonce            string                         `json:"nonce"`
+	AnswerWithin     int                            `json:"answerWithin,omitempty"`
 	PriorOutputs     map[string]string              `json:"priorOutputs,omitempty"`
 	Resource         string                         `json:"resource,omitempty"`
 	ResourceIdentity map[string]string              `json:"resourceIdentity,omitempty"`
@@ -97,6 +98,31 @@ type Request struct {
 	// LogsFilters is read on a logs or log-values request alone, and Desired carries it on no other operation.
 	LogsFilters LogsFilters `json:"filters,omitzero"`
 	LogValues   string      `json:"logValues,omitempty"`
+}
+
+// VerbTimeout is how long the platform waits for one call of any verb but unsubscribe, which a provisioning block answers with pending before its work settles through validate.
+const VerbTimeout = 2 * time.Minute
+
+// UnsubscribeTimeout is how long the platform waits for one unsubscribe, longer because a block may destroy its resources inside the call.
+const UnsubscribeTimeout = 10 * time.Minute
+
+// AnswerMargin is how long before a call's limit the handler answers a verb still running, leaving its answer time to reach the platform.
+const AnswerMargin = 15 * time.Second
+
+// TimeoutFor is how long the platform waits for one call of operation.
+func TimeoutFor(operation string) time.Duration {
+	if operation == "unsubscribe" {
+		return UnsubscribeTimeout
+	}
+	return VerbTimeout
+}
+
+// CallLimit is how long the platform waits for this call: AnswerWithin, its whole seconds, when the request carries it, and TimeoutFor its operation from an older platform that leaves it out.
+func (r Request) CallLimit() time.Duration {
+	if r.AnswerWithin > 0 {
+		return time.Duration(r.AnswerWithin) * time.Second
+	}
+	return TimeoutFor(r.Operation)
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
@@ -549,6 +575,9 @@ func DecodeRequest(raw []byte) (Request, error) {
 	if req.ResourceType != "" && req.Resource == "" {
 		return Request{}, fmt.Errorf("contract: envelope field %q needs a non-empty %q naming the resource the type is for",
 			"resourceType", "resource")
+	}
+	if req.AnswerWithin < 0 {
+		return Request{}, fmt.Errorf("contract: envelope field %q must be a positive number of seconds, got %d", "answerWithin", req.AnswerWithin)
 	}
 
 	return req, nil
