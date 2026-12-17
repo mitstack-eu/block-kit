@@ -303,7 +303,7 @@ type newestKey struct {
 	verbAt  time.Time
 }
 
-// newestOf reads the cluster's reports once for a validate, which judges one view of them, and on every call otherwise, since a wait polls for a report that has not arrived.
+// newestOf reads the cluster's reports once in an observe pass, which judges one view of them, and on every call otherwise, since a wait polls for a report that has not arrived.
 func (o NodeReported) newestOf(ctx context.Context, d contract.Desired, cluster string) (*reportBody, string, error) {
 	got, err := reqcache.Viewed(ctx, newestKey{cluster, d.VerbAt}, func() (newestReport, error) {
 		body, why, err := o.readNewest(ctx, d, cluster)

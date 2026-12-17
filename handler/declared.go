@@ -184,8 +184,9 @@ func (r *declaredRun) keepSecretOutputs(name string, secretOutputs map[string]st
 	r.resourceSecretOutputs[name] = maps.Clone(secretOutputs)
 }
 
-// ensureEach observes each resource once, after the block-level handler has ensured the whole block, and answers pending at the first not yet present, since the platform's settle check observes it from there; a later resource wins a key both produce.
+// ensureEach observes each resource once, in a view of its own taken after the block-level handler has ensured the whole block, and answers pending at the first not yet present, since the platform's settle check observes it from there; a later resource wins a key both produce.
 func (r *declaredRun) ensureEach(ctx context.Context) (int, contract.Response) {
+	ctx = reqcache.Snapshot(ctx)
 	var outputs, secretOutputs map[string]string
 	for _, nr := range r.resources {
 		if ctx.Err() != nil {
@@ -219,8 +220,9 @@ func (r *declaredRun) ensureEach(ctx context.Context) (int, contract.Response) {
 	return http.StatusOK, resp
 }
 
-// deleteEach observes each resource once in reverse creation order, after the block-level handler has deleted the whole block, and answers absent:false at the first not yet absent; it observes none whose type ends with its subscription, skips one the engine recorded absent, merges the delete's outputs over the observed ones on absent:true, and answers each resource's kept files on its delete outcome.
+// deleteEach observes each resource once in reverse creation order, in a view of its own taken after the block-level handler has deleted the whole block, and answers absent:false at the first not yet absent; it observes none whose type ends with its subscription, skips one the engine recorded absent, merges the delete's outputs over the observed ones on absent:true, and answers each resource's kept files on its delete outcome.
 func (r *declaredRun) deleteEach(ctx context.Context) (int, contract.Response) {
+	ctx = reqcache.Snapshot(ctx)
 	var outputs map[string]string
 	for name, kept := range r.deleteKept {
 		if len(kept) > 0 {
@@ -274,8 +276,9 @@ func (r *declaredRun) deleteEach(ctx context.Context) (int, contract.Response) {
 	return r.absentAnswer(ctx, outputs)
 }
 
-// removalAnswer answers absent:false with the removal's wait and each resource deleteEach would observe, recording a held observe as unknown and a failed one as its error on its resource, since the removal's wait alone decides the answer.
+// removalAnswer answers absent:false with the removal's wait and each resource deleteEach would observe, in a view of its own, recording a held observe as unknown and a failed one as its error on its resource, since the removal's wait alone decides the answer.
 func (r *declaredRun) removalAnswer(ctx context.Context, removal *Waiting) (int, contract.Response) {
+	ctx = reqcache.Snapshot(ctx)
 	for i := len(r.resources) - 1; i >= 0 && ctx.Err() == nil; i-- {
 		nr := r.resources[i]
 		if r.d.RecordedResources[nr.name].State == contract.Absent {

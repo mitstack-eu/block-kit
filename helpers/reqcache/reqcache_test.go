@@ -61,3 +61,17 @@ func TestWith_KeepsTheScopeTheContextAlreadyHolds(t *testing.T) {
 		t.Errorf("a read through With of a context already holding a scope made %d reads, want the first one's answer", calls.Load())
 	}
 }
+
+func TestSnapshot_EachViewReadsAfreshAndKeepsItsOwnAnswer(t *testing.T) {
+	var calls atomic.Int64
+	ctx := reqcache.With(context.Background())
+	before := reqcache.Snapshot(ctx)
+	first, _ := reqcache.Viewed(before, "server", counted(&calls))
+	after := reqcache.Snapshot(ctx)
+	second, _ := reqcache.Viewed(after, "server", counted(&calls))
+	again, _ := reqcache.Viewed(before, "server", counted(&calls))
+	within, _ := reqcache.Viewed(reqcache.Snapshot(after), "server", counted(&calls))
+	if first != 1 || second != 2 || again != 1 || within != 2 {
+		t.Errorf("a view, a second view opened after it, the first again, then a snapshot opened within the second read %d, %d, %d and %d, want 1, 2, 1 and 2: each view reads once for itself, and a snapshot within one keeps it", first, second, again, within)
+	}
+}
