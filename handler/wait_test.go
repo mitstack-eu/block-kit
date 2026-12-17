@@ -324,7 +324,11 @@ func TestServe_AVerbStillRunningAtAnswerWithinLessTheMarginIsAnsweredStillWorkin
 			if status != http.StatusOK || resp.Error != "" || !strings.HasPrefix(resp.StatusDetail, "still working") {
 				t.Errorf("%s answered %d with error %q and statusDetail %q; want 200, no error and a detail opening %q", tc.op, status, resp.Error, resp.StatusDetail, "still working")
 			}
-			if waited := tc.op == "unsubscribe" && resp.Absent != nil && !*resp.Absent || tc.op != "unsubscribe" && resp.Pending; !waited || resp.Redrive != tc.redrive {
+			waited := resp.Pending
+			if tc.op == "unsubscribe" {
+				waited = resp.Absent != nil && !*resp.Absent
+			}
+			if !waited || resp.Redrive != tc.redrive {
 				t.Errorf("%s answered pending %v, absent %v and redrive %v; want absent:false on an unsubscribe, else pending:true, and redrive %v", tc.op, resp.Pending, resp.Absent, resp.Redrive, tc.redrive)
 			}
 		})
