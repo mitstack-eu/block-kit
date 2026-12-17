@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 )
 
 // ManifestSchema is the JSON Schema GenerateManifestSchema builds, regenerated with go run ./cmd/manifest-schema > contract/manifest.schema.json.
@@ -94,6 +95,8 @@ func typeSchema(t reflect.Type, required bool) (map[string]any, error) {
 			map[string]any{"when": resourceConditionSchema()}), nil
 	case durationType:
 		return map[string]any{"description": "A positive Go duration, such as 75m.", "type": "string"}, nil
+	case cisRulingType:
+		return cisRulingSchema(t)
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -146,6 +149,20 @@ func structSchema(t reflect.Type) (map[string]any, error) {
 	s := map[string]any{"type": "object", "additionalProperties": false, "properties": props}
 	if len(required) > 0 {
 		s["required"] = required
+	}
+	return s, nil
+}
+
+func cisRulingSchema(t reflect.Type) (map[string]any, error) {
+	s, err := structSchema(t)
+	if err != nil {
+		return nil, err
+	}
+	props := s["properties"].(map[string]any)
+	for field, pattern := range map[string]*regexp.Regexp{
+		"check": cisCheckIDPattern, "benchmark": cisBenchmarkPattern, "document": cisDocumentPattern,
+	} {
+		props[field].(map[string]any)["pattern"] = pattern.String()
 	}
 	return s, nil
 }

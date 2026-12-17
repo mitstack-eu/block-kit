@@ -573,10 +573,10 @@ such as `1.1.16`. This section is for the writer of such a block, whose
 cluster cannot meet a check by design, for example because its distribution
 keeps no file at the path the check audits.
 
-The platform judges a node's scan by the rulings of the release the cluster
-runs. A ruling therefore travels with the release that makes it true, and a
-cluster on another release gets that release's rulings. The platform never
-reads a ruling the node sends itself.
+The rulings belong to the release that carries them, so a reader that judges a
+node's scan can take them from the release the cluster runs, and never from
+the node itself. How a platform uses them is set by that platform, not by this
+contract.
 
 Each entry under `cisInapplicable` rules one check of one benchmark:
 
@@ -606,12 +606,21 @@ spec:
 
 The parser refuses a ruling without its benchmark, reason or document, naming
 the check. It refuses a check that is no CIS check id, such as `freshness`,
-`completeness` or `1.1.*`, since a ruling never lowers the scan's own
-freshness, completeness or tool checks. It also refuses an address that is not
-`https`, and a second ruling on the same check of the same benchmark.
+`completeness` or `1.1.*`. The scan's own checks have no CIS id: they ask
+whether the scan is recent, whether it covered the whole node, and whether the
+expected tool ran it, and no ruling lowers them.
+
+It refuses a benchmark not shaped like a kube-bench id, which holds lowercase
+letters and digits joined by `.` or `-`, such as `cis-1.10` or `k3s-cis-1.11`.
+It refuses a document address that is not `https`, that names no host, that
+holds a space, or that carries credentials, and a blank `restsOn`. It also
+refuses a second ruling on the same check of the same benchmark.
 
 `contract.CheckScanRules` holds a ruling to the same rules, for a reader that
-holds rulings no parser read, such as rulings rebuilt from storage.
+holds rulings no parser read, such as rulings rebuilt from storage, and
+`contract.CheckManifest` runs it too. The JSON Schema carries the shapes of
+the check, the benchmark and the document, but cannot express the rule
+against a repeated ruling.
 
 A platform built on an earlier kit refuses a manifest that carries
 `spec.scanRules`, as it refuses any key it does not know. Publish a release

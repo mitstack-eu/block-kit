@@ -84,6 +84,7 @@ const cisRulingsPath = "spec.scanRules.cisInapplicable"
 var (
 	cisCheckIDPattern   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
 	cisBenchmarkPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
+	cisDocumentPattern  = regexp.MustCompile(`^https://[^\s@]+$`)
 )
 
 // CheckScanRules refuses a check that is no CIS check id, since a ruling never lowers the scan's own freshness, completeness or tool checks; a reader holding rules no parser read runs it first.
@@ -117,7 +118,7 @@ func checkCISRuling(r ManifestCISRuling, path string) error {
 		return fmt.Errorf("%s: the ruling on CIS check %s names no benchmark; give the kube-bench benchmark id, such as cis-1.10",
 			fieldPath(path, "benchmark"), r.Check)
 	case !cisBenchmarkPattern.MatchString(r.Benchmark):
-		return fmt.Errorf("%s: %q is not a kube-bench benchmark id such as cis-1.10, in the ruling on CIS check %s",
+		return fmt.Errorf("%s: %q is not shaped like a kube-bench benchmark id such as cis-1.10, in the ruling on CIS check %s",
 			fieldPath(path, "benchmark"), r.Benchmark, r.Check)
 	case strings.TrimSpace(r.Reason) == "":
 		return fmt.Errorf("%s: the ruling on CIS check %s of %s gives no reason the cluster cannot meet the check",
@@ -125,6 +126,9 @@ func checkCISRuling(r ManifestCISRuling, path string) error {
 	case r.Document == "":
 		return fmt.Errorf("%s: the ruling on CIS check %s of %s names no source document; give the https address "+
 			"of the document that says the cluster cannot meet the check", fieldPath(path, "document"), r.Check, r.Benchmark)
+	case strings.Contains(r.Document, "@"):
+		return fmt.Errorf("%s: the source document of the ruling on CIS check %s of %s carries credentials; name it "+
+			"by an https address anyone may read", fieldPath(path, "document"), r.Check, r.Benchmark)
 	case !isHTTPSAddress(r.Document):
 		return fmt.Errorf("%s: %q is not an https address, and the ruling on CIS check %s of %s names its source "+
 			"document by one", fieldPath(path, "document"), r.Document, r.Check, r.Benchmark)
@@ -140,8 +144,11 @@ func blankRestsOn(r ManifestCISRuling, path string) error {
 }
 
 func isHTTPSAddress(s string) bool {
+	if !cisDocumentPattern.MatchString(s) {
+		return false
+	}
 	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+	return err == nil && u.Hostname() != ""
 }
 
 // cisRuling names the check a ruling covers in a refusal when the entry gives one, since the entry's path alone says

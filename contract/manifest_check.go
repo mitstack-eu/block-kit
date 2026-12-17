@@ -51,6 +51,9 @@ func CheckManifest(b *BlockManifest, types TypeCatalogue, opts CheckOptions) err
 	if err := checkCapabilitySections(b); err != nil {
 		return err
 	}
+	if err := CheckScanRules(b.Spec.ScanRules); err != nil {
+		return err
+	}
 	if b.Spec.Observability != nil {
 		return fmt.Errorf("spec.observability: a %s manifest declares none, since each resource type declares the metric series of its resources", ManifestAPIVersion)
 	}
