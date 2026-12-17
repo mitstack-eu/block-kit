@@ -94,12 +94,11 @@ func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, e
 	if err != nil {
 		return Pending{}, err
 	}
-	current, err := h.prepare(ctx, t, server, firewall)
-	if err != nil {
+	if err := h.prepare(ctx, t, server, firewall); err != nil {
 		return Pending{}, err
 	}
 	p := Pending{Prepared: true}
-	err = h.launch(ctx, t, server, current, args, &p)
+	err = h.launch(ctx, t, server, firewall, args, &p)
 	if err == nil {
 		return p, nil
 	}
@@ -121,21 +120,20 @@ func (e *CleanUpFailed) Error() string { return "cleaning up the helper's step: 
 func (e *CleanUpFailed) Unwrap() error { return e.Err }
 
 // prepare acts on inspect's read of the firewall, since a second read of one Robot still applies would be a poll.
-func (h Helper) prepare(ctx context.Context, t Target, server Server, firewall Firewall) (Firewall, error) {
+func (h Helper) prepare(ctx context.Context, t Target, server Server, firewall Firewall) error {
 	if server.Name != t.Name {
 		// Adopt repeats inspect's refusals, since another subscription may have named the server since.
 		if _, err := h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
-			return Firewall{}, err
+			return err
 		}
 	}
-	if _, err := h.Robot.startCouple(ctx, t.VSwitch, t.Server); err != nil {
-		return Firewall{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
+	if err := h.Robot.startCouple(ctx, t.VSwitch, t.Server); err != nil {
+		return fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
 	}
-	current, err := h.Robot.startFirewall(ctx, t.Server, firewall, t.Firewall)
-	if err != nil {
-		return Firewall{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
+	if err := h.Robot.startFirewall(ctx, t.Server, firewall, t.Firewall); err != nil {
+		return fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
 	}
-	return current, nil
+	return nil
 }
 
 // launch arms the rescue before the helper, whose user data names its keys, and waits for no window the login outlasts.

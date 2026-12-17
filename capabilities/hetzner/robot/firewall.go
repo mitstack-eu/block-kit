@@ -151,12 +151,12 @@ func firewallSettling(number int64) *Settling {
 }
 
 // startFirewall writes want unless current, this call's read, shows it, and answers *Settling until Robot applies it.
-func (c *Client) startFirewall(ctx context.Context, number int64, current, want Firewall) (Firewall, error) {
+func (c *Client) startFirewall(ctx context.Context, number int64, current, want Firewall) error {
 	wrote, err := c.applyFirewall(ctx, number, current, want)
 	if err == nil && wrote {
-		err = firewallSettling(number)
+		return firewallSettling(number)
 	}
-	return current, err
+	return err
 }
 
 func (c *Client) putBackFirewall(ctx context.Context, number int64, want Firewall) (wrote bool, err error) {

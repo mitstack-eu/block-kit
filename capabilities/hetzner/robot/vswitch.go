@@ -111,17 +111,17 @@ func (c *Client) Couple(ctx context.Context, name string, number int64) (VSwitch
 	return vs, err
 }
 
-// startCouple finds or creates the vSwitch as Couple does and adds the server to it once, and answers *Settling until
-// Robot reads the server ready on it, so it waits on nothing.
-func (c *Client) startCouple(ctx context.Context, name string, number int64) (VSwitch, error) {
+// startCouple finds or creates the vSwitch as Couple does and adds the server to it once, answering *Settling while
+// Robot applies a change to the vSwitch, so it waits on nothing.
+func (c *Client) startCouple(ctx context.Context, name string, number int64) error {
 	ctx = afresh(ctx)
 	named, err := c.namedVSwitch(ctx, name)
 	if err != nil {
-		return named, err
+		return err
 	}
 	vs, err := c.GetVSwitch(ctx, named.ID)
 	if err != nil {
-		return named, fmt.Errorf("reading vSwitch %d: %w", named.ID, err)
+		return fmt.Errorf("reading vSwitch %d: %w", named.ID, err)
 	}
 	joining := &Settling{What: fmt.Sprintf("server %d joining vSwitch %d", number, vs.ID)}
 	i := slices.IndexFunc(vs.Servers, func(s VSwitchServer) bool { return s.Number == number })
@@ -130,17 +130,17 @@ func (c *Client) startCouple(ctx context.Context, name string, number int64) (VS
 		err := c.AddVSwitchServer(ctx, vs.ID, number)
 		switch {
 		case ErrorCode(err) == codeVSwitchInProcess:
-			return vs, &Settling{What: fmt.Sprintf("an update of vSwitch %d", vs.ID)}
+			return &Settling{What: fmt.Sprintf("an update of vSwitch %d", vs.ID)}
 		case err != nil:
-			return vs, fmt.Errorf("adding server %d to vSwitch %d: %w", number, vs.ID, err)
+			return fmt.Errorf("adding server %d to vSwitch %d: %w", number, vs.ID, err)
 		}
-		return vs, joining
+		return joining
 	case vs.Servers[i].Status == statusInProcess:
-		return vs, joining
+		return joining
 	case vs.Servers[i].Status != "ready":
-		return vs, fmt.Errorf("Robot reads server %d %s on vSwitch %d, which no later call would see settle", number, vs.Servers[i].Status, vs.ID)
+		return fmt.Errorf("Robot reads server %d %s on vSwitch %d, which no later call would see settle", number, vs.Servers[i].Status, vs.ID)
 	}
-	return vs, nil
+	return nil
 }
 
 // namedVSwitch is the one vSwitch named name, created on the lowest free VLAN when there is none.
