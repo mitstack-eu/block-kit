@@ -64,6 +64,7 @@ type firewall struct {
 type vswitch struct {
 	robot.VSwitch
 	joining, leaving map[int64]int
+	failed           map[int64]bool
 }
 
 // Fake holds every server, key, firewall and vSwitch of one Robot account.
@@ -241,6 +242,23 @@ func (f *Fake) AddVSwitch(name string, vlan int, cancelled bool) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.addVSwitch(name, vlan, cancelled).ID
+}
+
+// PutVSwitchServer lists server number on vSwitch id as Robot reads it: "ready", "in process", joining for JoinReads
+// reads, or "failed" until it is taken off.
+func (f *Fake) PutVSwitchServer(id, number int64, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v := f.vswitches[id]
+	if !slices.ContainsFunc(v.Servers, func(s robot.VSwitchServer) bool { return s.Number == number }) {
+		v.Servers = append(v.Servers, robot.VSwitchServer{Number: number})
+	}
+	switch status {
+	case "in process":
+		v.joining[number] = max(f.JoinReads, 1)
+	case "failed":
+		v.failed[number] = true
+	}
 }
 
 func (f *Fake) Requests() []Request {
@@ -523,20 +541,24 @@ func ruleAnswers(rules []robot.Rule) []any {
 }
 
 func (f *Fake) addVSwitch(name string, vlan int, cancelled bool) *vswitch {
-	v := &vswitch{VSwitch: robot.VSwitch{ID: f.nextVS, Name: name, VLAN: vlan, Cancelled: cancelled}, joining: map[int64]int{}, leaving: map[int64]int{}}
+	v := &vswitch{VSwitch: robot.VSwitch{ID: f.nextVS, Name: name, VLAN: vlan, Cancelled: cancelled}, joining: map[int64]int{}, leaving: map[int64]int{},
+		failed: map[int64]bool{}}
 	f.nextVS++
 	f.vswitches[v.ID] = v
 	return v
 }
 
-// read lists a server joining or leaving as "in process" for one read, as Robot took minutes to finish either.
+// read lists a server joining or leaving as "in process" until its reads run out, as Robot took minutes to finish either.
 func (v *vswitch) read(settle bool) robot.VSwitch {
 	out := v.VSwitch
 	out.Servers = nil
 	for _, s := range v.Servers {
 		status := "ready"
-		if v.joining[s.Number] > 0 || v.leaving[s.Number] > 0 {
+		switch {
+		case v.joining[s.Number] > 0 || v.leaving[s.Number] > 0:
 			status = "in process"
+		case v.failed[s.Number]:
+			status = "failed"
 		}
 		if settle && v.leaving[s.Number] > 0 {
 			continue
@@ -563,6 +585,7 @@ func (v *vswitch) settle() {
 		if v.leaving[n]--; v.leaving[n] == 0 {
 			v.Servers = slices.DeleteFunc(v.Servers, func(s robot.VSwitchServer) bool { return s.Number == n })
 			delete(v.leaving, n)
+			delete(v.failed, n)
 		}
 	}
 }
@@ -607,7 +630,7 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 	switch {
 	case len(parts) == 2 && method == http.MethodGet:
 		read := v.read(false)
-		f.read("/vswitch/"+parts[1], slices.ContainsFunc(read.Servers, func(s robot.VSwitchServer) bool { return s.Status != "ready" }))
+		f.read("/vswitch/"+parts[1], slices.ContainsFunc(read.Servers, func(s robot.VSwitchServer) bool { return s.Status == "in process" }))
 		answer(w, vswitchAnswer(read, true))
 		v.settle()
 	case len(parts) == 2 && method == http.MethodDelete:
@@ -619,6 +642,8 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 		default:
 			v.Cancelled = true
 		}
+	case len(parts) == 3 && parts[2] == "server" && v.inProcess():
+		fail(w, http.StatusConflict, "VSWITCH_IN_PROCESS")
 	case len(parts) == 3 && parts[2] == "server":
 		for _, raw := range form["server[]"] {
 			n, _ := strconv.ParseInt(raw, 10, 64)
