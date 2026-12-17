@@ -70,7 +70,8 @@ func TestSnapshot_EachViewReadsAfreshAndKeepsItsOwnAnswer(t *testing.T) {
 	after := reqcache.Snapshot(ctx)
 	second, _ := reqcache.Viewed(after, "server", counted(&calls))
 	again, _ := reqcache.Viewed(before, "server", counted(&calls))
-	if first != 1 || second != 2 || again != 1 {
-		t.Errorf("a view, a second view opened after it, then the first again read %d, %d and %d, want 1, 2 and 1: each view reads once for itself", first, second, again)
+	within, _ := reqcache.Viewed(reqcache.Snapshot(after), "server", counted(&calls))
+	if first != 1 || second != 2 || again != 1 || within != 2 {
+		t.Errorf("a view, a second view opened after it, the first again, then a snapshot opened within the second read %d, %d, %d and %d, want 1, 2, 1 and 2: each view reads once for itself, and a snapshot within one keeps it", first, second, again, within)
 	}
 }
