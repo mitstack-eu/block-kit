@@ -512,6 +512,11 @@ func TestRelease_ResetsAServerItNamedAndLeavesAnotherSubscriptionsServerAlone(t 
 		t.Fatal(err)
 	}
 	f.EditServer(number, func(_ *robottest.Server, s *robottest.State) { s.RescueActive = true })
+	worker := robot.Firewall{Status: "active", WhitelistHOS: true, Input: robot.ReplyRules()}
+	if err := c.SetFirewall(ctx, number, worker); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
 
 	if err := c.Release(ctx, number, "mitstack-sub_other"); err != nil || f.State(number).Name != name {
 		t.Fatalf("Release under another name = %v and left the name %q, want nothing changed", err, f.State(number).Name)

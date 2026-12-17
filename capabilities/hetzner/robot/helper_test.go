@@ -336,6 +336,8 @@ func TestHelper_AbandonLeavesNothingAndRunsTwice(t *testing.T) {
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
+	// Robot applies the restored firewall in the minutes between two calls.
+	h.robot.Settle()
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Errorf("a second Abandon answered %v, want nil, so a lost clean-up can run again", err)
 	}
@@ -418,6 +420,7 @@ func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T)
 	if !done || out != hardwareRead || !errors.As(err, &cleanUp) {
 		t.Fatalf("Finish answered %q done=%v, %v, want the step's output beside a *robot.CleanUpFailed", out, done, err)
 	}
+	h.robot.Settle()
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Fatalf("Abandon after the failed clean-up: %v", err)
 	}
@@ -491,6 +494,7 @@ func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *
 	if cleanUp.Left.Booted || cleanUp.Left.Helper != pending.Helper {
 		t.Fatalf("the clean-up left %+v, want helper %d without a reset owed, since its reset landed", cleanUp.Left, pending.Helper)
 	}
+	h.robot.Settle()
 	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
@@ -520,6 +524,7 @@ func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted {
 		t.Fatalf("Finish answered %v with the reset refused %v, want a clean-up that leaves the reset owed", err, refused.Load())
 	}
+	h.robot.Settle()
 	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
