@@ -279,8 +279,10 @@ func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeA
 // chattyResource reports progress naming a secret value its request carries, as a careless block might.
 type chattyResource struct{ *kittest.FakeResource }
 
+const chattyCut = "the bearer of the code sent Bearer [REDACTED], connecting with [REDACTED] now"
+
 func (r chattyResource) Ensure(ctx context.Context, d contract.Desired) error {
-	_ = events.EmitProgress(ctx, "connecting with "+d.SecretInputs["dbPassword"]+" now")
+	_ = events.EmitProgress(ctx, "the bearer of the code sent Bearer abc1234, connecting with "+d.SecretInputs["dbPassword"]+" now")
 	return r.FakeResource.Ensure(ctx, d)
 }
 
@@ -294,8 +296,8 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	progress := platform.nextMessage("progress")
 
-	if progress["text"] != "connecting with [REDACTED] now" || progress["job"] != "job_1" || progress["claim"] != 1.0 {
-		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, "connecting with [REDACTED] now")
+	if progress["text"] != chattyCut || progress["job"] != "job_1" || progress["claim"] != 1.0 {
+		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
 	}
 	for _, r := range platform.requests("/v1/agent/send") {
 		kittest.AssertNoSecret(t, "a message the copy sent", string(r.raw), secret)
@@ -666,7 +668,7 @@ func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCal
 	case got = <-details:
 	default:
 	}
-	require(t, got == "connecting with [REDACTED] now", "today's callback took progress %q; want %q", got, "connecting with [REDACTED] now")
+	require(t, got == chattyCut, "today's callback took progress %q; want %q", got, chattyCut)
 }
 
 func TestRun_AnAnswerThatRedirectsOrRefusesTheTokenEndsTheRunAndNoRedirectIsFollowed(t *testing.T) {
