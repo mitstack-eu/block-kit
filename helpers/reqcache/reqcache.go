@@ -22,9 +22,9 @@ func With(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{kept: map[any]any{}})
 }
 
-// Snapshot makes the rest of a call read data that changes over time once, as one view; a poll that waits for a change must not run under it.
+// Snapshot opens a view of its own, in which the rest of a call reads data that changes over time once, apart from any other view; a poll that waits for a change must not run under it.
 func Snapshot(ctx context.Context) context.Context {
-	return context.WithValue(With(ctx), snapshotKey{}, true)
+	return context.WithValue(With(ctx), snapshotKey{}, &scope{kept: map[any]any{}})
 }
 
 // Immutable reads key once per request and remembers a success only; a ctx with no cache reads every time.
@@ -32,14 +32,18 @@ func Immutable[T any](ctx context.Context, key any, read func() (T, error)) (T, 
 	return remember(ctx, key, false, read)
 }
 
-// Viewed is Immutable for data that changes over time, and remembers only under Snapshot.
+// Viewed is Immutable for data that changes over time, and remembers only within the Snapshot that ctx carries.
 func Viewed[T any](ctx context.Context, key any, read func() (T, error)) (T, error) {
 	return remember(ctx, key, true, read)
 }
 
 func remember[T any](ctx context.Context, key any, changing bool, read func() (T, error)) (T, error) {
-	s, ok := ctx.Value(scopeKey{}).(*scope)
-	if snapshot, _ := ctx.Value(snapshotKey{}).(bool); !ok || (changing && !snapshot) {
+	var holder any = scopeKey{}
+	if changing {
+		holder = snapshotKey{}
+	}
+	s, ok := ctx.Value(holder).(*scope)
+	if !ok {
 		return read()
 	}
 	s.mu.Lock()

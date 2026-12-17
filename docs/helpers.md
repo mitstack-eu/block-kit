@@ -515,9 +515,15 @@ code of its own when it reads a GitOps repository through
 `observe.NodeReportsClient` or `observe.NodeReported`, and Argo CD's sync
 notifications through `gitops.PlatformNotifications`.
 
-A `validate` checks a block's resources. While it judges them, the handler
-opens one snapshot, a single view of data that changes over time, and the
-changing reads below are kept within it. Only one `validate` may write: the
+The handler observes a block's resources in a pass: once in each `validate`,
+and once after the block's own work in a `subscribe`, an `upgrade` or an
+`unsubscribe`. Each pass opens its own snapshot, a single view of data that
+changes over time, and the changing reads below are kept within that pass
+alone. So the pass after an `unsubscribe` deletes a server reads it afresh and
+sees it gone, even when the delete read it in a view of its own just before.
+The block's own `Ensure` and `Delete` run outside any snapshot.
+
+Only one `validate` may write: the
 one the platform sends after a `subscribe` or an `upgrade` to let the block
 finish the work that call started. It alone carries `"settling": true` and
 names no resource. Every other `validate` is read-only, and the kit's
@@ -529,21 +535,22 @@ says more.
 | What is read | Kept for |
 |---|---|
 | A file of a commit, present or absent, and the files a commit changed | The request, since a commit never changes |
-| A cluster's node reports, and an app's newest Argo CD notification at a revision | The snapshot of one `validate` |
-| The repository's head | The snapshot of one read-only `validate` |
+| A cluster's node reports, and an app's newest Argo CD notification at a revision | The snapshot of one pass |
+| The repository's head | The snapshot of one pass in a read-only `validate` |
 
 Some reads are never kept. Any other request reads the head on every call,
 because it may commit: a commit retried after the branch moved, or a read
-after your own commit, must see the new head. Every request but a `validate`
-reads the node reports and the notifications afresh. That way a block that
-waits inside a `subscribe`, polling with `gitops.Wait`, still sees a report or
-notification that arrives during the call. A read that failed is not
-remembered, so the next ask tries again. Nothing is shared between two
+after your own commit, must see the new head. Outside a pass, a request reads
+the node reports and the notifications afresh. That way a block that waits
+inside its `Ensure`, polling with `gitops.Wait`, still sees a report or
+notification that arrives during the call. An observer never polls, because a
+pass would answer every repeat read from its snapshot. A read that failed is
+not remembered, so the next ask tries again. Nothing is shared between two
 requests.
 
 A block with a source of its own calls `reqcache.Immutable(ctx, key, read)` for
 data that cannot change, and `reqcache.Viewed` for data that changes but may
-be read once in a `validate`. Both read every time when the context carries no
+be read once in a pass. Both read every time when the context carries no
 cache.
 
 ## Holding a short-lived credential
@@ -4949,14 +4956,14 @@ calls. Over a prefix holding 2,500 objects, `ListUpTo(ctx, query, 2)` returns
 the first 2,000 in key order and `true`. A `pages` below 1 returns an error,
 and no call is sent.
 
-Within one `validate`, each listing is read once. All four calls read
+Within one pass of the handler's observers, each listing is read once. All four calls read
 through `reqcache.Viewed`, as [Reading each thing once in a
 request](#reading-each-thing-once-in-a-request) describes. A second `List` of
 the same prefix and start key, with the same access key at the same endpoint
 and bucket, returns the first one's answer and sends nothing. `ListUpTo` and
 `ListFoldersUpTo` are cached under their page limit as well, so a listing of
 one page never answers a listing of two, nor the whole listing of its prefix.
-Every other verb lists afresh on each call, as does any call whose context
+Outside a pass, a call lists afresh each time, as does any call whose context
 carries no request cache.
 
 ### What a call logs and what a refusal says
