@@ -519,16 +519,22 @@ The handler observes a block's resources in a pass: once in each `validate`,
 and once after the block's own work in a `subscribe`, an `upgrade` or an
 `unsubscribe`. Each pass opens its own snapshot, a single view of data that
 changes over time, and the changing reads below are kept within that pass
-alone. So the pass after an `unsubscribe` deletes a server reads it afresh and
-sees it gone, even when the delete read it in a view of its own just before.
-The block's own `Ensure` and `Delete` run outside any snapshot.
+alone. The block's own `Ensure` and `Delete` run outside any snapshot.
 
-Only one `validate` may write: the
-one the platform sends after a `subscribe` or an `upgrade` to let the block
-finish the work that call started. It alone carries `"settling": true` and
-names no resource. Every other `validate` is read-only, and the kit's
-GitHub and Hetzner clients refuse its writes, so it commits nothing. The
-handler guide's section on
+Take an `unsubscribe` whose `Delete` reads a server, then deletes it. The pass
+that follows opens a new snapshot, reads the server afresh and finds it gone.
+It never answers from the `Delete`'s reading, even when the `Delete` read under
+a snapshot of its own.
+
+A block may open a snapshot itself with `reqcache.Snapshot`. Inside a pass, it
+joins the pass's snapshot, so the pass still reads each thing once. Outside a
+pass, each call opens a new one.
+
+Only one `validate` may write: the one the platform sends after a `subscribe`
+or an `upgrade` to let the block finish the work that call started. It alone
+carries `"settling": true` and names no resource. Every other `validate` is
+read-only, and the kit's GitHub and Hetzner clients refuse its writes, so it
+commits nothing. The handler guide's section on
 [a validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
 says more.
 
@@ -543,8 +549,9 @@ because it may commit: a commit retried after the branch moved, or a read
 after your own commit, must see the new head. Outside a pass, a request reads
 the node reports and the notifications afresh. That way a block that waits
 inside its `Ensure`, polling with `gitops.Wait`, still sees a report or
-notification that arrives during the call. An observer never polls, because a
-pass would answer every repeat read from its snapshot. A read that failed is
+notification that arrives during the call. An observer must not wait for a
+change: within its pass, every repeat read gets the snapshot's first answer, so
+the change would never show. A read that failed is
 not remembered, so the next ask tries again. Nothing is shared between two
 requests.
 
