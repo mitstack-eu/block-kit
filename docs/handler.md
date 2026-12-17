@@ -584,11 +584,13 @@ This wait is an exception to the settle check described above, which
 polls a pending answer with `validate`. The engine handles it on a
 `subscribe` in these steps:
 
-1. The engine sends no `validate`, since nothing landed for one to observe.
-   It sends nothing more for this subscription until step 2 or step 3 happens.
+1. The engine sends no `validate`, since the block has not finished what a
+   `validate` would check. It sets the `subscribe` aside and sends it again
+   after a pause that starts at 15 seconds and doubles each time, up to two
+   minutes, until step 2 or step 3 happens.
 2. When the host's next node report reaches mitstack, the engine sends the
-   `subscribe` again. Your block registers nothing for this, because the
-   engine itself links the report to each subscription bound to the host.
+   `subscribe` again at once. Your block registers nothing for this, because
+   the engine itself links the report to each subscription bound to the host.
 3. If no report has ended the wait when the settle budget runs out, the
    subscription fails, naming the wait. The settle budget is the time the
    block's manifest, or else the engine's default, gives a subscription to
@@ -802,7 +804,9 @@ the next piece of work from what it observes at the provider, and running it
 against finished work changes nothing. Report `Redrive` from the provider's
 state alone, never from a clock or a count of calls. The handler reads it only
 beside `Unknown`. A subscribe's own pending answer carries `redrive` only when
-the block returns `handler.WaitForSignal`.
+the block returns `handler.WaitForSignal`, or when the handler cut the call
+short, as the next section sets out. That `redrive` comes from the handler,
+never from your code.
 
 A resource the kit observer reads has no observer of yours to report this. Give
 your `Resource` a method `Converging(ctx, d)` instead, which makes it a
@@ -817,6 +821,60 @@ failed, and the validate answers it as the block's error, with no resource
 outcomes. While nothing is in flight, return an empty detail, false and no error,
 and the validate observes as usual. An OpenTofu module's apply is
 such work, since the bucket it makes is named only once the apply has run.
+
+### When a call's time runs out
+
+The platform waits a fixed time for each call's answer and counts a call it
+stops waiting for as failed. The engine is the part of the platform that
+sends these calls and reads their answers. Each request names that time as
+`answerWithin`, in whole seconds. A request from an older platform leaves the
+field out, and the handler then takes the contract's limit for the verb: ten
+minutes for an `unsubscribe`, in `contract.UnsubscribeTimeout`, and two
+minutes for the rest, in `contract.VerbTimeout`. `Request.CallLimit` in `contract/types.go` reads the limit
+either way.
+
+On a `subscribe`, `upgrade`, `validate` or `unsubscribe`, the handler gives
+your code a context that ends `contract.AnswerMargin` before that limit. The
+steps below show one subscribe whose server takes three minutes to create,
+sent with `"answerWithin": 120` and today's margin of 15 seconds:
+
+1. Your `EnsureResources` starts the server and waits on it with the context
+   it was handed.
+2. At 105 seconds the context ends, and your code returns its error.
+3. The handler answers 200 with `pending:true`, `redrive:true` and a
+   `statusDetail` opening `still working`, well inside the 120 seconds.
+4. The engine handles that answer as it handles `handler.WaitForSignal`, as
+   [Errors, refusals and panics](#errors-refusals-and-panics) sets out. It
+   sends the subscribe again after a pause of at most two minutes, with no
+   signal needed, and your code carries on from what it observes at the
+   provider. The subscription fails only if its settle budget runs out first.
+
+The answer waits for your code to return, so the next call never runs beside
+a step still writing. Code that ignores its context runs past the limit, and
+the platform counts that call as failed, so pass the context to every
+provider call.
+
+The still-working answer takes the form each verb's wait takes:
+
+- A `subscribe` or an `upgrade` answers `pending:true` with `redrive:true`,
+  and the engine sends the subscribe again. It ignores an upgrade's
+  `redrive`, but it follows every pending `upgrade` with a `subscribe`.
+- A `validate` answers `pending:true` with no `redrive`, because a validate's
+  `redrive` would send the subscribe again, and a check that only ran out of
+  time has nothing new to report.
+- An `unsubscribe` answers `absent:false`, and the engine sends it again.
+
+When your code gave a pending answer, the still-working answer keeps its
+outputs, and its `statusDetail` reads `still working: ` followed by the
+detail your code gave. An error your code returned once the time ran out is
+dropped, since a step fails once its context ends, and the handler logs it.
+Either way the answer keeps what a resource reported making, its identity
+included, and any secret the answer carried, so the engine still records them.
+A verb that finishes in time answers as it always does.
+
+Every other verb keeps the request's own context and is never answered still
+working: `lease`, `issue`, `snapshot`, `restore` and the rest.
+`dispatchVerbWithinLimit` in `handler/dispatch.go` holds this rule.
 
 ## Handing over a value your provider just made
 

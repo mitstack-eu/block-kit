@@ -59,6 +59,7 @@ type Request struct {
 	CloudIdentity    *CloudIdentity                 `json:"cloudIdentity,omitempty"`
 	CreatedAt        time.Time                      `json:"createdAt"`
 	Nonce            string                         `json:"nonce"`
+	AnswerWithin     int                            `json:"answerWithin,omitempty"`
 	PriorOutputs     map[string]string              `json:"priorOutputs,omitempty"`
 	Resource         string                         `json:"resource,omitempty"`
 	ResourceIdentity map[string]string              `json:"resourceIdentity,omitempty"`
@@ -97,6 +98,25 @@ type Request struct {
 	// LogsFilters is read on a logs or log-values request alone, and Desired carries it on no other operation.
 	LogsFilters LogsFilters `json:"filters,omitzero"`
 	LogValues   string      `json:"logValues,omitempty"`
+}
+
+// The platform waits VerbTimeout for one call of any verb but unsubscribe, and the longer UnsubscribeTimeout for an unsubscribe, which may destroy its resources inside the call, and the handler answers a verb still running AnswerMargin before that limit.
+const (
+	VerbTimeout        = 2 * time.Minute
+	UnsubscribeTimeout = 10 * time.Minute
+	AnswerMargin       = 15 * time.Second
+)
+
+// CallLimit is how long the platform waits for this call, AnswerWithin when the request carries it, or the contract's limit for its operation when an older platform leaves the field out.
+func (r Request) CallLimit() time.Duration {
+	switch {
+	case r.AnswerWithin > 0:
+		return time.Duration(r.AnswerWithin) * time.Second
+	case r.Operation == "unsubscribe":
+		return UnsubscribeTimeout
+	default:
+		return VerbTimeout
+	}
 }
 
 // HandoverOutputKey is the output a snapshot publishes the handover of unit under, and the key of the prior output a restore reads it from.
@@ -549,6 +569,9 @@ func DecodeRequest(raw []byte) (Request, error) {
 	if req.ResourceType != "" && req.Resource == "" {
 		return Request{}, fmt.Errorf("contract: envelope field %q needs a non-empty %q naming the resource the type is for",
 			"resourceType", "resource")
+	}
+	if req.AnswerWithin < 0 {
+		return Request{}, fmt.Errorf("contract: envelope field %q must be a positive number of seconds, got %d", "answerWithin", req.AnswerWithin)
 	}
 
 	return req, nil

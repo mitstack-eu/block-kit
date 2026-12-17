@@ -26,6 +26,11 @@ func strOf(m map[string]any, key string) string {
 	return s
 }
 
+func intOf(m map[string]any, key string) int {
+	n, _ := m[key].(float64)
+	return int(n)
+}
+
 func strMap(v any) map[string]string {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -55,7 +60,7 @@ func requestFromGolden(m map[string]any) contract.Request {
 	r := contract.Request{
 		Operation: strOf(m, "operation"), SubscriptionID: strOf(m, "subscriptionId"), IdempotencyKey: strOf(m, "idempotencyKey"),
 		BlockID: strOf(m, "blockId"), BlockVersion: strOf(m, "blockVersion"), OrgID: strOf(m, "orgId"), AppID: strOf(m, "appId"),
-		OBO: strOf(m, "obo"), Nonce: strOf(m, "nonce"),
+		OBO: strOf(m, "obo"), Nonce: strOf(m, "nonce"), AnswerWithin: intOf(m, "answerWithin"),
 		Unit: strOf(m, "unit"), Replacing: m["replacing"] == true,
 		Params: strMap(m["params"]), SecretInputs: strMap(m["secretInputs"]), AppSecrets: strMap(m["appSecrets"]),
 		PriorOutputs: strMap(m["priorOutputs"]), Secrets: strMaps(m["secrets"]), Bindings: strMaps(m["bindings"]),
@@ -225,6 +230,8 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 		{"a resource type with an empty resource", func(m map[string]any) { m["resource"] = ""; m["resourceType"] = "aws.ec2-instance" },
 			[]string{`"resourceType"`, `"resource"`}},
 		{"an until filter a number", func(m map[string]any) { m["filters"] = map[string]any{"until": 1752613200} }, []string{`"filters.until"`}},
+		{"answerWithin a string", func(m map[string]any) { m["answerWithin"] = "120" }, []string{"answerWithin"}},
+		{"answerWithin below zero", func(m map[string]any) { m["answerWithin"] = -1 }, []string{`"answerWithin"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -716,6 +723,11 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 				}
 			}
 		}},
+		{"answerWithin", func(t *testing.T, prop map[string]any) {
+			if !hasType(prop, "integer") || prop["minimum"] != float64(1) {
+				t.Errorf("properties.answerWithin = %v, want an integer of minimum 1", prop)
+			}
+		}},
 		{"caller", func(t *testing.T, prop map[string]any) {
 			if !hasType(prop, "object") {
 				t.Fatalf("properties.caller type = %v, want object", schemaTypes(prop))
@@ -1046,5 +1058,42 @@ func TestRequest_SecretValuesKeepsEachSecretApartByWhereTheRequestCarriesIt(t *t
 	}
 	if all := fromRequest.All(); !slices.Equal(all, slices.Concat(want.Connections, want.SecretInputs, want.AppSecrets, want.OwnSecrets, []string{"entered-token", "events-token", "obo-token"})) {
 		t.Errorf("All() = %q, want every part's values", all)
+	}
+}
+
+func TestRequest_CallLimitIsAnswerWithinOrTheContractsLimitForItsVerb(t *testing.T) {
+	cases := []struct {
+		label        string
+		operation    string
+		answerWithin int
+		want         time.Duration
+	}{
+		{"a subscribe carrying answerWithin 90 has 90 seconds", "subscribe", 90, 90 * time.Second},
+		{"an unsubscribe carrying answerWithin 600 has 600 seconds", "unsubscribe", 600, 10 * time.Minute},
+		{"a subscribe without answerWithin has the verb limit", "subscribe", 0, contract.VerbTimeout},
+		{"an upgrade without answerWithin has the verb limit", "upgrade", 0, contract.VerbTimeout},
+		{"a validate without answerWithin has the verb limit", "validate", 0, contract.VerbTimeout},
+		{"an unsubscribe without answerWithin has the unsubscribe limit", "unsubscribe", 0, contract.UnsubscribeTimeout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			req := contract.Request{Operation: tc.operation, AnswerWithin: tc.answerWithin}
+
+			got := req.CallLimit()
+
+			if got != tc.want {
+				t.Errorf("Request{Operation: %q, AnswerWithin: %d}.CallLimit() = %v; want %v", tc.operation, tc.answerWithin, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestContract_HoldsThePlatformsCallLimitsAndTheAnswerMargin(t *testing.T) {
+	limits := map[string]time.Duration{"verb": contract.VerbTimeout, "unsubscribe": contract.UnsubscribeTimeout, "margin": contract.AnswerMargin}
+
+	want := map[string]time.Duration{"verb": 2 * time.Minute, "unsubscribe": 10 * time.Minute, "margin": 15 * time.Second}
+
+	if !reflect.DeepEqual(limits, want) {
+		t.Errorf("contract limits = %v; want %v", limits, want)
 	}
 }
