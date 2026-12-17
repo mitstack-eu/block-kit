@@ -155,16 +155,34 @@ func TestCouple_CreatesTheVSwitchOnTheLowestFreeVLANAndWaitsUntilTheServerIsRead
 	}
 }
 
-func TestUncouple_WaitsUntilRobotNoLongerListsTheServerSoTheVSwitchCanBeCancelled(t *testing.T) {
+func TestUncouple_TakesTheServerOffOnceAndAnswersSettlingWithoutAPollUntilRobotNoLongerListsIt(t *testing.T) {
 	f, c := newFake(t)
 	ctx := context.Background()
 	vs, err := c.Couple(ctx, name, number)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var settling *robot.Settling
+	removals := 0
 
-	if err := c.Uncouple(ctx, vs.ID, number); err != nil {
-		t.Fatalf("Uncouple: %v", err)
+	for call := 1; ; call++ {
+		f.NewCall()
+		polls := f.Polls()
+		err := c.Uncouple(ctx, vs.ID, number)
+		removals = f.Calls(http.MethodDelete, fmt.Sprintf("/vswitch/%d/server", vs.ID))
+		if got := f.Polls() - polls; got != 0 {
+			t.Errorf("call %d of Uncouple polled Robot %d times, want none", call, got)
+		}
+		if err == nil {
+			break
+		}
+		if !errors.As(err, &settling) || call > 4 {
+			t.Fatalf("call %d of Uncouple answered %v, want *robot.Settling until Robot no longer lists the server", call, err)
+		}
+	}
+
+	if removals != 1 {
+		t.Errorf("Uncouple asked Robot %d times to take the server off, want once", removals)
 	}
 	if err := c.CancelVSwitch(ctx, vs.ID); err != nil {
 		t.Fatalf("CancelVSwitch after Uncouple: %v", err)
@@ -464,6 +482,45 @@ func TestRelease_ResetsAServerItNamedAndLeavesAnotherSubscriptionsServerAlone(t 
 	got := f.State(number)
 	if got.Name != "" || got.RescueActive || len(f.Keys()) != 0 {
 		t.Errorf("after Release the server is named %q with rescue active %v and keys %v, want no name, no rescue, no key", got.Name, got.RescueActive, f.Keys())
+	}
+	if fw := f.Firewall(number); len(fw.Input) != 1 || fw.Input[0].Action != "accept" || fw.Input[0].SrcIP != "" {
+		t.Errorf("after Release the input rules read %v, want one that admits everything", fw.Input)
+	}
+}
+
+func TestRelease_OfAServerWhoseFirewallRobotStillAppliesAnswersSettlingWithNoWriteAndNoPollAndALaterCallFinishesIt(t *testing.T) {
+	f, c := newFake(t)
+	ctx := context.Background()
+	if _, err := c.Adopt(ctx, number, name); err != nil {
+		t.Fatal(err)
+	}
+	f.SettleReads = 3
+	worker := robot.Firewall{Status: "active", WhitelistHOS: true, Input: robot.ReplyRules()}
+	if err := c.SetFirewall(ctx, number, worker); err != nil {
+		t.Fatal(err)
+	}
+	f.NewCall()
+	writes := len(f.Writes())
+
+	err := c.Release(ctx, number, name)
+
+	var settling *robot.Settling
+	if !errors.As(err, &settling) {
+		t.Fatalf("Release answered %v, want *robot.Settling while Robot applies the firewall", err)
+	}
+	if fw := f.Writes()[writes:]; slices.ContainsFunc(fw, func(w robottest.Request) bool { return strings.HasPrefix(w.Path, "/firewall/") }) || f.State(number).Name != name {
+		t.Errorf("Release wrote %v and left the name %q, want no firewall write and the name kept, so a later call finds the server its own", fw, f.State(number).Name)
+	}
+	if f.Polls() != 0 {
+		t.Errorf("Release polled Robot %d times, want none", f.Polls())
+	}
+	f.Settle()
+	f.NewCall()
+	if err := c.Release(ctx, number, name); err != nil {
+		t.Fatalf("Release once the firewall settled: %v", err)
+	}
+	if got := f.State(number); got.Name != "" || f.Polls() != 0 {
+		t.Errorf("the later Release left the name %q and polled %d times, want the name cleared and no poll", got.Name, f.Polls())
 	}
 	if fw := f.Firewall(number); len(fw.Input) != 1 || fw.Input[0].Action != "accept" || fw.Input[0].SrcIP != "" {
 		t.Errorf("after Release the input rules read %v, want one that admits everything", fw.Input)

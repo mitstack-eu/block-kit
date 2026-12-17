@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -121,7 +122,7 @@ func assertNothingLeft(t *testing.T, h *helperHarness, booted bool) {
 }
 
 // assertAsItStood checks a step that failed before its helper stood left no helper, mailbox, key, rescue boot or reset,
-// and the server's firewall as it stood.
+// and the server's firewall holding the rules firewall names.
 func assertAsItStood(t *testing.T, h *helperHarness, firewall []string) {
 	t.Helper()
 	if len(h.cloud.running) != 0 {
@@ -149,7 +150,7 @@ func TestHelper_BeginStartsAHelperTheRescueWindowAloneAdmitsInEachLocation(t *te
 		t.Run(tc.location, func(t *testing.T) {
 			h := newHelper(t, tc.dc)
 
-			pending, err := h.helper.Begin(context.Background(), h.target, "read")
+			pending, err := launch(t, h, "read")
 			if err != nil {
 				t.Fatalf("Begin: %v", err)
 			}
@@ -187,7 +188,7 @@ func TestHelper_BeginStartsAHelperTheRescueWindowAloneAdmitsInEachLocation(t *te
 func TestHelper_FinishWaitsWhileTheMailboxIsEmptyAndChangesNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestHelper_FinishWaitsWhileTheMailboxIsEmptyAndChangesNothing(t *testing.T)
 func TestHelper_FinishAnswersTheDepositAndLeavesNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestHelper_FinishAnswersTheDepositAndLeavesNothing(t *testing.T) {
 func TestHelper_AFailedStepAnswersItsStatusAndOutputAndLeavesNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +249,7 @@ func TestHelper_AFailedStepAnswersItsStatusAndOutputAndLeavesNothing(t *testing.
 func TestHelper_AHelperThatDepositsNothingBeforeTheExpiryFailsAndLeavesNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +266,7 @@ func TestHelper_AHelperThatDepositsNothingBeforeTheExpiryFailsAndLeavesNothing(t
 func TestHelper_AnUnreadableDepositFailsAndLeavesNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,11 +299,9 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
 			tc.break_(h)
-			ctx := context.Background()
 			others := h.platform.Open()
-			before := ruleNames(h.robot.Firewall(number).Input)
 
-			_, err := h.helper.Begin(ctx, h.target, "read")
+			_, err := launch(t, h, "read")
 
 			if err == nil {
 				t.Fatal("Begin succeeded, want the failure")
@@ -316,8 +315,8 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 			if keys := h.robot.Keys(); len(keys) != 0 {
 				t.Errorf("Robot still holds the keys %v", keys)
 			}
-			if got := ruleNames(h.robot.Firewall(number).Input); !slices.Equal(got, before) {
-				t.Errorf("the firewall holds %v, want it as it stood, %v, since no helper stood to prepare the server for", got, before)
+			if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
+				t.Errorf("the firewall holds %v, want the target's %v, which the stages before the launch wrote, without a rescue window", got, want)
 			}
 			if resets := h.robot.FirewallsAtReset(number); len(resets) != 0 {
 				t.Errorf("the server was reset %d times, want none", len(resets))
@@ -329,7 +328,7 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 func TestHelper_AbandonLeavesNothingAndRunsTwice(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +345,7 @@ func TestHelper_AbandonLeavesNothingAndRunsTwice(t *testing.T) {
 func TestHelper_AbandonOfAPendingTheCallerLostClearsTheServerItSaysMayBeInRescue(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	if _, err := h.helper.Begin(ctx, h.target, "read"); err != nil {
+	if _, err := launch(t, h, "read"); err != nil {
 		t.Fatal(err)
 	}
 	h.cloud.running = nil
@@ -371,28 +370,26 @@ func TestHelper_ABeginWhoseCleanUpFailsAnswersThePendingAbandonNeeds(t *testing.
 	h.cloud.failAfterCreate = errors.New("the create action timed out")
 	h.cloud.failDeletes = 1
 	ctx := context.Background()
-	before := ruleNames(h.robot.Firewall(number).Input)
 
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 
 	if err == nil {
 		t.Fatal("Begin succeeded, want the failure")
 	}
-	if pending.Helper != 1 || pending.Mailbox == "" || pending.Prepared || pending.Booted {
-		t.Fatalf("Begin answered %+v beside its failed clean-up, want helper 1 and its mailbox, the server neither prepared nor booted, so Abandon can finish the clean-up", pending)
+	if pending.Helper != 1 || pending.Mailbox == "" || !pending.Prepared || pending.Booted {
+		t.Fatalf("Begin answered %+v beside its failed clean-up, want helper 1 and its mailbox, the server prepared and not booted, so Abandon can finish the clean-up", pending)
 	}
 	if err := h.helper.Abandon(ctx, h.target, pending); err != nil {
 		t.Fatalf("Abandon: %v", err)
 	}
-	assertAsItStood(t, h, before)
+	assertAsItStood(t, h, ruleNames(h.target.Firewall.Input))
 }
 
 func TestHelper_AHelperCreatedBesideAnErrorIsDeleted(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	h.cloud.failAfterCreate = errors.New("the create action timed out")
-	before := ruleNames(h.robot.Firewall(number).Input)
 
-	pending, err := h.helper.Begin(context.Background(), h.target, "read")
+	pending, err := launch(t, h, "read")
 
 	if err == nil {
 		t.Fatal("Begin succeeded, want the failure")
@@ -400,13 +397,13 @@ func TestHelper_AHelperCreatedBesideAnErrorIsDeleted(t *testing.T) {
 	if pending != (robot.Pending{}) {
 		t.Errorf("Begin answered %+v after a clean-up that succeeded, want an empty Pending", pending)
 	}
-	assertAsItStood(t, h, before)
+	assertAsItStood(t, h, ruleNames(h.target.Firewall.Input))
 }
 
 func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,33 +424,27 @@ func TestHelper_AFinishWhoseCleanUpFailsStillAnswersTheStepsOutput(t *testing.T)
 	assertNothingLeft(t, h, true)
 }
 
-func TestHelper_AHelperTheCloudRefusesLeavesTheDedicatedServerUntouched(t *testing.T) {
+func TestHelper_ALaunchWhoseHelperTheCloudRefusesRemovesTheMailboxKeyAndHelperResetsNothingAndWaitsOnNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	limit := errors.New("the project holds its limit of servers")
 	h.cloud.fail = limit
-	before := h.robot.State(number)
+	polls := -1
+	h.cloud.onCreate = func() { polls = h.robot.Polls() }
 
-	_, err := h.helper.Begin(context.Background(), h.target, "read")
+	_, err := launch(t, h, "read")
 
 	if !errors.Is(err, limit) {
 		t.Fatalf("Begin answered %v, want the Cloud's refusal kept, so the caller can name it", err)
 	}
-	for _, w := range h.robot.Writes() {
-		if !strings.HasPrefix(w.Path, "/key") && !strings.HasPrefix(w.Path, "/boot/") {
-			t.Errorf("Begin wrote %s %s to Robot, want only the rescue key and the rescue activation, each undone", w.Method, w.Path)
-		}
+	if got := h.robot.Polls(); polls < 0 || got != polls {
+		t.Errorf("the launch's clean-up polled Robot %d times, want none, so its call ends in time", got-polls)
 	}
 	if resets := h.robot.FirewallsAtReset(number); len(resets) != 0 {
 		t.Errorf("the server was reset %d times, want none, since no helper stood to use its rescue system", len(resets))
 	}
-	if after := h.robot.State(number); after.Name != before.Name || after.Booted != before.Booted || after.RescueActive {
-		t.Errorf("the server stands %+v, want it as it stood, %+v", after, before)
-	}
-	if keys := h.robot.Keys(); len(keys) != 0 {
-		t.Errorf("Robot still holds the keys %v", keys)
-	}
-	if open := h.platform.Open(); open != 0 {
-		t.Errorf("the platform holds %d open mailboxes, want 0", open)
+	assertAsItStood(t, h, ruleNames(h.target.Firewall.Input))
+	if got := h.robot.State(number).Name; got != name {
+		t.Errorf("the server is named %q, want %q kept, so the next launch finds it adopted", got, name)
 	}
 }
 
@@ -462,7 +453,7 @@ func TestHelper_BeginResetsTheServerOnlyOnceItsHelperStands(t *testing.T) {
 	resetsAtCreate := -1
 	h.cloud.onCreate = func() { resetsAtCreate = len(h.robot.FirewallsAtReset(number)) }
 
-	pending, err := h.helper.Begin(context.Background(), h.target, "read")
+	pending, err := launch(t, h, "read")
 
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +473,7 @@ func TestHelper_BeginResetsTheServerOnlyOnceItsHelperStands(t *testing.T) {
 func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "write")
+	pending, err := launch(t, h, "write")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +503,7 @@ func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *
 func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +529,7 @@ func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx := context.Background()
-	pending, err := h.helper.Begin(ctx, h.target, "read")
+	pending, err := launch(t, h, "read")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +566,7 @@ func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFir
 		renamed = len(h.robot.Writes())
 	}
 
-	_, err := h.helper.Begin(ctx, h.target, "read")
+	_, err := launch(t, h, "read")
 
 	if got := refusedClass(err); got != "server-taken" {
 		t.Fatalf("Begin refused with class %q (%v), want server-taken", got, err)
@@ -657,7 +648,7 @@ func TestParseHardware_RefusesAReadWithoutItsFirmwareLine(t *testing.T) {
 func TestHelper_BeginRefusesAServerOutsideTheLocationsBeforeAnyWrite(t *testing.T) {
 	h := newHelper(t, "ASH-DC1")
 
-	_, err := h.helper.Begin(context.Background(), h.target, "read")
+	_, err := launch(t, h, "read")
 
 	if err == nil || !strings.Contains(err.Error(), "location-unsupported") && !strings.Contains(fmt.Sprintf("%#v", err), "location-unsupported") {
 		t.Errorf("Begin answered %v, want the refusal location-unsupported", err)
@@ -680,7 +671,7 @@ func TestHelper_BeginRefusesAServerItMayNotAdoptBeforeAnyWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14", tc.edit)
 
-			_, err := h.helper.Begin(context.Background(), h.target, "read")
+			_, err := launch(t, h, "read")
 
 			if got := refusedClass(err); got != tc.class {
 				t.Errorf("Begin refused with class %q (%v), want %q", got, err, tc.class)
@@ -797,9 +788,30 @@ if [ -n "${STUB_NOW:-}" ] && [ "$1" = +%s ]; then echo "$STUB_NOW"; else exec ` 
 	return helperRun{dir: dir}
 }
 
+// maxStageCalls bounds the calls a launch takes when Robot settles between each: adopt and the vSwitch, the firewall,
+// then the launch itself, with room to spare.
+const maxStageCalls = 6
+
+// launch calls Begin as the operator does, once per call, with Robot settling between calls, and answers the first
+// answer other than Settling, once the rescue window settled as it does while the helper boots.
+func launch(t *testing.T, h *helperHarness, args ...string) (robot.Pending, error) {
+	t.Helper()
+	for range maxStageCalls {
+		h.robot.NewCall()
+		pending, err := h.helper.Begin(context.Background(), h.target, args...)
+		h.robot.Settle()
+		var settling *robot.Settling
+		if !errors.As(err, &settling) {
+			return pending, err
+		}
+	}
+	t.Fatalf("Begin still answered Settling after %d calls with Robot settling between them", maxStageCalls)
+	return robot.Pending{}, nil
+}
+
 func beginAndRender(t *testing.T, h *helperHarness, args ...string) (robot.Pending, string) {
 	t.Helper()
-	pending, err := h.helper.Begin(context.Background(), h.target, args...)
+	pending, err := launch(t, h, args...)
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
@@ -1001,12 +1013,20 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 			h := newHelper(t, "FSN1-DC14")
 			failed := refuseOnce(t, h, tc.fails)
 
-			_, err := h.helper.Begin(context.Background(), h.target, "read")
+			_, err := launch(t, h, "read")
 
 			if err == nil || !failed.Load() {
 				t.Fatalf("Begin answered %v with the failure sent %v, want the failure", err, failed.Load())
 			}
 			if tc.prepared {
+				var cleanUp *robot.CleanUpFailed
+				if !errors.As(err, &cleanUp) || !cleanUp.Left.Prepared || cleanUp.Left.Booted {
+					t.Fatalf("Begin answered %v, want a *robot.CleanUpFailed leaving the firewall owed and no reset, since Robot still applies the window it made", err)
+				}
+				h.robot.NewCall()
+				if err := h.helper.Abandon(context.Background(), h.target, cleanUp.Left); err != nil {
+					t.Fatalf("Abandon once the window settled: %v", err)
+				}
 				assertNothingLeft(t, h, true)
 				return
 			}
@@ -1053,4 +1073,279 @@ func realDate(t *testing.T) string {
 		t.Skip("date is not installed")
 	}
 	return path
+}
+
+// settledWrite is a write Robot answers before applying it: a server joining a vSwitch, or a firewall.
+func settledWrite(w robottest.Request) bool {
+	return isFirewallWrite(w) || isVSwitchJoin(w)
+}
+
+func isFirewallWrite(w robottest.Request) bool {
+	return w.Method == http.MethodPost && strings.HasPrefix(w.Path, "/firewall/")
+}
+
+func isVSwitchJoin(w robottest.Request) bool {
+	return w.Method == http.MethodPost && strings.HasPrefix(w.Path, "/vswitch/") && strings.HasSuffix(w.Path, "/server")
+}
+
+func isNaming(w robottest.Request) bool {
+	return w.Method == http.MethodPost && w.Path == fmt.Sprintf("/server/%d", number)
+}
+
+// stageCall is one call of Begin and what it sent Robot.
+type stageCall struct {
+	pending robot.Pending
+	err     error
+	writes  []robottest.Request
+	polls   int
+}
+
+func (c stageCall) settling() bool {
+	var settling *robot.Settling
+	return errors.As(c.err, &settling)
+}
+
+// callBegin makes one call of Begin as the operator does, with nothing settling during it.
+func callBegin(t *testing.T, h *helperHarness) stageCall {
+	t.Helper()
+	h.robot.NewCall()
+	writes, polls := len(h.robot.Writes()), h.robot.Polls()
+	pending, err := h.helper.Begin(context.Background(), h.target, "read")
+	return stageCall{pending: pending, err: err, writes: h.robot.Writes()[writes:], polls: h.robot.Polls() - polls}
+}
+
+// callBeginSettling makes one call of Begin and fails the test unless it answers Settling.
+func callBeginSettling(t *testing.T, h *helperHarness) stageCall {
+	t.Helper()
+	c := callBegin(t, h)
+	if !c.settling() {
+		t.Fatalf("Begin answered %+v, %v, want *robot.Settling", c.pending, c.err)
+	}
+	return c
+}
+
+// callUntilWritten calls Begin, letting Robot settle between calls, until a call makes a write written matches.
+func callUntilWritten(t *testing.T, h *helperHarness, written func(robottest.Request) bool) {
+	t.Helper()
+	for range maxStageCalls {
+		if slices.ContainsFunc(callBeginSettling(t, h).writes, written) {
+			return
+		}
+		h.robot.Settle()
+	}
+	t.Fatalf("no call of Begin in %d made the write the test waits for", maxStageCalls)
+}
+
+func TestHelper_EachCallOfBeginPollsRobotNeverAndWritesAtMostOneThingRobotSettles(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		settle bool
+	}{
+		{"with Robot settling between calls", true},
+		{"with every change still applying at the next call", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			h.robot.JoinReads, h.robot.SettleReads = 2, 2
+			var calls []stageCall
+
+			for range 4 * maxStageCalls {
+				c := callBegin(t, h)
+				calls = append(calls, c)
+				if !c.settling() {
+					break
+				}
+				if tc.settle {
+					h.robot.Settle()
+				}
+			}
+
+			last := calls[len(calls)-1]
+			if last.err != nil || last.pending.Helper == 0 {
+				t.Fatalf("Begin's last call answered %+v, %v, want the launched step", last.pending, last.err)
+			}
+			for i, c := range calls {
+				if c.polls != 0 {
+					t.Errorf("call %d polled Robot %d times, want none", i+1, c.polls)
+				}
+				settled := slices.DeleteFunc(slices.Clone(c.writes), func(w robottest.Request) bool { return !settledWrite(w) })
+				if len(settled) > 1 {
+					t.Errorf("call %d wrote %v, want at most one thing Robot settles", i+1, settled)
+				}
+			}
+		})
+	}
+}
+
+func TestHelper_ACallWhileRobotStillCouplesTheServerToItsVSwitchAnswersSettlingAndWritesAndPollsNothing(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.robot.JoinReads = 3
+	callUntilWritten(t, h, isVSwitchJoin)
+
+	next := callBeginSettling(t, h)
+
+	if len(next.writes) != 0 || next.polls != 0 {
+		t.Errorf("the call while the couple applies wrote %v and polled %d times, want neither", next.writes, next.polls)
+	}
+	if h.platform.Open() != 0 || len(h.cloud.created) != 0 {
+		t.Errorf("Begin opened %d mailboxes and created %v before the couple settled, want neither", h.platform.Open(), h.cloud.created)
+	}
+}
+
+func TestHelper_ACallWhileRobotStillAppliesTheFirewallAnswersSettlingAgainAndWritesAndPollsNothing(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	// Each read stands for one call during a settle as slow as the trial's slowest, 131 seconds.
+	h.robot.SettleReads = 4
+	callUntilWritten(t, h, isFirewallWrite)
+
+	for i := range 3 {
+		c := callBeginSettling(t, h)
+
+		if len(c.writes) != 0 || c.polls != 0 {
+			t.Errorf("call %d wrote %v and polled %d times, want neither", i+1, c.writes, c.polls)
+		}
+	}
+}
+
+func TestHelper_AStageWhoseWriteLandedAndWhoseAnswerWasLostMovesOnWithoutWritingAgain(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		write func(robottest.Request) bool
+		// launches is whether the repeated call reaches the launch, whose rescue window is a firewall write of its own.
+		launches bool
+	}{
+		{"adopt", isNaming, false},
+		{"vSwitch", isVSwitchJoin, false},
+		{"firewall", isFirewallWrite, true},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			callUntilWritten(t, h, tc.write)
+			h.robot.Settle()
+
+			again := callBegin(t, h)
+
+			want := 0
+			if tc.launches {
+				want = 1
+				if again.err != nil || again.pending.Helper == 0 {
+					t.Fatalf("the call after the firewall settled answered %+v, %v, want it to move on to the launch", again.pending, again.err)
+				}
+			}
+			if got := slices.DeleteFunc(slices.Clone(again.writes), func(w robottest.Request) bool { return !tc.write(w) }); len(got) != want {
+				t.Errorf("the repeated call wrote %v, want %d such writes, since the %s stage reads its write done", got, want, tc.stage)
+			}
+			if again.polls != 0 {
+				t.Errorf("the repeated call polled Robot %d times, want none", again.polls)
+			}
+		})
+	}
+}
+
+func TestHelper_AnAdoptAfterAnotherSubscriptionNamedTheServerSinceTheInspectIsRefusedAndTouchesNothingOfIt(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	var renamed atomic.Int32
+	renamed.Store(-1)
+	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
+		if resp.Request.Method == http.MethodGet && strings.HasPrefix(resp.Request.URL.Path, "/firewall/") && renamed.Load() < 0 {
+			h.robot.EditServer(number, func(_ *robottest.Server, st *robottest.State) { st.Name = "mitstack-sub_other" })
+			renamed.Store(int32(len(h.robot.Writes())))
+		}
+		return nil
+	})
+	h.helper.Robot = h.robot.ClientAt(proxy.URL)
+
+	_, err := h.helper.Begin(context.Background(), h.target, "read")
+
+	if got := refusedClass(err); got != "server-taken" {
+		t.Fatalf("Begin refused with class %q (%v), want server-taken", got, err)
+	}
+	if renamed.Load() < 0 {
+		t.Fatal("the test never renamed the server after Begin's inspect")
+	}
+	for _, w := range h.robot.Writes()[renamed.Load():] {
+		if !strings.HasPrefix(w.Path, "/key") {
+			t.Errorf("Begin wrote %s %s to the server another subscription named, want nothing of it touched", w.Method, w.Path)
+		}
+	}
+	if st := h.robot.State(number); st.Name != "mitstack-sub_other" || st.RescueActive || len(h.robot.FirewallsAtReset(number)) != 0 {
+		t.Errorf("the other subscription's server stands %+v with %d resets, want its name kept, no rescue armed and no reset", st, len(h.robot.FirewallsAtReset(number)))
+	}
+	if len(h.cloud.created) != 0 || h.platform.Open() != 0 {
+		t.Errorf("Begin created %v and opened %d mailboxes, want neither", h.cloud.created, h.platform.Open())
+	}
+}
+
+func TestHelper_ACleanUpWhoseFirewallRestoreRobotStillAppliesHandsTheFirewallBackAndALaterCallFinishesIt(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.robot.SettleReads = 3
+	ctx := context.Background()
+	pending, err := launch(t, h, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
+		t.Fatal(err)
+	}
+	// Another change, such as a lost launch's rescue window, still applies when the step finishes.
+	other := robot.Firewall{Status: "active", WhitelistHOS: true, Input: []robot.Rule{{Name: "rescue ssh", Action: "accept"}}}
+	if err := h.robot.Client().SetFirewall(ctx, number, other); err != nil {
+		t.Fatal(err)
+	}
+	h.robot.NewCall()
+	polls, firewallWrites := h.robot.Polls(), len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) }))
+
+	out, done, err := h.helper.Finish(ctx, h.target, pending)
+
+	var cleanUp *robot.CleanUpFailed
+	if !done || out != hardwareRead || !errors.As(err, &cleanUp) {
+		t.Fatalf("Finish answered %q done=%v, %v, want the step's output beside a *robot.CleanUpFailed", out, done, err)
+	}
+	if left := cleanUp.Left; !left.Prepared || left.Booted {
+		t.Errorf("the clean-up left %+v, want the firewall owed and the reset done", left)
+	}
+	if got := h.robot.Polls() - polls; got != 0 {
+		t.Errorf("the clean-up polled Robot %d times, want none", got)
+	}
+	if got := len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) })); got != firewallWrites {
+		t.Errorf("the clean-up wrote the firewall %d times while Robot applied another change, want none", got-firewallWrites)
+	}
+	h.robot.Settle()
+	h.robot.NewCall()
+	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
+		t.Fatalf("Abandon once the firewall settled: %v", err)
+	}
+	assertNothingLeft(t, h, true)
+}
+
+// windowSettleBound is the kit's bound on one firewall settle, which outlasts the 131 seconds the trial's slowest took.
+const windowSettleBound = 5 * time.Minute
+
+// mailboxLifetime is how long the platform keeps a mailbox open for the helper's deposit.
+const mailboxLifetime = 15 * time.Minute
+
+func TestHelper_TheHelpersLoginKeepsTryingLongerThanTheRescueWindowTakesToSettleAndStopsBeforeItsMailboxExpires(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	_, userData := beginAndRender(t, h, "read")
+
+	run := runUserData(t, userData, hardwareRead, 0, "SHA256:unused", "00:00")
+
+	options := map[string]string{}
+	args := strings.Split(strings.TrimSpace(run.read(t, "ssh-first-args")), "\n")
+	for i, a := range args {
+		if a == "-o" && i+1 < len(args) {
+			k, v, _ := strings.Cut(args[i+1], "=")
+			options[k] = v
+		}
+	}
+	attempts, _ := strconv.Atoi(options["ConnectionAttempts"])
+	timeout, _ := strconv.Atoi(options["ConnectTimeout"])
+	tries := time.Duration(attempts*timeout) * time.Second
+	if tries <= windowSettleBound || tries >= mailboxLifetime {
+		t.Errorf("the first login tries %d times for %d seconds each, %v in all, want longer than a window settles, %v, and shorter than the mailbox lives, %v",
+			attempts, timeout, tries, windowSettleBound, mailboxLifetime)
+	}
+	if got := run.read(t, "deposit"); got != "exit 0\n"+hardwareRead {
+		t.Errorf("the helper deposited %q once its login landed, want the step's status and output", got)
+	}
 }
