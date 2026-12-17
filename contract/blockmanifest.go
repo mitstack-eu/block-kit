@@ -132,6 +132,7 @@ type ManifestSpec struct {
 	Observability      *ManifestObservability `json:"observability,omitempty"`
 	ReceivesAppSecrets bool                   `json:"receivesAppSecrets,omitempty"`
 	Reaches            []string               `json:"reaches,omitempty"`
+	ScanRules          *ManifestScanRules     `json:"scanRules,omitempty"`
 
 	// Presentation, Connection, Kinds and Reach are sections of a capability manifest alone.
 	Presentation *ManifestPresentation `json:"presentation,omitempty"`
@@ -139,6 +140,21 @@ type ManifestSpec struct {
 	Kinds        []string              `json:"kinds,omitempty"`
 	Reach        *ManifestReach        `json:"reach,omitempty"`
 	Docs         *ManifestDocs         `json:"docs,omitempty"`
+}
+
+// ManifestScanRules is what a release rules on the security scans of the cluster it makes.
+type ManifestScanRules struct {
+	CISInapplicable []ManifestCISRuling `json:"cisInapplicable,omitempty"`
+}
+
+// ManifestCISRuling marks one check of one kube-bench benchmark inapplicable to the release's cluster, giving the reason,
+// the https address of the document that says so, and the fact of the release the ruling rests on.
+type ManifestCISRuling struct {
+	Benchmark string `json:"benchmark"`
+	Check     string `json:"check"`
+	Reason    string `json:"reason"`
+	Document  string `json:"document"`
+	RestsOn   string `json:"restsOn,omitempty"`
 }
 
 const (

@@ -2,7 +2,9 @@ package contract
 
 import (
 	"fmt"
+	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -13,6 +15,7 @@ var blockManifestType = reflect.TypeOf(BlockManifest{})
 var (
 	requirementType = reflect.TypeOf(ManifestRequirement{})
 	resourceType    = reflect.TypeOf(ManifestResource{})
+	cisRulingType   = reflect.TypeOf(ManifestCISRuling{})
 )
 
 // v1betaDecoder refuses every null, and every plain scalar YAML reads as a number or a boolean where a string is declared.
@@ -70,7 +73,83 @@ func decodeBlockManifest(root *yamlNode) (*BlockManifest, error) {
 	if err := checkReaches(b.Spec.Reaches); err != nil {
 		return nil, err
 	}
+	if err := CheckScanRules(b.Spec.ScanRules); err != nil {
+		return nil, err
+	}
 	return b, nil
+}
+
+const cisRulingsPath = "spec.scanRules.cisInapplicable"
+
+var (
+	cisCheckIDPattern   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
+	cisBenchmarkPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
+)
+
+// CheckScanRules refuses a CIS ruling with no benchmark, reason or https source document, one whose check is no CIS
+// check id, since the scan's own freshness, completeness and tool checks are never a ruling's to lower, and one
+// written twice. A reader holding rules no parser read runs it before trusting them.
+func CheckScanRules(rules *ManifestScanRules) error {
+	if rules == nil {
+		return nil
+	}
+	seen := make(map[[2]string]int, len(rules.CISInapplicable))
+	for i, r := range rules.CISInapplicable {
+		path := fmt.Sprintf("%s[%d]", cisRulingsPath, i)
+		if err := checkCISRuling(r, path); err != nil {
+			return err
+		}
+		key := [2]string{r.Benchmark, r.Check}
+		if j, ok := seen[key]; ok {
+			return fmt.Errorf("%s: the ruling on CIS check %s of %s repeats %s[%d], and a check is ruled once per benchmark",
+				path, r.Check, r.Benchmark, cisRulingsPath, j)
+		}
+		seen[key] = i
+	}
+	return nil
+}
+
+func checkCISRuling(r ManifestCISRuling, path string) error {
+	if !cisCheckIDPattern.MatchString(r.Check) {
+		return fmt.Errorf("%s: %q is not a CIS check id such as 1.1.16, and no ruling lowers the scan's own freshness, "+
+			"completeness or tool checks", fieldPath(path, "check"), r.Check)
+	}
+	switch {
+	case r.Benchmark == "":
+		return fmt.Errorf("%s: the ruling on CIS check %s names no benchmark; give the kube-bench benchmark id, such as cis-1.10",
+			fieldPath(path, "benchmark"), r.Check)
+	case !cisBenchmarkPattern.MatchString(r.Benchmark):
+		return fmt.Errorf("%s: %q is not a kube-bench benchmark id such as cis-1.10, in the ruling on CIS check %s",
+			fieldPath(path, "benchmark"), r.Benchmark, r.Check)
+	case strings.TrimSpace(r.Reason) == "":
+		return fmt.Errorf("%s: the ruling on CIS check %s of %s gives no reason the cluster cannot meet the check",
+			fieldPath(path, "reason"), r.Check, r.Benchmark)
+	case r.Document == "":
+		return fmt.Errorf("%s: the ruling on CIS check %s of %s names no source document; give the https address "+
+			"of the document that says the cluster cannot meet the check", fieldPath(path, "document"), r.Check, r.Benchmark)
+	case !isHTTPSAddress(r.Document):
+		return fmt.Errorf("%s: %q is not an https address, and the ruling on CIS check %s of %s names its source "+
+			"document by one", fieldPath(path, "document"), r.Document, r.Check, r.Benchmark)
+	}
+	return nil
+}
+
+func isHTTPSAddress(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+// cisRuling names the check a ruling covers in each refusal, since the entry's path alone says only where it sits.
+func (d manifestDecoder) cisRuling(n *yamlNode, path string) (ManifestCISRuling, error) {
+	var r ManifestCISRuling
+	err := d.structure(n, reflect.ValueOf(&r).Elem(), path)
+	if err == nil {
+		return r, nil
+	}
+	if check := n.get("check"); check != nil && check.kind == yamlScalar && check.value != "" {
+		return r, fmt.Errorf("the ruling on CIS check %s: %w", check.value, err)
+	}
+	return r, err
 }
 
 // checkContinuity refuses a handover the kit does not carry, and a name used twice or outside kebab case, since a snapshot names its unit and its output key by it.

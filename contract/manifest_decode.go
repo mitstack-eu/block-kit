@@ -105,6 +105,10 @@ func (d manifestDecoder) decode(n *yamlNode, v reflect.Value, path string) error
 		dur, err := positiveDuration(n, path)
 		v.Set(reflect.ValueOf(dur))
 		return err
+	case cisRulingType:
+		r, err := d.cisRuling(n, path)
+		v.Set(reflect.ValueOf(r))
+		return err
 	}
 	switch v.Kind() {
 	case reflect.String:

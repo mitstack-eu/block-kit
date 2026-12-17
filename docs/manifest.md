@@ -68,6 +68,7 @@ without it, naming the key's path.
 | `spec.receivesAppSecrets` | No | `true` sends the block every secret the app holds, under `Desired.AppSecrets`, for a block that hands them to the app's own runtime |
 | `spec.continuity` | No | The state the block keeps, each entry with a `name`, a `kind`, a `stateful` flag and a `handover`, as [The state a block keeps](#the-state-a-block-keeps) explains |
 | `spec.reaches` | No | Every outside host the block's operator calls, each an exact host or a template, as [The hosts an operator calls](#the-hosts-an-operator-calls) explains. The operator is the program you write with this kit, which answers the platform's lifecycle calls |
+| `spec.scanRules` | No | The release's rulings on the security scans of the cluster it makes, as [Ruling a CIS check inapplicable](#ruling-a-cis-check-inapplicable) explains |
 | `spec.observability` | No | Refused by the platform, which takes the metric series of each resource from its type |
 | `spec.lifecycle.endpoint` | Yes | The HTTPS address of the operator's `/hook` route |
 | `spec.lifecycle.operations` | Yes | The lifecycle calls the operator answers, usually all four, plus `logs` for a block that serves each subscription's own lines, as [Serving a subscription's logs](handler.md#serving-a-subscriptions-logs) explains, `log-values` beside `logs` for a block whose logs read takes the node and service filters, as [the handler guide](handler.md#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains, and `lease`, an operation the platform sends only to a block that lists it, for a block that mints a short-lived credential of a resource it provides, as [Leasing a short-lived credential](handler.md#leasing-a-short-lived-credential) explains, and `snapshot` with `restore`, the two operations of a block that keeps state it hands over by snapshot, as [Snapshotting and restoring state](handler.md#snapshotting-and-restoring-state) explains |
@@ -562,6 +563,60 @@ than misjudge its spelling. The answer is only as complete as the list: a
 domain a provider shares between its customers without listing it reads as not
 shared.
 
+## Ruling a CIS check inapplicable
+
+A block that makes a Kubernetes cluster may rule some checks of a CIS
+benchmark inapplicable to that cluster, under `spec.scanRules`. A CIS
+benchmark is the Center for Internet Security's list of hardening checks, and
+kube-bench is the tool that runs one on a node and names each check by an id
+such as `1.1.16`. This section is for the writer of such a block, whose
+cluster cannot meet a check by design, for example because its distribution
+keeps no file at the path the check audits.
+
+The platform judges a node's scan by the rulings of the release the cluster
+runs. A ruling therefore travels with the release that makes it true, and a
+cluster on another release gets that release's rulings. The platform never
+reads a ruling the node sends itself.
+
+Each entry under `cisInapplicable` rules one check of one benchmark:
+
+```yaml
+spec:
+  version: 1.4.0
+  scanRules:
+    cisInapplicable:
+      - benchmark: cis-1.10
+        check: "1.1.16"
+        reason: The distribution keeps no scheduler configuration file at the path the check audits.
+        document: https://example.com/hardening-guide#cis-1.1.16
+      - benchmark: cis-1.10
+        check: "4.3.1"
+        reason: The release runs no kube-proxy, so the check's file does not exist.
+        document: https://example.com/hardening-guide#cis-4.3.1
+        restsOn: The release turns kube-proxy off and offers no input that turns it on.
+```
+
+| Key | Required | What it says |
+|---|---|---|
+| `benchmark` | Yes | The kube-bench benchmark id the check belongs to, such as `cis-1.10` |
+| `check` | Yes | The check's id, written in quotes, since YAML reads `1.1` as a number |
+| `reason` | Yes | Why the cluster cannot meet the check |
+| `document` | Yes | The `https` address of the document that says so, such as the distribution's hardening guide |
+| `restsOn` | No | The fact of the release the ruling holds under, which the release itself fixes and no input of a subscription can undo |
+
+The parser refuses a ruling without its benchmark, reason or document, naming
+the check. It refuses a check that is no CIS check id, such as `freshness`,
+`completeness` or `1.1.*`, since a ruling never lowers the scan's own
+freshness, completeness or tool checks. It also refuses an address that is not
+`https`, and a second ruling on the same check of the same benchmark.
+
+`contract.CheckScanRules` holds a ruling to the same rules, for a reader that
+holds rulings no parser read, such as rulings rebuilt from storage.
+
+A platform built on an earlier kit refuses a manifest that carries
+`spec.scanRules`, as it refuses any key it does not know. Publish a release
+with rulings once the platform you publish to reads the key.
+
 ## The sections of a capability manifest
 
 A manifest whose `type` is `capability` and that connects an org to a vendor
@@ -617,6 +672,9 @@ refused.
 `contract.ParseManifest` reads strictly. It refuses any key the
 `mitstack/v1beta` types do not name, naming the key's path, so a typo fails at
 parse time instead of being ignored. It also refuses any other `apiVersion`.
+Under `spec.scanRules` it refuses any key but `cisInapplicable`, and any field
+of a ruling but the five that
+[Ruling a CIS check inapplicable](#ruling-a-cis-check-inapplicable) lists.
 
 The retired version, `mitstack/v1alpha`, had keys such as `spec.dependsOn`. A
 v1beta manifest that carries one is refused like any other unknown key. So is a top-level `kind`, a
