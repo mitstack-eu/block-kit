@@ -150,8 +150,7 @@ func firewallSettling(number int64) *Settling {
 	return &Settling{What: fmt.Sprintf("a change to the firewall of server %d", number)}
 }
 
-// startFirewall writes want unless current, this call's read, shows it applied, and answers *Settling while Robot
-// applies want or an earlier change, so it waits on nothing; once want stands it answers current.
+// startFirewall writes want unless current, this call's read, shows it, and answers *Settling until Robot applies it.
 func (c *Client) startFirewall(ctx context.Context, number int64, current, want Firewall) (Firewall, error) {
 	if current.Status == statusInProcess {
 		return current, firewallSettling(number)
@@ -250,9 +249,10 @@ func hostForm(r Rule) Rule {
 }
 
 // rescueWindow is found with a rule admitting SSH from installer alone to serverIP, and admitting Hetzner's own
-// services, which the rescue boot needed on the trial.
+// services, which the rescue boot needed on the trial; it drops the output rules, which a write then takes over.
 func rescueWindow(found Firewall, serverIP string, installer netip.Addr) Firewall {
 	window := found
+	window.Output = nil
 	window.WhitelistHOS = true
 	window.Input = append(slices.Clone(found.Input), Rule{
 		Name: "rescue ssh", IPVersion: "ipv4", SrcIP: installer.String() + "/32", DstIP: serverIP + "/32", Protocol: "tcp", DstPort: "22", Action: "accept",

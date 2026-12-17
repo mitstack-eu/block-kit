@@ -47,7 +47,6 @@ func (c *Client) Adoptable(ctx context.Context, number int64, name string) (Serv
 	return server, err
 }
 
-// adoptable answers the firewall Adoptable reads too, so a caller acting on it reads it no second time.
 func (c *Client) adoptable(ctx context.Context, number int64, name string) (Server, Firewall, error) {
 	if !strings.HasPrefix(name, NamePrefix) {
 		return Server{}, Firewall{}, fmt.Errorf("the name %q does not begin with %s", name, NamePrefix)
@@ -76,8 +75,7 @@ func (c *Client) adoptable(ctx context.Context, number int64, name string) (Serv
 }
 
 // Release clears the rescue, keys and name, and opens a firewall Robot will not disable; it spares other names' servers.
-// It waits on nothing: while Robot applies another firewall change it keeps the name and answers *Settling, so a later
-// call finds the server its own and finishes.
+// While Robot applies another firewall change it keeps the name and answers *Settling, so a later call finishes.
 func (c *Client) Release(ctx context.Context, number int64, name string) error {
 	ctx = afresh(ctx)
 	server, err := c.GetServer(ctx, number)
