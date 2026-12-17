@@ -41,6 +41,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
 	own := gobinary("usr/local/bin/app", "example.com/app", "CVE-2026-20")
 	sibling := gobinary("usr/local/bin/tool", "github.com/acme/tool", "CVE-2026-21")
+	snakeoil := `{"Results":[{"Target":"/etc/ssl/private/ssl-cert-snakeoil.key","Class":"secret","Secrets":[{"RuleID":"private-key","Severity":"HIGH"}]}]}`
 	const spec, goMod = `{"name":"app","dockerfile":"Dockerfile","context":"."}`, "module example.com/app\n\ngo 1.26\n"
 	cases := []struct {
 		name, base, head            string
@@ -54,6 +55,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-11", "FAIL: app failed the image gates"}, notNaming: "FAIL: trivy-image trivy:CVE-2026-10"},
 		{name: "the same raise with no new finding ID passes", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), naming: []string{"1 carried", "the binaries of the 1 Go module(s)", "ok: app passed every image gate"}},
 		{name: "a binary built from the repository's own module fails on a finding its base carried", base: own, head: own, exit: 1, naming: []string{"FAIL: trivy-image trivy:CVE-2026-20"}},
+		{name: "a secret the image built from the base commit held in the same file still fails", base: snakeoil, head: snakeoil, exit: 1, naming: []string{"FAIL: trivy-image trivy:private-key"}},
 		{name: "a binary of another module of the repository's owner fails on a finding its base carried", base: sibling, head: sibling, exit: 1,
 			naming: []string{"FAIL: trivy-image trivy:CVE-2026-21", "the binaries of a Go module whose path names the owner acme stay strict"}},
 		{name: "with no base commit every finding is judged as new, saying so", base: kubectl("CVE-2026-10"), head: kubectl("CVE-2026-10"), noRange: true, exit: 1,
@@ -400,6 +402,8 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 	t.Parallel()
 	carried := finding{"vuln", "usr/bin/app", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}
 	added := finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"}
+	const snakeoil = "/etc/ssl/private/ssl-cert-snakeoil.key"
+	stock := finding{"secret", snakeoil, "private-key", "", "", ""}
 	cases := []struct {
 		name  string
 		head  []finding
@@ -416,6 +420,11 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 			1, "refused CVE-2026-1 in usr/bin/other", "block:test\nblock:old"},
 		{"the finding ID a base held in another package of the same binary is refused", []finding{{"vuln", "usr/bin/app", "CVE-2026-1", "golang.org/x/net", "v0.1.0", "0.1.1"}},
 			[]string{"block:old"}, 1, "refused CVE-2026-1 in usr/bin/app", "block:test\nblock:old"},
+		{"an unchanged image holding a secret passes", []finding{stock}, []string{"block:test"}, 0, "carried secret private-key in " + snakeoil, "block:test"},
+		{"a raise holding the secret its base held in the same file passes", []finding{stock}, []string{"block:old"}, 0, "carried secret private-key in " + snakeoil, "block:test\nblock:old"},
+		{"the secret rule a base held in another file is refused", []finding{{"secret", "/root/.ssh/id_rsa", "private-key", "", "", ""}}, []string{"block:old"}, 1, "refused secret private-key in /root/.ssh/id_rsa", "block:test\nblock:old"},
+		{"another secret rule in a file a base held one in is refused", []finding{{"secret", snakeoil, "aws-access-key-id", "", "", ""}}, []string{"block:old"}, 1, "refused secret aws-access-key-id in " + snakeoil, "block:test\nblock:old"},
+		{"with no base image a secret is refused", []finding{stock}, nil, 1, "refused secret private-key in " + snakeoil, "block:test"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -426,7 +435,7 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 			writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\ncat >/dev/null\n")
 			writeFile(t, filepath.Join(bin, "uname"), "#!/usr/bin/env bash\necho Linux x86_64\n")
 			env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "STUB_LOG=" + log,
-				"STUB_REPORT=" + trivyReport(t, c.head...), "STUB_BASE_REPORT=" + trivyReport(t, carried), "STUB_IMAGE=" + t.TempDir()}
+				"STUB_REPORT=" + trivyReport(t, c.head...), "STUB_BASE_REPORT=" + trivyReport(t, carried, stock), "STUB_IMAGE=" + t.TempDir()}
 
 			out, exit := runBash(t, env, append([]string{"scan-image.sh", scanned}, c.bases...)...)
 

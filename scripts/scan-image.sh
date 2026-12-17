@@ -2,14 +2,15 @@
 # scan-image.sh — scan a local Docker image with Trivy 0.76.0, checked by
 # sha256, and refuse every finding that has a fixed version, except the
 # GO-2026-5932 findings go-2026-5932-exception.sh proves, and a vulnerability
-# a base image named after the image also carried.
+# or secret a base image named after the image also carried.
 #
 # Usage: scripts/scan-image.sh <image> [<base image>...]
 #
 #   base image  a local image the base commit ran where this one runs now;
 #               the image itself when it is unchanged. A vulnerability any
 #               base image carried with the same ID, in the same package of
-#               the same binary or of the operating system, is recorded
+#               the same binary or of the operating system, or a secret it
+#               carried under the same rule in the same file, is recorded
 #               without stopping, while any other stops. A base Trivy cannot
 #               scan carries nothing. Name base images only for an image
 #               from another project, since its own binaries would carry too.
@@ -53,13 +54,13 @@ scan() {
   return "$status"
 }
 
-# The artifact a vulnerability sits in, with the operating system's packages as one
-# artifact, since a release changes that result's target name.
+# The artifact a vulnerability or secret sits in, a secret's being its file, with the operating
+# system's packages as one artifact, since a release changes that result's target name.
 readonly ARTIFACT='(if .Class == "os-pkgs" then "os-pkgs" else .Target end)'
 
-# carried_ids prints, as a JSON list of [artifact, ID, package], every
-# vulnerability a base image carried; an image named as its own base carries
-# every one it holds.
+# carried_ids prints, as one JSON list, every vulnerability a base image carried
+# as [artifact, ID, package] and every secret as [file, rule]; an image named
+# as its own base carries every one it holds.
 carried_ids() {
   local trivy="$1" image="$2" base i=0 status reports=()
   shift 2
@@ -81,7 +82,8 @@ carried_ids() {
     echo '[]'
     return 0
   fi
-  jq -cs "[.[].Results[]? | $ARTIFACT as \$a | .Vulnerabilities[]? | [\$a, .VulnerabilityID, .PkgName]] | unique" "${reports[@]}"
+  jq -cs "[.[].Results[]? | $ARTIFACT as \$a | (.Vulnerabilities[]? | [\$a, .VulnerabilityID, .PkgName]), (.Secrets[]? | [\$a, .RuleID])]
+    | unique" "${reports[@]}"
 }
 
 main() {
@@ -110,14 +112,18 @@ main() {
   esac
   if [ "$#" -gt 0 ]; then
     ids=$(carried_ids "$trivy" "$image" "$@")
-    carried=$(jq -r --argjson ids "$ids" ".Results[]? | $ARTIFACT as \$a | .Vulnerabilities[]?
-      | select([\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k)) | \"scan-image: carried \(.VulnerabilityID) on \(.PkgName) in \(\$a)\"" \
+    carried=$(jq -r --argjson ids "$ids" ".Results[]? | $ARTIFACT as \$a
+      | (.Vulnerabilities[]? | select([\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k))
+          | \"scan-image: carried \(.VulnerabilityID) on \(.PkgName) in \(\$a)\"),
+        (.Secrets[]? | select([\$a, .RuleID] as \$k | any(\$ids[]; . == \$k)) | \"scan-image: carried secret \(.RuleID) in \(\$a)\")" \
       "$work/report.json")
-    jq --argjson ids "$ids" ".Results |= map($ARTIFACT as \$a | if .Vulnerabilities then .Vulnerabilities |= map(select(
-      [\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k) | not)) else . end)" "$work/report.json" > "$work/new.json"
+    jq --argjson ids "$ids" ".Results |= map($ARTIFACT as \$a
+      | if .Vulnerabilities then .Vulnerabilities |= map(select([\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k) | not)) else . end
+      | if .Secrets then .Secrets |= map(select([\$a, .RuleID] as \$k | any(\$ids[]; . == \$k) | not)) else . end)" \
+      "$work/report.json" > "$work/new.json"
     mv "$work/new.json" "$work/report.json"
     [ -z "$carried" ] || printf '%s\n' "$carried"
-    echo "scan-image: $(grep -c . <<<"$carried") finding(s) $* carried as well in the same package of the same artifact are recorded without stopping"
+    echo "scan-image: $(grep -c . <<<"$carried") finding(s) $* carried as well, a vulnerability in the same package of the same artifact or a secret under the same rule in the same file, are recorded without stopping"
     if [ "$(jq '[.Results[]? | ((.Vulnerabilities // []) + (.Secrets // []))[]] | length' "$work/report.json")" -eq 0 ]; then
       echo "scan-image: no finding in $image is new"
       return 0
