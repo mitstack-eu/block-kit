@@ -47,7 +47,7 @@ func trivyReport(t *testing.T, findings ...finding) string {
 		}
 		key, entry := "Vulnerabilities", map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed}
 		if f.kind == "secret" {
-			key, entry = "Secrets", map[string]string{"RuleID": f.id}
+			key, entry, r["Class"] = "Secrets", map[string]string{"RuleID": f.id}, "secret"
 		}
 		list, _ := r[key].([]any)
 		r[key] = append(list, entry)
