@@ -254,7 +254,7 @@ type Response struct {
 	FailedAt string `json:"failedAt,omitempty"`
 }
 
-// ResourceOutcome is what a verb's calls did to one declared resource; a nil call did not run.
+// ResourceOutcome is what a verb's calls did to one declared resource, and on a validate when to read a present one next; a nil call did not run.
 type ResourceOutcome struct {
 	Ensure     *CallOutcome `json:"ensure,omitempty"`
 	Observe    *CallOutcome `json:"observe,omitempty"`

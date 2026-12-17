@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
@@ -169,15 +170,17 @@ type secretShape struct {
 	looksSecret func(string) bool
 }
 
-const (
-	// shortestMixedBearer and shortestLetterBearer keep prose after the word bearer, as "the bearer of the code", whole.
-	shortestMixedBearer  = 8
-	shortestLetterBearer = 20
-)
+// shortestLetterBearer is where a word of letters alone stops reading as prose after the word bearer, as "the bearer of the code" does.
+const shortestLetterBearer = 20
 
 func looksLikeBearerToken(part string) bool {
-	hasNonLetter := strings.ContainsFunc(part, func(r rune) bool { return !unicode.IsLetter(r) })
-	return len(part) >= shortestLetterBearer || (hasNonLetter && len(part) >= shortestMixedBearer)
+	word := strings.TrimRight(part, ".")
+	if len(part) >= shortestLetterBearer {
+		return true
+	}
+	_, size := utf8.DecodeRuneInString(word)
+	return strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) ||
+		strings.ContainsFunc(word[size:], unicode.IsUpper)
 }
 
 // secretShapes runs a private key block first, so no shorter shape splits one and leaves the rest readable.

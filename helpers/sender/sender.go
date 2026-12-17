@@ -134,7 +134,7 @@ type copyClient struct {
 	expires time.Time
 }
 
-// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, or on a back-off after an answer it could not use.
+// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, on the wait a 429 names, or on a back-off after another answer it could not use.
 func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
@@ -154,9 +154,9 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		case errors.Is(err, errRetry):
 			<-slots
 			c.cfg.Logf("sender: fetch: %v", err)
-			var asked busy
-			errors.As(err, &asked)
-			if !backOff.wait(ctx, asked.retryAfter) {
+			var refusal busy
+			errors.As(err, &refusal)
+			if !backOff.wait(ctx, refusal.retryAfter) {
 				return nil
 			}
 			continue

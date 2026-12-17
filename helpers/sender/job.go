@@ -88,7 +88,7 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 		cut = func(msg *contract.Message) { events.CutMessage(msg, secrets...) }
 		limit = req.CallLimit()
 	} else {
-		c.cfg.Logf("sender: job %s: its body does not decode, so its events carry no text", j.Job)
+		c.cfg.Logf("sender: job %s: its body does not decode, so its events carry no text: %v", j.Job, err)
 	}
 	if readsLogs(j.Operation) {
 		limit = LogsDeadline
@@ -116,7 +116,7 @@ type handlerCall struct {
 
 // call answers what the handler answers within its limit, 504 once the limit passes, since the platform stops waiting then, and 500 for a handler that panics, as net/http's server answers one.
 func (c *copyClient) call(ctx context.Context, h http.Handler, j job, opts handlerCall) (int, []byte) {
-	ctx, cancel := context.WithTimeout(ctx, opts.limit)
+	ctx, cancel := context.WithTimeoutCause(ctx, opts.limit, errPastLimit)
 	defer cancel()
 	path := "/hook"
 	if readsLogs(j.Operation) {
@@ -133,16 +133,35 @@ func (c *copyClient) call(ctx context.Context, h http.Handler, j job, opts handl
 	if j.IdempotencyKey != "" {
 		req.Header.Set("X-Mitstack-Idempotency-Key", j.IdempotencyKey)
 	}
-	answered := make(chan *recorder, 1)
-	go func() { answered <- c.serveRecovering(h, req, j.Job, opts.secrets) }()
+	answered, late := make(chan *recorder, 1), make(chan struct{})
+	go func() {
+		rec := c.serveRecovering(h, req, j.Job, opts.secrets)
+		answered <- rec
+		select {
+		case <-late:
+			c.cfg.Logf("sender: job %s: its handler answered %d after its %v limit, which the platform no longer reads", j.Job, rec.status, opts.limit)
+		default:
+		}
+	}()
 	select {
 	case rec := <-answered:
+		if errors.Is(context.Cause(ctx), errPastLimit) {
+			return pastLimit(opts.limit)
+		}
 		return rec.status, rec.body.Bytes()
 	case <-c.cfg.Clock.After(opts.limit):
+		close(late)
 		c.cfg.Logf("sender: job %s: its handler did not answer within %v, so this copy answers 504 and leaves it running", j.Job, opts.limit)
-		body, _ := json.Marshal(contract.Response{Error: fmt.Sprintf("the operator did not answer within %v", opts.limit)})
-		return http.StatusGatewayTimeout, body
+		return pastLimit(opts.limit)
 	}
+}
+
+// errPastLimit ends a handler's context at its call limit, so an answer it gives as that context ends is still answered 504.
+var errPastLimit = errors.New("the call limit passed")
+
+func pastLimit(limit time.Duration) (int, []byte) {
+	body, _ := json.Marshal(contract.Response{Error: fmt.Sprintf("the operator did not answer within %v", limit)})
+	return http.StatusGatewayTimeout, body
 }
 
 func (c *copyClient) serveRecovering(h http.Handler, req *http.Request, jobID string, secrets []string) (rec *recorder) {
@@ -245,6 +264,8 @@ func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
 		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
 		r.cancel()
 		return errClaimGone
+	case a.status == http.StatusTooManyRequests:
+		return busy{retryAfter: a.retryAfter, detail: fmt.Sprintf("%v: %s", errRetry, describe(a.status, a.raw, nil))}
 	case a.status >= 500:
 		return fmt.Errorf("%w: %s", errRetry, describe(a.status, a.raw, nil))
 	default:
@@ -278,7 +299,9 @@ func (c *copyClient) sendResult(ctx context.Context, r *running, status int, bod
 			return
 		}
 		c.cfg.Logf("sender: job %s: sending its result: %v", r.Job, err)
-		if !backOff.wait(ctx, 0) {
+		var refusal busy
+		errors.As(err, &refusal)
+		if !backOff.wait(ctx, refusal.retryAfter) {
 			c.cfg.Logf("sender: job %s: the copy stopped before its result was sent", r.Job)
 			return
 		}

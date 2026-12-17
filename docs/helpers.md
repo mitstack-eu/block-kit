@@ -250,9 +250,11 @@ value of four characters or more you pass it, then each secret shape it knows,
 and returns how many cuts it made. The shapes are a `key=value` or `key: value`
 pair whose key names a secret, a bearer token, a JSON web token, a private key
 block, a GitHub, AWS, Stripe or Slack token, and the password in a URL. A word
-after "bearer" counts as a token only when it holds 20 characters or more, or 8
-or more with a digit or a sign in them, so a sentence such as "the bearer of
-the request" stays whole.
+after "bearer" is kept as prose only when it is made of letters alone, holds
+fewer than 20 characters, and has no capital after its first letter. So "the
+bearer of the request" stays whole, while `Bearer abc1234` and
+`Bearer AbCdEfGhIj` are cut. A token of fewer than 20 small letters alone reads
+as a word and stays.
 
 Before the callback sends an event your code emits, it runs `CutSecrets` over
 the detail with every secret value of the request, which the handler puts in
@@ -420,9 +422,11 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    for a logs read. A logs read gets 10 seconds to answer, the same limit the
    platform's own call to `/logs` has. Any other job gets the call limit its
    request names, `contract.Request.CallLimit`, the time the platform waits
-   for that call. A handler still running at its limit is answered 504 with an
-   `error` naming the limit, since the platform has stopped waiting, and its
-   context ends. A handler that panics answers 500.
+   for that call. At that limit the handler's context ends, and the job is
+   answered 504 with an `error` naming the limit, since the platform has
+   stopped waiting. That holds whether the handler is still running or returns
+   as its context ends. The sender logs a handler that answers after its limit.
+   A handler that panics answers 500.
 4. While the job runs, the sender starts a renewal of its claim every 20
    seconds, each on its own, so a renewal the platform is slow to take never
    delays the next one. A claim lasts 60 seconds from the last message the
@@ -497,7 +501,7 @@ in on a resource's call outcome within a result.
 
 A fetch, an enrolment or a result that the network or a 5xx answer fails is
 asked again after a wait. The wait starts at one second and doubles up to a
-minute. A fetch or an enrolment answered 429 waits the seconds its
+minute. A fetch, an enrolment or a result answered 429 waits the seconds its
 `Retry-After` names, at most 15 minutes, `sender.LongestRetryAfter`, and then
 asks again. A 429 that names no wait backs off as a 5xx does. The sender logs
 each such answer with the platform's text. A result is sent again only while

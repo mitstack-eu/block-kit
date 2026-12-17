@@ -364,7 +364,7 @@ func (r *declaredRun) blockers() []string {
 	return out
 }
 
-// nextRead is when the platform should next read the named resource, nil for a type declaring no freshness limit, whose limit the platform alone keeps.
+// nextRead is when the platform should next read the named present resource, nil for a type declaring no freshness limit, whose limit the platform alone keeps.
 func (r *declaredRun) nextRead(name string) *time.Time {
 	t, _ := r.h.types.Lookup(r.refs[name].Type)
 	limit, ok := t.FreshnessLimit()
@@ -404,7 +404,9 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 		if err != nil {
 			return r.fail(nr.name, &entry, &entry.Observe, secretOutputs, err)
 		}
-		entry.NextReadAt = r.nextRead(nr.name)
+		if obs.State == contract.Present {
+			entry.NextReadAt = r.nextRead(nr.name)
+		}
 		r.outcomes[nr.name] = entry
 
 		switch obs.State {
