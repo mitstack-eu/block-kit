@@ -260,9 +260,11 @@ as a word and stays.
 values. It stays so an operator built against it still builds. Call
 `CutSecrets` in new code.
 
-Before the callback sends an event your code emits, it runs `CutSecrets` over
-the detail with every secret value of the request, which the handler puts in
-`events.Envelope.Secrets`. A copy that fetches its own jobs, which [Fetching a
+Before the events helper posts an event your code emits to the request's events
+callback, it runs `CutSecrets` over the detail with every secret value of the
+request. The handler puts those values in the `Secrets` field of
+`events.Envelope`, the part of the request it places on the context for the
+events helper and the call log. A copy that fetches its own jobs, which [Fetching a
 copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
 describes, runs the same filter over each message it sends.
 
@@ -512,9 +514,10 @@ each such answer with the platform's text. A result is sent again only while
 its claim can still hold.
 
 A 403 on a fetch ends `sender.Run` with `sender.ErrReleaseNotAdmitted`. The
-platform answers 403 while it has not admitted the release the copy runs, and
-no retry changes that. The copy logs why, and you start it again once the
-platform admits that release.
+platform answers 403 while it does not accept the block release the copy runs
+for agent jobs, even though the copy's enrolment is valid, and no retry changes
+that. A 401, below, is the answer about the enrolment itself. The copy logs the
+platform's text, and you start it again once the platform accepts that release.
 
 A 401 on a fetch ends `sender.Run` with an error, since the copy's enrolment is
 gone. The copy logs that it needs a new enrolment code, and you then delete its

@@ -962,10 +962,11 @@ like this:
  "resources": {"aws.ebs-volume": {"observe": {"state": "present", "type": "aws.ebs-volume", "identity": {"volumeId": "vol-0abc"}}}}}
 ```
 
-In a validate's answer, each resource the handler observed present whose type
-declares a health freshness limit also carries `nextReadAt`. That is the time
-by which the platform should read the resource again with another validate:
-the moment the handler read it, plus the freshness limit, as [The type
+In every validate's answer, each resource the handler observed present whose
+type declares a health freshness limit also carries `nextReadAt`. It is the
+latest time the platform should read the resource again with another validate,
+so a deadline, where `lookAgainAt` is the earliest time to ask again. It is
+the moment the handler read the resource, plus the freshness limit, as [The type
 snapshot](manifest.md#the-type-snapshot) describes. A resource observed absent
 or unknown, or whose type declares no limit, carries none, and the platform
 then applies its own default of one hour. In this example the handler read
