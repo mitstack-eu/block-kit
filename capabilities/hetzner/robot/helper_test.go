@@ -1003,15 +1003,18 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 		fails func(r *http.Request) bool
 		// prepared is whether the failure came once the helper stood and the server took the target's firewall.
 		prepared bool
+		code     string
 	}{
 		{"Robot answers the rescue boot with an error after making it", func(r *http.Request) bool {
 			return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/boot/") && strings.HasSuffix(r.URL.Path, "/rescue")
-		}, false},
-		{"Robot answers the rescue window's firewall write with an error after making it", firewallWrite(2), true},
+		}, false, "CONFLICT"},
+		{"Robot answers the rescue window's firewall write with an error after making it", firewallWrite(2), true, "CONFLICT"},
+		// A launch that failed must not read as a stage of Begin to call again.
+		{"Robot answers the rescue window's firewall write as in process", firewallWrite(2), true, "FIREWALL_IN_PROCESS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
-			failed := refuseOnce(t, h, tc.fails)
+			failed := refuseOnceAs(t, h, tc.code, tc.fails)
 
 			_, err := launch(t, h, "read")
 
@@ -1042,13 +1045,19 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 // 409 after Robot made it, and reports whether it did.
 func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) *atomic.Bool {
 	t.Helper()
+	return refuseOnceAs(t, h, "CONFLICT", fails)
+}
+
+// refuseOnceAs is refuseOnce answering the 409 with Robot's error code.
+func refuseOnceAs(t *testing.T, h *helperHarness, code string, fails func(*http.Request) bool) *atomic.Bool {
+	t.Helper()
 	var refused atomic.Bool
 	proxy, _ := proxyTo(t, h.robot, func(resp *http.Response) error {
 		if !refused.Load() && fails(resp.Request) {
 			refused.Store(true)
 			_ = resp.Body.Close()
 			resp.StatusCode, resp.Status = http.StatusConflict, "409 Conflict"
-			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"CONFLICT","message":"refused by the test"}}`))
+			resp.Body = io.NopCloser(strings.NewReader(`{"error":{"status":409,"code":"` + code + `","message":"refused by the test"}}`))
 			resp.ContentLength = -1
 			resp.Header.Del("Content-Length")
 		}
@@ -1192,6 +1201,50 @@ func TestHelper_ACallWhileRobotStillCouplesTheServerToItsVSwitchAnswersSettlingA
 	}
 }
 
+func TestHelper_ACallWhileRobotStillUpdatesTheVSwitchForAnotherServerAnswersSettlingAndALaterCallJoinsTheServer(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	h.robot.JoinReads = 3
+	id := h.robot.AddVSwitch(h.target.VSwitch, robot.FirstVLAN, false)
+	h.robot.PutVSwitchServer(id, number+1, "in process")
+
+	refused := callBegin(t, h)
+
+	if !refused.settling() || refused.polls != 0 {
+		t.Fatalf("the call while Robot updates the vSwitch answered %v and polled %d times, want *robot.Settling and no poll", refused.err, refused.polls)
+	}
+	if servers := h.robot.VSwitches()[0].Servers; slices.ContainsFunc(servers, func(s robot.VSwitchServer) bool { return s.Number == number }) {
+		t.Fatalf("the vSwitch lists %v while Robot refused the add, want the server not on it", servers)
+	}
+	h.robot.Settle()
+	if _, err := launch(t, h, "read"); err != nil {
+		t.Fatalf("Begin once the vSwitch settled: %v", err)
+	}
+	if servers := h.robot.VSwitches()[0].Servers; !slices.Contains(servers, robot.VSwitchServer{Number: number, Status: "ready"}) {
+		t.Errorf("the vSwitch lists %v, want the server ready on it", servers)
+	}
+}
+
+func TestHelper_ABeginWhoseServerRobotReadsFailedOnItsVSwitchAnswersAnErrorNamingItAndNotSettling(t *testing.T) {
+	h := newHelper(t, "FSN1-DC14")
+	id := h.robot.AddVSwitch(h.target.VSwitch, robot.FirstVLAN, false)
+	h.robot.PutVSwitchServer(id, number, "failed")
+
+	var last stageCall
+	for range maxStageCalls {
+		if last = callBegin(t, h); !last.settling() {
+			break
+		}
+		h.robot.Settle()
+	}
+
+	if last.err == nil || last.settling() || !strings.Contains(last.err.Error(), "failed") {
+		t.Errorf("Begin answered %v, want an error saying Robot reads the server failed on its vSwitch, since no later call would see it settle", last.err)
+	}
+	if len(h.cloud.created) != 0 || h.platform.Open() != 0 {
+		t.Errorf("Begin created %v and opened %d mailboxes, want neither", h.cloud.created, h.platform.Open())
+	}
+}
+
 func TestHelper_ACallWhileRobotStillAppliesTheFirewallAnswersSettlingAgainAndWritesAndPollsNothing(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	// Each read stands for one call during a settle as slow as the trial's slowest, 131 seconds.
@@ -1277,48 +1330,64 @@ func TestHelper_AnAdoptAfterAnotherSubscriptionNamedTheServerSinceTheInspectIsRe
 }
 
 func TestHelper_ACleanUpWhoseFirewallRestoreRobotStillAppliesHandsTheFirewallBackAndALaterCallFinishesIt(t *testing.T) {
-	h := newHelper(t, "FSN1-DC14")
-	h.robot.SettleReads = 3
-	ctx := context.Background()
-	pending, err := launch(t, h, "read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
-		t.Fatal(err)
-	}
-	// Another change, such as a lost launch's rescue window, still applies when the step finishes.
-	other := robot.Firewall{Status: "active", WhitelistHOS: true, Input: []robot.Rule{{Name: "rescue ssh", Action: "accept"}}}
-	if err := h.robot.Client().SetFirewall(ctx, number, other); err != nil {
-		t.Fatal(err)
-	}
-	h.robot.NewCall()
-	polls, firewallWrites := h.robot.Polls(), len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) }))
+	for _, tc := range []struct {
+		name  string
+		other func(h *helperHarness) robot.Firewall
+	}{
+		// Another change, such as a lost launch's rescue window, still applies when the step finishes.
+		{"another change", func(*helperHarness) robot.Firewall {
+			return robot.Firewall{Status: "active", WhitelistHOS: true, Input: []robot.Rule{{Name: "rescue ssh", Action: "accept"}}}
+		}},
+		// Robot's documentation does not say whether a read during a change lists the rules before it or after it.
+		{"the target's own rules", func(h *helperHarness) robot.Firewall {
+			fw := h.target.Firewall
+			fw.Output = []robot.Rule{{Name: "Allow all", Action: "accept"}}
+			return fw
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			h.robot.SettleReads = 3
+			ctx := context.Background()
+			pending, err := launch(t, h, "read")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.platform.Deposit(pending.Mailbox, []byte("exit 0\n"+hardwareRead)); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.robot.Client().SetFirewall(ctx, number, tc.other(h)); err != nil {
+				t.Fatal(err)
+			}
+			h.robot.NewCall()
+			polls, firewallWrites := h.robot.Polls(), len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) }))
 
-	out, done, err := h.helper.Finish(ctx, h.target, pending)
+			out, done, err := h.helper.Finish(ctx, h.target, pending)
 
-	var cleanUp *robot.CleanUpFailed
-	if !done || out != hardwareRead || !errors.As(err, &cleanUp) {
-		t.Fatalf("Finish answered %q done=%v, %v, want the step's output beside a *robot.CleanUpFailed", out, done, err)
+			var cleanUp *robot.CleanUpFailed
+			if !done || out != hardwareRead || !errors.As(err, &cleanUp) {
+				t.Fatalf("Finish answered %q done=%v, %v, want the step's output beside a *robot.CleanUpFailed", out, done, err)
+			}
+			if left := cleanUp.Left; !left.Prepared || left.Booted {
+				t.Errorf("the clean-up left %+v, want the firewall owed and the reset done", left)
+			}
+			if got := h.robot.Polls() - polls; got != 0 {
+				t.Errorf("the clean-up polled Robot %d times, want none", got)
+			}
+			if got := len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) })); got != firewallWrites {
+				t.Errorf("the clean-up wrote the firewall %d times while Robot applied another change, want none", got-firewallWrites)
+			}
+			h.robot.Settle()
+			h.robot.NewCall()
+			if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
+				t.Fatalf("Abandon once the firewall settled: %v", err)
+			}
+			assertNothingLeft(t, h, true)
+		})
 	}
-	if left := cleanUp.Left; !left.Prepared || left.Booted {
-		t.Errorf("the clean-up left %+v, want the firewall owed and the reset done", left)
-	}
-	if got := h.robot.Polls() - polls; got != 0 {
-		t.Errorf("the clean-up polled Robot %d times, want none", got)
-	}
-	if got := len(slices.DeleteFunc(h.robot.Writes(), func(w robottest.Request) bool { return !isFirewallWrite(w) })); got != firewallWrites {
-		t.Errorf("the clean-up wrote the firewall %d times while Robot applied another change, want none", got-firewallWrites)
-	}
-	h.robot.Settle()
-	h.robot.NewCall()
-	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
-		t.Fatalf("Abandon once the firewall settled: %v", err)
-	}
-	assertNothingLeft(t, h, true)
 }
 
-// windowSettleBound is the kit's bound on one firewall settle, which outlasts the 131 seconds the trial's slowest took.
+// windowSettleBound is the kit's bound on one firewall settle.
 const windowSettleBound = 5 * time.Minute
 
 // mailboxLifetime is how long the platform keeps a mailbox open for the helper's deposit.
