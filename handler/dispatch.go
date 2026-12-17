@@ -134,18 +134,20 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 	status, resp := h.dispatchVerb(verbCtx, req, secrets)
 
 	ranOut := errors.Is(verbCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-	if !ranOut || answered(status) && answerSettled(req.Operation, resp) {
+	if !ranOut || succeeded(status) && answerSettled(req.Operation, resp) {
 		return status, resp
 	}
 	return http.StatusOK, stillWorking(req.Operation, status, resp)
 }
 
-func answered(status int) bool { return status >= 200 && status < 300 }
+func succeeded(status int) bool { return status >= 200 && status < 300 }
 
-// stillWorking keeps whatever an unsettled answer carries, its own secrets and resource outcomes included, and drops a failed one whole, since the failure is the time running out; only a subscribe and an upgrade ask for the subscribe again, the one verb whose redrive the platform reads.
+// stillWorking keeps what an unsettled answer carries, its own secrets and resource outcomes included, and drops a failed answer whole, because a step whose context ended fails on that end.
+//
+// Only a subscribe and an upgrade answer redrive, since the platform reads a subscribe's redrive as sending it again, while a validate's would send the subscribe again too.
 func stillWorking(operation string, status int, resp contract.Response) contract.Response {
 	detail := stillWorkingDetail
-	if !answered(status) {
+	if !succeeded(status) {
 		resp = contract.Response{}
 	} else if resp.StatusDetail != "" {
 		detail += ": " + resp.StatusDetail
