@@ -138,7 +138,7 @@ func (c *Client) startCouple(ctx context.Context, name string, number int64) err
 	case vs.Servers[i].Status == statusInProcess:
 		return joining
 	case vs.Servers[i].Status != "ready":
-		return fmt.Errorf("Robot reads server %d %s on vSwitch %d, which no later call would see settle", number, vs.Servers[i].Status, vs.ID)
+		return fmt.Errorf("server %d reads %s on vSwitch %d in Robot, which no later call would see settle", number, vs.Servers[i].Status, vs.ID)
 	}
 	return nil
 }
