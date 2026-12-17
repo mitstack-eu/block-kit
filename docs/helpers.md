@@ -4751,8 +4751,9 @@ step does:
    another subscription named it since. Then it resets the server into the rescue
    system and writes a firewall admitting SSH from the helper's address
    alone. It does not wait for Robot to apply that firewall, which took up
-   to 131 seconds on the trial, because the helper's login keeps trying for
-   ten minutes.
+   to 131 seconds on the trial, because the helper's login tries up to sixty
+   times. Those tries span ten minutes only when each one times out, so only
+   the live Update shows the login outlasts a 131-second wait.
 
    A helper the Cloud refuses, such as one past the project's server limit,
    resets nothing, and the error `Begin` returns wraps the Cloud's own. The
