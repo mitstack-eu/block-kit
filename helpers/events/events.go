@@ -26,7 +26,7 @@ type Callback struct {
 	Token string `json:"token"`
 }
 
-// Envelope is the subset of the operator's decoded request the emit helpers and the call log need, built by the operator so the kit never knows its request type.
+// Envelope is the subset of the operator's decoded request the emit helpers and the call log need, Secrets being the values cut from each event's detail, built by the operator so the kit never knows its request type.
 type Envelope struct {
 	SubscriptionID string
 	Resource       string
@@ -34,8 +34,7 @@ type Envelope struct {
 	Operation      string
 	IdempotencyKey string
 	Callback       *Callback
-	// Secrets are the request's secret values, which the one filter cuts from each event's detail before it is posted.
-	Secrets []string
+	Secrets        []string
 }
 
 type envelopeKey struct{}
@@ -194,6 +193,12 @@ var secretShapes = []secretShape{
 	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0, redacted, nil},
 	{regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)`), 1, redacted, looksLikeBearerToken},
 	{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted, nil},
+}
+
+// Deprecated: call CutSecrets, which ScrubDetail runs with no secret values for operators built against it.
+func ScrubDetail(text string) string {
+	out, _ := CutSecrets(text)
+	return out
 }
 
 // CutSecrets is the one secret filter: it cuts each of secrets the text holds, then each secret shape, and counts the cuts it made.

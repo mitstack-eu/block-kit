@@ -256,6 +256,10 @@ bearer of the request" stays whole, while `Bearer abc1234` and
 `Bearer AbCdEfGhIj` are cut. A token of fewer than 20 small letters alone reads
 as a word and stays.
 
+`events.ScrubDetail(text)` is deprecated and runs `CutSecrets` with no secret
+values. It stays so an operator built against it still builds. Call
+`CutSecrets` in new code.
+
 Before the callback sends an event your code emits, it runs `CutSecrets` over
 the detail with every secret value of the request, which the handler puts in
 `events.Envelope.Secrets`. A copy that fetches its own jobs, which [Fetching a
@@ -508,9 +512,9 @@ each such answer with the platform's text. A result is sent again only while
 its claim can still hold.
 
 A 403 on a fetch ends `sender.Run` with `sender.ErrReleaseNotAdmitted`. The
-platform gives it while it holds no verified record of the copy's release, and
+platform answers 403 while it has not admitted the release the copy runs, and
 no retry changes that. The copy logs why, and you start it again once the
-release is verified.
+platform admits that release.
 
 A 401 on a fetch ends `sender.Run` with an error, since the copy's enrolment is
 gone. The copy logs that it needs a new enrolment code, and you then delete its
