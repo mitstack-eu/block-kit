@@ -56,6 +56,10 @@ func TestEmit(t *testing.T) {
 			[]func(context.Context) error{func(ctx context.Context) error {
 				return events.EmitFailed(ctx, "auth failed: token=ghp_supersecretvalue while calling API")
 			}}, []map[string]any{posted("failed", "auth failed: token= [REDACTED] while calling API", "")}},
+		{"each secret value the envelope carries and each secret shape is cut by the one filter", &events.Envelope{SubscriptionID: "sub-1", Callback: &events.Callback{}, Secrets: []string{"hunter2-db"}},
+			[]func(context.Context) error{func(ctx context.Context) error {
+				return events.EmitFailed(ctx, "dialled with hunter2-db, cloned with ghp_abcdefghijklmnopqrstuvwxyz0123")
+			}}, []map[string]any{posted("failed", "dialled with [REDACTED], cloned with [REDACTED]", "")}},
 		{"two identical heartbeats under one envelope post two events, the second numbered above the first", &events.Envelope{SubscriptionID: "sub-1", IdempotencyKey: "idem-1", Callback: &events.Callback{}},
 			[]func(context.Context) error{progress, progress}, []map[string]any{heartbeat, heartbeat}},
 		{"a redrive from a fresh process under the same key numbers its heartbeat above the first drive's", &events.Envelope{SubscriptionID: "sub-1", IdempotencyKey: "idem-1", Callback: &events.Callback{}},
@@ -99,24 +103,6 @@ func TestEmit(t *testing.T) {
 	}
 }
 
-func TestScrubDetail(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"password=hunter2", "password= [REDACTED]"},
-		{"api_key: AKIAEXAMPLE", "api_key: [REDACTED]"},
-		{"Secret = s3cr3t", "Secret = [REDACTED]"},
-		{"private_key=-----BEGIN", "private_key= [REDACTED]"},
-		{"credential:abc123", "credential: [REDACTED]"},
-		{"instance i-abc123 is running", "instance i-abc123 is running"},
-		{"the bearer of the request was refused", "the bearer of the request was refused"},
-		{"token=[REDACTED]", "token= [REDACTED]"},
-		{"password: [REDACTED]x", "password: [REDACTED]"},
-	} {
-		if got := events.ScrubDetail(tc.in); got != tc.want {
-			t.Errorf("ScrubDetail(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestCutSecrets(t *testing.T) {
 	cases := []struct {
 		name, text string
@@ -131,6 +117,13 @@ func TestCutSecrets(t *testing.T) {
 		{"a GitHub token is cut", "cloned with ghp_abcdefghijklmnopqrstuvwxyz0123", nil, "cloned with [REDACTED]", 1},
 		{"an AWS access key id is cut", "key AKIAIOSFODNN7EXAMPLE was used", nil, "key [REDACTED] was used", 1},
 		{"a bearer token is cut after the word bearer", "sent Bearer abc.def-ghi", nil, "sent Bearer [REDACTED]", 1},
+		{"a long bearer token of letters alone is cut", "sent bearer abcdefghijklmnopqrstuvwxyz", nil, "sent bearer [REDACTED]", 1},
+		{"prose after the word bearer is kept whole", "the bearer of the request was refused, as the Bearer token expired", nil, "the bearer of the request was refused, as the Bearer token expired", 0},
+		{"each secret-shaped assignment is cut whatever its separator and case", "api_key: AKIAEXAMPLE and Secret = s3cr3t and credential:abc123 and private_key=-----BEGIN", nil,
+			"api_key: [REDACTED] and Secret = [REDACTED] and credential: [REDACTED] and private_key= [REDACTED]", 4},
+		{"an identifier that holds no secret shape is kept", "instance i-abc123 is running", nil, "instance i-abc123 is running", 0},
+		{"a value already cut is not cut or counted again", "token=[REDACTED]", nil, "token=[REDACTED]", 0},
+		{"a value that only starts with the marker is cut", "password: [REDACTED]x", nil, "password: [REDACTED]", 1},
 		{"a JSON web token is cut", "token eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2ln seen", nil, "token [REDACTED] seen", 1},
 		{"a private key block is cut whole", "key -----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEI\n-----END PRIVATE KEY----- end", nil, "key [REDACTED] end", 1},
 		{"a password in a URL is cut and its user kept", "cloning https://deploy:pa55word@git.example/repo", nil, "cloning https://deploy:[REDACTED]@git.example/repo", 1},

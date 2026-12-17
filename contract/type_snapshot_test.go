@@ -4,6 +4,7 @@ package contract_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -175,6 +176,7 @@ func TestParseTypeSnapshot_RefusesASnapshotItCannotUse(t *testing.T) {
 		{"an observe spec reading a secret output", repositoryReading(`{"name": "pushRoleArn", "property": "RoleArn"}`), []string{"aws.ecr-repository", "pushRoleArn", "plain"}},
 		{"an observe spec reading an output the type does not declare", repositoryReading(`{"name": "registryUrl", "property": "RepositoryUri"}`), []string{"registryUrl", "plain"}},
 		{"an observe spec reading an output from no property", repositoryReading(`{"name": "registryHost"}`), []string{"registryHost", "property"}},
+		{"a health freshness that is no duration", bucketType(`"health": {"freshness": "hourly"}`), []string{"aws.s3-bucket", "freshness", "hourly"}},
 		{"an observe spec reading a part the kit does not know", repositoryReading(`{"name": "registryHost", "property": "RepositoryUri", "part": "path"}`), []string{"registryHost", `"path"`}},
 	}
 	for _, tc := range cases {
@@ -195,6 +197,11 @@ func TestParseTypeSnapshot_ReadsEachTypesMarkAndParts(t *testing.T) {
 		typ, _ := snap.Lookup("github.scaffold-contribution")
 		return typ.EndsWithSubscription
 	}
+	freshness := func(snap contract.TypeSnapshot) any {
+		typ, _ := snap.Lookup("github.scaffold-contribution")
+		limit, ok := typ.FreshnessLimit()
+		return fmt.Sprint(limit, ok)
+	}
 	cases := []struct {
 		label, raw string
 		got        func(snap contract.TypeSnapshot) any
@@ -203,6 +210,8 @@ func TestParseTypeSnapshot_ReadsEachTypesMarkAndParts(t *testing.T) {
 		{"a type without endsWithSubscription reads as unmarked", contribution(``), ends, false},
 		{"a type marked endsWithSubscription false reads as unmarked", contribution(`, "endsWithSubscription": false`), ends, false},
 		{"a type marked endsWithSubscription true reads as marked", contribution(`, "endsWithSubscription": true`), ends, true},
+		{"a type's health freshness reads as its freshness limit", contribution(`, "health": {"signals": ["x"], "freshness": "6h"}`), freshness, "6h0m0s true"},
+		{"a type declaring no health has no freshness limit of its own", contribution(``), freshness, "0s false"},
 		{"each part's type and count", `{"version": 3, "types": [{"id": "aws.ec2-instance", "capability": "aws", "kind": "host", "scope": "per-app", "version": 2,` +
 			` "parts": [{"type": "aws.iam-role", "count": 2}, {"type": "aws.iam-instance-profile", "count": 1}, {"type": "aws.elastic-ip", "count": 1}]}, ` +
 			iamRoleType + `, {"id": "aws.iam-instance-profile", "capability": "aws", "kind": "instance-profile", "scope": "per-app", "version": 1},` +

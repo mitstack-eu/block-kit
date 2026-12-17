@@ -783,6 +783,22 @@ func TestBlockLevel_AValidateCarriesWhenAResourceCatchingUpBeganAndShouldBeDone(
 	}
 }
 
+func TestBlockLevel_AValidateNamesTheNextReadOfEachResourceWhoseTypeHasAFreshnessLimitAtThatLimit(t *testing.T) {
+	cloud, before := standingCloud(), time.Now()
+	sixHours := func(c *handler.Config) {
+		c.Types = contract.TypeSnapshot{Version: 1, Types: []contract.SnapshotType{{ID: "aws.iam-role", Health: &contract.SnapshotHealth{Freshness: "6h"}}}}
+	}
+
+	_, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(blockObservers(cloud)), op: "validate", fields: recordedAll(), config: []func(*handler.Config){sixHours}})
+
+	for name, limited := range map[string]bool{"a": true, "b": true, "aws.vpc": false} {
+		next := resp.Resources[name].NextReadAt
+		if got := next != nil && !next.Before(before.Add(6*time.Hour)) && !next.After(time.Now().Add(6*time.Hour)); got != limited {
+			t.Errorf("resource %q answered next read %v; want one six hours after its read %t", name, next, limited)
+		}
+	}
+}
+
 func TestBlockLevel_ValidateObservesEachResourceOnceAndNamesTheReplacementsTheBlockPlans(t *testing.T) {
 	cloud := standingCloud()
 	block, obs := planningBlock{blockResource: &blockResource{cloud: cloud}, replaces: []string{"b"}}, blockObservers(cloud)
