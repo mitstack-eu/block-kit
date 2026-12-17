@@ -570,13 +570,15 @@ benchmark inapplicable to that cluster, under `spec.scanRules`. A CIS
 benchmark is the Center for Internet Security's list of hardening checks, and
 kube-bench is the tool that runs one on a node and names each check by an id
 such as `1.1.16`. This section is for the writer of such a block, whose
-cluster cannot meet a check by design, for example because its distribution
-keeps no file at the path the check audits.
+cluster cannot meet a check by design, for example because its Kubernetes
+distribution, such as k3s or Talos, keeps no file at the path the check
+audits.
 
-The rulings belong to the release that carries them, so a reader that judges a
-node's scan can take them from the release the cluster runs, and never from
-the node itself. How a platform uses them is set by that platform, not by this
-contract.
+A ruling states that its check does not apply to the release's clusters, so a
+failure of that check is not held against them. The rulings belong to the
+release that carries them, so a platform that judges a node's scan can take
+them from the release the cluster runs, and never from the node itself. How a
+platform uses them is set by that platform, not by this contract.
 
 Each entry under `cisInapplicable` rules one check of one benchmark:
 
@@ -598,22 +600,25 @@ spec:
 
 | Key | Required | What it says |
 |---|---|---|
-| `benchmark` | Yes | The kube-bench benchmark id the check belongs to, such as `cis-1.10` |
-| `check` | Yes | The check's id, written in quotes, since YAML reads `1.1` as a number |
+| `benchmark` | Yes | The kube-bench benchmark id the check belongs to, such as `cis-1.10`, as named by a folder of [kube-bench's `cfg` directory](https://github.com/aquasecurity/kube-bench/tree/main/cfg) |
+| `check` | Yes | The check's id as that benchmark numbers it, written in quotes, since YAML reads `1.1` as a number |
 | `reason` | Yes | Why the cluster cannot meet the check |
 | `document` | Yes | The `https` address of the document that says so, such as the distribution's hardening guide |
-| `restsOn` | No | The fact of the release the ruling holds under, which the release itself fixes and no input of a subscription can undo |
+| `restsOn` | No | The fact of the release the ruling holds under, which the release itself fixes and no input of a subscription can undo. Give it when the ruling is true only under a setting of the release, such as a component it turns off |
 
 The parser refuses a ruling without its benchmark, reason or document, naming
-the check. It refuses a check that is no CIS check id, such as `freshness`,
-`completeness` or `1.1.*`. The scan's own checks have no CIS id: they ask
-whether the scan is recent, whether it covered the whole node, and whether the
-expected tool ran it, and no ruling lowers them.
+the check. Besides its CIS checks, a scan is judged by checks on the scan
+itself: whether it is recent, whether it covered the whole node, and whether
+the expected tool ran it. These have no CIS id and no ruling lowers them, so
+the parser refuses a check that is no CIS check id, such as `freshness`,
+`completeness` or `1.1.*`.
 
 It refuses a benchmark not shaped like a kube-bench id, which holds lowercase
 letters and digits joined by `.` or `-`, such as `cis-1.10` or `k3s-cis-1.11`.
 It refuses a document address that is not `https`, that names no host, that
-holds a space, or that carries credentials, and a blank `restsOn`. It also
+holds a space, or that carries credentials before its host, and a blank
+`restsOn`. An `@` after the host, as in `https://example.com/@scope/guide`, is
+part of an ordinary address. It also
 refuses a second ruling on the same check of the same benchmark.
 
 `contract.CheckScanRules` holds a ruling to the same rules, for a reader that

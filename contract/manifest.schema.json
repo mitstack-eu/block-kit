@@ -728,7 +728,7 @@
                   },
                   "document": {
                     "minLength": 1,
-                    "pattern": "^https://[^\\s@]+$",
+                    "pattern": "^https://[^\\s/?#@]+([/?#]\\S*)?$",
                     "type": "string"
                   },
                   "reason": {

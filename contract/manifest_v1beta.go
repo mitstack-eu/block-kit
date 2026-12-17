@@ -84,10 +84,10 @@ const cisRulingsPath = "spec.scanRules.cisInapplicable"
 var (
 	cisCheckIDPattern   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
 	cisBenchmarkPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
-	cisDocumentPattern  = regexp.MustCompile(`^https://[^\s@]+$`)
+	cisDocumentPattern  = regexp.MustCompile(`^https://[^\s/?#@]+([/?#]\S*)?$`)
 )
 
-// CheckScanRules refuses a check that is no CIS check id, since a ruling never lowers the scan's own freshness, completeness or tool checks; a reader holding rules no parser read runs it first.
+// CheckScanRules holds rulings no parser read, such as rulings rebuilt from storage, to the rules the parser applies.
 func CheckScanRules(rules *ManifestScanRules) error {
 	if rules == nil {
 		return nil
@@ -126,7 +126,7 @@ func checkCISRuling(r ManifestCISRuling, path string) error {
 	case r.Document == "":
 		return fmt.Errorf("%s: the ruling on CIS check %s of %s names no source document; give the https address "+
 			"of the document that says the cluster cannot meet the check", fieldPath(path, "document"), r.Check, r.Benchmark)
-	case strings.Contains(r.Document, "@"):
+	case carriesCredentials(r.Document):
 		return fmt.Errorf("%s: the source document of the ruling on CIS check %s of %s carries credentials; name it "+
 			"by an https address anyone may read", fieldPath(path, "document"), r.Check, r.Benchmark)
 	case !isHTTPSAddress(r.Document):
@@ -141,6 +141,19 @@ func checkCISRuling(r ManifestCISRuling, path string) error {
 func blankRestsOn(r ManifestCISRuling, path string) error {
 	return fmt.Errorf("%s: the ruling on CIS check %s of %s names a blank release fact; leave restsOn out, or say the fact "+
 		"the ruling rests on", fieldPath(path, "restsOn"), r.Check, r.Benchmark)
+}
+
+// carriesCredentials reads the host part by hand rather than through url.Parse, so an address that fails to parse is
+// still caught here and never repeated in the https refusal.
+func carriesCredentials(address string) bool {
+	_, rest, ok := strings.Cut(address, "://")
+	if !ok {
+		rest = address
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.Contains(rest, "@")
 }
 
 func isHTTPSAddress(s string) bool {
