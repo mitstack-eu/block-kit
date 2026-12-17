@@ -189,6 +189,14 @@ func (c *Client) send(ctx context.Context, method, path string, form url.Values)
 
 func numbered(prefix string, n int64) string { return prefix + strconv.FormatInt(n, 10) }
 
+// Settling is a change Robot still applies, which a later call reads as done; the call answering it waited on nothing.
+type Settling struct {
+	// What names the change, such as the firewall of server 1234567.
+	What string
+}
+
+func (e *Settling) Error() string { return "Robot is still applying " + e.What }
+
 // wait reads until done holds or ctx ends, sleeping PollInterval between reads, and names ctx's cause when it ends.
 func (c *Client) wait(ctx context.Context, what string, done func() (bool, error)) error {
 	for {

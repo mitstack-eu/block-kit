@@ -115,17 +115,7 @@ func (c *Client) WriteFirewall(ctx context.Context, number int64, want Firewall)
 	if err != nil {
 		return err
 	}
-	if want.Output == nil {
-		// Robot keeps its internal rules itself and would list them twice, and the trial server admitted all output before any write.
-		for _, r := range current.Output {
-			if r.Name != internalRuleName && !slices.Contains(want.Output, r) {
-				want.Output = append(want.Output, r)
-			}
-		}
-		if want.Output == nil {
-			want.Output = []Rule{{Name: "Allow all", Action: "accept"}}
-		}
-	}
+	want = withCurrentOutput(want, current)
 	if err := c.SetFirewall(ctx, number, want); err != nil {
 		return fmt.Errorf("writing the firewall of server %d: %w", number, err)
 	}
@@ -135,6 +125,69 @@ func (c *Client) WriteFirewall(ctx context.Context, number int64, want Firewall)
 	}
 	if differences := firewallDifferences(applied, want); len(differences) > 0 {
 		return fmt.Errorf("the firewall of server %d reads otherwise than written once settled: %s", number, strings.Join(differences, "; "))
+	}
+	return nil
+}
+
+// withCurrentOutput gives a want naming no output rules the current ones, since a write replaces every rule.
+func withCurrentOutput(want, current Firewall) Firewall {
+	if want.Output != nil {
+		return want
+	}
+	// Robot keeps its internal rules itself and would list them twice, and the trial server admitted all output before any write.
+	for _, r := range current.Output {
+		if r.Name != internalRuleName && !slices.Contains(want.Output, r) {
+			want.Output = append(want.Output, r)
+		}
+	}
+	if want.Output == nil {
+		want.Output = []Rule{{Name: "Allow all", Action: "accept"}}
+	}
+	return want
+}
+
+func firewallSettling(number int64) *Settling {
+	return &Settling{What: fmt.Sprintf("a change to the firewall of server %d", number)}
+}
+
+// startFirewall writes want unless current, this call's read, shows it, and answers *Settling until Robot applies it.
+func (c *Client) startFirewall(ctx context.Context, number int64, current, want Firewall) error {
+	wrote, err := c.applyFirewall(ctx, number, current, want)
+	if err == nil && wrote {
+		return firewallSettling(number)
+	}
+	return err
+}
+
+func (c *Client) putBackFirewall(ctx context.Context, number int64, want Firewall) (wrote bool, err error) {
+	current, err := c.GetFirewall(afresh(ctx), number)
+	if err != nil {
+		return false, fmt.Errorf("reading the firewall of server %d: %w", number, err)
+	}
+	return c.applyFirewall(ctx, number, current, want)
+}
+
+// applyFirewall writes want once unless current shows it applied; while current reads in process it writes nothing
+// and answers *Settling, since Robot's documentation does not say whose rules such a read lists.
+func (c *Client) applyFirewall(ctx context.Context, number int64, current, want Firewall) (wrote bool, err error) {
+	if current.Status == statusInProcess {
+		return false, firewallSettling(number)
+	}
+	want = withCurrentOutput(want, current)
+	if len(firewallDifferences(current, want)) == 0 {
+		return false, nil
+	}
+	return true, c.setFirewallOnce(ctx, number, want)
+}
+
+// setFirewallOnce reads Robot's refusal of a write while another change applies as that change settling.
+func (c *Client) setFirewallOnce(ctx context.Context, number int64, want Firewall) error {
+	err := c.SetFirewall(ctx, number, want)
+	switch {
+	case ErrorCode(err) == "FIREWALL_IN_PROCESS":
+		return firewallSettling(number)
+	case err != nil:
+		return fmt.Errorf("writing the firewall of server %d: %w", number, err)
 	}
 	return nil
 }
@@ -189,8 +242,18 @@ func hostForm(r Rule) Rule {
 	return r
 }
 
-// OpenRescueWindow adds a rule admitting SSH from installer alone to the server's address, and admits Hetzner's own
-// services, which the rescue boot needed on the trial; restore writes back the firewall it found.
+// rescueWindow admits Hetzner's own services too, which the rescue boot needed on the trial.
+func rescueWindow(found Firewall, serverIP string, installer netip.Addr) Firewall {
+	window := found
+	window.Output = withoutInternalRules(found.Output)
+	window.WhitelistHOS = true
+	window.Input = append(slices.Clone(found.Input), Rule{
+		Name: "rescue ssh", IPVersion: "ipv4", SrcIP: installer.String() + "/32", DstIP: serverIP + "/32", Protocol: "tcp", DstPort: "22", Action: "accept",
+	})
+	return window
+}
+
+// OpenRescueWindow writes the rescue window and waits until Robot applies it; restore writes back the firewall it found.
 func (c *Client) OpenRescueWindow(ctx context.Context, number int64, installer netip.Addr) (restore func(context.Context) error, err error) {
 	if !installer.Is4() {
 		return nil, fmt.Errorf("the installer's address %s is no IPv4 address", installer)
@@ -205,11 +268,7 @@ func (c *Client) OpenRescueWindow(ctx context.Context, number int64, installer n
 		return nil, err
 	}
 	found.Output = nil
-	window := found
-	window.WhitelistHOS = true
-	window.Input = append(slices.Clone(found.Input), Rule{
-		Name: "rescue ssh", IPVersion: "ipv4", SrcIP: installer.String() + "/32", DstIP: server.IP + "/32", Protocol: "tcp", DstPort: "22", Action: "accept",
-	})
+	window := rescueWindow(found, server.IP, installer)
 	restore = func(ctx context.Context) error { return c.WriteFirewall(ctx, number, found) }
 	if err := c.WriteFirewall(ctx, number, window); err != nil {
 		// A write Robot took may still apply, so the rules found go back even once ctx ended.
