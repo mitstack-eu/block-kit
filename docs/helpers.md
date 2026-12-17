@@ -4508,9 +4508,9 @@ recorded in the workspace note
 | `Name(subscriptionID)` | Gives the name a block adopts a server under: `robot.NamePrefix` and the whole subscription id, lowered, with any character outside a-z and 0-9 written as a hyphen, such as `mitstack-sub-0123456789ab` |
 | `Adopt(ctx, number, name)` | Names a ready server, whose name begins with `robot.NamePrefix`, and refuses one that is cancelled, absent, without a firewall or named by another subscription, before any write |
 | `Adoptable(ctx, number, name)` | Makes every refusal `Adopt` makes before its write and writes nothing, so a caller can refuse a server before its first write of another kind |
-| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name` |
+| `Release(ctx, number, name)` | Clears the rescue activation, the keys named after the server and its name, and admits all traffic, but only while the server carries `name`. It waits on no firewall change: while Robot still applies one, it keeps the name and returns a `*robot.Settling`, and a later call finishes the release |
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
-| `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | Takes the server off and waits until Robot stops listing it, which took 152 seconds, then cancels the vSwitch |
+| `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds, so the block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
 | `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found |
 | `NewRescueKey()` and `BootRescue(ctx, number, keyName, key)` | Mints a one-time ed25519 key, registers it and resets the server into a rescue system that admits that key alone |
@@ -4643,6 +4643,14 @@ a proxy the test puts in front of the fake. `fake.Calls(method, path)` counts th
 `fake.SetRateLimited(true)` answers every request `403 RATE_LIMIT_EXCEEDED`
 until it is set false.
 
+A test can also count how often the code under test waits on Robot. A poll is
+a second read, within one call, of a firewall or a vSwitch that an earlier
+read of that call found in process. `fake.NewCall()` marks the start of a
+call, and `fake.Polls()` returns the polls counted so far. `fake.Settle()`
+applies every firewall and vSwitch change still in process, as the minutes
+between two calls do. The fields `SettleReads` and `JoinReads` set how many
+reads a firewall write and a vSwitch join stay in process, one when zero.
+
 ### Running the rescue script from a helper server
 
 A dedicated server's rescue system is the small Linux system Robot boots it
@@ -4706,16 +4714,33 @@ step does:
    server outside fsn1, nbg1 and hel1, the `robot.Locations`, and every
    server `Adopt` refuses, such as one another subscription named. It also
    refuses an argument holding anything beyond letters, digits and
-   `._:/+=@-`. It
-   then registers a one-time key and activates the rescue system for it,
-   which the server boots only at its next reset. Next it opens a mailbox
-   and creates the helper, whose outbound rules admit the rescue system's SSH
-   port and the port of the mailbox's upload address. Only once the helper
-   stands does it adopt the server, couple its vSwitch, write the target's
-   firewall and reset the server into the rescue system. Last, it admits SSH
-   to the server from the helper's address alone. So a helper the Cloud
-   refuses, such as one past the project's server limit, leaves the server
-   as it stood, and the error `Begin` returns wraps the Cloud's own. The
+   `._:/+=@-`.
+
+   `Begin` then works in stages, since one request ends long before Robot
+   applies a change: it adopts the server, couples its vSwitch and writes
+   the target's firewall. Each stage reads Robot afresh, so a stage whose
+   change already landed writes nothing again. When a stage writes a change
+   Robot still has to apply, or finds one still applying, `Begin` returns a
+   `*robot.Settling` and an empty `Pending`. The block treats that as a wait
+   and calls `Begin` again on a later request, such as after returning
+   `handler.Wait`. No call waits on Robot, and each writes at most one change
+   Robot applies, so every call ends within seconds.
+
+   Once the firewall stands, the same call launches the step. It registers
+   a one-time key and activates the rescue system for it, which the server
+   boots only at its next reset. Next it opens a mailbox and creates the
+   helper, whose outbound rules admit the rescue system's SSH port and the
+   port of the mailbox's upload address. It reads the server's name once
+   more and refuses with `server-taken`, resetting nothing, when another
+   subscription named it since. Then it resets the server into the rescue
+   system and writes a firewall admitting SSH from the helper's address
+   alone. It does not wait for Robot to apply that firewall, which took up
+   to 131 seconds on the trial, because the helper's login keeps trying for
+   ten minutes.
+
+   A helper the Cloud refuses, such as one past the project's server limit,
+   resets nothing, and the error `Begin` returns wraps the Cloud's own. The
+   server then stays adopted, coupled and behind the target's firewall. The
    block keeps the `Pending` somewhere a later request reads, such as a
    label on its own resources. Its `Prepared` field says whether this
    subscription adopted the server, so its clean-up restores the target's
@@ -4733,8 +4758,11 @@ step does:
    has already cleaned up.
 
 Cleaning up deletes the helper and the mailbox and clears the rescue boot
-and its key. For a `Prepared` step it also restores the target's firewall,
-and for a `Booted` one it resets the server into its disk.
+and its key. For a `Prepared` step it also writes the target's firewall back
+without waiting for Robot to apply it, and for a `Booted` one it resets the
+server into its disk. While Robot still applies another firewall change, the
+clean-up writes nothing and fails with `Left` still `Prepared`, so the next
+`Abandon` writes the firewall back.
 `Abandon(ctx, target, pending)` does the same for a step the block gives up
 on, and a repeat call returns nil. A block that lost its `Pending` passes
 one with `Prepared` and `Booted` set, since the lost step may have left the

@@ -82,7 +82,13 @@ type Fake struct {
 	HostKeys []string
 	// SettleReads is how many reads a firewall stays in process after a write, one when zero.
 	SettleReads int
+	// JoinReads is how many reads a server joining a vSwitch stays in process after its add, one when zero.
+	JoinReads   int
 	rateLimited bool
+	// inProcess holds each path a read of the current call answered in process, and polls counts the reads that
+	// repeated one.
+	inProcess map[string]bool
+	polls     int
 }
 
 // InternalRules are the two output rules Robot listed ahead of every rule a write sent.
@@ -92,7 +98,8 @@ var InternalRules = []robot.Rule{
 }
 
 func New(t testing.TB) *Fake {
-	f := &Fake{servers: map[int64]*server{}, keyData: map[string]string{}, vswitches: map[int64]*vswitch{}, nextVS: 12345, atReset: map[int64][]robot.Firewall{}}
+	f := &Fake{servers: map[int64]*server{}, keyData: map[string]string{}, vswitches: map[int64]*vswitch{}, nextVS: 12345, atReset: map[int64][]robot.Firewall{},
+		inProcess: map[string]bool{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -127,6 +134,44 @@ func (f *Fake) Calls(method, path string) int {
 		}
 	}
 	return n
+}
+
+// NewCall starts a call of the code under test, so a read in it of something the last call read in process is no poll.
+func (f *Fake) NewCall() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inProcess = map[string]bool{}
+}
+
+// Polls counts the reads that repeated, within one call, a read the fake answered in process, each a wait on Robot.
+func (f *Fake) Polls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.polls
+}
+
+// Settle ends every firewall and vSwitch change still in process, as the minutes between two calls do.
+func (f *Fake) Settle() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.servers {
+		s.firewall.settling = 0
+	}
+	for _, v := range f.vswitches {
+		for v.inProcess() {
+			v.settle()
+		}
+	}
+}
+
+// read records a read of path that answered inProcess, counting it a poll when an earlier read of the call did too.
+func (f *Fake) read(path string, inProcess bool) {
+	if f.inProcess[path] {
+		f.polls++
+	}
+	if inProcess {
+		f.inProcess[path] = true
+	}
 }
 
 func (f *Fake) AddServer(s Server) {
@@ -433,6 +478,9 @@ func (f *Fake) serveFirewall(w http.ResponseWriter, method string, parts []strin
 		fw.settling = max(f.SettleReads, 1)
 	}
 	read := fw.read()
+	if method == http.MethodGet {
+		f.read("/firewall/"+parts[1], fw.settling > 0)
+	}
 	if fw.settling > 0 && method == http.MethodGet {
 		read.Status = "in process"
 		fw.settling--
@@ -498,6 +546,15 @@ func (v *vswitch) read(settle bool) robot.VSwitch {
 	return out
 }
 
+func (v *vswitch) inProcess() bool {
+	for _, n := range v.joining {
+		if n > 0 {
+			return true
+		}
+	}
+	return len(v.leaving) > 0
+}
+
 func (v *vswitch) settle() {
 	for n := range v.joining {
 		v.joining[n]--
@@ -549,7 +606,9 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 	}
 	switch {
 	case len(parts) == 2 && method == http.MethodGet:
-		answer(w, vswitchAnswer(v.read(false), true))
+		read := v.read(false)
+		f.read("/vswitch/"+parts[1], slices.ContainsFunc(read.Servers, func(s robot.VSwitchServer) bool { return s.Status != "ready" }))
+		answer(w, vswitchAnswer(read, true))
 		v.settle()
 	case len(parts) == 2 && method == http.MethodDelete:
 		switch {
@@ -566,7 +625,7 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 			listed := slices.ContainsFunc(v.Servers, func(s robot.VSwitchServer) bool { return s.Number == n })
 			switch {
 			case method == http.MethodPost && !listed:
-				v.Servers, v.joining[n] = append(v.Servers, robot.VSwitchServer{Number: n}), 1
+				v.Servers, v.joining[n] = append(v.Servers, robot.VSwitchServer{Number: n}), max(f.JoinReads, 1)
 			case method == http.MethodDelete && listed:
 				v.leaving[n] = 2
 			}

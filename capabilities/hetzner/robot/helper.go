@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 )
 
@@ -82,20 +83,26 @@ func (e *StepFailed) Error() string {
 	return withOutput(fmt.Errorf("the rescue step exited %d", e.Status), strings.TrimSpace(e.Output)).Error()
 }
 
-// Begin leaves no helper, mailbox, key or rescue window behind when it fails, and adopts, couples and resets the server
-// only once its helper stands, so a helper the Cloud refuses leaves the server running as it stood.
+// Begin runs the step in stages, each reading Robot afresh: it adopts the server, couples it to its vSwitch, writes its
+// firewall and then launches the helper. It answers *Settling while Robot applies a stage's change, so each call waits
+// on no Robot change and writes at most one thing Robot settles. A failed launch leaves no helper, mailbox, key or
+// rescue window behind, and resets the server only once its helper stands.
 func (h Helper) Begin(ctx context.Context, t Target, args ...string) (Pending, error) {
 	for _, a := range args {
 		if !stepArgRe.MatchString(a) {
 			return Pending{}, fmt.Errorf("refusing to send the rescue system the argument %q, which matches no pattern", a)
 		}
 	}
-	server, err := inspect(ctx, h.Robot, t)
+	server, firewall, err := inspect(ctx, h.Robot, t)
 	if err != nil {
 		return Pending{}, err
 	}
-	var p Pending
-	err = h.begin(ctx, t, server, args, &p)
+	current, err := h.prepare(ctx, t, server, firewall)
+	if err != nil {
+		return Pending{}, err
+	}
+	p := Pending{Prepared: true}
+	err = h.launch(ctx, t, server, current, args, &p)
 	if err == nil {
 		return p, nil
 	}
@@ -116,8 +123,29 @@ func (e *CleanUpFailed) Error() string { return "cleaning up the helper's step: 
 
 func (e *CleanUpFailed) Unwrap() error { return e.Err }
 
-// begin arms the rescue before the helper, whose user data names its keys, and resets before the window opens.
-func (h Helper) begin(ctx context.Context, t Target, server Server, args []string, p *Pending) error {
+// prepare adopts, couples and firewalls the server, moving from each stage to the next once Robot reads its change
+// done, and answers the firewall as Robot reads it once it stands. It acts on inspect's read of the firewall, since
+// a second read of a firewall Robot still applies would be a poll, and naming and coupling leave the firewall as it is.
+func (h Helper) prepare(ctx context.Context, t Target, server Server, firewall Firewall) (Firewall, error) {
+	if server.Name != t.Name {
+		// Adopt repeats inspect's refusals, since another subscription may have named the server since.
+		if _, err := h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
+			return Firewall{}, err
+		}
+	}
+	if _, err := h.Robot.startCouple(ctx, t.VSwitch, t.Server); err != nil {
+		return Firewall{}, fmt.Errorf("coupling server %d to vSwitch %s: %w", t.Server, t.VSwitch, err)
+	}
+	current, err := h.Robot.startFirewall(ctx, t.Server, firewall, t.Firewall)
+	if err != nil {
+		return Firewall{}, fmt.Errorf("writing the firewall of server %d: %w", t.Server, err)
+	}
+	return current, nil
+}
+
+// launch arms the rescue before the helper, whose user data names its keys, and resets before the window opens. It
+// waits for no window to apply, so the helper's login retries until it does.
+func (h Helper) launch(ctx context.Context, t Target, server Server, current Firewall, args []string, p *Pending) error {
 	rescueIP, err := netip.ParseAddr(server.IP)
 	if err != nil || !rescueIP.Is4() {
 		return fmt.Errorf("dedicated server %d names the address %q, which is no IPv4 address", t.Server, server.IP)
@@ -149,21 +177,25 @@ func (h Helper) begin(ctx context.Context, t Target, server Server, args []strin
 	if err != nil {
 		return fmt.Errorf("creating the helper of server %d: %w", t.Server, err)
 	}
-	// Adopt repeats inspect's refusals, since another subscription may have named the server since.
-	if _, err := h.Robot.Adopt(ctx, t.Server, t.Name); err != nil {
-		return err
+	// Another subscription may have named the server since this call's inspect, and its server is not this step's to boot.
+	named, err := h.Robot.GetServer(afresh(ctx), t.Server)
+	if err != nil {
+		return fmt.Errorf("reading dedicated server %d: %w", t.Server, err)
 	}
-	p.Prepared = true
-	if _, err := join(ctx, h.Robot, t); err != nil {
-		return err
+	if named.Name != t.Name {
+		p.Prepared = false
+		return handler.Refuse("server-taken", "dedicated server %d is named %s since this subscription adopted it, so another subscription took it", t.Server, named.Name)
 	}
 	// A reset Robot answers with an error may still have landed, so the step owes a reset from here on.
 	p.Booted = true
 	if err := h.Robot.Reset(ctx, t.Server); err != nil {
 		return fmt.Errorf("resetting server %d into the rescue system: %w", t.Server, err)
 	}
-	if _, err := h.Robot.OpenRescueWindow(ctx, t.Server, public); err != nil {
-		return err
+	found := current
+	found.Output = nil
+	window := withCurrentOutput(rescueWindow(found, server.IP, public), current)
+	if err := h.Robot.setFirewallOnce(ctx, t.Server, window); err != nil {
+		return fmt.Errorf("opening port 22 for the rescue session: %w", err)
 	}
 	return nil
 }
@@ -224,7 +256,13 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 		return p, errors.Join(append(errs, fmt.Errorf("clearing the rescue activation of server %d: %w", t.Server, err))...)
 	}
 	if p.Prepared {
-		if err := h.Robot.WriteFirewall(ctx, t.Server, t.Firewall); err != nil {
+		// A firewall Robot still applies stays owed through Prepared, and a later call puts it back.
+		err := h.Robot.PutBackFirewall(ctx, t.Server, t.Firewall)
+		if errors.As(err, new(*Settling)) {
+			// The caller retries a clean-up through Left, so this must not read as a stage of Begin to call again.
+			err = errors.New(err.Error())
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("restoring the firewall of server %d: %w", t.Server, err))
 		}
 	}

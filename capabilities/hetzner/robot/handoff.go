@@ -136,17 +136,17 @@ func join(ctx context.Context, c *Client, t Target) (VSwitch, error) {
 	return vs, nil
 }
 
-// inspect makes the refusals prepare makes before any write, writing nothing.
-func inspect(ctx context.Context, c *Client, t Target) (Server, error) {
-	server, err := c.Adoptable(ctx, t.Server, t.Name)
+// inspect makes the refusals prepare makes before any write, writing nothing, and answers the firewall it read.
+func inspect(ctx context.Context, c *Client, t Target) (Server, Firewall, error) {
+	server, firewall, err := c.adoptable(ctx, t.Server, t.Name)
 	if err != nil {
-		return Server{}, err
+		return Server{}, Firewall{}, err
 	}
 	if !slices.Contains(Locations, server.Location()) {
-		return Server{}, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
+		return Server{}, Firewall{}, handler.Refuse("location-unsupported", "dedicated server %d is in %s, and a Robot server is installed only in fsn1, nbg1 or hel1, where its vSwitch reaches a Cloud network, so nothing was changed",
 			t.Server, server.DC)
 	}
-	return server, nil
+	return server, firewall, nil
 }
 
 // armRescue first deletes any key a step that died before its clean-up left behind, and resets nothing.
