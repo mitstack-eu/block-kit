@@ -281,3 +281,106 @@ func TestHandler_AnswerWithoutAHoldOmitsLookAgainAt(t *testing.T) {
 		t.Run(tc.name+" with no lookAgainAt", tc.check)
 	}
 }
+
+// stillWorkingWithin is the answerWithin a still-working test sends, one second past contract.AnswerMargin, so the verb's own time runs out after a second.
+const stillWorkingWithin = 16
+
+// untilTheCallEnds runs until its context ends, giving up once the call's limit passes so a handler that sets no deadline fails the test rather than hanging it.
+func untilTheCallEnds(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("creating the server: %w", ctx.Err())
+	case <-time.After(stillWorkingWithin * time.Second):
+		return nil
+	}
+}
+
+func TestServe_AVerbStillRunningAtAnswerWithinLessTheMarginIsAnsweredStillWorkingBeforeAnswerWithin(t *testing.T) {
+	cases := []struct {
+		op, step string
+		redrive  bool
+	}{
+		{op: "subscribe", step: "block", redrive: true},
+		{op: "upgrade", step: "block", redrive: true},
+		{op: "unsubscribe", step: "block"},
+		{op: "validate", step: "observe"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.op+" still running in its "+tc.step+" step", func(t *testing.T) {
+			b := cloudBlock(func(ctx context.Context, called string) error {
+				if called != tc.step {
+					return nil
+				}
+				return untilTheCallEnds(ctx)
+			})
+			x := newHarness(t, b, func(cfg *handler.Config) { cfg.Observers = map[string]handler.Observer{"r": b} })
+			started := time.Now()
+
+			status, resp := x.answer(map[string]any{"operation": tc.op, "answerWithin": stillWorkingWithin})
+
+			if took := time.Since(started); took >= stillWorkingWithin*time.Second {
+				t.Errorf("%s answered after %v, want before answerWithin %ds passes", tc.op, took, stillWorkingWithin)
+			}
+			if status != http.StatusOK || resp.Error != "" || !strings.HasPrefix(resp.StatusDetail, "still working") {
+				t.Errorf("%s answered %d with error %q and statusDetail %q; want 200, no error and a detail opening %q", tc.op, status, resp.Error, resp.StatusDetail, "still working")
+			}
+			if waited := tc.op == "unsubscribe" && resp.Absent != nil && !*resp.Absent || tc.op != "unsubscribe" && resp.Pending; !waited || resp.Redrive != tc.redrive {
+				t.Errorf("%s answered pending %v, absent %v and redrive %v; want absent:false on an unsubscribe, else pending:true, and redrive %v", tc.op, resp.Pending, resp.Absent, resp.Redrive, tc.redrive)
+			}
+		})
+	}
+}
+
+func TestServe_AVerbThatReturnsOnceItsCallEndsIsAnsweredStillWorkingOnlyAfterItReturns(t *testing.T) {
+	sawEnd, release, answered := make(chan struct{}), make(chan struct{}), make(chan contract.Response, 1)
+	b := cloudBlock(func(ctx context.Context, called string) error {
+		if called != "block" {
+			return nil
+		}
+		err := untilTheCallEnds(ctx)
+		close(sawEnd)
+		<-release
+		return err
+	})
+	x := newHarness(t, b, func(cfg *handler.Config) { cfg.Observers = map[string]handler.Observer{"r": b} })
+
+	go func() {
+		_, resp := x.answer(map[string]any{"operation": "subscribe", "answerWithin": stillWorkingWithin})
+		answered <- resp
+	}()
+	<-sawEnd
+	select {
+	case resp := <-answered:
+		t.Errorf("the subscribe was answered %+v while its step still ran, want no answer until it returns", resp)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	resp := <-answered
+
+	if !resp.Pending || !resp.Redrive || !strings.HasPrefix(resp.StatusDetail, "still working") {
+		t.Errorf("the subscribe answered pending %v, redrive %v and statusDetail %q once its step returned; want pending, redrive and still working", resp.Pending, resp.Redrive, resp.StatusDetail)
+	}
+}
+
+// slowLeasingBlock mints its lease half a second past the time a verb with a pending answer is given, unless its context ends first.
+type slowLeasingBlock struct{ *leasingBlock }
+
+func (b slowLeasingBlock) Lease(ctx context.Context, d contract.Desired, l contract.LeaseRequest) (contract.Lease, error) {
+	select {
+	case <-ctx.Done():
+		return contract.Lease{}, ctx.Err()
+	case <-time.After(stillWorkingWithin*time.Second - contract.AnswerMargin + 500*time.Millisecond):
+	}
+	return b.leasingBlock.Lease(ctx, d, l)
+}
+
+func TestServe_ALeaseRunningPastAnswerWithinLessTheMarginIsAnsweredWithItsLeaseAndNeverStillWorking(t *testing.T) {
+	block := slowLeasingBlock{newLeasingBlock(`{"token":"leased"}`, time.Now().Add(time.Hour).UTC().Truncate(time.Second))}
+	x := newHarness(t, block, withManifest(leaseManifest), func(c *handler.Config) { c.Observers = asObservers(blockObservers(block.cloud)) })
+
+	status, resp := x.answer(leaseFields(map[string]any{"operation": "lease", "answerWithin": stillWorkingWithin}))
+
+	if status != http.StatusOK || resp.Pending || resp.Lease == nil || string(resp.Lease.Credential) != `{"token":"leased"}` {
+		t.Errorf("lease answered %d, pending %v, lease %+v and statusDetail %q; want 200 with the minted lease and no still-working answer", status, resp.Pending, resp.Lease, resp.StatusDetail)
+	}
+}
