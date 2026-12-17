@@ -119,6 +119,8 @@ func TestCutSecrets(t *testing.T) {
 		{"a bearer token is cut after the word bearer", "sent Bearer abc.def-ghi", nil, "sent Bearer [REDACTED]", 1},
 		{"a long bearer token of letters alone is cut", "sent bearer abcdefghijklmnopqrstuvwxyz", nil, "sent bearer [REDACTED]", 1},
 		{"prose after the word bearer is kept whole", "the bearer of the request was refused, as the Bearer token expired", nil, "the bearer of the request was refused, as the Bearer token expired", 0},
+		{"the bearer of the code beside a short bearer token keeps the prose and cuts the token", "the bearer of the code sent Bearer abc1234", nil, "the bearer of the code sent Bearer [REDACTED]", 1},
+		{"a bearer token of mixed-case letters is cut", "sent Bearer AbCdEfGhIjKlMn", nil, "sent Bearer [REDACTED]", 1},
 		{"each secret-shaped assignment is cut whatever its separator and case", "api_key: AKIAEXAMPLE and Secret = s3cr3t and credential:abc123 and private_key=-----BEGIN", nil,
 			"api_key: [REDACTED] and Secret = [REDACTED] and credential: [REDACTED] and private_key= [REDACTED]", 4},
 		{"an identifier that holds no secret shape is kept", "instance i-abc123 is running", nil, "instance i-abc123 is running", 0},

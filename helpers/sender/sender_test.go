@@ -628,6 +628,22 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
 
+func TestRun_AHandlerThatReturnsAsItsContextEndsAtItsCallLimitIsAnswered504(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Clock = newFakeClock()
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+
+	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		http.Error(w, r.Context().Err().Error(), http.StatusInternalServerError)
+	}), cfg)
+	status, body := resultOf(t, platform.nextMessage("result"))
+
+	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), "1s"), "the handler that returned as its 1s limit ended was answered %d %s; want 504 naming the limit", status, body)
+}
+
 func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCallback(t *testing.T) {
 	const secret = "hunter2-database-password"
 	details := make(chan string, 4)
