@@ -4,6 +4,7 @@ package sender
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -47,10 +48,20 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Config is how a copy reaches the platform; the code is read only while no key is stored, and BlockID and Version, when set, are checked at enrolment.
+// The settings a copy is given, which an operator's deployment sets by these names.
+const (
+	OriginSetting        = "MITSTACK_API_ORIGIN"
+	EnrolmentCodeSetting = "MITSTACK_ENROLMENT_CODE"
+	// TokenFileSetting names the file holding the token the copy's cluster issued it, which the cluster renews in place.
+	TokenFileSetting = "MITSTACK_PLATFORM_TOKEN_FILE"
+	KeyFileSetting   = "MITSTACK_SENDER_KEY_FILE"
+)
+
+// Config is how a copy reaches the platform; a code wins over a token file, either is read only while no key fits it, and BlockID and Version, when unset, come from a handler that names its release.
 type Config struct {
 	Origin           string
 	EnrolmentCode    string
+	TokenFile        string
 	KeyFile          string
 	BlockID, Version string
 	Client           *http.Client
@@ -58,13 +69,19 @@ type Config struct {
 	Logf             func(format string, args ...any)
 }
 
-// ConfigFromEnv reads the three settings a copy is given; it reads no service-account token, since none may enrol a copy.
+// ConfigFromEnv reads the settings a copy is given.
 func ConfigFromEnv(getenv func(string) string) Config {
 	return Config{
-		Origin:        getenv("MITSTACK_API_ORIGIN"),
-		EnrolmentCode: getenv("MITSTACK_ENROLMENT_CODE"),
-		KeyFile:       getenv("MITSTACK_SENDER_KEY_FILE"),
+		Origin:        getenv(OriginSetting),
+		EnrolmentCode: getenv(EnrolmentCodeSetting),
+		TokenFile:     getenv(TokenFileSetting),
+		KeyFile:       getenv(KeyFileSetting),
 	}
+}
+
+// releaseNamer is a handler that names the block and version it serves, as *handler.Handler does.
+type releaseNamer interface {
+	Release() (blockID, version string)
 }
 
 // Run serves the jobs of the copy's release through h until ctx ends, and returns nil at once when the copy has no enrolment.
@@ -74,20 +91,34 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if stored == nil && cfg.EnrolmentCode == "" {
-		cfg.Logf("sender: no enrolment, so this copy serves the platform's calls alone")
+	byToken := cfg.EnrolmentCode == "" && cfg.TokenFile != ""
+	if stored == nil && cfg.EnrolmentCode == "" && !byToken {
+		cfg.Logf("sender: no enrolment, since neither %s nor %s is set, so this copy serves the platform's calls alone", EnrolmentCodeSetting, TokenFileSetting)
 		return nil
 	}
-	if cfg.KeyFile == "" {
-		return errors.New("sender: an enrolment code needs MITSTACK_SENDER_KEY_FILE to keep the copy's key in")
+	if cfg.EnrolmentCode != "" && cfg.KeyFile == "" {
+		return fmt.Errorf("sender: an enrolment code needs %s to keep the copy's key in", KeyFileSetting)
 	}
 	origin, err := httpsOrigin(cfg.Origin)
 	if err != nil {
 		return err
 	}
-	c := &copyClient{cfg: cfg, origin: origin}
-	if stored != nil && cfg.EnrolmentCode != "" && stored.CodeHash != codeHash(cfg.EnrolmentCode) {
+	if byToken {
+		if cfg, err = withRelease(cfg, h); err != nil {
+			return err
+		}
+		if _, err := readToken(cfg.TokenFile); err != nil {
+			return err
+		}
+	}
+	c := &copyClient{cfg: cfg, origin: origin, byToken: byToken}
+	switch {
+	case stored == nil:
+	case cfg.EnrolmentCode != "" && stored.CodeHash != codeHash(cfg.EnrolmentCode):
 		cfg.Logf("sender: this copy was given a new enrolment code, so it enrols again")
+		stored = nil
+	case byToken && (stored.BlockID != cfg.BlockID || stored.Version != cfg.Version):
+		cfg.Logf("sender: this copy runs %s %s, which its stored key was not enrolled for, so it enrols again with its cluster's token", cfg.BlockID, cfg.Version)
 		stored = nil
 	}
 	if stored == nil {
@@ -97,6 +128,19 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 	}
 	c.key = stored
 	return c.fetchLoop(ctx, h)
+}
+
+// withRelease fills the release a token enrolment names from h when the config names none, since the platform admits a token only for a release.
+func withRelease(cfg Config, h http.Handler) (Config, error) {
+	if cfg.BlockID == "" && cfg.Version == "" {
+		if named, ok := h.(releaseNamer); ok {
+			cfg.BlockID, cfg.Version = named.Release()
+		}
+	}
+	if cfg.BlockID == "" || cfg.Version == "" {
+		return cfg, fmt.Errorf("sender: a copy enrolling by %s needs Config.BlockID and Config.Version, or a handler that names its release", TokenFileSetting)
+	}
+	return cfg, nil
 }
 
 func (cfg Config) withDefaults() Config {
@@ -119,17 +163,19 @@ func (cfg Config) withDefaults() Config {
 func httpsOrigin(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
-		return "", errors.New("sender: MITSTACK_API_ORIGIN must be an https origin with no user, path or query")
+		return "", fmt.Errorf("sender: %s must be an https origin with no user, path or query", OriginSetting)
 	}
 	return "https://" + u.Host, nil
 }
 
 type copyClient struct {
-	cfg    Config
-	origin string
-	key    *storedKey
+	cfg     Config
+	origin  string
+	byToken bool
 
+	// tokenMu guards key too, since a token copy enrols again while its jobs sign with the key.
 	tokenMu sync.Mutex
+	key     *storedKey
 	token   string
 	expires time.Time
 }
@@ -159,6 +205,20 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 			if !backOff.wait(ctx, refusal.retryAfter) {
 				return nil
 			}
+			continue
+		case errors.Is(err, errEnrolmentGone) && c.byToken:
+			<-slots
+			if !backOff.wait(ctx, 0) {
+				return nil
+			}
+			k, err := c.enrol(ctx)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			c.replaceKey(k)
 			continue
 		case err != nil:
 			return err

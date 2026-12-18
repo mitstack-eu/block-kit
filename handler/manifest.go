@@ -21,6 +21,7 @@ var errEmptyJWKSURL = errors.New("handler: Config.JWKSURL is required")
 
 type manifestDeclarations struct {
 	id            string
+	version       string
 	resources     []contract.ManifestResource
 	requires      []contract.ManifestRequirement
 	provided      map[string]bool
@@ -52,6 +53,7 @@ func readManifestDeclarations(manifest []byte) (manifestDeclarations, error) {
 	}
 	return manifestDeclarations{
 		id:            m.ID(),
+		version:       m.Version(),
 		resources:     m.Block.Spec.Resources,
 		requires:      m.Block.Spec.Requires,
 		provided:      provided,

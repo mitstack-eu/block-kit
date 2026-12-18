@@ -134,6 +134,7 @@ type Handler struct {
 	snapshotUnits []string
 
 	audience  string
+	version   string
 	jwksURL   string
 	publicKey func(kid string) (ed25519.PublicKey, error)
 	replay    *webhook.Replay
@@ -200,6 +201,7 @@ func New(cfg Config) (*Handler, error) {
 		types:            cfg.Types,
 		capability:       declared.capability,
 		audience:         declared.id,
+		version:          declared.version,
 		jwksURL:          cfg.JWKSURL,
 		publicKey:        cfg.PublicKey,
 		replay:           cfg.Replay,
@@ -254,6 +256,9 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.Serve(w, r) }
+
+// Release names the block and version the manifest declares, which a copy names when it enrols.
+func (h *Handler) Release() (blockID, version string) { return h.audience, h.version }
 
 func (h *Handler) webhookDeps() webhook.Deps {
 	return webhook.Deps{
