@@ -631,6 +631,69 @@ The check judges the calls `main` makes before `CallOut` returns, then stops
 the process. A call `main` starts later, such as a retry in the background, is
 not judged, so make `CallOut` wait for the answer that follows the call out.
 
+### Proving main fetches its jobs only once enrolled
+
+`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
+`sender.Run` beside its server, on the routes it serves, as the helpers
+guide's section on [starting the sender](helpers.md#starting-the-sender) sets
+out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
+is one running instance of an operator release, an
+[enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
+is the platform's record that a copy may fetch its block's requests, and each
+request it fetches is a
+[job](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#job).
+The sender reaches the platform on three agent routes: `/v1/agent/enrol` to
+enrol, `/v1/agent/fetch` to fetch a job and `/v1/agent/send` to send back its
+result. The check stands in for those routes with a test server of its own,
+and starts your test binary twice as a separate process that runs your
+`main`:
+
+1. With no enrolment code, it signs your call with the key you name as
+   `Signer` and posts it to `/hook`, the route your `main` serves the
+   platform's calls on, and keeps the answer.
+   `main` must write the sender's line `sender: no enrolment` and open no
+   connection to the agent routes, a failed one included.
+2. With an enrolment code, the stand-in hands your call out as a job. `main`
+   must enrol with that code, fetch the job with a bearer token, and send back
+   the answer `/hook` gave in the first run, naming the job it fetched.
+
+The check fails when `/hook` answers 401 or 403, since `main` then does not
+trust `Signer` and the second run proves nothing. It returns the first run's
+status and body, so your test can compare them with what your handler answers
+the same call. Your `TestMain` must call `kittest.RunMainWhenAsked(main)`
+first, as "Proving main starts the forwarder first" above sets out. Fill
+`FetchingProcess` with:
+
+- `ListenSetting`, the setting `main` reads its listen address from, which
+  `main` must log once it listens there;
+- `Env`, each further setting `main` needs, as `NAME=value`;
+- `Signer`, the `kittest.Signer` that signs the call and the job, whose key
+  set `main` must trust through `Env`;
+- `Operation` and `Body`, the call's verb and its signed body.
+
+In this example, `MITSTACK_JWKS_URL` is the setting your `main` reads the
+platform's key set from, and `signer.JWKSServer(t)` serves the key set
+holding `signer`'s key:
+
+```go
+signer := kittest.NewSigner(t, "kid-example", 7)
+body := []byte(`{"operation":"subscribe","subscriptionId":"sub-example"}`)
+status, answer := kittest.AssertFetchesJobsOnlyOnceEnrolled(t, kittest.FetchingProcess{
+	ListenSetting: "LISTEN_ADDR",
+	Env:           []string{"MITSTACK_JWKS_URL=" + signer.JWKSServer(t)},
+	Signer:        signer,
+	Operation:     "subscribe",
+	Body:          body,
+})
+if status != http.StatusOK || !strings.Contains(string(answer), `"subscriptionId":"sub-example"`) {
+	t.Errorf("main answered the subscribe %d %s; want 200 naming the subscription", status, answer)
+}
+```
+
+The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE` and
+`MITSTACK_SENDER_KEY_FILE` itself, and `SSL_CERT_FILE` so that `main` trusts
+the stand-in's certificate, so `Env` must leave those four out.
+
 ## Reading a manifest in a test
 
 `kittest.ReadManifest` parses a manifest file through `contract.ParseManifest`
