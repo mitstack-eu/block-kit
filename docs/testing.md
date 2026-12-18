@@ -659,8 +659,8 @@ and starts your test binary three times as a separate process that runs your
 3. Once the second run passes, the check gives `main` a token file, as a
    cluster would, and no code. `main` must enrol with that token, naming a
    block id and a version, and then pass as in the second run. A `main` that
-   hands the sender a mux that names no release fails this run, quoting the
-   sender's refusal.
+   hands the sender its own routes in place of the kit handler fails this run,
+   since the routes name no release, and the check quotes the sender's refusal.
 
 The check fails when `/hook` answers 401 or 403, since `main` then does not
 trust `Signer` and the later runs prove nothing. It returns the first run's
