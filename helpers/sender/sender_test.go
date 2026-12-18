@@ -164,14 +164,14 @@ func (r *heldResource) Ensure(ctx context.Context, d contract.Desired) error {
 	return r.FakeResource.Ensure(ctx, d)
 }
 
-func (r *heldResource) awaitStarted(t *testing.T, n int) {
+func await(t *testing.T, arrived <-chan struct{}, n int, what string) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for range n {
 		select {
-		case <-r.started:
+		case <-arrived:
 		case <-deadline:
-			t.Fatalf("fewer than %d jobs reached the operator within five seconds", n)
+			t.Fatalf("fewer than %d %s within five seconds", n, what)
 		}
 	}
 }
@@ -418,7 +418,7 @@ func TestRun_TheEnrolRequestByCodeAndByTokenMatchesTheGoldenCopyOfThePlatformsSc
 		}
 
 		startSender(t, newPlainOperator(t).h, cfg)
-		platform.awaitFetches(1)
+		await(t, platform.fetches, 1, "fetches reached the platform")
 
 		body := platform.requests("/v1/agent/enrol")[0].body
 		for name, value := range body {
@@ -497,10 +497,10 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 	}
 
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
-	held.awaitStarted(t, sender.MaxJobs)
+	await(t, held.started, sender.MaxJobs, "jobs reached the operator")
 	held.release <- struct{}{}
 	platform.nextMessage("result")
-	held.awaitStarted(t, 1)
+	await(t, held.started, 1, "jobs reached the operator")
 	for range sender.MaxJobs {
 		held.release <- struct{}{}
 	}
@@ -523,7 +523,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
 	startSender(t, op.h, cfg)
-	held.awaitStarted(t, 1)
+	await(t, held.started, 1, "jobs reached the operator")
 	var renewals []map[string]any
 	for range 4 {
 		clock.fire(t, sender.RenewEvery)
@@ -555,7 +555,7 @@ func TestRun_AJobWhoseClaimLapsesOrIsAnswered409IsStopped(t *testing.T) {
 			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
 			startSender(t, op.h, cfg)
-			held.awaitStarted(t, 1)
+			await(t, held.started, 1, "jobs reached the operator")
 			for range renewals {
 				clock.fire(t, sender.RenewEvery)
 			}
@@ -649,7 +649,7 @@ func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) 
 	op := newPlainOperator(t)
 
 	stop := startSender(t, op.h, platform.config("code-1", keyFile(t)))
-	platform.awaitFetches(1)
+	await(t, platform.fetches, 1, "fetches reached the platform")
 	_ = stop()
 
 	for _, f := range platform.requests("/v1/agent/fetch") {
@@ -668,10 +668,10 @@ func TestRun_AFetchAnswered503Or429NamingNoWaitOrEmptyAtOnceIsAskedAgainOnlyAfte
 			cfg.Clock = clock
 
 			startSender(t, op.h, cfg)
-			platform.awaitFetches(1)
+			await(t, platform.fetches, 1, "fetches reached the platform")
 			before := len(platform.requests("/v1/agent/fetch"))
 			clock.fire(t, sender.FirstBackOff)
-			platform.awaitFetches(1)
+			await(t, platform.fetches, 1, "fetches reached the platform")
 
 			require(t, before == 1, "the copy made %d fetches before its back-off ended; want 1", before)
 		})
@@ -698,7 +698,7 @@ func TestRun_AFetchOrEnrolmentAnswered429WaitsTheSecondsItNamesUpToTheLongestWai
 
 			startSender(t, newPlainOperator(t).h, cfg)
 			clock.fire(t, tc.wait)
-			platform.awaitFetches(len(tc.fetch) + 1)
+			await(t, platform.fetches, len(tc.fetch)+1, "fetches reached the platform")
 
 			enrols := len(platform.requests("/v1/agent/enrol"))
 			require(t, enrols == len(tc.enrol)+1, "the copy enrolled %d times; want %d, asking again once the wait ended", enrols, len(tc.enrol)+1)
@@ -740,7 +740,7 @@ func TestRun_ARenewalThePlatformIsSlowToTakeDelaysNotTheNextOneTwentySecondsLate
 	}
 
 	startSender(t, op.h, cfg)
-	held.awaitStarted(t, 1)
+	await(t, held.started, 1, "jobs reached the operator")
 	clock.fire(t, sender.RenewEvery)
 	renewalArrives("first")
 	clock.fire(t, sender.RenewEvery)

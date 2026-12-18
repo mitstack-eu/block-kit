@@ -118,6 +118,17 @@ func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsW
 	require(t, said("serving the platform's calls on "+ln.Addr().String()) && said("calls in flight did not answer within 500ms") && said("jobs this copy fetched did not deliver their results within 500ms"), "Serve on a failed listener = %v; want the listener's failure, then the calls in flight and the fetched jobs still running at the 500ms limit", err)
 }
 
+func TestServe_AFailedListenerWithNothingInFlightEndsTheFetchingAndReturnsItsFailureAlone(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	ln, served := serve(context.Background(), t, sender.Serving{Server: server(op.h), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 2 * time.Second})
+	await(t, platform.fetches, 1, "fetches reached the platform")
+
+	_ = ln.Close()
+	err := <-served
+
+	require(t, err != nil && strings.Contains(err.Error(), "serving the platform's calls on") && !strings.Contains(err.Error(), "within 2s"), "Serve on a failed listener with nothing in flight = %v; want its failure alone, with no limit passed", err)
+}
+
 func TestServe_AStopWhileTheCopyEnrolsLogsNoStoppedSender(t *testing.T) {
 	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 	ctx, stop := context.WithCancel(context.Background())

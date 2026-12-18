@@ -139,18 +139,6 @@ func (p *fakePlatform) nextMessage(kind string) map[string]any {
 	}
 }
 
-func (p *fakePlatform) awaitFetches(n int) {
-	p.t.Helper()
-	deadline := time.After(5 * time.Second)
-	for range n {
-		select {
-		case <-p.fetches:
-		case <-deadline:
-			p.t.Fatalf("fewer than %d fetches reached the platform within five seconds", n)
-		}
-	}
-}
-
 func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), header: r.Header.Clone(), raw: raw}
