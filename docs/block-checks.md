@@ -219,8 +219,9 @@ jobs:
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
 ```
 
-This call also needs the `CREDENTIAL_RUNS_ON` variable, or its first job stops
-the run. The paragraphs on `runs-on` below say what to set it to.
+This call passes no `credential-runs-on`, so it also needs the
+`CREDENTIAL_RUNS_ON` variable, or its first job, `credential-runner`, stops the
+run. The paragraphs on `runs-on` below say what to set it to.
 
 The `permissions` block grants the most the workflow's jobs may use, because
 a called job gets no more than its caller grants. GitHub refuses to start the
@@ -305,16 +306,17 @@ runner.
 those jobs in place of the variable. The workflow's first job,
 `credential-runner`, runs the kit's `scripts/credential-runner.sh` on GitHub's
 hosted runner, holding no secret and no write, and every job holding a
-credential waits for it. It takes the input where you pass one, and else the
-variable, and fails the run before any job holding a credential starts in four
-cases:
+credential waits for it. The `credential-runner` job takes the input where you
+pass one, and else the variable, and fails the run before any job holding a
+credential starts in four cases:
 
 - Neither the input nor the variable is set.
 - The value it takes is not JSON.
 - The value names no runner, such as `null`, `[]` or a label with a space in
   it.
-- The value is neither a single `ubuntu-` label GitHub hosts nor the
-  variable's own value.
+- The value is neither the variable's own value nor a single hosted label of
+  the form `ubuntu-latest` or `ubuntu-24.04`. Any other label, such as
+  `ubuntu-24.04-arm`, passes only when the variable names it.
 
 So a call can send these jobs to a hosted runner or to the runner your
 organisation accepted in the variable, and nowhere else.
@@ -458,10 +460,12 @@ bash ../block-kit/scripts/check-runtime-downloads.sh .
 ```
 
 With the calling job named `block`, as above, the checks to require in your
-repository's branch protection for `main` are `block / conformance`,
-`block / secrets` and `block / scripts`.
+repository's branch protection for `main` are `block / credential-runner`,
+`block / conformance`, `block / secrets` and `block / scripts`. Require the
+`credential-runner` check too: when it fails, every job holding a credential
+is skipped, and GitHub reads a skipped required check as passed.
 
-A fourth check, `block / delivery`, runs on a pull request only when your
+A fifth check, `block / delivery`, runs on a pull request only when your
 organisation or repository defines the Actions variable `TRACKER_BASE_URL`,
 the address of a Plain board. It fails a pull request whose code lands before
 its tests, or whose title or commits name a board key that is not
