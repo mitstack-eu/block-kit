@@ -379,8 +379,8 @@ err := sender.Serve(ctx, sender.Serving{
 
 `Release` is what names the block and version a token enrolment declares, a
 token enrolment being a copy enrolling by the token its cluster gave it, as the
-token file paragraph further down this section sets out. The
-kit's handler answers them from the manifest, so no operator types them. With
+token file paragraph further down this section sets out. The kit's handler
+answers the block and version from the manifest, so no operator types them. With
 no `Release`, `Serve` takes them from the server's handler when that handler is
 the kit's own. `Config.BlockID` and `Config.Version`, when you set them, win
 over both. `sender.ConfigFromEnv` leaves those two fields empty.
@@ -395,9 +395,10 @@ renewing, so its claim lapses and the platform hands the job to another copy.
 
 A sender that stops, say on a refused enrolment, logs why and leaves the copy
 answering the platform's calls. When the listener fails, `Serve` stops as it
-does when `ctx` ends. It returns the listener's failure, joined with an error
-naming `StopLimit` for the calls and for the jobs still running at that limit.
-Before it serves, `Serve` refuses a
+does when `ctx` ends. It returns the listener's failure alone when everything
+in flight finished within `StopLimit`. When calls or jobs are still running as
+`StopLimit` passes, it joins the failure with an error naming that limit for
+each. Before it serves, `Serve` refuses a
 `Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
 `StopLimit` above zero. It also refuses one where neither `Release` nor the
 server's handler nor `Config` names a release, even for a copy given a code,
@@ -433,12 +434,13 @@ set them. A mux or a middleware in front of the kit's handler has no `Release`
 method, so pass the kit's handler itself or set both fields; otherwise `Serve`
 and `sender.Run` refuse to start.
 
-A copy given a code beside a token file enrols with the code alone, as a copy
-given only a code does. A copy
-enrolling by token may leave `MITSTACK_SENDER_KEY_FILE` unset, and then holds
-its key in memory and enrols again after each restart. A copy given neither a
-code nor a token file starts no sender: `sender.Run` logs a line beginning
-`sender: no enrolment` that names both settings, and returns nil.
+A copy given both a code and a token file enrols by the code and leaves the
+token unused. A copy enrolling by token may leave `MITSTACK_SENDER_KEY_FILE`
+unset, and then holds its key in memory and enrols again after each restart. A
+copy given neither a code nor a token file starts no sender. `Serve` and
+`sender.Run` then log a line beginning `sender: no enrolment` that names both
+settings. `Serve` goes on answering the platform's calls, and `sender.Run`
+returns nil.
 
 To ask for a code, the admin connects an MCP client, such as an AI assistant,
 to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and signs in
