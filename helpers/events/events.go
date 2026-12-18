@@ -195,12 +195,6 @@ var secretShapes = []secretShape{
 	{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted, nil},
 }
 
-// Deprecated: call CutSecrets, which ScrubDetail runs with no secret values for operators built against it.
-func ScrubDetail(text string) string {
-	out, _ := CutSecrets(text)
-	return out
-}
-
 // CutSecrets is the one secret filter: it cuts each of secrets the text holds, then each secret shape, and counts the cuts it made.
 func CutSecrets(text string, secrets ...string) (string, int) {
 	before := strings.Count(text, redacted)
