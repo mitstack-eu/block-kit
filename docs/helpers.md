@@ -256,10 +256,6 @@ bearer of the request" stays whole, while `Bearer abc1234` and
 `Bearer AbCdEfGhIj` are cut. A token of fewer than 20 small letters alone reads
 as a word and stays.
 
-`events.ScrubDetail(text)` is deprecated and runs `CutSecrets` with no secret
-values. It stays so an operator built against it still builds. Call
-`CutSecrets` in new code.
-
 Before the events helper posts an event your code emits to the request's events
 callback, it runs `CutSecrets` over the detail with every secret value of the
 request. The handler puts those values in the `Secrets` field of
