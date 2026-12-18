@@ -219,10 +219,11 @@ jobs:
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
 ```
 
-This call, like every example call in this guide, passes no
-`credential-runs-on`, so it also needs the
-`CREDENTIAL_RUNS_ON` variable, or its first job, `credential-runner`, stops the
-run. The paragraphs on `runs-on` below say what to set it to.
+This call, like every full example call in this guide, passes no
+`credential-runs-on` input to name a runner for the jobs holding a credential.
+So beside `runs-on` it needs the `CREDENTIAL_RUNS_ON` variable, or its first
+job, `credential-runner`, stops the run. The paragraphs on `runs-on` below say
+what to set it to.
 
 The `permissions` block grants the most the workflow's jobs may use, because
 a called job gets no more than its caller grants. GitHub refuses to start the
@@ -316,14 +317,15 @@ credential starts in four cases:
 - The value it takes is not JSON.
 - The value names no runner, such as `null`, `[]` or a label with a space in
   it.
-- The value is neither equal to the variable's value, as the same JSON with
-  spacing aside, nor a hosted label: one label alone, such as
-  `["ubuntu-latest"]` or `["ubuntu-24.04"]`. Any other label, such as
-  `["ubuntu-24.04-arm"]`, passes only when the variable holds exactly that
-  value.
+- The value is neither a hosted label nor equal to the variable's value. A
+  hosted label is `ubuntu-latest`, or `ubuntu-` followed by a version of two
+  digits, a dot and two digits, such as `ubuntu-24.04`, given alone or as a list of that one label, such as
+  `["ubuntu-latest"]`. Equal means the same JSON, with spacing and key order
+  aside. Any other label, such as `["ubuntu-24.04-arm"]`, passes only when the
+  variable holds the same value.
 
-So a call can send these jobs to a hosted runner or to the runner your
-organisation accepted in the variable, and nowhere else.
+So a call can send these jobs to a hosted runner or to the runner whoever set
+the variable chose, and nowhere else.
 
 ```yaml
     with:
