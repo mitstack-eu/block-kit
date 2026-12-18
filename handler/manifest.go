@@ -36,6 +36,9 @@ type manifestDeclarations struct {
 	verifyOnly bool
 }
 
+// Release names the block and version the manifest declares, which a copy names when it enrols.
+func (h *Handler) Release() (blockID, version string) { return h.audience, h.version }
+
 func readManifestDeclarations(manifest []byte) (manifestDeclarations, error) {
 	m, err := contract.ParseManifest(manifest)
 	if err != nil {

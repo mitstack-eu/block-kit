@@ -257,9 +257,6 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.Serve(w, r) }
 
-// Release names the block and version the manifest declares, which a copy names when it enrols.
-func (h *Handler) Release() (blockID, version string) { return h.audience, h.version }
-
 func (h *Handler) webhookDeps() webhook.Deps {
 	return webhook.Deps{
 		JWKSURL:    h.jwksURL,
