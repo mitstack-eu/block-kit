@@ -298,8 +298,9 @@ to `["ubuntu-latest"]` to run them on GitHub's hosted runner.
 
 `credential-runs-on` is optional and names, in the same form, a runner for
 those jobs in place of the variable. The first job, `credential-runner`, runs
-on GitHub's hosted runner and holds nothing. It fails the run before any job
-holding a credential starts in three cases:
+the kit's `scripts/credential-runner.sh` on GitHub's hosted runner, holding no
+secret and no write. It fails the run before any job holding a credential
+starts in three cases:
 
 - Neither the input nor the variable is set.
 - The runner is not JSON.
