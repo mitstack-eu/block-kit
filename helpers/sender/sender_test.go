@@ -43,7 +43,6 @@ type testOperator struct {
 
 var nonces atomic.Int64
 
-// newPlainOperator is a test operator over one fake resource that observes itself.
 func newPlainOperator(t *testing.T, mutate ...func(*handler.Config)) *testOperator {
 	fake := &kittest.FakeResource{}
 	return newTestOperator(t, fake, fake, mutate...)
@@ -283,7 +282,6 @@ func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeA
 
 const clusterToken, rotatedClusterToken = "cluster-token-first", "cluster-token-rotated"
 
-// tokenFile writes token where a cluster mounts a program's token, and answers the file's path.
 func tokenFile(t *testing.T, token string) string {
 	path := filepath.Join(t.TempDir(), "token")
 	require(t, os.WriteFile(path, []byte(token+"\n"), 0o600) == nil, "writing the token file %s", path)

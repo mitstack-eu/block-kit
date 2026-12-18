@@ -37,7 +37,7 @@ type taken struct {
 	enrolment         string
 }
 
-// fakePlatform stands in for the platform's agent routes, which no kit fake models yet: it enrols with the codes and cluster tokens it holds, verifies each copy token, hands out the jobs a test places and records every message.
+// fakePlatform stands in for the platform's agent routes: it enrols with the codes and cluster tokens it holds, verifies each copy token, hands out the jobs a test places and records every message.
 type fakePlatform struct {
 	t   *testing.T
 	srv *httptest.Server
