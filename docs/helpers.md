@@ -411,8 +411,9 @@ so a wiring that could never enrol by token fails at its first start.
 
 An operator that runs its own server instead starts `sender.Run(ctx, h, cfg)`
 beside it, with `h` the kit's handler, which names its release, and `cfg` from
-`sender.ConfigFromEnv(os.Getenv)`. `sender.Run`
-cancels the jobs in flight as soon as `ctx` ends.
+`sender.ConfigFromEnv(os.Getenv)`. `sender.Run` blocks until `ctx` ends or
+the sender stops, so start it in its own goroutine. It cancels the jobs in flight as soon as `ctx`
+ends.
 
 An org is the account on mitstack that owns your block, and each person in it
 holds a role. An org admin is a person whose role in the block's org is owner

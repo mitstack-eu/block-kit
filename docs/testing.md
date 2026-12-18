@@ -633,11 +633,11 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 
 ### Proving main fetches its jobs only once enrolled
 
-`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts the
-sender, the part of `helpers/sender` that enrols a copy and fetches its jobs,
-beside its server, on the routes it serves, as the helpers
-guide's section on [starting the sender](helpers.md#starting-the-sender) sets
-out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
+The sender is the part of `helpers/sender` that enrols a copy and fetches its
+jobs. `kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
+the sender in the same process as its server, and answers each fetched job
+through the same routes that answer the platform's calls. The helpers guide's
+section on [starting the sender](helpers.md#starting-the-sender) shows how. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
 is one running instance of an operator release, an
 [enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
 is the platform's record that a copy may fetch its block's requests, and each
@@ -649,7 +649,7 @@ result. The check stands in for those routes with a test server of its own,
 and starts your test binary three times as a separate process that runs your
 `main`:
 
-1. With no enrolment code, it signs your call with the key you name as
+1. With no enrolment code and no token file, it signs your call with the key you name as
    `Signer` and posts it to `/hook`, the route your `main` serves the
    platform's calls on, and keeps the answer.
    `main` must write the sender's line `sender: no enrolment` and open no
