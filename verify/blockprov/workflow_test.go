@@ -270,7 +270,7 @@ func TestWorkflow_Structure(t *testing.T) {
 	}
 	cases := []struct{ name, got, want string }{
 		{"it is a reusable workflow whose caller names the runner, since runs-on is required and has no default", field("on.workflow_call.inputs.runs-on.required") + " " + field("on.workflow_call.inputs.runs-on.default"), "true <absent>"},
-		{"publish needs both conformance jobs, both checks and the Go template's call, so a red check never starts it", field("jobs.publish.needs"), "[conformance, opentofu-conformance, secrets, scripts, go]"},
+		{"publish needs both conformance jobs, both checks, the Go template's call and the credential runner gate, so a red check never starts it", field("jobs.publish.needs"), "[credential-runner, conformance, opentofu-conformance, secrets, scripts, go]"},
 		{"the OpenTofu conformance job runs for an OpenTofu-only block alone, and after a failed base image job too, so its check reads failed and never skipped", ifOf(field("jobs.opentofu-conformance.if")), "!cancelled() && inputs.opentofu-only"},
 		{"the OpenTofu conformance job waits for the base image", field("jobs.opentofu-conformance.needs"), "base-image"},
 		{"the base image job runs for an OpenTofu-only block alone", ifOf(field("jobs.base-image.if")), "inputs.opentofu-only"},
