@@ -328,6 +328,8 @@ func startMain(addr string, settings []string) (mainProcess, error) {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = settingsOver(os.Environ(), settings)
 	cmd.Stdout, cmd.Stderr = output, output
+	// A child main started keeps the output pipes open past main's exit, so Wait stops waiting on them after a second.
+	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		return mainProcess{}, fmt.Errorf("starting the block's main: %w", err)
 	}

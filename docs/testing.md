@@ -642,21 +642,25 @@ is one running instance of your block, an
 is the platform's record that a copy may fetch its block's requests, and each
 request it fetches is a
 [job](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#job).
-The check stands in for the platform's agent routes with a test server of its
-own, and starts your test binary twice as a separate process that runs your
+The sender reaches the platform on three agent routes: `/v1/agent/enrol` to
+enrol, `/v1/agent/fetch` to fetch a job and `/v1/agent/send` to send back its
+result. The check stands in for those routes with a test server of its own,
+and starts your test binary twice as a separate process that runs your
 `main`:
 
-1. With no enrolment code, it sends your call to `/hook` and keeps the answer.
-   `main` must write the sender's line `sender: no enrolment` and send no
-   request to the agent routes.
+1. With no enrolment code, it signs your call and posts it to `/hook`, the
+   route your `main` serves the platform's calls on, and keeps the answer.
+   `main` must write the sender's line `sender: no enrolment` and open no
+   connection to the agent routes, a failed one included.
 2. With an enrolment code, the stand-in hands your call out as a job. `main`
-   must enrol, fetch the job and send back the answer `/hook` gave in the
-   first run.
+   must enrol with that code, fetch the job with a bearer token, and send back
+   the answer `/hook` gave in the first run, naming the job it fetched.
 
-It returns the first run's status and body, so your test can compare them with
-what your handler answers the same call. Your `TestMain` must call
-`kittest.RunMainWhenAsked(main)` first, as for the egress check. Fill
-`FetchingProcess` with:
+The check fails when `/hook` answers 401 or 403, since `main` then does not
+trust `Signer` and the second run proves nothing. It returns the first run's
+status and body, so your test can compare them with what your handler answers
+the same call. Your `TestMain` must call `kittest.RunMainWhenAsked(main)`
+first, as for the egress check. Fill `FetchingProcess` with:
 
 - `ListenSetting`, the setting `main` reads its listen address from, which
   `main` must log once it listens there;
@@ -665,15 +669,23 @@ what your handler answers the same call. Your `TestMain` must call
   set `main` must trust through `Env`;
 - `Operation` and `Body`, the call's verb and its signed body.
 
+In this example, `MITSTACK_JWKS_URL` is the setting your `main` reads the
+platform's key set from, and `signer.JWKSServer(t)` serves the key set
+holding `signer`'s key:
+
 ```go
 signer := kittest.NewSigner(t, "kid-example", 7)
+body := []byte(`{"operation":"subscribe","subscriptionId":"sub-example"}`)
 status, answer := kittest.AssertFetchesJobsOnlyOnceEnrolled(t, kittest.FetchingProcess{
 	ListenSetting: "LISTEN_ADDR",
 	Env:           []string{"MITSTACK_JWKS_URL=" + signer.JWKSServer(t)},
 	Signer:        signer,
 	Operation:     "subscribe",
-	Body:          subscribeBody,
+	Body:          body,
 })
+if status != http.StatusOK || !strings.Contains(string(answer), `"subscriptionId":"sub-example"`) {
+	t.Errorf("main answered the subscribe %d %s; want 200 naming the subscription", status, answer)
+}
 ```
 
 The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE` and

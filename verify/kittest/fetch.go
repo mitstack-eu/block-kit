@@ -2,9 +2,12 @@ package kittest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,12 +20,15 @@ import (
 	"time"
 )
 
-// The routes a copy's sender calls on the platform, and the line it writes when it stands aside.
+// The routes a copy's sender calls on the platform, the line it writes when it stands aside, and the one job the stand-in hands out.
 const (
-	agentEnrolPath   = "/v1/agent/enrol"
-	agentFetchPath   = "/v1/agent/fetch"
-	agentSendPath    = "/v1/agent/send"
-	senderStandsDown = "sender: no enrolment"
+	agentEnrolPath     = "/v1/agent/enrol"
+	agentFetchPath     = "/v1/agent/fetch"
+	agentSendPath      = "/v1/agent/send"
+	senderStandsDown   = "sender: no enrolment"
+	agentEnrolmentCode = "kittest-enrolment-code"
+	agentJob           = "kittest-job"
+	agentClaim         = 1
 )
 
 // FetchingProcess says how AssertFetchesJobsOnlyOnceEnrolled runs a block's own main and what call, signed by Signer, it makes to /hook.
@@ -34,9 +40,7 @@ type FetchingProcess struct {
 	Body          []byte
 }
 
-// AssertFetchesJobsOnlyOnceEnrolled runs the block's main with no enrolment, where it must answer the call on /hook, stand its
-// sender aside and send nothing to the platform's agent routes, then with an enrolment code, where it must enrol, fetch the same
-// call as a job and send back the answer /hook gave. It returns that answer, for a test to compare with its handler's own.
+// AssertFetchesJobsOnlyOnceEnrolled fails a block whose main, with no enrolment, calls the agent routes or starts no sender, or, given an enrolment code, does not fetch the call as a job and send back the answer /hook gave, and returns that answer for a test to compare with its handler's own.
 func AssertFetchesJobsOnlyOnceEnrolled(tb testing.TB, p FetchingProcess) (int, []byte) {
 	tb.Helper()
 	if os.Getenv(runMainSetting) == runMainValue {
@@ -46,6 +50,10 @@ func AssertFetchesJobsOnlyOnceEnrolled(tb testing.TB, p FetchingProcess) (int, [
 		tb.Fatal("FetchingProcess needs ListenSetting, the setting main reads its listen address from, and Signer, the key that signs the call and the job")
 	}
 	status, answer, answered := answersUnenrolled(tb, p)
+	if answered && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		tb.Errorf("/hook answered %d to the call Signer signed, so main does not trust Signer and the check proves nothing; give main Signer's key set through Env", status)
+		return status, answer
+	}
 	if answered {
 		fetchesEnrolled(tb, p, status, answer)
 	}
@@ -54,56 +62,62 @@ func AssertFetchesJobsOnlyOnceEnrolled(tb testing.TB, p FetchingProcess) (int, [
 
 func answersUnenrolled(tb testing.TB, p FetchingProcess) (int, []byte, bool) {
 	tb.Helper()
-	platform := startAgentPlatform(nil)
+	platform := startAgentPlatform(nil, "")
 	defer platform.srv.Close()
 	process, base, started := startFetchingMain(tb, p, platform, "")
 	if !started {
 		return 0, nil, false
 	}
-	defer process.stop()
 	status, answer, answered := callHook(tb, base, p)
 	if !process.output.await(senderStandsDown, mainListenLimit) {
 		tb.Errorf("the block's main with no enrolment did not write %q within %s, so it starts no sender beside its server; it wrote: %s",
 			senderStandsDown, mainListenLimit, process.output)
 	}
-	if reached := platform.requests(); len(reached) > 0 {
-		tb.Errorf("the block's main with no enrolment called the platform's agent routes %v; want none", reached)
+	process.stop()
+	if opened := platform.connectionCount(); opened > 0 {
+		tb.Errorf("the block's main with no enrolment opened %d connection(s) to the platform's agent routes, reaching %v; want none", opened, platform.requests())
 	}
 	return status, answer, answered
 }
 
 func fetchesEnrolled(tb testing.TB, p FetchingProcess, status int, answer []byte) {
 	tb.Helper()
-	job, err := json.Marshal(map[string]any{"job": "kittest-job", "claim": 1, "operation": p.Operation, "body": p.Body,
+	job, err := json.Marshal(map[string]any{"job": agentJob, "claim": agentClaim, "operation": p.Operation, "body": p.Body,
 		"keyId": p.Signer.Kid, "signature": p.Signer.SignBody(p.Body)})
 	if err != nil {
 		tb.Errorf("encoding the job: %v", err)
 		return
 	}
-	platform := startAgentPlatform(job)
+	platform := startAgentPlatform(job, agentEnrolmentCode)
 	defer platform.srv.Close()
-	process, _, started := startFetchingMain(tb, p, platform, "kittest-enrolment-code")
+	process, _, started := startFetchingMain(tb, p, platform, agentEnrolmentCode)
 	if !started {
 		return
 	}
-	defer process.stop()
 	var result agentResult
 	select {
 	case result = <-platform.results:
 	case <-time.After(mainListenLimit):
-		tb.Errorf("the block's main given an enrolment code sent no job result within %s; the agent routes it called: %v. It wrote: %s",
-			mainListenLimit, platform.requests(), process.output)
+		tb.Errorf("the block's main given an enrolment code sent no job result within %s; the agent routes it called: %v, refusing %v. It wrote: %s",
+			mainListenLimit, platform.requests(), platform.refusals(), process.output)
+		process.stop()
 		return
 	}
+	process.stop()
 	if reached := platform.requests(); len(reached) < 2 || !slices.Equal(reached[:2], []string{agentEnrolPath, agentFetchPath}) {
 		tb.Errorf("the block's main given an enrolment code called the agent routes %v; want it to enrol and then fetch", reached)
+	}
+	if refused := platform.refusals(); len(refused) > 0 {
+		tb.Errorf("the stand-in platform refused what the block's main sent: %s", strings.Join(refused, "; "))
+	}
+	if result.Job != agentJob || result.Claim != agentClaim {
+		tb.Errorf("the job's result named job %q claim %d; want job %q claim %d", result.Job, result.Claim, agentJob, agentClaim)
 	}
 	if result.Status != status || !sameAnswer(result.Body, answer) {
 		tb.Errorf("the job's result was %d %s; want the answer /hook gave the same call, %d %s", result.Status, result.Body, status, answer)
 	}
 }
 
-// startFetchingMain starts main pointed at platform, trusting its certificate, with code as its enrolment code.
 func startFetchingMain(tb testing.TB, p FetchingProcess, platform *agentPlatform, code string) (mainProcess, string, bool) {
 	tb.Helper()
 	dir, err := os.MkdirTemp("", "kittest-fetch-")
@@ -135,7 +149,9 @@ func startFetchingMain(tb testing.TB, p FetchingProcess, platform *agentPlatform
 
 func callHook(tb testing.TB, base string, p FetchingProcess) (int, []byte, bool) {
 	tb.Helper()
-	req, err := http.NewRequest(http.MethodPost, base+"/hook", bytes.NewReader(p.Body))
+	ctx, cancel := context.WithTimeout(context.Background(), mainListenLimit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/hook", bytes.NewReader(p.Body))
 	if err != nil {
 		tb.Errorf("building the call to /hook: %v", err)
 		return 0, nil, false
@@ -165,42 +181,71 @@ func sameAnswer(a, b []byte) bool {
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }
 
-// agentPlatform stands in for the platform's agent routes: it enrols any code, hands its one job out once, holds each later
-// fetch until the copy goes, and records the path of every request.
+// agentPlatform stands in for the platform's agent routes: it hands its one job out once, holds each later fetch until the
+// copy goes, and records every connection and request, and as a refusal a wrong enrolment code, a fetch or send with no
+// bearer token, or a message it cannot read, serving on so the check can name every refusal. It leaves the token's
+// signature to the sender's own tests.
 type agentPlatform struct {
-	srv     *httptest.Server
-	mu      sync.Mutex
-	job     []byte
-	paths   []string
-	results chan agentResult
+	srv         *httptest.Server
+	code        string
+	mu          sync.Mutex
+	job         []byte
+	paths       []string
+	connections int
+	refused     []string
+	results     chan agentResult
 }
 
 type agentResult struct {
+	Job    string `json:"job"`
+	Claim  int    `json:"claim"`
 	Kind   string `json:"kind"`
 	Status int    `json:"status"`
 	Body   []byte `json:"body"`
 }
 
-func startAgentPlatform(job []byte) *agentPlatform {
-	p := &agentPlatform{job: job, results: make(chan agentResult, 1)}
-	p.srv = httptest.NewTLSServer(http.HandlerFunc(p.serve))
+func startAgentPlatform(job []byte, code string) *agentPlatform {
+	p := &agentPlatform{job: job, code: code, results: make(chan agentResult, 1)}
+	p.srv = httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
+	p.srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			p.mu.Lock()
+			p.connections++
+			p.mu.Unlock()
+		}
+	}
+	p.srv.StartTLS()
 	return p
 }
 
 func (p *agentPlatform) serve(w http.ResponseWriter, r *http.Request) {
-	raw, _ := io.ReadAll(r.Body)
 	p.mu.Lock()
 	p.paths = append(p.paths, r.URL.Path)
-	job := p.job
-	if r.URL.Path == agentFetchPath {
-		p.job = nil
-	}
 	p.mu.Unlock()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		p.refuse("a %s body it could not read: %v", r.URL.Path, err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.URL.Path != agentEnrolPath && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		p.refuse("%s with no bearer token", r.URL.Path)
+	}
 	switch r.URL.Path {
 	case agentEnrolPath:
+		var enrol struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(raw, &enrol) != nil || enrol.Code != p.code {
+			p.refuse("an enrolment code %q, where the copy was given %q", enrol.Code, p.code)
+		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"enrolmentId":"kittest-enrolment"}`))
 	case agentFetchPath:
+		p.mu.Lock()
+		job := p.job
+		p.job = nil
+		p.mu.Unlock()
 		if job == nil {
 			<-r.Context().Done()
 			w.WriteHeader(http.StatusNoContent)
@@ -210,7 +255,12 @@ func (p *agentPlatform) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(job)
 	case agentSendPath:
 		var msg agentResult
-		if json.Unmarshal(raw, &msg) == nil && msg.Kind == "result" {
+		if json.Unmarshal(raw, &msg) != nil {
+			p.refuse("a message it could not read: %q", raw)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if msg.Kind == "result" {
 			select {
 			case p.results <- msg:
 			default:
@@ -222,13 +272,30 @@ func (p *agentPlatform) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (p *agentPlatform) refuse(format string, args ...any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refused = append(p.refused, fmt.Sprintf(format, args...))
+}
+
 func (p *agentPlatform) requests() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.paths)
 }
 
-// await reports whether main's output holds text within limit, waking on each write.
+func (p *agentPlatform) refusals() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.refused)
+}
+
+func (p *agentPlatform) connectionCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.connections
+}
+
 func (o *namedOutput) await(text string, limit time.Duration) bool {
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
