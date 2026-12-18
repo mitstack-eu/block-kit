@@ -280,22 +280,34 @@ repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,
 Amazon's identifier for it.
 
-`runs-on` names the runner the workflow's jobs run on, as a JSON list of runner
-labels. It is required and has no default, so each caller chooses its runner.
-The example runs every job on `ubuntu-latest`, GitHub's hosted runner, which is
-free for a public repository. Set the repository variable
-`MITSTACK_CI_RUNS_ON` to such a list, as `["self-hosted", "linux"]`, to move
-every job onto your own runners.
+`runs-on` names the runner of every job that holds no credential, as a JSON
+list of runner labels. It is required and has no default, so each caller
+chooses its runner. The example runs those jobs on `ubuntu-latest`, GitHub's
+hosted runner, which is free for a public repository. Set the repository
+variable `MITSTACK_CI_RUNS_ON` to such a list, as `["self-hosted", "linux"]`,
+to move them onto your own runners.
 
-`credential-runs-on` is optional and names, in the same form, the runner of the
-jobs that hold a credential. Those jobs are `base-image`, `delivery`,
-`platform-verdict`, `attest`, `publish` and the template's `source`, `push`
-and `sign`. Each one reads a secret, such as
-the platform token or the board token, or is granted a write, such as the
-identity token that signs a release. A runner pool shared with other
-repositories runs their jobs beside yours. This input lets your checks use
-such a pool while the jobs holding a credential run on a runner of their own.
-Leave it out and every job runs on `runs-on`.
+The jobs that hold a credential never run on `runs-on`. Those jobs are
+`base-image`, `delivery`, `platform-verdict`, `attest`, `publish` and the
+template's `source`, `push` and `sign`. Each one reads a secret, such as the
+platform token or the board token, or is granted a write, such as the identity
+token that signs a release. A runner pool shared with other repositories runs
+their jobs beside yours, so these jobs run where your organisation or
+repository variable `CREDENTIAL_RUNS_ON` points, in the same JSON form. Set it
+to `["ubuntu-latest"]` to run them on GitHub's hosted runner.
+
+`credential-runs-on` is optional and names, in the same form, a runner for
+those jobs in place of the variable. The first job, `credential-runner`, runs
+on GitHub's hosted runner and holds nothing. It fails the run before any job
+holding a credential starts in three cases:
+
+- Neither the input nor the variable is set.
+- The runner is not JSON.
+- The runner is neither a single `ubuntu-` label GitHub hosts nor the
+  variable's own value.
+
+So a call can send these jobs to a hosted runner or to the runner your
+organisation accepted in the variable, and nowhere else.
 
 ```yaml
     with:
