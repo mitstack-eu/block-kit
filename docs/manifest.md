@@ -687,6 +687,7 @@ snapshot to `handler.New` as `Config.Types`.
 | `parts` | The objects that exist only to serve one resource of the type, such as the push role of an ECR repository, each with its `type` and `count`, the most one resource holds |
 | `endsWithSubscription` | The resource's absence cannot be observed, so it ends when the block's unsubscribe succeeds |
 | `providerHoldsNothing` | The resource is a record its block hands out, such as a runner label, and no provider holds an object of it, so no lister lists one |
+| `health` | How fresh the platform keeps its reading of a resource of the type: it reads the resource again within that time. Written as `"health": {"freshness": "6h"}`. Its `freshness` is a Go duration, such as `"90m"` or `"6h"`, which `SnapshotType.FreshnessLimit` reads, and a validate's answer sets each present resource's `nextReadAt` that long after the handler read it, as [What the answer carries](handler.md#what-the-answer-carries) explains. `ParseTypeSnapshot` refuses a `freshness` that is no positive duration. A type with no `health` takes the platform's default of one hour |
 
 `endsWithSubscription` marks a type such as `github.scaffold-contribution`,
 the starter files a block commits into the app's repository. They stay in the

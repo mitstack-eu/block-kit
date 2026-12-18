@@ -81,6 +81,7 @@ func requestContext(ctx context.Context, req contract.Request) context.Context {
 		Operation:      req.Operation,
 		IdempotencyKey: req.IdempotencyKey,
 		Callback:       callback,
+		Secrets:        req.SecretValues().All(),
 	})
 }
 
@@ -188,10 +189,14 @@ func panicValueForLog(p any, secrets []string) string {
 
 // emitVerbEvent emits none for validate, since ProbeHealth dispatches validate in answer to a terminal event and a completed one would loop, nor for an issue, a verify-connection or a lease, which change nothing the subscription's events record.
 //
-// It emits no start event because the event log's partial unique index on (subscriptionId, idempotencyKey) would drop the terminal event under a start event that took its slot.
+// It emits no start event because the event log's partial unique index on (subscriptionId, idempotencyKey) would drop the terminal event under a start event that took its slot, and cuts no secret value from resp again, since resp is already scrubbed and a second cut would mask a refusal's class.
 func (h *Handler) emitVerbEvent(ctx context.Context, operation string, status int, resp contract.Response, settled bool) {
 	if answersFresh(operation) {
 		return
+	}
+	if env, ok := events.EnvelopeFrom(ctx); ok {
+		env.Secrets = nil
+		ctx = events.WithEnvelope(ctx, env)
 	}
 	if status >= 200 && status < 300 {
 		if !settled {

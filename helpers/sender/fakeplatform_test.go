@@ -49,12 +49,15 @@ type fakePlatform struct {
 	handedOut        int
 	answered         int
 	fetchedWhileFull bool
-	// fetchAnswers answers the first fetches with these statuses, at once, before handing out any job.
-	fetchAnswers []int
-	refuse       map[string][]int
-	moved        string
-	held         int
-	released     *sync.Cond
+	// fetchAnswers and enrolAnswers answer the first fetches or enrolments with these statuses, at once, a 429 naming retryAfter.
+	fetchAnswers, enrolAnswers []int
+	retryAfter                 string
+	refuse                     map[string][]int
+	// renewHold, when set, holds each renewal until the test closes it, telling renewsHeld as one arrives.
+	renewHold, renewsHeld chan struct{}
+	moved                 string
+	held                  int
+	released              *sync.Cond
 
 	jobs     chan fakeJob
 	fetches  chan struct{}
@@ -154,6 +157,7 @@ func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == p.moved:
 		http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+	case r.URL.Path == "/v1/agent/enrol" && p.answeredAtOnce(w, &p.enrolAnswers):
 	case r.URL.Path == "/v1/agent/enrol":
 		p.enrol(w, rec.body)
 	case rec.enrolment == "":
@@ -161,10 +165,25 @@ func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/agent/fetch":
 		p.fetch(w, r)
 	case r.URL.Path == "/v1/agent/send":
-		p.send(w, rec.body)
+		p.send(w, r, rec.body)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (p *fakePlatform) answeredAtOnce(w http.ResponseWriter, answers *[]int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(*answers) == 0 {
+		return false
+	}
+	status := (*answers)[0]
+	*answers = (*answers)[1:]
+	if status == http.StatusTooManyRequests && p.retryAfter != "" {
+		w.Header().Set("Retry-After", p.retryAfter)
+	}
+	w.WriteHeader(status)
+	return true
 }
 
 func (p *fakePlatform) enrol(w http.ResponseWriter, body map[string]any) {
@@ -188,10 +207,6 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	if p.handedOut-p.answered >= sender.MaxJobs {
 		p.fetchedWhileFull = true
 	}
-	var answer int
-	if len(p.fetchAnswers) > 0 {
-		answer, p.fetchAnswers = p.fetchAnswers[0], p.fetchAnswers[1:]
-	}
 	p.held++
 	p.mu.Unlock()
 	defer func() {
@@ -201,8 +216,7 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 	}()
 	p.fetches <- struct{}{}
-	if answer != 0 {
-		w.WriteHeader(answer)
+	if p.answeredAtOnce(w, &p.fetchAnswers) {
 		return
 	}
 	select {
@@ -220,8 +234,16 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *fakePlatform) send(w http.ResponseWriter, body map[string]any) {
+func (p *fakePlatform) send(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	kind, _ := body["kind"].(string)
+	if kind == "renew" && p.renewHold != nil {
+		p.renewsHeld <- struct{}{}
+		select {
+		case <-p.renewHold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	p.mu.Lock()
 	var answer int
 	if q := p.refuse[kind]; len(q) > 0 {
@@ -231,6 +253,9 @@ func (p *fakePlatform) send(w http.ResponseWriter, body map[string]any) {
 	}
 	p.mu.Unlock()
 	if answer != 0 {
+		if answer == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", p.retryAfter)
+		}
 		http.Error(w, `{"error":"refused"}`, answer)
 		return
 	}

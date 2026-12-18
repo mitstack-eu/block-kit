@@ -279,8 +279,10 @@ func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeA
 // chattyResource reports progress naming a secret value its request carries, as a careless block might.
 type chattyResource struct{ *kittest.FakeResource }
 
+const chattyCut = "the bearer of the code sent Bearer [REDACTED], connecting with [REDACTED] now"
+
 func (r chattyResource) Ensure(ctx context.Context, d contract.Desired) error {
-	_ = events.EmitProgress(ctx, "connecting with "+d.SecretInputs["dbPassword"]+" now")
+	_ = events.EmitProgress(ctx, "the bearer of the code sent Bearer abc1234, connecting with "+d.SecretInputs["dbPassword"]+" now")
 	return r.FakeResource.Ensure(ctx, d)
 }
 
@@ -294,8 +296,8 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	progress := platform.nextMessage("progress")
 
-	if progress["text"] != "connecting with [REDACTED] now" || progress["job"] != "job_1" || progress["claim"] != 1.0 {
-		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, "connecting with [REDACTED] now")
+	if progress["text"] != chattyCut || progress["job"] != "job_1" || progress["claim"] != 1.0 {
+		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
 	}
 	for _, r := range platform.requests("/v1/agent/send") {
 		kittest.AssertNoSecret(t, "a message the copy sent", string(r.raw), secret)
@@ -357,7 +359,7 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 
 func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSentAgain(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.refuse = map[string][]int{"result": {http.StatusServiceUnavailable}}
+	platform.refuse, platform.retryAfter = map[string][]int{"result": {http.StatusServiceUnavailable, http.StatusTooManyRequests}}, "7"
 	held := newHeldResource()
 	op := newTestOperator(t, held, held.FakeResource)
 	clock := newFakeClock()
@@ -374,6 +376,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 	}
 	held.release <- struct{}{}
 	clock.fire(t, sender.FirstBackOff)
+	clock.fire(t, 7*time.Second)
 	result := platform.nextMessage("result")
 
 	for i, r := range renewals {
@@ -500,8 +503,8 @@ func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) 
 	}
 }
 
-func TestRun_AFetchAnswered503403429OrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *testing.T) {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusForbidden, http.StatusTooManyRequests, http.StatusNoContent} {
+func TestRun_AFetchAnswered503Or429NamingNoWaitOrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests, http.StatusNoContent} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
 			platform.fetchAnswers = []int{status}
@@ -520,6 +523,152 @@ func TestRun_AFetchAnswered503403429OrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t
 			require(t, before == 1, "the copy made %d fetches before its back-off ended; want 1", before)
 		})
 	}
+}
+
+func TestRun_AFetchOrEnrolmentAnswered429WaitsTheSecondsItNamesUpToTheLongestWaitAndAsksAgain(t *testing.T) {
+	cases := []struct {
+		name, retryAfter string
+		fetch, enrol     []int
+		wait             time.Duration
+	}{
+		{"a fetch naming seven seconds", "7", []int{http.StatusTooManyRequests}, nil, 7 * time.Second},
+		{"an enrolment naming seven seconds", "7", nil, []int{http.StatusTooManyRequests}, 7 * time.Second},
+		{"a fetch naming a day waits the longest wait", "86400", []int{http.StatusTooManyRequests}, nil, sender.LongestRetryAfter},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := newFakePlatform(t, "code-1")
+			platform.fetchAnswers, platform.enrolAnswers, platform.retryAfter = tc.fetch, tc.enrol, tc.retryAfter
+			fake := &kittest.FakeResource{}
+			clock := newFakeClock()
+			cfg := platform.config("code-1", keyFile(t))
+			cfg.Clock = clock
+
+			startSender(t, newTestOperator(t, fake, fake).h, cfg)
+			clock.fire(t, tc.wait)
+			platform.awaitFetches(len(tc.fetch) + 1)
+
+			enrols := len(platform.requests("/v1/agent/enrol"))
+			require(t, enrols == len(tc.enrol)+1, "the copy enrolled %d times; want %d, asking again once the wait ended", enrols, len(tc.enrol)+1)
+		})
+	}
+}
+
+func TestRun_AFetchAnswered403EndsTheRunWithErrReleaseNotAdmittedAndLogsWhy(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	platform.fetchAnswers = []int{http.StatusForbidden}
+	fake := &kittest.FakeResource{}
+	cfg := platform.config("code-1", keyFile(t))
+	logged := captureLog(&cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := sender.Run(ctx, newTestOperator(t, fake, fake).h, cfg)
+
+	fetches := len(platform.requests("/v1/agent/fetch"))
+	require(t, errors.Is(err, sender.ErrReleaseNotAdmitted) && fetches == 1, "Run = %v after %d fetches; want ErrReleaseNotAdmitted after the one fetch", err, fetches)
+	require(t, logged.has("release", "verified"), "the copy logged %q; want a line saying the platform refuses its release as not verified", logged.all())
+}
+
+func TestRun_ARenewalThePlatformIsSlowToTakeDelaysNotTheNextOneTwentySecondsLater(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
+	held := newHeldResource()
+	op := newTestOperator(t, held, held.FakeResource)
+	clock := newFakeClock()
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Clock = clock
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+	renewalArrives := func(which string) {
+		t.Helper()
+		select {
+		case <-platform.renewsHeld:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s renewal did not reach the platform within five seconds", which)
+		}
+	}
+
+	startSender(t, op.h, cfg)
+	held.awaitStarted(t, 1)
+	clock.fire(t, sender.RenewEvery)
+	renewalArrives("first")
+	clock.fire(t, sender.RenewEvery)
+	renewalArrives("second, sent while the first was still held,")
+	close(platform.renewHold)
+	held.release <- struct{}{}
+
+	require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
+}
+
+func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimitAndItsSlotTakesTheNextJob(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	stuck := make(chan struct{})
+	var calls atomic.Int32
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	clock := newFakeClock()
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Clock = clock
+	for i := 1; i <= sender.MaxJobs; i++ {
+		platform.place(op.job(fmt.Sprintf("job_%d", i), op.body(map[string]any{"idempotencyKey": fmt.Sprintf("idem-%d", i), "answerWithin": 30})))
+	}
+	platform.place(op.job("job_next", op.body(map[string]any{"idempotencyKey": "idem-next"})))
+
+	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if calls.Add(1) <= sender.MaxJobs {
+			<-stuck
+		}
+	}), cfg)
+	t.Cleanup(func() { close(stuck) })
+	clock.fire(t, 30*time.Second)
+	status, body := resultOf(t, platform.nextMessage("result"))
+	next := platform.nextMessage("result")
+	nextStatus, _ := resultOf(t, next)
+
+	var resp contract.Response
+	require(t, status == http.StatusGatewayTimeout && json.Unmarshal(body, &resp) == nil && strings.Contains(resp.Error, "30s"),
+		"the job whose handler never answered was answered %d %s; want 504 with an error naming its 30s limit", status, body)
+	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
+}
+
+func TestRun_AHandlerThatReturnsAsItsContextEndsAtItsCallLimitIsAnswered504(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Clock = newFakeClock()
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+
+	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		http.Error(w, r.Context().Err().Error(), http.StatusInternalServerError)
+	}), cfg)
+	status, body := resultOf(t, platform.nextMessage("result"))
+
+	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), "1s"), "the handler that returned as its 1s limit ended was answered %d %s; want 504 naming the limit", status, body)
+}
+
+func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCallback(t *testing.T) {
+	const secret = "hunter2-database-password"
+	details := make(chan string, 4)
+	callback := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var ev struct{ Status, Detail string }
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		if ev.Status == "progress" {
+			details <- ev.Detail
+		}
+	}))
+	defer callback.Close()
+	fake := &kittest.FakeResource{}
+	op := newTestOperator(t, chattyResource{fake}, fake)
+
+	op.call(op.body(map[string]any{"secretInputs": map[string]any{"dbPassword": secret},
+		"eventsCallback": map[string]any{"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
+
+	var got string
+	select {
+	case got = <-details:
+	default:
+	}
+	require(t, got == chattyCut, "today's callback took progress %q; want %q", got, chattyCut)
 }
 
 func TestRun_AnAnswerThatRedirectsOrRefusesTheTokenEndsTheRunAndNoRedirectIsFollowed(t *testing.T) {

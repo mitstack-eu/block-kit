@@ -244,18 +244,29 @@ platform puts in every request. They do nothing when the request carries no
 callback.
 
 An event is advisory: the platform shows it, and no decision waits on it.
-`events.ScrubDetail` cuts each `key=value` or `key: value` pair whose key names
-a secret from a detail before the callback sends it.
 
-`events.CutSecrets(text, secrets...)` is the filter for a message a running
-operator sends the platform on its own, which [Fetching a copy's jobs from the
-platform](#fetching-a-copys-jobs-from-the-platform) describes. It cuts each
+`events.CutSecrets(text, secrets...)` is the one secret filter. It cuts each
 value of four characters or more you pass it, then each secret shape it knows,
-and returns how many cuts it made. The shapes are the `key=value` pairs
-`ScrubDetail` cuts, a bearer token, a JSON web token, a private key block, a
-GitHub, AWS, Stripe or Slack token, and the password in a URL. The callback
-keeps the narrower `ScrubDetail`, so an operator that does not fetch its own
-jobs sends the events it sent before.
+and returns how many cuts it made. The shapes are a `key=value` or `key: value`
+pair whose key names a secret, a bearer token, a JSON web token, a private key
+block, a GitHub, AWS, Stripe or Slack token, and the password in a URL. A word
+after "bearer" is kept as prose only when it is made of letters alone, holds
+fewer than 20 characters, and has no capital after its first letter. So "the
+bearer of the request" stays whole, while `Bearer abc1234` and
+`Bearer AbCdEfGhIj` are cut. A token of fewer than 20 small letters alone reads
+as a word and stays.
+
+`events.ScrubDetail(text)` is deprecated and runs `CutSecrets` with no secret
+values. It stays so an operator built against it still builds. Call
+`CutSecrets` in new code.
+
+Before the events helper posts an event your code emits to the request's events
+callback, it runs `CutSecrets` over the detail with every secret value of the
+request. The handler puts those values in the `Secrets` field of
+`events.Envelope`, the part of the request it places on the context for the
+events helper and the call log. A copy that fetches its own jobs, which [Fetching a
+copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
+describes, runs the same filter over each message it sends.
 
 Each event carries a `sequence`, a whole number the helper sets, so your code
 passes nothing for it. Every call the platform sends carries an idempotency
@@ -415,12 +426,19 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
 3. A job arrives as the signed body the lifecycle call would carry. The sender
    runs it through your handler inside the process, at `/hook`, or at `/logs`
    for a logs read. A logs read gets 10 seconds to answer, the same limit the
-   platform's own call to `/logs` has. A handler that panics answers 500.
-4. While the job runs, the sender renews its claim every 20 seconds. A claim
-   lasts 60 seconds from the last message the platform took, so a copy that
-   dies returns its jobs to the line within a minute. A copy whose messages
-   the platform has taken none of for 60 seconds stops the job, since the
-   platform hands it to another copy.
+   platform's own call to `/logs` has. Any other job gets the call limit its
+   request names, `contract.Request.CallLimit`, the time the platform waits
+   for that call. At that limit the handler's context ends, and the job is
+   answered 504 with an `error` naming the limit, since the platform has
+   stopped waiting. That holds whether the handler is still running or returns
+   as its context ends. The sender logs a handler that answers after its limit.
+   A handler that panics answers 500.
+4. While the job runs, the sender starts a renewal of its claim every 20
+   seconds, each on its own, so a renewal the platform is slow to take never
+   delays the next one. A claim lasts 60 seconds from the last message the
+   platform took, so a copy that dies returns its jobs to the line within a
+   minute. A copy whose messages the platform has taken none of for 60 seconds
+   stops the job, since the platform hands it to another copy.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
@@ -489,11 +507,17 @@ in on a resource's call outcome within a result.
 
 A fetch, an enrolment or a result that the network or a 5xx answer fails is
 asked again after a wait. The wait starts at one second and doubles up to a
-minute. A fetch answered 429 is asked again the same way. So is a fetch
-answered 403, which the platform gives while it holds no verified record of the
-copy's release. The sender logs each such answer with the platform's text, and
-the copy starts taking jobs once the platform has verified that release. A
-result is sent again only while its claim can still hold.
+minute. A fetch, an enrolment or a result answered 429 waits the seconds its
+`Retry-After` names, at most 15 minutes, `sender.LongestRetryAfter`, and then
+asks again. A 429 that names no wait backs off as a 5xx does. The sender logs
+each such answer with the platform's text. A result is sent again only while
+its claim can still hold.
+
+A 403 on a fetch ends `sender.Run` with `sender.ErrReleaseNotAdmitted`. The
+platform answers 403 while it does not accept the block release the copy runs
+for agent jobs, even though the copy's enrolment is valid, and no retry changes
+that. A 401, below, is the answer about the enrolment itself. The copy logs the
+platform's text, and you start it again once the platform accepts that release.
 
 A 401 on a fetch ends `sender.Run` with an error, since the copy's enrolment is
 gone. The copy logs that it needs a new enrolment code, and you then delete its

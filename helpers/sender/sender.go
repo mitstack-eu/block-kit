@@ -23,6 +23,8 @@ const (
 	TokenLifetime  = 10 * time.Minute
 	FirstBackOff   = time.Second
 	LongestBackOff = time.Minute
+	// LongestRetryAfter bounds the wait a 429's Retry-After names, so no answer holds a copy idle for longer.
+	LongestRetryAfter = 15 * time.Minute
 
 	fetchHold   = 50 * time.Second
 	callTimeout = 20 * time.Second
@@ -30,6 +32,9 @@ const (
 
 // ErrEnrolmentRefused is the platform refusing the enrolment code, which only a new code from the console answers.
 var ErrEnrolmentRefused = errors.New("the platform refused the enrolment code")
+
+// ErrReleaseNotAdmitted is a fetch answered 403: the platform holds no verified record of the copy's release, which no retry changes.
+var ErrReleaseNotAdmitted = errors.New("the platform refuses this copy's release, which has no verified release record")
 
 // Clock gives the loop its time and its waits, so a test runs a renewal or a back-off without waiting.
 type Clock interface {
@@ -129,7 +134,7 @@ type copyClient struct {
 	expires time.Time
 }
 
-// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, or on a back-off after an answer it could not use.
+// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, on the wait a 429 names, or on a back-off after another answer it could not use.
 func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
@@ -149,7 +154,9 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		case errors.Is(err, errRetry):
 			<-slots
 			c.cfg.Logf("sender: fetch: %v", err)
-			if !backOff.wait(ctx) {
+			var refusal busy
+			errors.As(err, &refusal)
+			if !backOff.wait(ctx, refusal.retryAfter) {
 				return nil
 			}
 			continue
@@ -159,7 +166,7 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		backOff.reset()
 		if j == nil {
 			<-slots
-			if c.cfg.Clock.Now().Sub(asked) < FirstBackOff && !backOff.wait(ctx) {
+			if c.cfg.Clock.Now().Sub(asked) < FirstBackOff && !backOff.wait(ctx, 0) {
 				return nil
 			}
 			continue
@@ -175,6 +182,14 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 
 var errRetry = errors.New("the platform could not answer")
 
+type busy struct {
+	retryAfter time.Duration
+	detail     string
+}
+
+func (b busy) Error() string { return b.detail }
+func (b busy) Unwrap() error { return errRetry }
+
 type backOff struct {
 	clock Clock
 	next  time.Duration
@@ -182,10 +197,15 @@ type backOff struct {
 
 func (b *backOff) reset() { b.next = 0 }
 
-func (b *backOff) wait(ctx context.Context) bool {
-	b.next = min(max(b.next*2, FirstBackOff), LongestBackOff)
+// wait waits the time the platform asked for, or, when it asked none, a back-off doubling from FirstBackOff to LongestBackOff.
+func (b *backOff) wait(ctx context.Context, asked time.Duration) bool {
+	d := asked
+	if d <= 0 {
+		b.next = min(max(b.next*2, FirstBackOff), LongestBackOff)
+		d = b.next
+	}
 	select {
-	case <-b.clock.After(b.next):
+	case <-b.clock.After(d):
 		return true
 	case <-ctx.Done():
 		return false

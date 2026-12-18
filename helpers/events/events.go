@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
@@ -24,7 +26,7 @@ type Callback struct {
 	Token string `json:"token"`
 }
 
-// Envelope is the subset of the operator's decoded request the emit helpers and the call log need, built by the operator so the kit never knows its request type.
+// Envelope is the subset of the operator's decoded request the emit helpers and the call log need, Secrets being the values cut from each event's detail, built by the operator so the kit never knows its request type.
 type Envelope struct {
 	SubscriptionID string
 	Resource       string
@@ -32,6 +34,7 @@ type Envelope struct {
 	Operation      string
 	IdempotencyKey string
 	Callback       *Callback
+	Secrets        []string
 }
 
 type envelopeKey struct{}
@@ -125,12 +128,13 @@ func emit(ctx context.Context, status, detail string) error {
 		return nil
 	}
 
+	detail, _ = CutSecrets(detail, env.Secrets...)
 	ev := operatorEvent{
 		SubscriptionID: env.SubscriptionID,
 		Token:          env.Callback.Token,
 		Operation:      env.Operation,
 		Status:         status,
-		Detail:         ScrubDetail(detail),
+		Detail:         detail,
 		IdempotencyKey: env.IdempotencyKey,
 		Sequence:       nextSequence(),
 	}
@@ -157,27 +161,45 @@ func emit(ctx context.Context, status, detail string) error {
 
 const redacted = "[REDACTED]"
 
-// secretShape is a secret a text is cut of with no value to look for: the part group names, the whole match when it is 0, gives way to with.
+// secretShape is a secret a text is cut of with no value to look for: the part group names, the whole match when it is 0, gives way to with, unless a shape's looksSecret judges that part a word.
 type secretShape struct {
-	pattern *regexp.Regexp
-	group   int
-	with    string
+	pattern     *regexp.Regexp
+	group       int
+	with        string
+	looksSecret func(string) bool
+}
+
+// shortestLetterBearer is where a word of letters alone stops reading as prose after the word bearer, as "the bearer of the code" does.
+const shortestLetterBearer = 20
+
+func looksLikeBearerToken(part string) bool {
+	word := strings.TrimRight(part, ".")
+	if len(part) >= shortestLetterBearer {
+		return true
+	}
+	_, size := utf8.DecodeRuneInString(word)
+	return strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) ||
+		strings.ContainsFunc(word[size:], unicode.IsUpper)
 }
 
 // secretShapes runs a private key block first, so no shorter shape splits one and leaves the rest readable.
 var secretShapes = []secretShape{
-	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), 0, redacted},
-	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(\S+?)@[^\s@/]+(?:[/\s]|$)`), 1, redacted},
-	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`), 0, redacted},
-	{regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}`), 0, redacted},
-	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), 0, redacted},
-	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), 0, redacted},
-	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0, redacted},
-	{regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)`), 1, redacted},
-	assignment,
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`), 0, redacted, nil},
+	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:(\S+?)@[^\s@/]+(?:[/\s]|$)`), 1, redacted, nil},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`), 0, redacted, nil},
+	{regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}`), 0, redacted, nil},
+	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), 0, redacted, nil},
+	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`), 0, redacted, nil},
+	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`), 0, redacted, nil},
+	{regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)`), 1, redacted, looksLikeBearerToken},
+	{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted, nil},
 }
 
-var assignment = secretShape{regexp.MustCompile(`(?i)(?:token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)\s*[:=](\s*\S+)`), 1, " " + redacted}
+// Deprecated: call CutSecrets, which ScrubDetail runs with no secret values for operators built against it.
+func ScrubDetail(text string) string {
+	out, _ := CutSecrets(text)
+	return out
+}
 
 // CutSecrets is the one secret filter: it cuts each of secrets the text holds, then each secret shape, and counts the cuts it made.
 func CutSecrets(text string, secrets ...string) (string, int) {
@@ -192,13 +214,13 @@ func CutSecrets(text string, secrets ...string) (string, int) {
 	return text, cuts
 }
 
-// cut leaves a part that already starts with the marker, so a value cut once is not counted again.
+// cut leaves a part that is the marker alone, so a value cut once is not counted again.
 func (s secretShape) cut(text string) (string, int) {
 	var out strings.Builder
 	var last, cuts int
 	for _, m := range s.pattern.FindAllStringSubmatchIndex(text, -1) {
 		start, end := m[2*s.group], m[2*s.group+1]
-		if start < 0 || strings.HasPrefix(strings.TrimSpace(text[start:end]), redacted) {
+		if start < 0 || strings.TrimSpace(text[start:end]) == redacted || (s.looksSecret != nil && !s.looksSecret(text[start:end])) {
 			continue
 		}
 		out.WriteString(text[last:start])
@@ -244,11 +266,4 @@ func CutWhole(msg *contract.Message) {
 			msg.Facts[name] = redacted
 		}
 	}
-}
-
-// ScrubDetail cuts only secret-shaped assignments from a detail for the events callback, so a copy with no enrolment sends the events it sent before CutSecrets existed.
-func ScrubDetail(detail string) string {
-	return assignment.pattern.ReplaceAllStringFunc(detail, func(match string) string {
-		return match[:strings.IndexAny(match, ":=")+1] + " " + redacted
-	})
 }
