@@ -351,10 +351,13 @@ the platform sends that release's jobs only to its copies, for good.
 
 ### Starting the sender
 
-The sender is the part of `helpers/sender` that enrols a copy and fetches its
-jobs, with copy, job and enrolment as
+A copy is one running process of your operator. A job is one signed lifecycle
+call that the platform hands to a copy to fetch, in place of sending it to
+`/hook`. An enrolment is the platform's record that a copy's key may fetch its
+release's jobs.
 [Fetching a copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
-defines them. Serve your routes through `sender.Serve`, from the package
+says more about each. The sender is the part of `helpers/sender` that enrols a
+copy and fetches its jobs. Serve your routes through `sender.Serve`, from the package
 `github.com/mitstack-eu/block-kit/helpers/sender`, which answers the platform's
 calls and starts the sender beside them. The sender answers each fetched job
 through the server's own handler, so a job gets the same answer as the same
