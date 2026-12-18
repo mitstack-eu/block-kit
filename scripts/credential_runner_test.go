@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestCredentialRunner_RefusesARunnerTheOrganisationHasNotAccepted(t *testing.T) {
+func TestCredentialRunner_PassesOnlyAHostedRunnerOrTheOrganisationsAcceptedOne(t *testing.T) {
 	const hosted, pool = `["ubuntu-latest"]`, `["self-hosted","shared-pool"]`
 	for _, c := range []struct{ name, requested, accepted, naming string }{
 		{name: "a caller passing runs-on alone, with the variable naming a hosted runner, passes", accepted: hosted},
@@ -23,6 +23,10 @@ func TestCredentialRunner_RefusesARunnerTheOrganisationHasNotAccepted(t *testing
 		{name: "a caller adding a label to a hosted one fails, since a job needs every label and no hosted runner carries the second", requested: `["ubuntu-latest","self-hosted"]`, accepted: hosted, naming: `["ubuntu-latest","self-hosted"]`},
 		{name: "a caller passing a label outside a JSON list fails naming it", requested: "ubuntu-latest", accepted: hosted, naming: "is no JSON"},
 		{name: "a variable that is no JSON, with no input, fails naming it", accepted: "shared-pool", naming: "is no JSON"},
+		{name: "a variable holding null, with no input, fails rather than matching itself", accepted: "null", naming: "the CREDENTIAL_RUNS_ON variable null is no runner"},
+		{name: "a caller passing an empty list beside the same variable fails, since no job runs on no label", requested: "[]", accepted: "[]", naming: "is no runner"},
+		{name: "a caller passing a hosted label with a trailing newline fails, since no runner carries that label", requested: `["ubuntu-latest\n"]`, accepted: hosted, naming: "is no runner"},
+		{name: "a caller passing a runner group with an empty name beside the same variable fails", requested: `{"group":""}`, accepted: `{"group":""}`, naming: "is no runner"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runBash(t, []string{"REQUESTED=" + c.requested, "ACCEPTED=" + c.accepted}, "credential-runner.sh")

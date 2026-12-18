@@ -720,7 +720,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// The jobs that read a secret or are granted a write run on credential-runs-on where a caller passes it, and else on the caller's CREDENTIAL_RUNS_ON variable, never on runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, attest and publish on a merge, and the Go template's jobs that hold its identity. Each needs the credential-runner gate, which runs on a runner GitHub hosts, holds no secret and no write, and checks out the kit alone. Every other job stays on runs-on, and a called workflow takes both labels as inputs.
+// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job stays on runs-on.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
 	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
@@ -735,8 +735,8 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
 		{"the gate runs on every event, on a runner GitHub hosts, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
 			"<absent> ubuntu-latest jobs.credential-runner.permissions.contents read"},
-		{"the gate checks out the kit alone, at the caller's kit-ref, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
-			"mitstack-eu/block-kit ${{ inputs.kit-ref }} false <absent>"},
+		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
+			"mitstack-eu/block-kit ${{ job.workflow_sha }} false <absent>"},
 		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
 			"bash block-kit/scripts/credential-runner.sh ${{ inputs.credential-runs-on }} ${{ vars.CREDENTIAL_RUNS_ON }}"},
 	}
