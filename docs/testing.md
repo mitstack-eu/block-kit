@@ -634,7 +634,8 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 ### Proving main fetches its jobs only once enrolled
 
 `kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts the
-sender beside its server, on the routes it serves, as the helpers
+sender, the part of `helpers/sender` that enrols a copy and fetches its jobs,
+beside its server, on the routes it serves, as the helpers
 guide's section on [starting the sender](helpers.md#starting-the-sender) sets
 out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
 is one running instance of an operator release, an
@@ -705,7 +706,8 @@ if status != http.StatusOK || !strings.Contains(string(answer), `"subscriptionId
 The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE`,
 `MITSTACK_SENDER_KEY_FILE` and `MITSTACK_PLATFORM_TOKEN_FILE` itself, and
 `SSL_CERT_FILE` so that `main` trusts the stand-in's certificate, so `Env` must
-leave those five out.
+leave those five out. `main` must read the four `MITSTACK_*` settings through
+`sender.ConfigFromEnv`, as the helpers guide's example does.
 
 ## Reading a manifest in a test
 

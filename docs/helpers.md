@@ -366,7 +366,8 @@ call to `/hook`.
 In the example below, `h` is the kit's handler from `handler.New`, and `routes`
 is your operator's own `http.ServeMux`, which sends `/hook` and `/logs` to `h`
 and answers `/healthz`. `ln` is your listener, and `ctx` ends when your process
-gets SIGTERM:
+gets SIGTERM. `Serve` runs `Server` on `Listener` itself, so do not call
+`Server.Serve` as well:
 
 ```go
 ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -400,15 +401,17 @@ A sender that stops, say on a refused enrolment, logs why and leaves the copy
 answering the platform's calls. When the listener fails, `Serve` stops as it
 does when `ctx` ends. It returns the listener's failure alone when everything
 in flight finished within `StopLimit`. When calls or jobs are still running as
-`StopLimit` passes, it joins the failure with an error naming that limit for
-each. Before it serves, `Serve` refuses a
+`StopLimit` passes, it joins the failure with an error naming that limit, one
+for the calls in flight and one for the fetched jobs, whichever still run.
+Before it serves, `Serve` refuses a
 `Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
 `StopLimit` above zero. It also refuses one where neither `Release` nor the
 server's handler nor `Config` names a release, even for a copy given a code,
 so a wiring that could never enrol by token fails at its first start.
 
 An operator that runs its own server instead starts `sender.Run(ctx, h, cfg)`
-beside it, with `h` the kit's handler, which names its release. `sender.Run`
+beside it, with `h` the kit's handler, which names its release, and `cfg` from
+`sender.ConfigFromEnv(os.Getenv)`. `sender.Run`
 cancels the jobs in flight as soon as `ctx` ends.
 
 An org is the account on mitstack that owns your block, and each person in it
@@ -434,8 +437,9 @@ from the manifest's id and version through its `Release` method. `Serve` asks
 `Serving.Release`, or else the server's handler, and `sender.Run` asks its
 handler argument. In both, `Config.BlockID` and `Config.Version` win when you
 set them. A mux or a middleware in front of the kit's handler has no `Release`
-method, so pass the kit's handler itself or set both fields; otherwise `Serve`
-and `sender.Run` refuse to start.
+method, so pass the kit's handler itself, as `Release` for `Serve` or as the
+handler argument for `sender.Run`, or set both fields; otherwise `Serve` and
+`sender.Run` refuse to start.
 
 A copy given both a code and a token file enrols by the code and leaves the
 token unused. A copy enrolling by token may leave `MITSTACK_SENDER_KEY_FILE`
