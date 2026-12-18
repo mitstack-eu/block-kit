@@ -77,7 +77,7 @@ func startSender(fetching, jobs context.Context, h http.Handler, cfg Config) <-c
 	go func() {
 		defer close(fetched)
 		err := run(fetching, jobs, h, cfg)
-		if err != nil && !(errors.Is(err, context.Canceled) && fetching.Err() != nil) {
+		if err != nil && (!errors.Is(err, context.Canceled) || fetching.Err() == nil) {
 			logf("sender: stopped, so this copy fetches no job until it restarts and answers only the platform's calls: %v", err)
 		}
 	}()
