@@ -84,11 +84,16 @@ func startSender(fetching, jobs context.Context, h http.Handler, cfg Config) <-c
 	return fetched
 }
 
+// awaitFetched looks at fetched again once the limit has passed, since select picks at random between ready cases and jobs that delivered before a passed limit did not fail.
 func (s Serving) awaitFetched(limit context.Context, fetched <-chan struct{}) error {
 	select {
 	case <-fetched:
-		return nil
 	case <-limit.Done():
+	}
+	select {
+	case <-fetched:
+		return nil
+	default:
 		return fmt.Errorf("sender: the jobs this copy fetched did not deliver their results within %s of the stop", s.StopLimit)
 	}
 }
