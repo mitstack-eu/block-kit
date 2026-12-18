@@ -102,10 +102,8 @@ func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *test
 
 func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsWhatStillRunsBesideTheFailure(t *testing.T) {
 	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
-	held, release := make(chan struct{}, 2), make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	hold := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { held <- struct{}{}; <-release })
-	ln, served := serve(context.Background(), t, sender.Serving{Server: server(hold), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 500 * time.Millisecond})
+	held := make(chan struct{}, 2)
+	ln, served := serve(context.Background(), t, sender.Serving{Server: server(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { held <- struct{}{}; <-t.Context().Done() })), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 500 * time.Millisecond})
 	platform.place(op.job("job_1", op.body(nil)))
 	go func() { _, _ = http.Post("http://"+ln.Addr().String()+"/hook", "application/json", nil) }()
 	<-held
@@ -127,6 +125,16 @@ func TestServe_AFailedListenerWithNothingInFlightEndsTheFetchingAndReturnsItsFai
 	err := <-served
 
 	require(t, err != nil && strings.Contains(err.Error(), "serving the platform's calls on") && !strings.Contains(err.Error(), "within 2s"), "Serve on a failed listener with nothing in flight = %v; want its failure alone, with no limit passed", err)
+}
+
+func TestServe_AStopWhoseCallOutlivesTheLimitReportsNoUndeliveredJobWhenTheJobsHaveDelivered(t *testing.T) {
+	for range 16 {
+		ctx, stop := context.WithCancel(t.Context())
+		ln, served := serve(ctx, t, sender.Serving{Server: server(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { stop(); <-t.Context().Done() })), Config: sender.Config{BlockID: "test-block", Version: "1.0.0"}, StopLimit: 10 * time.Millisecond})
+		go func() { _, _ = http.Post("http://"+ln.Addr().String()+"/hook", "application/json", nil) }()
+		err := <-served
+		require(t, err != nil && strings.Contains(err.Error(), "calls in flight did not answer") && !strings.Contains(err.Error(), "jobs this copy fetched"), "a stop whose call outlived the 10ms limit, with no job fetched, returned %v; want the call's limit alone", err)
+	}
 }
 
 func TestServe_AStopWhileTheCopyEnrolsLogsNoStoppedSender(t *testing.T) {
