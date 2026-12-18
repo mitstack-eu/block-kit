@@ -720,7 +720,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// The jobs that read a secret or are granted a write run on credential-runs-on where a caller passes it, and else on the caller's CREDENTIAL_RUNS_ON variable, never on runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, attest and publish on a merge, and the Go template's jobs that hold its identity. Each needs the credential-runner gate, which runs on a runner GitHub hosts, holds nothing and checks out nothing. Every other job stays on runs-on, and a called workflow takes both labels as inputs.
+// The jobs that read a secret or are granted a write run on credential-runs-on where a caller passes it, and else on the caller's CREDENTIAL_RUNS_ON variable, never on runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, attest and publish on a merge, and the Go template's jobs that hold its identity. Each needs the credential-runner gate, which runs on a runner GitHub hosts, holds no secret and no write, and checks out the kit alone. Every other job stays on runs-on, and a called workflow takes both labels as inputs.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
 	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
@@ -729,18 +729,16 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}"}
 	calledOn := map[bool]string{false: "${{ inputs.runs-on }} <absent>", true: "${{ inputs.runs-on }} ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}"}
 	needsGate := regexp.MustCompile(`(^|[\[ ,])` + gate + `([\], ]|$)`)
-	gateStep := stepOf(all, gate, "name", credentialGate)
-	checksOut := false
-	for key, v := range all {
-		checksOut = checksOut || strings.HasPrefix(key, "jobs."+gate+".steps.") && strings.HasSuffix(key, ".uses") && strings.HasPrefix(v, "actions/checkout@")
-	}
+	gateStep := stepOf(all, gate, "name", "Refuse a credential runner the organisation has not accepted")
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
-		{"the gate runs on every event, on a runner GitHub hosts, granted nothing", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + fieldOf(all, "jobs."+gate+".permissions"), "<absent> ubuntu-latest {}"},
-		{"the gate checks out nothing", strconv.FormatBool(checksOut), "false"},
-		{"the gate reads the caller's input and variable through the environment", fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
-			"${{ inputs.credential-runs-on }} ${{ vars.CREDENTIAL_RUNS_ON }}"},
+		{"the gate runs on every event, on a runner GitHub hosts, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"<absent> ubuntu-latest jobs.credential-runner.permissions.contents read"},
+		{"the gate checks out the kit alone, at the caller's kit-ref, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
+			"mitstack-eu/block-kit ${{ inputs.kit-ref }} false <absent>"},
+		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
+			"bash block-kit/scripts/credential-runner.sh ${{ inputs.credential-runs-on }} ${{ vars.CREDENTIAL_RUNS_ON }}"},
 	}
 
 	for _, path := range slices.Sorted(maps.Keys(all)) {
@@ -763,36 +761,6 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	}
 
 	checkFields(t, "publish-block.yml", "", cases)
-}
-
-const credentialGate = "Refuse a credential runner the organisation has not accepted"
-
-// The gate passes the runner a credential job would take, credential-runs-on or else the CREDENTIAL_RUNS_ON variable, only when it is a runner GitHub hosts or the variable's own value, and fails naming the value and the variable otherwise.
-func TestPublishBlockWorkflow_TheGateRefusesACredentialRunnerTheOrganisationHasNotAccepted(t *testing.T) {
-	const hosted, pool = `["ubuntu-latest"]`, `["self-hosted","shared-pool"]`
-	for _, c := range []struct{ name, requested, accepted, naming string }{
-		{name: "a caller passing runs-on alone, with the variable naming a hosted runner, passes", accepted: hosted},
-		{name: "a caller passing a hosted label beside the same variable passes", requested: hosted, accepted: hosted},
-		{name: "a caller passing a hosted label with no variable set passes", requested: hosted},
-		{name: "a caller passing a dated hosted label passes", requested: `["ubuntu-24.04"]`, accepted: hosted},
-		{name: "a caller passing the variable's own value passes, since the variable is where the organisation accepts a runner", requested: pool, accepted: pool},
-		{name: "a caller passing the variable's value spaced otherwise passes, since the two are compared as JSON", requested: `[ "self-hosted", "shared-pool" ]`, accepted: pool},
-		{name: "a caller passing runs-on alone, with the variable naming its own runner, passes", accepted: pool},
-		{name: "an organisation with no variable and a call with no input fails naming the missing variable", naming: "CREDENTIAL_RUNS_ON"},
-		{name: "a caller passing a runner the variable does not name fails naming the value and the variable", requested: pool, accepted: hosted, naming: `credential-runs-on ["self-hosted","shared-pool"] is neither a runner GitHub hosts nor the CREDENTIAL_RUNS_ON variable's value ["ubuntu-latest"]`},
-		{name: "a caller passing a runner group fails", requested: `{"group":"shared-pool"}`, accepted: hosted, naming: `{"group":"shared-pool"}`},
-		{name: "a caller adding a label to a hosted one fails, since a job needs every label and no hosted runner carries the second", requested: `["ubuntu-latest","self-hosted"]`, accepted: hosted, naming: `["ubuntu-latest","self-hosted"]`},
-		{name: "a caller passing a label outside a JSON list fails naming it", requested: "ubuntu-latest", accepted: hosted, naming: "is no JSON"},
-		{name: "a variable that is no JSON, with no input, fails naming it", accepted: "shared-pool", naming: "is no JSON"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			out, exit := runNamed(t, "credential-runner", credentialGate, t.TempDir(), "", "REQUESTED="+c.requested, "ACCEPTED="+c.accepted)
-
-			if (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) {
-				t.Errorf("REQUESTED=%q ACCEPTED=%q: exit %d, output:\n%s\nwant passing=%v naming %q", c.requested, c.accepted, exit, out, c.naming == "", c.naming)
-			}
-		})
-	}
 }
 
 // GitHub refuses to start a called workflow whose jobs ask for more than its caller grants, and counts the Go template's push and sign jobs, which ask for packages: write, even where an ECR login skips them, so every caller the docs show grants packages: write; the platform records a release only from publish-block.yml at a release tag, so each shown call pins one.
