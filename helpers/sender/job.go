@@ -50,9 +50,12 @@ func (c *copyClient) fetch(ctx context.Context) (*job, error) {
 	case a.status == http.StatusNoContent:
 		return nil, nil
 	case a.status == http.StatusOK:
+	case a.status == http.StatusUnauthorized && c.byToken:
+		c.cfg.Logf("sender: the platform refused this copy's token, so its enrolment is gone and it enrols again with its cluster's token: %s", describe(a.status, a.raw, nil))
+		return nil, fmt.Errorf("sender: fetching: %w: %s", errEnrolmentGone, describe(a.status, a.raw, nil))
 	case a.status == http.StatusUnauthorized:
 		c.cfg.Logf("sender: the platform refused this copy's token; its enrolment is gone, so it needs a new enrolment code and its key file removed")
-		return nil, fmt.Errorf("sender: fetching: %s", describe(a.status, a.raw, nil))
+		return nil, fmt.Errorf("sender: fetching: %w: %s", errEnrolmentGone, describe(a.status, a.raw, nil))
 	case a.status == http.StatusForbidden:
 		c.cfg.Logf("sender: the platform refuses this copy's release, since it holds no verified record of it; only a copy of a verified release fetches jobs")
 		return nil, fmt.Errorf("sender: fetching: %w: %s", ErrReleaseNotAdmitted, describe(a.status, a.raw, nil))

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mitstack-eu/block-kit/helpers/sender"
 )
 
 // senderStandsDown must stay a prefix of the line helpers/sender logs when it has no enrolment.
@@ -134,8 +136,8 @@ func startFetchingMain(tb testing.TB, p FetchingProcess, platform *agentPlatform
 	var process mainProcess
 	if err == nil {
 		process, err = startMain(addr, append(slices.Clone(p.Env), p.ListenSetting+"="+addr, runMainSetting+"="+runMainValue,
-			"MITSTACK_API_ORIGIN="+platform.srv.URL, "SSL_CERT_FILE="+certificate,
-			"MITSTACK_SENDER_KEY_FILE="+filepath.Join(dir, "sender-key.json"), "MITSTACK_ENROLMENT_CODE="+code))
+			sender.OriginSetting+"="+platform.srv.URL, "SSL_CERT_FILE="+certificate,
+			sender.KeyFileSetting+"="+filepath.Join(dir, "sender-key.json"), sender.EnrolmentCodeSetting+"="+code))
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)

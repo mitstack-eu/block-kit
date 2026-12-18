@@ -134,6 +134,7 @@ type Handler struct {
 	snapshotUnits []string
 
 	audience  string
+	version   string
 	jwksURL   string
 	publicKey func(kid string) (ed25519.PublicKey, error)
 	replay    *webhook.Replay
@@ -200,6 +201,7 @@ func New(cfg Config) (*Handler, error) {
 		types:            cfg.Types,
 		capability:       declared.capability,
 		audience:         declared.id,
+		version:          declared.version,
 		jwksURL:          cfg.JWKSURL,
 		publicKey:        cfg.PublicKey,
 		replay:           cfg.Replay,

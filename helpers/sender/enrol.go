@@ -21,11 +21,29 @@ import (
 	"time"
 )
 
-// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and a hash of the code that made it, so a new code enrols the copy again.
+// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and the hash of the code or the block and version that made it, so a new code or release enrols the copy again.
 type storedKey struct {
 	EnrolmentID string             `json:"enrolmentId"`
 	PrivateKey  ed25519.PrivateKey `json:"privateKey"`
 	CodeHash    string             `json:"codeHash"`
+	BlockID     string             `json:"blockId,omitempty"`
+	Version     string             `json:"version,omitempty"`
+}
+
+// errEnrolmentGone is a fetch answered 401: the platform removed the copy's enrolment or let it idle out.
+var errEnrolmentGone = errors.New("the platform holds no enrolment for this copy's key")
+
+// readToken reads the cluster's token afresh, since the cluster renews the file in place; an error names the file and never its content.
+func readToken(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("sender: reading the token file %s named by %s: %w", path, TokenFileSetting, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("sender: the token file %s named by %s holds no token", path, TokenFileSetting)
+	}
+	return token, nil
 }
 
 func codeHash(code string) string {
@@ -94,32 +112,52 @@ func saveKey(path string, k storedKey) error {
 	return nil
 }
 
+// enrolRequest carries a code, or in its place the cluster's token with the release it runs.
 type enrolRequest struct {
-	Code      string `json:"code"`
-	PublicKey string `json:"publicKey"`
-	BlockID   string `json:"blockId,omitempty"`
-	Version   string `json:"version,omitempty"`
+	Code                string `json:"code,omitempty"`
+	ServiceAccountToken string `json:"serviceAccountToken,omitempty"`
+	PublicKey           string `json:"publicKey"`
+	BlockID             string `json:"blockId,omitempty"`
+	Version             string `json:"version,omitempty"`
 }
 
-// enrol makes the copy's key pair, enrols its public half with the code and stores the private key with the enrolment it proves, waiting out a platform that cannot answer.
+// enrolBody reads the cluster's token at each attempt, so a retry carries the token the cluster renewed.
+func (c *copyClient) enrolBody(pub ed25519.PublicKey) ([]byte, error) {
+	req := enrolRequest{Code: c.cfg.EnrolmentCode, PublicKey: base64.RawURLEncoding.EncodeToString(pub), BlockID: c.cfg.BlockID, Version: c.cfg.Version}
+	if c.byToken {
+		token, err := readToken(c.cfg.TokenFile)
+		if err != nil {
+			return nil, err
+		}
+		req.ServiceAccountToken = token
+	}
+	return json.Marshal(req)
+}
+
+// enrol stores the private key with the enrolment it proves, so a restart reuses it, and waits out a platform that cannot answer.
 func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("sender: making the copy's key: %w", err)
 	}
-	body, err := json.Marshal(enrolRequest{Code: c.cfg.EnrolmentCode, PublicKey: base64.RawURLEncoding.EncodeToString(pub),
-		BlockID: c.cfg.BlockID, Version: c.cfg.Version})
-	if err != nil {
-		return nil, err
-	}
 	backOff := backOff{clock: c.cfg.Clock}
 	for {
+		body, err := c.enrolBody(pub)
+		if err != nil {
+			return nil, err
+		}
 		a, err := c.post(ctx, "/v1/agent/enrol", "", body, callTimeout)
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case err != nil || a.status >= 500 || a.status == http.StatusTooManyRequests:
 			c.cfg.Logf("sender: enrolling: %s", describe(a.status, a.raw, err))
+			if !backOff.wait(ctx, a.retryAfter) {
+				return nil, ctx.Err()
+			}
+			continue
+		case a.status == http.StatusUnauthorized && c.byToken:
+			c.cfg.Logf("sender: the platform refused the cluster's token, so this copy tries again with the token its cluster renews: %s", describe(a.status, a.raw, nil))
 			if !backOff.wait(ctx, a.retryAfter) {
 				return nil, ctx.Err()
 			}
@@ -136,13 +174,27 @@ func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 		if err := json.Unmarshal(a.raw, &answer); err != nil || answer.EnrolmentID == "" {
 			return nil, fmt.Errorf("sender: the platform's enrolment answer names no enrolment: %s", describe(a.status, a.raw, err))
 		}
-		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv, CodeHash: codeHash(c.cfg.EnrolmentCode)}
-		if err := saveKey(c.cfg.KeyFile, k); err != nil {
-			return nil, fmt.Errorf("sender: enrolled as %s, but its key was not stored, so a restart needs a code again: %w", answer.EnrolmentID, err)
+		k := storedKey{EnrolmentID: answer.EnrolmentID, PrivateKey: priv}
+		if c.byToken {
+			k.BlockID, k.Version = c.cfg.BlockID, c.cfg.Version
+		} else {
+			k.CodeHash = codeHash(c.cfg.EnrolmentCode)
+		}
+		if c.cfg.KeyFile != "" {
+			if err := saveKey(c.cfg.KeyFile, k); err != nil {
+				return nil, fmt.Errorf("sender: enrolled as %s, but its key was not stored, so a restart needs to enrol again: %w", answer.EnrolmentID, err)
+			}
 		}
 		c.cfg.Logf("sender: enrolled as %s", answer.EnrolmentID)
 		return &k, nil
 	}
+}
+
+// replaceKey swaps in the key of a new enrolment, so the next copy token is signed by it.
+func (c *copyClient) replaceKey(k *storedKey) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	c.key, c.token, c.expires = k, "", time.Time{}
 }
 
 // copyToken answers a token the copy's key signs, minting a new one a minute before the last expires, since the platform records a copy's request once per new token.

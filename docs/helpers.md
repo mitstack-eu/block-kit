@@ -310,8 +310,9 @@ fetch its own jobs from the platform and send back each answer, so the platform
 never has to open a connection to it. A release is one version of your block,
 and every copy belongs to one release. A job is one signed lifecycle call the
 platform would otherwise send to the operator's `/hook`. An enrolment is the
-platform's record that a copy's key may fetch its release's jobs, which the
-copy gets once with an enrolment code. A copy with no enrolment keeps serving
+platform's record that a copy's key may fetch its release's jobs. A copy gets
+it once, with an enrolment code or with the token its cluster gave it. A copy
+with no enrolment keeps serving
 lifecycle calls unchanged: `sender.Run` returns at once, and the platform keeps
 calling its `/hook`.
 
@@ -363,15 +364,33 @@ go func() {
 
 An org is the account on mitstack that owns your block, and each person in it
 holds a role. An org admin is a person whose role in the block's org is owner
-or admin. `sender.ConfigFromEnv` reads three settings. It reads no Kubernetes
-service-account token, the credential Kubernetes mounts into each pod, since
-the platform enrols no copy with one.
+or admin. `sender.ConfigFromEnv` reads four settings. Each name is a constant
+of the package, so an operator that deploys copies sets a setting through its
+constant rather than typing the name again.
 
 | Setting | What it holds |
 |---|---|
-| `MITSTACK_API_ORIGIN` | The platform's https origin, such as `https://api.mitstack.dev` |
-| `MITSTACK_ENROLMENT_CODE` | The one-hour code for one block and version, which only an org admin can ask for |
-| `MITSTACK_SENDER_KEY_FILE` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
+| `MITSTACK_API_ORIGIN`, the constant `sender.OriginSetting` | The platform's https origin, such as `https://api.mitstack.dev` |
+| `MITSTACK_ENROLMENT_CODE`, the constant `sender.EnrolmentCodeSetting` | The one-hour code for one block and version, which only an org admin can ask for |
+| `MITSTACK_PLATFORM_TOKEN_FILE`, the constant `sender.TokenFileSetting` | The path of the token the copy's cluster issued it, such as `/var/run/secrets/mitstack/token` |
+| `MITSTACK_SENDER_KEY_FILE`, the constant `sender.KeyFileSetting` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
+
+A token file lets a copy enrol with nobody acting. The cluster that runs the
+copy mounts a Kubernetes service-account token, the credential Kubernetes
+issues a pod, whose audience is the platform's origin. The cluster renews the
+file in place before the token ends. The platform checks the token against the
+cluster's own keys, and enrols the copy only for a release it admitted that an
+app uses. The enrol request names that release: `sender.Run` reads it from the
+handler's `Release` method, which answers the manifest's id and version, unless
+`Config.BlockID` and `Config.Version` name it. Pass the kit's handler itself,
+since a mux or a middleware in front of it has no `Release` method; otherwise
+set both fields, or `sender.Run` refuses to start.
+
+A copy given a code beside a token file enrols with the code, as before. A copy
+enrolling by token may leave `MITSTACK_SENDER_KEY_FILE` unset, and then holds
+its key in memory and enrols again after each restart. A copy given neither a
+code nor a token file starts no sender: `sender.Run` logs a line beginning
+`sender: no enrolment` that names both settings, and returns nil.
 
 To ask for a code, the admin connects an MCP client, such as an AI assistant,
 to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and signs in
@@ -385,29 +404,53 @@ org token, a token that names no person, since its record names the admin who
 asked.
 
 `sender.Run` refuses an origin that is not https or that carries a user, a path
-or a query. It also refuses a code with no key file, and a key file another
-user can read, all before it sends any request. It follows no redirect, so the
-code and the copy's token go to the origin alone.
+or a query. It also refuses a code with no key file, a key file another user
+can read, a token file that is missing or holds no token, and a copy enrolling
+by token whose handler names no release, all before it sends any request. It
+follows no redirect, so the code and both tokens go to the origin alone.
 
 ### How a copy enrols
 
-1. With a code and no stored key, the copy makes an Ed25519 key pair.
-2. It sends the public half and the code to `POST /v1/agent/enrol`.
-3. It writes the private key, the enrolment id the platform answers and a hash
-   of the code to the key file, with mode 0600.
+1. With a code or a token file and no stored key, the copy makes an Ed25519
+   key pair.
+2. It sends the public half to `POST /v1/agent/enrol`, with the code, or with
+   the token and the release it runs.
+3. It writes the private key and the enrolment id the platform answers to the
+   key file, with mode 0600. Beside them it keeps a hash of the code, or the
+   release it enrolled by token for. It never writes the token.
 4. From then on the key proves the copy, so a restart after the code's hour
    keeps its enrolment.
-5. A copy given a different code enrols again, so a new release deployed with
-   its own code fetches that release's jobs. A copy that keeps the old code
-   keeps the old release's enrolment until that release leaves use.
+5. A copy given a different code, or running a release its stored key was not
+   enrolled for, enrols again. So a new release fetches its own jobs. A copy
+   that keeps the old code keeps the old release's enrolment until that
+   release leaves use.
 
 A refused code ends `sender.Run` with `sender.ErrEnrolmentRefused`, and the
-copy logs that it needs a new enrolment code. The enrol request carries the
-code and the public key alone, with no header:
+copy logs that it needs a new enrolment code. A refused token, answered 401,
+does not end the run. The copy logs the platform's reason, waits a back-off and
+tries again, reading the token afresh each time. Any other refusal of a token,
+such as 422 for a release the platform has not admitted or no app uses, ends
+`sender.Run` with an error that quotes the platform's answer. No log line,
+error or key file carries the token.
+
+The enrol request carries no header. By code it carries the code and the
+public key alone:
 
 ```json
 {"code": "<the admin's code>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04"}
 ```
+
+By token it carries the token and the release in place of the code:
+
+```json
+{"serviceAccountToken": "<the cluster's token>", "publicKey": "dR5YmeL6icSSF6WccFtb9fgekb8lORiq5iXyf_Zle04", "blockId": "my-block", "version": "1.4.0"}
+```
+
+`helpers/sender/testdata/agent-enrol-request.golden.json` holds the platform's
+schema for this request, `AgentEnrolRequest` in the platform's
+`api/openapi.yaml`, with the platform commit it was copied from. A test checks
+both forms against it, so a request the platform would refuse fails here
+first.
 
 ### How a copy serves a job
 
@@ -515,9 +558,12 @@ for agent jobs, even though the copy's enrolment is valid, and no retry changes
 that. A 401, below, is the answer about the enrolment itself. The copy logs the
 platform's text, and you start it again once the platform accepts that release.
 
-A 401 on a fetch ends `sender.Run` with an error, since the copy's enrolment is
-gone. The copy logs that it needs a new enrolment code, and you then delete its
-key file and give it a new code. A redirect on an enrolment or a fetch also
+A 401 on a fetch means the copy's enrolment is gone: someone removed it, or no
+copy used it for seven days. A copy enrolling by token waits a back-off, enrols
+again with the token read afresh, and carries on fetching. A copy enrolling by
+code ends `sender.Run` with an error and logs that it needs a new enrolment
+code, and you then delete its key file and give it a new code. A redirect on an
+enrolment or a fetch also
 ends the run. A 409 on any message stops the job, since the claim it was sent
 under is no longer current. An event the platform refuses is logged and not
 sent again.

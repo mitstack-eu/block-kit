@@ -43,6 +43,11 @@ type testOperator struct {
 
 var nonces atomic.Int64
 
+func newPlainOperator(t *testing.T, mutate ...func(*handler.Config)) *testOperator {
+	fake := &kittest.FakeResource{}
+	return newTestOperator(t, fake, fake, mutate...)
+}
+
 func newTestOperator(t *testing.T, r handler.Resource, observer handler.Observer, mutate ...func(*handler.Config)) *testOperator {
 	t.Helper()
 	s := kittest.NewSigner(t, "kid-1", 7)
@@ -171,7 +176,7 @@ func (r *heldResource) awaitStarted(t *testing.T, n int) {
 	}
 }
 
-func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRequest(t *testing.T) {
+func TestRun_AnOperatorGivenNeitherACodeNorATokenFileStartsNoSenderNamingBothAndServesTodaysCallUnchanged(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	var mu sync.Mutex
 	var posted []string
@@ -183,11 +188,11 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 		mu.Unlock()
 	}))
 	defer callback.Close()
-	fake := &kittest.FakeResource{}
-	op := newTestOperator(t, fake, fake)
+	op := newPlainOperator(t)
 	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_SENDER_KEY_FILE": keyFile(t),
 		"KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
 	cfg.Client = platform.srv.Client()
+	logged := captureLog(&cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -196,6 +201,8 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 		"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
 
 	require(t, err == nil, "Run with no enrolment inside a Kubernetes service = %v; want nil, returned on its own", err)
+	require(t, logged.has("sender: no enrolment", sender.EnrolmentCodeSetting, sender.TokenFileSetting),
+		"the copy logged %q; want a line opening %q that names both %s and %s", logged.all(), "sender: no enrolment", sender.EnrolmentCodeSetting, sender.TokenFileSetting)
 	resp, decodeErr := contract.DecodeResponse(raw)
 	require(t, status == http.StatusOK && decodeErr == nil && !resp.Pending, "today's subscribe answered %d %s; want 200 with a settled answer", status, raw)
 	mu.Lock()
@@ -206,8 +213,7 @@ func TestRun_AnOperatorWithNoEnrolmentServesTodaysCallUnchangedAndMakesNoAgentRe
 
 func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyAloneAndAnswersAJob(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	fake := &kittest.FakeResource{}
-	op := newTestOperator(t, fake, fake)
+	op := newPlainOperator(t)
 	path := keyFile(t)
 	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_ENROLMENT_CODE": "code-1",
 		"MITSTACK_SENDER_KEY_FILE": path, "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
@@ -235,8 +241,7 @@ func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyA
 
 func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentAndEnrolsAgainOnlyWithANewCode(t *testing.T) {
 	platform := newFakePlatform(t, "code-1", "code-2")
-	fake := &kittest.FakeResource{}
-	op := newTestOperator(t, fake, fake)
+	op := newPlainOperator(t)
 	path := keyFile(t)
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 	stop := startSender(t, op.h, platform.config("code-1", path))
@@ -262,8 +267,7 @@ func TestRun_ACopyRestartedAfterItsCodesHourKeepsItsEnrolmentAndEnrolsAgainOnlyW
 
 func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeAndMakesNoFetch(t *testing.T) {
 	platform := newFakePlatform(t)
-	fake := &kittest.FakeResource{}
-	op := newTestOperator(t, fake, fake)
+	op := newPlainOperator(t)
 	cfg := platform.config("code-expired", keyFile(t))
 	logged := captureLog(&cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -274,6 +278,158 @@ func TestRun_ACopyWhoseStoredKeyIsGoneAndWhoseCodeHasExpiredLogsItNeedsANewCodeA
 	require(t, errors.Is(err, sender.ErrEnrolmentRefused) && !strings.Contains(err.Error(), "code-expired"), "Run = %v; want ErrEnrolmentRefused, never quoting the code", err)
 	require(t, logged.has("new enrolment code"), "the copy logged %q; want a line saying it needs a new enrolment code", logged.all())
 	require(t, len(platform.requests("/v1/agent/fetch")) == 0, "the copy made %d fetches; want 0", len(platform.requests("/v1/agent/fetch")))
+}
+
+const clusterToken, rotatedClusterToken = "cluster-token-first", "cluster-token-rotated"
+
+func tokenFile(t *testing.T, token string) string {
+	path := filepath.Join(t.TempDir(), "token")
+	require(t, os.WriteFile(path, []byte(token+"\n"), 0o600) == nil, "writing the token file %s", path)
+	return path
+}
+
+func TestRun_ACopyWithATokenFileAndNoStoredKeyEnrolsWithTheTokenAndItsReleaseStoresItsKeyAndSendsNoCode(t *testing.T) {
+	platform := newFakePlatform(t, clusterToken)
+	op := newPlainOperator(t)
+	path := keyFile(t)
+	cfg := sender.ConfigFromEnv(env(map[string]string{sender.OriginSetting: platform.srv.URL,
+		sender.TokenFileSetting: tokenFile(t, clusterToken), sender.KeyFileSetting: path}))
+	cfg.Client = platform.srv.Client()
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+
+	startSender(t, op.h, cfg)
+	result := platform.nextMessage("result")
+
+	e := platform.requests("/v1/agent/enrol")[0]
+	_, sentCode := e.body["code"]
+	require(t, e.body["serviceAccountToken"] == clusterToken && e.body["blockId"] == "test-block" && e.body["version"] == "1.0.0" && !sentCode && e.auth == "",
+		"the enrol request carried %s under Authorization %q; want the cluster token and release test-block 1.0.0, no code and no header", e.raw, e.auth)
+	stored, readErr := os.ReadFile(path)
+	info, statErr := os.Stat(path)
+	require(t, result["job"] == "job_1" && readErr == nil && statErr == nil && info.Mode().Perm() == 0o600 && strings.Contains(string(stored), "enr_1"),
+		"the copy answered %v and stored %q with mode %v (%v, %v); want job_1 answered and enrolment enr_1 stored under mode 0600", result, stored, info, readErr, statErr)
+}
+
+func TestRun_ATokenCopyRefusedAtEnrolmentOrIdledOutForSevenDaysEnrolsAgainWithTheTokenReadAfreshAndLogsNoToken(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		refuse      func(p *fakePlatform)
+		servedUnder string
+	}{
+		{"its token refused at enrolment", func(p *fakePlatform) { p.enrolAnswers = []int{http.StatusUnauthorized} }, "enr_1"},
+		{"its enrolment idle for seven days, refused at fetch", func(p *fakePlatform) { p.fetchAnswers = []int{http.StatusUnauthorized} }, "enr_2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := newFakePlatform(t, clusterToken, rotatedClusterToken)
+			tc.refuse(platform)
+			op := newPlainOperator(t)
+			path, file, clock := keyFile(t), tokenFile(t, clusterToken), newFakeClock()
+			// The kubelet renews the token in place, here as the platform refuses the old one.
+			platform.answeringAtOnce = func() {
+				if err := os.WriteFile(file, []byte(rotatedClusterToken), 0o600); err != nil {
+					t.Errorf("rotating the token file: %v", err)
+				}
+			}
+			cfg := platform.tokenConfig(file, path)
+			cfg.Clock = clock
+			logged := captureLog(&cfg)
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+
+			stop := startSender(t, op.h, cfg)
+			clock.fire(t, sender.FirstBackOff)
+			result := platform.nextMessage("result")
+			err := stop()
+
+			enrols, fetches := platform.requests("/v1/agent/enrol"), platform.requests("/v1/agent/fetch")
+			require(t, len(enrols) == 2 && enrols[1].body["serviceAccountToken"] == rotatedClusterToken && result["job"] == "job_1" && fetches[len(fetches)-1].enrolment == tc.servedUnder,
+				"the copy enrolled with %v and answered %v; want a second enrolment with the rotated token, then job_1 answered under %s", enrols, result, tc.servedUnder)
+			require(t, logged.has("401", "queued answer 401"), "the copy logged %q; want a line quoting the platform's 401 and its reason", logged.all())
+			stored, _ := os.ReadFile(path)
+			for _, held := range append(logged.all(), fmt.Sprint(err), string(stored)) {
+				require(t, len(stored) > 0 && !strings.Contains(held, "cluster-token"), "%q holds a cluster token; want none in a log line, the run's error or the stored key file", held)
+			}
+		})
+	}
+}
+
+func TestRun_ACopyGivenACodeBesideATokenFileEnrolsWithTheCodeAndKeyAloneAsToday(t *testing.T) {
+	platform := newFakePlatform(t, "code-1", clusterToken)
+	op := newPlainOperator(t)
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.TokenFile = tokenFile(t, clusterToken)
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+
+	startSender(t, op.h, cfg)
+	result := platform.nextMessage("result")
+
+	enrols := platform.requests("/v1/agent/enrol")
+	require(t, len(enrols) == 1 && len(enrols[0].body) == 2 && enrols[0].body["code"] == "code-1" && enrols[0].body["publicKey"] != nil && result["job"] == "job_1",
+		"the copy enrolled with %v and answered %v; want one enrolment carrying the code and public key alone, then job_1 answered", enrols, result)
+}
+
+func TestRun_ATokenCopyRestartedKeepsItsStoredEnrolmentAndOneOfANewReleaseEnrolsAgain(t *testing.T) {
+	platform := newFakePlatform(t, clusterToken)
+	op := newPlainOperator(t)
+	upgraded := newPlainOperator(t, func(c *handler.Config) {
+		c.Manifest = []byte(strings.Replace(testManifest, "version: 1.0.0", "version: 1.1.0", 1))
+	})
+	cfg := platform.tokenConfig(tokenFile(t, clusterToken), keyFile(t))
+	for i, h := range []*testOperator{op, op, upgraded} {
+		platform.placeAfterStop(h.job(fmt.Sprintf("job_%d", i), h.body(map[string]any{"idempotencyKey": fmt.Sprintf("idem-%d", i)})))
+		stop := startSender(t, h.h, cfg)
+		platform.nextMessage("result")
+		require(t, stop() == nil, "run %d did not end cleanly", i)
+	}
+
+	enrols := platform.requests("/v1/agent/enrol")
+	require(t, len(enrols) == 2 && enrols[0].body["version"] == "1.0.0" && enrols[1].body["version"] == "1.1.0",
+		"three runs enrolled with %v; want the restart of 1.0.0 to keep its enrolment, and 1.1.0 to enrol again naming its version", enrols)
+}
+
+func TestRun_ATokenEnrolmentRefusedForItsReleaseEndsTheRunQuotingThePlatformAndNotTheToken(t *testing.T) {
+	platform := newFakePlatform(t, clusterToken)
+	platform.enrolAnswers = []int{http.StatusUnprocessableEntity}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := sender.Run(ctx, newPlainOperator(t).h, platform.tokenConfig(tokenFile(t, clusterToken), keyFile(t)))
+
+	require(t, err != nil && strings.Contains(err.Error(), "queued answer 422") && !strings.Contains(err.Error(), clusterToken) && platform.agentRequests() == 1,
+		"Run = %v after %d agent requests; want the one enrolment's 422 reason quoted and no token", err, platform.agentRequests())
+}
+
+func TestRun_TheEnrolRequestByCodeAndByTokenMatchesTheGoldenCopyOfThePlatformsSchema(t *testing.T) {
+	var golden struct {
+		Source struct{ Commit string }
+		Schema struct {
+			Required             []string
+			AdditionalProperties bool
+			Properties           map[string]struct{ Type string }
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "agent-enrol-request.golden.json"))
+	require(t, err == nil && json.Unmarshal(raw, &golden) == nil && len(golden.Source.Commit) == 40 && !golden.Schema.AdditionalProperties && len(golden.Schema.Properties) > 0,
+		"the golden copy decodes as %+v (%v); want a full platform commit SHA and a closed schema", golden, err)
+	for _, form := range []string{"code-1", clusterToken} {
+		platform := newFakePlatform(t, form)
+		cfg := platform.config(form, keyFile(t))
+		if form == clusterToken {
+			cfg = platform.tokenConfig(tokenFile(t, form), "")
+		}
+
+		startSender(t, newPlainOperator(t).h, cfg)
+		platform.awaitFetches(1)
+
+		body := platform.requests("/v1/agent/enrol")[0].body
+		for name, value := range body {
+			_, isText := value.(string)
+			require(t, golden.Schema.Properties[name].Type == "string" && isText, "the enrol request carries %s = %v, which the platform's schema at %s does not declare a string", name, value, golden.Source.Commit)
+		}
+		for _, name := range golden.Schema.Required {
+			_, sent := body[name]
+			require(t, sent, "the enrol request carries no %s, which the platform's schema at %s requires", name, golden.Source.Commit)
+		}
+	}
 }
 
 // chattyResource reports progress naming a secret value its request carries, as a careless block might.
@@ -306,10 +462,9 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 
 func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	fake := &kittest.FakeResource{}
 	var left time.Duration
 	var hasDeadline bool
-	op := newTestOperator(t, fake, fake, func(c *handler.Config) {
+	op := newPlainOperator(t, func(c *handler.Config) {
 		c.Manifest = []byte(logsManifest)
 		c.SubscriptionLogs = func(ctx context.Context, _ contract.Desired) ([]string, error) {
 			var deadline time.Time
@@ -491,8 +646,7 @@ func TestRun_AFetchedJobIsAnsweredWithTheStatusAndBodyTodaysCallAnswers(t *testi
 
 func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	fake := &kittest.FakeResource{}
-	op := newTestOperator(t, fake, fake)
+	op := newPlainOperator(t)
 
 	stop := startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	platform.awaitFetches(1)
@@ -508,8 +662,7 @@ func TestRun_AFetchAnswered503Or429NamingNoWaitOrEmptyAtOnceIsAskedAgainOnlyAfte
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
 			platform.fetchAnswers = []int{status}
-			fake := &kittest.FakeResource{}
-			op := newTestOperator(t, fake, fake)
+			op := newPlainOperator(t)
 			clock := newFakeClock()
 			cfg := platform.config("code-1", keyFile(t))
 			cfg.Clock = clock
@@ -539,12 +692,11 @@ func TestRun_AFetchOrEnrolmentAnswered429WaitsTheSecondsItNamesUpToTheLongestWai
 		t.Run(tc.name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
 			platform.fetchAnswers, platform.enrolAnswers, platform.retryAfter = tc.fetch, tc.enrol, tc.retryAfter
-			fake := &kittest.FakeResource{}
 			clock := newFakeClock()
 			cfg := platform.config("code-1", keyFile(t))
 			cfg.Clock = clock
 
-			startSender(t, newTestOperator(t, fake, fake).h, cfg)
+			startSender(t, newPlainOperator(t).h, cfg)
 			clock.fire(t, tc.wait)
 			platform.awaitFetches(len(tc.fetch) + 1)
 
@@ -557,13 +709,12 @@ func TestRun_AFetchOrEnrolmentAnswered429WaitsTheSecondsItNamesUpToTheLongestWai
 func TestRun_AFetchAnswered403EndsTheRunWithErrReleaseNotAdmittedAndLogsWhy(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	platform.fetchAnswers = []int{http.StatusForbidden}
-	fake := &kittest.FakeResource{}
 	cfg := platform.config("code-1", keyFile(t))
 	logged := captureLog(&cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	err := sender.Run(ctx, newTestOperator(t, fake, fake).h, cfg)
+	err := sender.Run(ctx, newPlainOperator(t).h, cfg)
 
 	fetches := len(platform.requests("/v1/agent/fetch"))
 	require(t, errors.Is(err, sender.ErrReleaseNotAdmitted) && fetches == 1, "Run = %v after %d fetches; want ErrReleaseNotAdmitted after the one fetch", err, fetches)
@@ -679,10 +830,9 @@ func TestRun_AnAnswerThatRedirectsOrRefusesTheTokenEndsTheRunAndNoRedirectIsFoll
 	} {
 		platform := newFakePlatform(t, "code-1")
 		setup(platform)
-		fake := &kittest.FakeResource{}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 
-		err := sender.Run(ctx, newTestOperator(t, fake, fake).h, platform.config("code-1", keyFile(t)))
+		err := sender.Run(ctx, newPlainOperator(t).h, platform.config("code-1", keyFile(t)))
 		cancel()
 
 		moved := len(platform.requests("/moved"))
@@ -702,6 +852,13 @@ func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 			cfg.Origin = strings.Replace(cfg.Origin, "https://", "https://user:pw-secret@", 1)
 		}},
 		{"a code with no key file to keep the key in", func(_ *testing.T, cfg *sender.Config) { cfg.KeyFile = "" }},
+		{"a token file that does not exist", func(t *testing.T, cfg *sender.Config) {
+			cfg.EnrolmentCode, cfg.TokenFile = "", filepath.Join(t.TempDir(), "gone")
+		}},
+		{"a token file holding no token", func(t *testing.T, cfg *sender.Config) { cfg.EnrolmentCode, cfg.TokenFile = "", tokenFile(t, " ") }},
+		{"a token file with half a release named", func(t *testing.T, cfg *sender.Config) {
+			cfg.EnrolmentCode, cfg.TokenFile, cfg.BlockID = "", tokenFile(t, "t"), "b"
+		}},
 		{"a stored key file others can read", func(t *testing.T, cfg *sender.Config) {
 			require(t, os.WriteFile(cfg.KeyFile, []byte(`{}`), 0o644) == nil, "writing the key file")
 		}},
@@ -709,8 +866,7 @@ func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			fake := &kittest.FakeResource{}
-			op := newTestOperator(t, fake, fake)
+			op := newPlainOperator(t)
 			cfg := platform.config("code-1", keyFile(t))
 			tc.mutate(t, &cfg)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
