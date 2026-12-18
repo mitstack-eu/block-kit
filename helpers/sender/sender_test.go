@@ -124,7 +124,6 @@ func startSender(t *testing.T, h http.Handler, cfg sender.Config) func() error {
 	return stop
 }
 
-// runForAtMostFiveSeconds runs the loop until it returns or five seconds pass, and answers what Run returned.
 func runForAtMostFiveSeconds(h http.Handler, cfg sender.Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

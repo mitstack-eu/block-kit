@@ -90,7 +90,6 @@ func (p *fakePlatform) tokenConfig(tokenFile, keyFile string) sender.Config {
 	return sender.Config{Origin: p.srv.URL, TokenFile: tokenFile, KeyFile: keyFile, Client: p.srv.Client()}
 }
 
-// clockedConfig is config with code and a fresh key file, whose time runs on a fake clock the test fires.
 func (p *fakePlatform) clockedConfig(t *testing.T, code string) (sender.Config, *fakeClock) {
 	cfg, clock := p.config(code, keyFile(t)), newFakeClock()
 	cfg.Clock = clock
