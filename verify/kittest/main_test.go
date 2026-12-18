@@ -138,7 +138,7 @@ func fakeOperatorMain() {
 	log.Fatal(server.Serve(listener))
 }
 
-// forgeSender stands in for a hand-made sender that enrols with the wrong code, calls with no token, and sends what the platform cannot match to its job.
+// forgeSender stands in for a hand-made sender the stand-in platform must refuse.
 func forgeSender(origin string) {
 	for _, call := range [][2]string{
 		{"/v1/agent/enrol", `{"code":"not-the-code"}`},
