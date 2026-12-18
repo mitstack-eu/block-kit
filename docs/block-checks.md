@@ -219,7 +219,8 @@ jobs:
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
 ```
 
-This call passes no `credential-runs-on`, so it also needs the
+This call, like every example call in this guide, passes no
+`credential-runs-on`, so it also needs the
 `CREDENTIAL_RUNS_ON` variable, or its first job, `credential-runner`, stops the
 run. The paragraphs on `runs-on` below say what to set it to.
 
@@ -284,7 +285,8 @@ repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,
 Amazon's identifier for it.
 
-`runs-on` names the runner of every job that holds no credential, as a JSON
+`runs-on` names the runner of every job that holds no credential, apart from
+the `credential-runner` job described below, as a JSON
 list of runner labels. It is required and has no default, so each caller
 chooses its runner. The example runs those jobs on `ubuntu-latest`, GitHub's
 hosted runner, which is free for a public repository. Set the repository
@@ -314,9 +316,11 @@ credential starts in four cases:
 - The value it takes is not JSON.
 - The value names no runner, such as `null`, `[]` or a label with a space in
   it.
-- The value is neither the variable's own value nor a single hosted label of
-  the form `ubuntu-latest` or `ubuntu-24.04`. Any other label, such as
-  `ubuntu-24.04-arm`, passes only when the variable names it.
+- The value is neither equal to the variable's value, as the same JSON with
+  spacing aside, nor a hosted label: one label alone, such as
+  `["ubuntu-latest"]` or `["ubuntu-24.04"]`. Any other label, such as
+  `["ubuntu-24.04-arm"]`, passes only when the variable holds exactly that
+  value.
 
 So a call can send these jobs to a hosted runner or to the runner your
 organisation accepted in the variable, and nowhere else.
