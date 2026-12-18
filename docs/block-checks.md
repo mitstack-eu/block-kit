@@ -219,6 +219,13 @@ jobs:
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
 ```
 
+This call, like every full example call in this guide, passes no
+`credential-runs-on` input to name a runner for the jobs holding a credential.
+It therefore needs the Actions variable `CREDENTIAL_RUNS_ON`, set on the
+repository or its organisation to a JSON list such as `["ubuntu-latest"]`.
+Without it the workflow's first job, `credential-runner`, stops the run. The
+paragraphs on `runs-on` below explain both.
+
 The `permissions` block grants the most the workflow's jobs may use, because
 a called job gets no more than its caller grants. GitHub refuses to start the
 workflow when one of its jobs asks for more, and names that job and the
@@ -280,22 +287,51 @@ repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,
 Amazon's identifier for it.
 
-`runs-on` names the runner the workflow's jobs run on, as a JSON list of runner
-labels. It is required and has no default, so each caller chooses its runner.
-The example runs every job on `ubuntu-latest`, GitHub's hosted runner, which is
-free for a public repository. Set the repository variable
-`MITSTACK_CI_RUNS_ON` to such a list, as `["self-hosted", "linux"]`, to move
-every job onto your own runners.
+`runs-on` names the runner of every job that holds no credential, apart from
+the `credential-runner` job described below, as a JSON
+list of runner labels. It is required and has no default, so each caller
+chooses its runner. The example runs those jobs on `ubuntu-latest`, GitHub's
+hosted runner, which is free for a public repository. Set the repository
+variable `MITSTACK_CI_RUNS_ON` to such a list, as `["self-hosted", "linux"]`,
+to move them onto your own runners.
 
-`credential-runs-on` is optional and names, in the same form, the runner of the
-jobs that hold a credential. Those jobs are `base-image`, `delivery`,
-`platform-verdict`, `attest`, `publish` and the template's `source`, `push`
-and `sign`. Each one reads a secret, such as
-the platform token or the board token, or is granted a write, such as the
-identity token that signs a release. A runner pool shared with other
-repositories runs their jobs beside yours. This input lets your checks use
-such a pool while the jobs holding a credential run on a runner of their own.
-Leave it out and every job runs on `runs-on`.
+The jobs that hold a credential never run on `runs-on`. Those jobs are
+`base-image`, `delivery`, `platform-verdict`, `attest`, `publish` and the
+template's `source`, `push` and `sign`. Each one reads a secret, such as the
+platform token or the board token, or is granted a write, such as the identity
+token that signs a release. A runner pool shared with other repositories runs
+their jobs beside yours, so these jobs run where the variable
+`CREDENTIAL_RUNS_ON` points, in the same JSON form. You set it yourself, on
+your repository, or once on your organisation for all its repositories if you
+administer it. Set it to `["ubuntu-latest"]` to run them on GitHub's hosted
+runner.
+
+`credential-runs-on` is optional and names, in the same form, a runner for
+those jobs in place of the variable. The workflow's first job,
+`credential-runner`, runs the kit's `scripts/credential-runner.sh` on GitHub's
+hosted runner, holding no secret and no write, and every job holding a
+credential waits for it. The `credential-runner` job takes the input where you
+pass one, and else the variable, and fails the run before any job holding a
+credential starts in four cases:
+
+- Neither the input nor the variable is set.
+- The value it takes is not JSON.
+- The value names no runner, such as `null`, `[]` or a label holding a space,
+  as in `["a b"]`.
+- The value is neither a hosted label nor equal to the variable's value.
+
+A hosted label is `ubuntu-latest`, or `ubuntu-` followed by a version of two
+digits, a dot and two digits, such as `ubuntu-24.04`. It passes as a JSON
+string, such as `"ubuntu-latest"`, or as a list holding that one label, such
+as `["ubuntu-latest"]`. A list of two labels is no hosted label, even when both
+are hosted. Equal means the same JSON, with spacing and the order of an
+object's keys aside, but a list's order counts, so `["a", "b"]` does not equal
+`["b", "a"]`. Any other label, such as `["ubuntu-24.04-arm"]`, passes only when
+the variable holds the same value.
+
+So a call can send these jobs to a runner GitHub hosts, or to the runner named
+in the variable by whoever administers the repository or organisation, and
+nowhere else.
 
 ```yaml
     with:
@@ -436,10 +472,12 @@ bash ../block-kit/scripts/check-runtime-downloads.sh .
 ```
 
 With the calling job named `block`, as above, the checks to require in your
-repository's branch protection for `main` are `block / conformance`,
-`block / secrets` and `block / scripts`.
+repository's branch protection for `main` are `block / credential-runner`,
+`block / conformance`, `block / secrets` and `block / scripts`. Require the
+`credential-runner` check too: when it fails, every job holding a credential
+is skipped, and GitHub reads a skipped required check as passed.
 
-A fourth check, `block / delivery`, runs on a pull request only when your
+A fifth check, `block / delivery`, runs on a pull request only when your
 organisation or repository defines the Actions variable `TRACKER_BASE_URL`,
 the address of a Plain board. It fails a pull request whose code lands before
 its tests, or whose title or commits name a board key that is not

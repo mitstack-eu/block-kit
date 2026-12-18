@@ -71,8 +71,8 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		}
 	}
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
-		{"the job runs for a Go block alone, once its inputs are named", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' }}"},
-		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, conformance, scripts]"},
+		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' }}"},
+		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, credential-runner, conformance, scripts]"},
 		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
 		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.Join(with, " "), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on"},
 		{"the template builds the images the inputs job names and pushes to the registry of the publish role's account", fieldOf(all, "jobs.go.with.images") + " " + fieldOf(all, "jobs.go.with.registry"),
@@ -331,7 +331,7 @@ func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testi
 		{"the platform's address defaults to production", all["on.workflow_call.inputs.api-url.default"], "https://api.mitstack.dev"},
 		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request'"},
 		{"the attestation runs on a push to the default branch alone, once every check passed", all["jobs.attest.if"] + " " + all["jobs.attest.needs"],
-			"inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) [conformance, secrets, scripts]"},
+			"inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) [credential-runner, conformance, secrets, scripts]"},
 	})
 }
 
@@ -720,27 +720,43 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// A caller passing runs-on alone, as every released block's call does, runs every job there, since an omitted credential-runs-on is empty and the || falls through to runs-on. A caller passing both runs the jobs that read a secret or are granted a write on credential-runs-on: base-image for an OpenTofu block, delivery and platform-verdict on a pull request, attest and publish on a merge, and the Go template's jobs that hold its identity. Every other job stays on runs-on, and a called workflow takes both labels as inputs.
-func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerACallerPasses(t *testing.T) {
+// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job stays on runs-on.
+func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
+	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
 	holders := []string{"attest", "base-image", "delivery", "go", "platform-verdict", "publish"}
-	says := map[bool]string{false: "reads no secret and is granted no write, so it runs on runs-on for every caller", true: "reads a secret or is granted a write, so it runs on credential-runs-on where a caller passes it and on runs-on where a caller passes runs-on alone"}
-	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}"}
-	calledOn := map[bool]string{false: "${{ inputs.runs-on }} <absent>", true: "${{ inputs.runs-on }} ${{ inputs.credential-runs-on || inputs.runs-on }}"}
+	says := map[bool]string{false: "reads no secret and is granted no write, so it runs on runs-on for every caller", true: "reads a secret or is granted a write, so it runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on"}
+	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}"}
+	calledOn := map[bool]string{false: "${{ inputs.runs-on }} <absent>", true: "${{ inputs.runs-on }} ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}"}
+	needsGate := regexp.MustCompile(`(^|[\[ ,])` + gate + `([\], ]|$)`)
+	gateStep := stepOf(all, gate, "name", "Refuse a credential runner the organisation has not accepted")
 	input := "on.workflow_call.inputs.credential-runs-on."
-	cases := []struct{ name, got, want string }{{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"}}
+	cases := []struct{ name, got, want string }{
+		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
+		{"the gate runs on every event, on a runner GitHub hosts, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"<absent> ubuntu-latest jobs.credential-runner.permissions.contents read"},
+		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
+			"mitstack-eu/block-kit ${{ job.workflow_sha }} false <absent>"},
+		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
+			"bash block-kit/scripts/credential-runner.sh ${{ inputs.credential-runs-on }} ${{ vars.CREDENTIAL_RUNS_ON }}"},
+	}
 
 	for _, path := range slices.Sorted(maps.Keys(all)) {
-		if job, isJob := strings.CutPrefix(path, "jobs."); isJob && !strings.Contains(job, ".") {
-			holds, named := false, slices.Contains(holders, job)
-			for key, v := range all {
-				holds = holds || strings.HasPrefix(key, path+".") && strings.Contains(v, "${{ secrets.") || strings.HasPrefix(key, path+".permissions.") && v == "write"
-			}
-			got, want := strconv.FormatBool(holds)+" "+fieldOf(all, path+".runs-on"), strconv.FormatBool(named)+" "+runsOn[named]
-			if _, called := all[path+".uses"]; called {
-				got, want = strconv.FormatBool(holds)+" "+fieldOf(all, path+".with.runs-on")+" "+fieldOf(all, path+".with.credential-runs-on"), strconv.FormatBool(named)+" "+calledOn[named]
-			}
-			cases = append(cases, struct{ name, got, want string }{job + " " + says[named], got, want})
+		job, isJob := strings.CutPrefix(path, "jobs.")
+		if !isJob || strings.Contains(job, ".") || job == gate {
+			continue
+		}
+		holds, named := false, slices.Contains(holders, job)
+		for key, v := range all {
+			holds = holds || strings.HasPrefix(key, path+".") && strings.Contains(v, "${{ secrets.") || strings.HasPrefix(key, path+".permissions.") && v == "write"
+		}
+		got, want := strconv.FormatBool(holds)+" "+fieldOf(all, path+".runs-on"), strconv.FormatBool(named)+" "+runsOn[named]
+		if _, called := all[path+".uses"]; called {
+			got, want = strconv.FormatBool(holds)+" "+fieldOf(all, path+".with.runs-on")+" "+fieldOf(all, path+".with.credential-runs-on"), strconv.FormatBool(named)+" "+calledOn[named]
+		}
+		cases = append(cases, struct{ name, got, want string }{job + " " + says[named], got, want})
+		if named {
+			cases = append(cases, struct{ name, got, want string }{job + " needs the gate, so an unaccepted runner starts it nowhere", strconv.FormatBool(needsGate.MatchString(fieldOf(all, path+".needs"))), "true"})
 		}
 	}
 

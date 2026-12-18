@@ -65,9 +65,13 @@
 # Every job runs on the caller's `runs-on`, except those that read a secret
 # or are granted a write: base-image, delivery, platform-verdict, attest,
 # publish and the template's jobs that hold its identity. Those run on
-# `credential-runs-on` where the caller passes it, so a caller can send its
+# `credential-runs-on` where the caller passes it, and else on the caller's
+# CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a caller can send its
 # checks to a shared runner pool while the jobs holding a credential stay off
-# it. A caller that passes `runs-on` alone runs every job there.
+# it. Each waits for `credential-runner`, which passes only a label GitHub
+# hosts or the variable's own value, so a call naming another runner, or one
+# naming no runner where the variable is unset, fails before any credential is
+# handed out.
 #
 # Two more jobs call the platform with the MITSTACK_API_TOKEN secret, each
 # only when the caller sets its input. `platform-verdict` asks for a dry-run
@@ -141,15 +145,15 @@ on:
         required: false
         type: string
         default: '[]'
-      # The runner of every job, as a JSON list of labels such as
-      # '["ubuntu-latest"]', with no default, so no caller lands on a paid
-      # runner it never chose.
+      # The runner of every job holding no credential, as a JSON list of
+      # labels such as '["ubuntu-latest"]', with no default, so no caller
+      # lands on a paid runner it never chose.
       runs-on:
         required: true
         type: string
       # The runner of the jobs that read a secret or are granted a write, in
-      # the form runs-on takes. A caller that passes none runs them on
-      # runs-on.
+      # the form runs-on takes. A caller that passes none runs them where its
+      # CREDENTIAL_RUNS_ON variable points.
       credential-runs-on:
         required: false
         type: string
@@ -203,6 +207,29 @@ env:
   PUBLISHES: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
+  # Runs on a runner GitHub hosts, since the runner it judges may be the one a
+  # caller should not have named, and holds no secret and no write.
+  credential-runner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # job.workflow_sha is the commit of this workflow, so the gate judging a
+      # caller is the one of the release it called, whichever kit-ref it names.
+      - name: Check out the gate at this release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit
+          persist-credentials: false
+
+      - name: Refuse a credential runner the organisation has not accepted
+        env:
+          REQUESTED: ${{ inputs.credential-runs-on }}
+          ACCEPTED: ${{ vars.CREDENTIAL_RUNS_ON }}
+        run: bash block-kit/scripts/credential-runner.sh
+
   # A branch protection rule names one conformance check for every block type,
   # so whichever of the two conformance jobs runs takes the name.
   conformance:
@@ -328,8 +355,9 @@ jobs:
   # code. It reads the Dockerfile as text through the API, with no checkout.
   base-image:
     name: base image
+    needs: credential-runner
     if: inputs.opentofu-only
-    runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
       id-token: write
@@ -605,8 +633,8 @@ jobs:
   # ended so a pull request sees every finding at once.
   go:
     name: go
-    needs: [template-inputs, conformance, scripts]
-    if: ${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' }}
+    needs: [template-inputs, credential-runner, conformance, scripts]
+    if: ${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' }}
     permissions:
       contents: read
       packages: write # asked by the template's push and sign jobs, which GitHub counts even where the ECR login skips them
@@ -621,7 +649,7 @@ jobs:
       push: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}
       refuse-fixable-exceptions: true
       runs-on: ${{ inputs.runs-on }}
-      credential-runs-on: ${{ inputs.credential-runs-on || inputs.runs-on }}
+      credential-runs-on: ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}
 
   # An OpenTofu block builds no Go, so it takes the template's scans alone.
   security:
@@ -685,8 +713,9 @@ jobs:
         run: bash block-kit/scripts/check-runtime-downloads.sh block
 
   delivery:
+    needs: credential-runner
     if: github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != ''
-    runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
     steps:
@@ -727,8 +756,9 @@ jobs:
   # that read its own records included, and writes nothing, so a pull request
   # shows the platform's own verdict before anything is published.
   platform-verdict:
+    needs: credential-runner
     if: inputs.platform-verdict && github.event_name == 'pull_request'
-    runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
     steps:
@@ -763,9 +793,9 @@ jobs:
   # the attestation the catalogue badge reads. The job repeats the blockverify
   # build that conformance runs.
   attest:
-    needs: [conformance, secrets, scripts]
+    needs: [credential-runner, conformance, secrets, scripts]
     if: inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
     steps:
@@ -850,9 +880,9 @@ jobs:
   # with a skipped need unless its if: calls a status function. So this if:
   # asks that no need failed or was cancelled.
   publish:
-    needs: [conformance, opentofu-conformance, secrets, scripts, go]
+    needs: [credential-runner, conformance, opentofu-conformance, secrets, scripts, go]
     if: ${{ !cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    runs-on: ${{ fromJSON(inputs.credential-runs-on || inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     # contents: write cuts the release tag and actions: write starts the
     # publisher, so a caller grants both to the job calling this workflow.
     permissions:
