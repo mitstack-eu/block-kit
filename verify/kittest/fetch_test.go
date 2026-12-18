@@ -67,3 +67,38 @@ func TestAssertFetchesJobsOnlyOnceEnrolled_FailsAMainWhoseSenderServesJobsThroug
 		t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a main whose sender answers jobs 418 failed %v, logging %q; want it failed naming the 418 result", rec.failed, logged)
 	}
 }
+
+func TestAssertFetchesJobsOnlyOnceEnrolled_FailsAMainThatDoesNotTrustTheSigner(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertFetchesJobsOnlyOnceEnrolled(tb, fetchingFakeOperator(t, kittest.FakeOperatorStartsSenderSetting+"=1", kittest.FakeOperatorRefusesTheSignerSetting+"=1"))
+	})
+
+	if logged := strings.Join(rec.logs, "\n"); !rec.failed || !strings.Contains(logged, "does not trust Signer") {
+		t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a main whose /hook answers 401 failed %v, logging %q; want it failed saying main does not trust Signer", rec.failed, logged)
+	}
+}
+
+func TestAssertFetchesJobsOnlyOnceEnrolled_FailsAMainThatOpensAConnectionToThePlatformWithNoEnrolment(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertFetchesJobsOnlyOnceEnrolled(tb, fetchingFakeOperator(t, kittest.FakeOperatorDialsPlatformUnenrolledSetting+"=1"))
+	})
+
+	if logged := strings.Join(rec.logs, "\n"); !rec.failed || !strings.Contains(logged, "with no enrolment opened 1 connection") {
+		t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a main that dials the platform and fails its handshake failed %v, logging %q; want it failed counting the connection",
+			rec.failed, logged)
+	}
+}
+
+func TestAssertFetchesJobsOnlyOnceEnrolled_FailsASenderThatEnrolsWrongCallsWithNoTokenOrAnswersAnotherJob(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertFetchesJobsOnlyOnceEnrolled(tb, fetchingFakeOperator(t, kittest.FakeOperatorForgesItsSenderSetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	for _, want := range []string{`enrolment code "not-the-code"`, "/v1/agent/fetch with no bearer token", "/v1/agent/send with no bearer token",
+		`a message it could not read: "not json"`, `named job "other-job" claim 2`} {
+		if !rec.failed || !strings.Contains(logged, want) {
+			t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a forged sender failed %v, logging %q; want it failed naming %s", rec.failed, logged, want)
+		}
+	}
+}

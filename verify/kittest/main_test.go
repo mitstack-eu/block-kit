@@ -2,11 +2,14 @@ package kittest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +31,10 @@ const (
 	FakeOperatorExitsAtStartSetting     = "KITTEST_FAKE_OPERATOR_EXITS_AT_START"
 	FakeOperatorStartsSenderSetting     = "KITTEST_FAKE_OPERATOR_STARTS_SENDER"
 	// FakeOperatorSenderServesOtherSetting makes the fake's sender serve jobs through a handler other than its server's.
-	FakeOperatorSenderServesOtherSetting = "KITTEST_FAKE_OPERATOR_SENDER_SERVES_OTHER"
+	FakeOperatorSenderServesOtherSetting       = "KITTEST_FAKE_OPERATOR_SENDER_SERVES_OTHER"
+	FakeOperatorRefusesTheSignerSetting        = "KITTEST_FAKE_OPERATOR_REFUSES_THE_SIGNER"
+	FakeOperatorDialsPlatformUnenrolledSetting = "KITTEST_FAKE_OPERATOR_DIALS_PLATFORM_UNENROLLED"
+	FakeOperatorForgesItsSenderSetting         = "KITTEST_FAKE_OPERATOR_FORGES_ITS_SENDER"
 )
 
 // The setting that marks the process AssertCallsOutThroughTheGuard started, and the token it hands the stand-in guard, exported for the external tests.
@@ -74,6 +80,10 @@ func fakeOperatorMain() {
 	client := &http.Client{Timeout: 5 * time.Second}
 	itself := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv(FakeOperatorRefusesTheSignerSetting) != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if resp, err := client.Get(fakeOperatorCallsOutTo); err == nil {
 			_ = resp.Body.Close()
 		}
@@ -113,6 +123,31 @@ func fakeOperatorMain() {
 			}
 		}()
 	}
+	origin := os.Getenv("MITSTACK_API_ORIGIN")
+	if os.Getenv(FakeOperatorDialsPlatformUnenrolledSetting) != "" {
+		untrusting := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}, Timeout: 5 * time.Second}
+		if resp, err := untrusting.Post(origin+"/v1/agent/fetch", "application/json", nil); err == nil {
+			_ = resp.Body.Close()
+		}
+		log.Print("sender: no enrolment, so this fake answers its calls alone")
+	}
+	if os.Getenv(FakeOperatorForgesItsSenderSetting) != "" && os.Getenv("MITSTACK_ENROLMENT_CODE") != "" {
+		go forgeSender(origin)
+	}
 	server := &http.Server{Handler: serve, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.Serve(listener))
+}
+
+// forgeSender stands in for a hand-made sender that enrols with the wrong code, calls with no token, and sends what the platform cannot match to its job.
+func forgeSender(origin string) {
+	for _, call := range [][2]string{
+		{"/v1/agent/enrol", `{"code":"not-the-code"}`},
+		{"/v1/agent/fetch", ``},
+		{"/v1/agent/send", `not json`},
+		{"/v1/agent/send", `{"job":"other-job","claim":2,"kind":"result","status":204}`},
+	} {
+		if resp, err := http.Post(origin+call[0], "application/json", strings.NewReader(call[1])); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
 }
