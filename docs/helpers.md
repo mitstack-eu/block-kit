@@ -395,8 +395,9 @@ renewing, so its claim lapses and the platform hands the job to another copy.
 
 A sender that stops, say on a refused enrolment, logs why and leaves the copy
 answering the platform's calls. When the listener fails, `Serve` stops as it
-does when `ctx` ends, and returns the listener's failure with any limit it
-passed. Before it serves, `Serve` refuses a
+does when `ctx` ends. It returns the listener's failure, joined with an error
+naming `StopLimit` for the calls and for the jobs still running at that limit.
+Before it serves, `Serve` refuses a
 `Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
 `StopLimit` above zero. It also refuses one where neither `Release` nor the
 server's handler nor `Config` names a release, even for a copy given a code,
@@ -424,11 +425,13 @@ copy mounts a Kubernetes service-account token, the credential Kubernetes
 issues a pod, whose audience is the platform's origin. The cluster renews the
 file in place before the token ends. The platform checks the token against the
 cluster's own keys, and enrols the copy only for a release it admitted that an
-app uses. The enrol request names that release: `sender.Run` reads it from the
-handler's `Release` method, which answers the manifest's id and version, unless
-`Config.BlockID` and `Config.Version` name it. Pass the kit's handler itself,
-since a mux or a middleware in front of it has no `Release` method; otherwise
-set both fields, or `sender.Run` refuses to start.
+app uses. The enrol request names that release, which the kit's handler answers
+from the manifest's id and version through its `Release` method. `Serve` asks
+`Serving.Release`, or else the server's handler, and `sender.Run` asks its
+handler argument. In both, `Config.BlockID` and `Config.Version` win when you
+set them. A mux or a middleware in front of the kit's handler has no `Release`
+method, so pass the kit's handler itself or set both fields; otherwise `Serve`
+and `sender.Run` refuse to start.
 
 A copy given a code beside a token file enrols with the code alone, as a copy
 given only a code does. A copy
