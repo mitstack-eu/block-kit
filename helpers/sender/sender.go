@@ -137,15 +137,19 @@ func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config) error {
 
 // withRelease fills the release a token enrolment names from h when the config names none, since the platform admits a token only for a release.
 func withRelease(cfg Config, h http.Handler) (Config, error) {
-	if cfg.BlockID == "" && cfg.Version == "" {
-		if named, ok := h.(ReleaseNamer); ok {
-			cfg.BlockID, cfg.Version = named.Release()
-		}
-	}
-	if cfg.BlockID == "" || cfg.Version == "" {
+	named, _ := h.(ReleaseNamer)
+	if cfg = releaseNamedBy(cfg, named); cfg.BlockID == "" || cfg.Version == "" {
 		return cfg, fmt.Errorf("sender: a copy enrolling by %s needs Config.BlockID and Config.Version, or a handler that names its release", TokenFileSetting)
 	}
 	return cfg, nil
+}
+
+// releaseNamedBy fills the release from named when the config names neither half of it.
+func releaseNamedBy(cfg Config, named ReleaseNamer) Config {
+	if cfg.BlockID == "" && cfg.Version == "" && named != nil {
+		cfg.BlockID, cfg.Version = named.Release()
+	}
+	return cfg
 }
 
 func (cfg Config) withDefaults() Config {

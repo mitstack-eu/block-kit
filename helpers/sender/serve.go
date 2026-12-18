@@ -32,21 +32,19 @@ func Serve(ctx context.Context, s Serving) error {
 	served := make(chan error, 1)
 	go func() { served <- s.Server.Serve(s.Listener) }()
 
+	var failed error
 	select {
 	case err := <-served:
-		endFetching()
-		limit, end := context.WithTimeout(context.Background(), s.StopLimit)
-		defer end()
-		return errors.Join(fmt.Errorf("sender: serving the platform's calls on %s: %w", s.Listener.Addr(), err), s.awaitFetched(limit, fetched))
+		failed = fmt.Errorf("sender: serving the platform's calls on %s: %w", s.Listener.Addr(), err)
 	case <-ctx.Done():
 	}
 	endFetching()
 	limit, end := context.WithTimeout(context.Background(), s.StopLimit)
 	defer end()
 	if err := s.Server.Shutdown(limit); err != nil {
-		return fmt.Errorf("sender: the calls in flight did not answer within %s of the stop: %w", s.StopLimit, err)
+		failed = errors.Join(failed, fmt.Errorf("sender: the calls in flight did not answer within %s of the stop: %w", s.StopLimit, err))
 	}
-	return s.awaitFetched(limit, fetched)
+	return errors.Join(failed, s.awaitFetched(limit, fetched))
 }
 
 // check refuses a Serving that cannot serve, and returns its Config with the release Release or Server.Handler names.
@@ -61,18 +59,15 @@ func (s Serving) check() (Config, error) {
 		return cfg, errors.New("sender: the Serving has no Listener, so nothing receives the platform's calls")
 	case s.StopLimit <= 0:
 		return cfg, fmt.Errorf("sender: the Serving has no StopLimit, the time above zero a stop waits for what is in flight; it was given %s", s.StopLimit)
-	case cfg.BlockID != "" || cfg.Version != "":
-		return cfg, nil
 	}
 	named := s.Release
 	if named == nil {
 		named, _ = s.Server.Handler.(ReleaseNamer)
 	}
-	if named == nil {
+	if named == nil && cfg.BlockID == "" && cfg.Version == "" {
 		return cfg, errors.New("sender: the Serving has no Release, the kit handler naming the block and version a token enrolment declares, and its Server.Handler names none")
 	}
-	cfg.BlockID, cfg.Version = named.Release()
-	return cfg, nil
+	return releaseNamedBy(cfg, named), nil
 }
 
 // startSender runs the sender through the server's own handler, so a fetched job is answered as the same call to /hook is, and the channel closes once it has returned.
@@ -81,7 +76,8 @@ func startSender(fetching, jobs context.Context, h http.Handler, cfg Config) <-c
 	fetched := make(chan struct{})
 	go func() {
 		defer close(fetched)
-		if err := run(fetching, jobs, h, cfg); err != nil {
+		err := run(fetching, jobs, h, cfg)
+		if err != nil && !(errors.Is(err, context.Canceled) && fetching.Err() != nil) {
 			logf("sender: stopped, so this copy fetches no job until it restarts and answers only the platform's calls: %v", err)
 		}
 	}()

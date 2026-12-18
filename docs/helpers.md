@@ -352,7 +352,9 @@ the platform sends that release's jobs only to its copies, for good.
 ### Starting the sender
 
 The sender is the part of `helpers/sender` that enrols a copy and fetches its
-jobs. Serve your routes through `sender.Serve`, from the package
+jobs, with copy, job and enrolment as
+[Fetching a copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
+defines them. Serve your routes through `sender.Serve`, from the package
 `github.com/mitstack-eu/block-kit/helpers/sender`, which answers the platform's
 calls and starts the sender beside them. The sender answers each fetched job
 through the server's own handler, so a job gets the same answer as the same
@@ -375,20 +377,23 @@ err := sender.Serve(ctx, sender.Serving{
 ```
 
 `Release` is what names the block and version a token enrolment declares. The
-kit's handler answers them from the manifest, so no operator types them. `Serve`
-falls back to the server's handler when that handler is the kit's own, and to
-`Config.BlockID` and `Config.Version` when you set them.
+kit's handler answers them from the manifest, so no operator types them. With
+no `Release`, `Serve` takes them from the server's handler when that handler is
+the kit's own. `Config.BlockID` and `Config.Version`, when you set them, win
+over both.
 
 When `ctx` ends, `Serve` fetches no new job. The calls in flight still get
 their answers and the jobs in flight still send their results to the platform,
 for up to `StopLimit`. `Serve` returns nil once all of them have finished. At
 the limit it cancels the jobs still running and returns an error naming the
-limit. A cancelled job sends no result, so its claim lapses and the platform
-hands the job to another copy.
+limit. A copy holds a claim on each job it fetched, the hold it keeps by
+renewing it every 20 seconds. A cancelled job sends no result and stops
+renewing, so its claim lapses and the platform hands the job to another copy.
 
 A sender that stops, say on a refused enrolment, logs why and leaves the copy
-answering the platform's calls. When the listener fails, `Serve` returns that
-failure once the sender has stopped. Before it serves, `Serve` refuses a
+answering the platform's calls. When the listener fails, `Serve` stops as it
+does when `ctx` ends, and returns the listener's failure with any limit it
+passed. Before it serves, `Serve` refuses a
 `Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
 `StopLimit` above zero. It also refuses one where neither `Release` nor the
 server's handler nor `Config` names a release, even for a copy given a code,
