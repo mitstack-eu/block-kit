@@ -637,7 +637,7 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 `sender.Run` beside its server, on the routes it serves, as the helpers
 guide's section on [starting the sender](helpers.md#starting-the-sender) sets
 out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
-is one running instance of your block, an
+is one running instance of an operator release, an
 [enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
 is the platform's record that a copy may fetch its block's requests, and each
 request it fetches is a
@@ -648,8 +648,9 @@ result. The check stands in for those routes with a test server of its own,
 and starts your test binary twice as a separate process that runs your
 `main`:
 
-1. With no enrolment code, it signs your call and posts it to `/hook`, the
-   route your `main` serves the platform's calls on, and keeps the answer.
+1. With no enrolment code, it signs your call with the key you name as
+   `Signer` and posts it to `/hook`, the route your `main` serves the
+   platform's calls on, and keeps the answer.
    `main` must write the sender's line `sender: no enrolment` and open no
    connection to the agent routes, a failed one included.
 2. With an enrolment code, the stand-in hands your call out as a job. `main`
@@ -660,7 +661,8 @@ The check fails when `/hook` answers 401 or 403, since `main` then does not
 trust `Signer` and the second run proves nothing. It returns the first run's
 status and body, so your test can compare them with what your handler answers
 the same call. Your `TestMain` must call `kittest.RunMainWhenAsked(main)`
-first, as for the egress check. Fill `FetchingProcess` with:
+first, as "Proving main starts the forwarder first" above sets out. Fill
+`FetchingProcess` with:
 
 - `ListenSetting`, the setting `main` reads its listen address from, which
   `main` must log once it listens there;

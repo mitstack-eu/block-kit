@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// The routes a copy's sender calls on the platform, the line it writes when it stands aside, and the one job the stand-in hands out.
+// senderStandsDown must stay a prefix of the line helpers/sender logs when it has no enrolment.
 const (
 	agentEnrolPath     = "/v1/agent/enrol"
 	agentFetchPath     = "/v1/agent/fetch"
@@ -181,10 +181,7 @@ func sameAnswer(a, b []byte) bool {
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
 }
 
-// agentPlatform stands in for the platform's agent routes: it hands its one job out once, holds each later fetch until the
-// copy goes, and records every connection and request, and as a refusal a wrong enrolment code, a fetch or send with no
-// bearer token, or a message it cannot read, serving on so the check can name every refusal. It leaves the token's
-// signature to the sender's own tests.
+// agentPlatform stands in for the platform's agent routes and leaves the token's signature to the sender's own tests.
 type agentPlatform struct {
 	srv         *httptest.Server
 	code        string
