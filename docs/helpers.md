@@ -351,16 +351,52 @@ the platform sends that release's jobs only to its copies, for good.
 
 ### Starting the sender
 
-Start `sender.Run` beside your server. Here `h` is the handler that serves
-`/hook`, and `ctx` ends when your process shuts down:
+The sender is the part of `helpers/sender` that enrols a copy and fetches its
+jobs. Serve your routes through `sender.Serve`, from the package
+`github.com/mitstack-eu/block-kit/helpers/sender`, which answers the platform's
+calls and starts the sender beside them. The sender answers each fetched job
+through the server's own handler, so a job gets the same answer as the same
+call to `/hook`.
+
+In the example below, `h` is the kit's handler from `handler.New`, and `routes`
+is the handler that sends `/hook` and `/logs` to it and answers `/healthz`. `ln`
+is your listener, and `ctx` ends when your process gets SIGTERM:
 
 ```go
-go func() {
-	if err := sender.Run(ctx, h, sender.ConfigFromEnv(os.Getenv)); err != nil {
-		log.Printf("sender stopped: %v", err)
-	}
-}()
+ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+defer stop()
+err := sender.Serve(ctx, sender.Serving{
+	Server:    &http.Server{Handler: routes, ReadHeaderTimeout: 10 * time.Second},
+	Listener:  ln,
+	Config:    sender.ConfigFromEnv(os.Getenv),
+	StopLimit: 30 * time.Second,
+	Release:   h,
+})
 ```
+
+`Release` is what names the block and version a token enrolment declares. The
+kit's handler answers them from the manifest, so no operator types them. `Serve`
+falls back to the server's handler when that handler is the kit's own, and to
+`Config.BlockID` and `Config.Version` when you set them.
+
+When `ctx` ends, `Serve` fetches no new job. The calls in flight still get
+their answers and the jobs in flight still send their results to the platform,
+for up to `StopLimit`. `Serve` returns nil once all of them have finished. At
+the limit it cancels the jobs still running and returns an error naming the
+limit. A cancelled job sends no result, so its claim lapses and the platform
+hands the job to another copy.
+
+A sender that stops, say on a refused enrolment, logs why and leaves the copy
+answering the platform's calls. When the listener fails, `Serve` returns that
+failure once the sender has stopped. Before it serves, `Serve` refuses a
+`Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
+`StopLimit` above zero. It also refuses one where neither `Release` nor the
+server's handler nor `Config` names a release, even for a copy given a code,
+so a wiring that could never enrol by token fails at its first start.
+
+An operator that runs its own server instead starts `sender.Run(ctx, h, cfg)`
+beside it, with `h` the kit's handler, which names its release. `sender.Run`
+cancels the jobs in flight as soon as `ctx` ends.
 
 An org is the account on mitstack that owns your block, and each person in it
 holds a role. An org admin is a person whose role in the block's org is owner

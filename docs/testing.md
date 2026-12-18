@@ -633,8 +633,8 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 
 ### Proving main fetches its jobs only once enrolled
 
-`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
-`sender.Run` beside its server, on the routes it serves, as the helpers
+`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts the
+sender beside its server, on the routes it serves, as the helpers
 guide's section on [starting the sender](helpers.md#starting-the-sender) sets
 out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
 is one running instance of an operator release, an
@@ -645,7 +645,7 @@ request it fetches is a
 The sender reaches the platform on three agent routes: `/v1/agent/enrol` to
 enrol, `/v1/agent/fetch` to fetch a job and `/v1/agent/send` to send back its
 result. The check stands in for those routes with a test server of its own,
-and starts your test binary twice as a separate process that runs your
+and starts your test binary three times as a separate process that runs your
 `main`:
 
 1. With no enrolment code, it signs your call with the key you name as
@@ -656,9 +656,14 @@ and starts your test binary twice as a separate process that runs your
 2. With an enrolment code, the stand-in hands your call out as a job. `main`
    must enrol with that code, fetch the job with a bearer token, and send back
    the answer `/hook` gave in the first run, naming the job it fetched.
+3. Once the second run passes, the check gives `main` a token file, as a
+   cluster would, and no code. `main` must enrol with that token, naming a
+   block id and a version, and then pass as in the second run. A `main` that
+   hands the sender a mux that names no release fails this run, quoting the
+   sender's refusal.
 
 The check fails when `/hook` answers 401 or 403, since `main` then does not
-trust `Signer` and the second run proves nothing. It returns the first run's
+trust `Signer` and the later runs prove nothing. It returns the first run's
 status and body, so your test can compare them with what your handler answers
 the same call. Your `TestMain` must call `kittest.RunMainWhenAsked(main)`
 first, as "Proving main starts the forwarder first" above sets out. Fill
@@ -690,9 +695,10 @@ if status != http.StatusOK || !strings.Contains(string(answer), `"subscriptionId
 }
 ```
 
-The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE` and
-`MITSTACK_SENDER_KEY_FILE` itself, and `SSL_CERT_FILE` so that `main` trusts
-the stand-in's certificate, so `Env` must leave those four out.
+The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE`,
+`MITSTACK_SENDER_KEY_FILE` and `MITSTACK_PLATFORM_TOKEN_FILE` itself, and
+`SSL_CERT_FILE` so that `main` trusts the stand-in's certificate, so `Env` must
+leave those five out.
 
 ## Reading a manifest in a test
 
