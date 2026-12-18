@@ -1,6 +1,6 @@
 package sender_test
 
-// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, and lets a job fetched before a stop deliver its result up to the stop limit.
+// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, lets a job fetched before a stop deliver its result up to the stop limit, and fetches no job after the stop.
 
 import (
 	"context"
@@ -98,6 +98,20 @@ func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *test
 	result := platform.nextMessage("result")
 	status, _ := resultOf(t, result)
 	require(t, result["job"] == "job_1" && status == http.StatusOK && <-served == nil, "the platform received %v after the stop; want job_1's 200 result, then Serve returning nil", result)
+}
+
+func TestServe_AStopEndsTheFetchingSoAJobPlacedAfterItIsNeitherFetchedNorAnswered(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	ctx, stop := context.WithCancel(context.Background())
+	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 2 * time.Second})
+	await(t, platform.fetches, 1, "fetches reached the platform")
+
+	stop()
+	platform.place(op.job("job_1", op.body(nil)))
+	err := <-served
+
+	fetches, sent := len(platform.requests("/v1/agent/fetch")), len(platform.requests("/v1/agent/send"))
+	require(t, err == nil && fetches == 1 && sent == 0, "after the stop Serve returned %v with %d fetches and %d messages sent; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 never answered", err, fetches, sent)
 }
 
 func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsWhatStillRunsBesideTheFailure(t *testing.T) {
