@@ -31,7 +31,9 @@ const (
 	FakeOperatorExitsAtStartSetting     = "KITTEST_FAKE_OPERATOR_EXITS_AT_START"
 	FakeOperatorStartsSenderSetting     = "KITTEST_FAKE_OPERATOR_STARTS_SENDER"
 	// FakeOperatorSenderServesOtherSetting makes the fake's sender serve jobs through a handler other than its server's.
-	FakeOperatorSenderServesOtherSetting       = "KITTEST_FAKE_OPERATOR_SENDER_SERVES_OTHER"
+	FakeOperatorSenderServesOtherSetting = "KITTEST_FAKE_OPERATOR_SENDER_SERVES_OTHER"
+	// FakeOperatorSenderNamesNoReleaseSetting hands the fake's sender its routes alone, which name no release, so it cannot enrol by token.
+	FakeOperatorSenderNamesNoReleaseSetting    = "KITTEST_FAKE_OPERATOR_SENDER_NAMES_NO_RELEASE"
 	FakeOperatorRefusesTheSignerSetting        = "KITTEST_FAKE_OPERATOR_REFUSES_THE_SIGNER"
 	FakeOperatorDialsPlatformUnenrolledSetting = "KITTEST_FAKE_OPERATOR_DIALS_PLATFORM_UNENROLLED"
 	FakeOperatorForgesItsSenderSetting         = "KITTEST_FAKE_OPERATOR_FORGES_ITS_SENDER"
@@ -113,9 +115,12 @@ func fakeOperatorMain() {
 		log.Printf("fake operator listening on %s", addr)
 	}
 	if os.Getenv(FakeOperatorStartsSenderSetting) != "" {
-		var jobs http.Handler = serve
-		if os.Getenv(FakeOperatorSenderServesOtherSetting) != "" {
-			jobs = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+		var jobs http.Handler = released{serve}
+		switch {
+		case os.Getenv(FakeOperatorSenderServesOtherSetting) != "":
+			jobs = released{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })}
+		case os.Getenv(FakeOperatorSenderNamesNoReleaseSetting) != "":
+			jobs = serve
 		}
 		go func() {
 			if err := sender.Run(context.Background(), jobs, sender.ConfigFromEnv(os.Getenv)); err != nil {
@@ -137,6 +142,11 @@ func fakeOperatorMain() {
 	server := &http.Server{Handler: serve, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.Serve(listener))
 }
+
+// released names the fake's release, as the kit's handler does.
+type released struct{ http.Handler }
+
+func (released) Release() (blockID, version string) { return "kittest-fake", "1.0.0" }
 
 // forgeSender stands in for a hand-made sender the stand-in platform must refuse.
 func forgeSender(origin string) {

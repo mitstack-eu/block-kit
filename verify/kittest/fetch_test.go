@@ -1,6 +1,6 @@
 package kittest_test
 
-// AssertFetchesJobsOnlyOnceEnrolled passes a main that starts its sender on its own routes, and fails one that starts none or serves jobs elsewhere.
+// AssertFetchesJobsOnlyOnceEnrolled passes a main that starts its sender on its own routes, and fails one that starts none, serves jobs elsewhere or cannot enrol by token.
 
 import (
 	"net/http"
@@ -65,6 +65,17 @@ func TestAssertFetchesJobsOnlyOnceEnrolled_FailsAMainWhoseSenderServesJobsThroug
 	logged := strings.Join(rec.logs, "\n")
 	if !rec.failed || !strings.Contains(logged, "the job's result was 418") {
 		t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a main whose sender answers jobs 418 failed %v, logging %q; want it failed naming the 418 result", rec.failed, logged)
+	}
+}
+
+func TestAssertFetchesJobsOnlyOnceEnrolled_FailsAMainWhoseSenderIsHandedRoutesThatNameNoReleaseSoCannotEnrolByItsClustersToken(t *testing.T) {
+	rec := runAndCollect(func(tb testing.TB) {
+		kittest.AssertFetchesJobsOnlyOnceEnrolled(tb, fetchingFakeOperator(t, kittest.FakeOperatorStartsSenderSetting+"=1", kittest.FakeOperatorSenderNamesNoReleaseSetting+"=1"))
+	})
+
+	logged := strings.Join(rec.logs, "\n")
+	if !rec.failed || !strings.Contains(logged, "given its cluster's token") || !strings.Contains(logged, "names its release") {
+		t.Errorf("AssertFetchesJobsOnlyOnceEnrolled on a main whose sender names no release failed %v, logging %q; want it failed on the token run, quoting the sender's need for a release", rec.failed, logged)
 	}
 }
 

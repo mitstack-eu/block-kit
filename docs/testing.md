@@ -633,10 +633,11 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 
 ### Proving main fetches its jobs only once enrolled
 
-`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
-`sender.Run` beside its server, on the routes it serves, as the helpers
-guide's section on [starting the sender](helpers.md#starting-the-sender) sets
-out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
+The sender is the part of `helpers/sender` that enrols a copy and fetches its
+jobs. `kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
+the sender in the same process as its server, and answers each fetched job
+through the same routes that answer the platform's calls. The helpers guide's
+section on [starting the sender](helpers.md#starting-the-sender) shows how. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
 is one running instance of an operator release, an
 [enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
 is the platform's record that a copy may fetch its block's requests, and each
@@ -645,10 +646,10 @@ request it fetches is a
 The sender reaches the platform on three agent routes: `/v1/agent/enrol` to
 enrol, `/v1/agent/fetch` to fetch a job and `/v1/agent/send` to send back its
 result. The check stands in for those routes with a test server of its own,
-and starts your test binary twice as a separate process that runs your
+and starts your test binary three times as a separate process that runs your
 `main`:
 
-1. With no enrolment code, it signs your call with the key you name as
+1. With no enrolment code and no token file, it signs your call with the key you name as
    `Signer` and posts it to `/hook`, the route your `main` serves the
    platform's calls on, and keeps the answer.
    `main` must write the sender's line `sender: no enrolment` and open no
@@ -656,9 +657,21 @@ and starts your test binary twice as a separate process that runs your
 2. With an enrolment code, the stand-in hands your call out as a job. `main`
    must enrol with that code, fetch the job with a bearer token, and send back
    the answer `/hook` gave in the first run, naming the job it fetched.
+3. Once the second run passes, the check gives `main` a token file, as a
+   cluster would, and no code. `main` must enrol with that token, naming a
+   block id and a version, and then pass as in the second run. The kit
+   handler is what `handler.New` returns, and the sender reads that block id
+   and version from it, through its `Release` method. Your routes are a plain
+   mux with no such method, so `main` must hand the sender the kit handler as
+   well. A `main` that calls `sender.Run` with its routes fails only this run,
+   and the check quotes the sender's refusal. A `main` that calls
+   `sender.Serve` with its routes as `Server.Handler` and no `Release` is
+   refused at its first start, so it fails the first run. To pass, set
+   `Release` to the kit handler, as
+   [Starting the sender](helpers.md#starting-the-sender) shows.
 
 The check fails when `/hook` answers 401 or 403, since `main` then does not
-trust `Signer` and the second run proves nothing. It returns the first run's
+trust `Signer` and the later runs prove nothing. It returns the first run's
 status and body, so your test can compare them with what your handler answers
 the same call. Your `TestMain` must call `kittest.RunMainWhenAsked(main)`
 first, as "Proving main starts the forwarder first" above sets out. Fill
@@ -690,9 +703,11 @@ if status != http.StatusOK || !strings.Contains(string(answer), `"subscriptionId
 }
 ```
 
-The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE` and
-`MITSTACK_SENDER_KEY_FILE` itself, and `SSL_CERT_FILE` so that `main` trusts
-the stand-in's certificate, so `Env` must leave those four out.
+The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE`,
+`MITSTACK_SENDER_KEY_FILE` and `MITSTACK_PLATFORM_TOKEN_FILE` itself, and
+`SSL_CERT_FILE` so that `main` trusts the stand-in's certificate, so `Env` must
+leave those five out. `main` must read the four `MITSTACK_*` settings through
+`sender.ConfigFromEnv`, as the helpers guide's example does.
 
 ## Reading a manifest in a test
 

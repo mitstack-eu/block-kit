@@ -351,16 +351,69 @@ the platform sends that release's jobs only to its copies, for good.
 
 ### Starting the sender
 
-Start `sender.Run` beside your server. Here `h` is the handler that serves
-`/hook`, and `ctx` ends when your process shuts down:
+A copy is one running process of your operator. A job is one signed lifecycle
+call that the platform hands to a copy to fetch, in place of sending it to
+`/hook`. An enrolment is the platform's record that a copy's key may fetch its
+release's jobs.
+[Fetching a copy's jobs from the platform](#fetching-a-copys-jobs-from-the-platform)
+says more about each. The sender is the part of `helpers/sender` that enrols a
+copy and fetches its jobs. Serve your routes through `sender.Serve`, from the package
+`github.com/mitstack-eu/block-kit/helpers/sender`, which answers the platform's
+calls and starts the sender beside them. The sender answers each fetched job
+through the server's own handler, so a job gets the same answer as the same
+call to `/hook`.
+
+In the example below, `h` is the kit's handler from `handler.New`, and `routes`
+is your operator's own `http.ServeMux`, which sends `/hook` and `/logs` to `h`
+and answers `/healthz`. `ln` is your listener, and `ctx` ends when your process
+gets SIGTERM. `Serve` runs `Server` on `Listener` itself, so do not call
+`Server.Serve` as well:
 
 ```go
-go func() {
-	if err := sender.Run(ctx, h, sender.ConfigFromEnv(os.Getenv)); err != nil {
-		log.Printf("sender stopped: %v", err)
-	}
-}()
+ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+defer stop()
+err := sender.Serve(ctx, sender.Serving{
+	Server:    &http.Server{Handler: routes, ReadHeaderTimeout: 10 * time.Second},
+	Listener:  ln,
+	Config:    sender.ConfigFromEnv(os.Getenv),
+	StopLimit: 30 * time.Second,
+	Release:   h,
+})
 ```
+
+`Release` is what names the block and version a token enrolment declares, a
+token enrolment being a copy enrolling by the token its cluster gave it, as the
+token file paragraph further down this section sets out. The kit's handler
+answers the block and version from the manifest, so no operator types them. With
+no `Release`, `Serve` takes them from the server's handler when that handler is
+the kit's own. `Config.BlockID` and `Config.Version`, when you set them, win
+over both. `sender.ConfigFromEnv` leaves those two fields empty.
+
+When `ctx` ends, `Serve` fetches no new job. The calls in flight still get
+their answers and the jobs in flight still send their results to the platform,
+for up to `StopLimit`. `Serve` returns nil once all of them have finished. At
+the limit it cancels the jobs still running and returns an error naming the
+limit. A copy holds a claim on each job it fetched, the hold it keeps by
+renewing it every 20 seconds. A cancelled job sends no result and stops
+renewing, so its claim lapses and the platform hands the job to another copy.
+
+A sender that stops, say on a refused enrolment, logs why and leaves the copy
+answering the platform's calls. When the listener fails, `Serve` stops as it
+does when `ctx` ends. It returns the listener's failure alone when everything
+in flight finished within `StopLimit`. When calls or jobs are still running as
+`StopLimit` passes, it joins the failure with an error naming that limit, one
+for the calls in flight and one for the fetched jobs, whichever still run.
+Before it serves, `Serve` refuses a
+`Serving` that has no `Server`, no `Server.Handler`, no `Listener` or no
+`StopLimit` above zero. It also refuses one where neither `Release` nor the
+server's handler nor `Config` names a release, even for a copy given a code,
+so a wiring that could never enrol by token fails at its first start.
+
+An operator that runs its own server instead starts `sender.Run(ctx, h, cfg)`
+beside it, with `h` the kit's handler, which names its release, and `cfg` from
+`sender.ConfigFromEnv(os.Getenv)`. `sender.Run` blocks until `ctx` ends or
+the sender stops, so start it in its own goroutine. It cancels the jobs in flight as soon as `ctx`
+ends.
 
 An org is the account on mitstack that owns your block, and each person in it
 holds a role. An org admin is a person whose role in the block's org is owner
@@ -380,17 +433,22 @@ copy mounts a Kubernetes service-account token, the credential Kubernetes
 issues a pod, whose audience is the platform's origin. The cluster renews the
 file in place before the token ends. The platform checks the token against the
 cluster's own keys, and enrols the copy only for a release it admitted that an
-app uses. The enrol request names that release: `sender.Run` reads it from the
-handler's `Release` method, which answers the manifest's id and version, unless
-`Config.BlockID` and `Config.Version` name it. Pass the kit's handler itself,
-since a mux or a middleware in front of it has no `Release` method; otherwise
-set both fields, or `sender.Run` refuses to start.
+app uses. The enrol request names that release, which the kit's handler answers
+from the manifest's id and version through its `Release` method. `Serve` asks
+`Serving.Release`, or else the server's handler, and `sender.Run` asks its
+handler argument. In both, `Config.BlockID` and `Config.Version` win when you
+set them. A mux or a middleware in front of the kit's handler has no `Release`
+method, so pass the kit's handler itself, as `Release` for `Serve` or as the
+handler argument for `sender.Run`, or set both fields; otherwise `Serve` and
+`sender.Run` refuse to start.
 
-A copy given a code beside a token file enrols with the code, as before. A copy
-enrolling by token may leave `MITSTACK_SENDER_KEY_FILE` unset, and then holds
-its key in memory and enrols again after each restart. A copy given neither a
-code nor a token file starts no sender: `sender.Run` logs a line beginning
-`sender: no enrolment` that names both settings, and returns nil.
+A copy given both a code and a token file enrols by the code and leaves the
+token unused. A copy enrolling by token may leave `MITSTACK_SENDER_KEY_FILE`
+unset, and then holds its key in memory and enrols again after each restart. A
+copy given neither a code nor a token file starts no sender. `Serve` and
+`sender.Run` then log a line beginning `sender: no enrolment` that names both
+settings. `Serve` goes on answering the platform's calls, and `sender.Run`
+returns nil.
 
 To ask for a code, the admin connects an MCP client, such as an AI assistant,
 to mitstack's MCP server at `https://api.mitstack.dev/v1/mcp` and signs in

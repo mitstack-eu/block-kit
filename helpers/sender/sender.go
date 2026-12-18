@@ -79,13 +79,17 @@ func ConfigFromEnv(getenv func(string) string) Config {
 	}
 }
 
-// releaseNamer is a handler that names the block and version it serves, as *handler.Handler does.
-type releaseNamer interface {
+// ReleaseNamer names the block and version a copy serves, as *handler.Handler does.
+type ReleaseNamer interface {
 	Release() (blockID, version string)
 }
 
 // Run serves the jobs of the copy's release through h until ctx ends, and returns nil at once when the copy has no enrolment.
 func Run(ctx context.Context, h http.Handler, cfg Config) error {
+	return run(ctx, ctx, h, cfg)
+}
+
+func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config) error {
 	cfg = cfg.withDefaults()
 	stored, err := loadKey(cfg.KeyFile)
 	if err != nil {
@@ -127,20 +131,23 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 		}
 	}
 	c.key = stored
-	return c.fetchLoop(ctx, h)
+	return c.fetchLoop(ctx, jobsCtx, h)
 }
 
 // withRelease fills the release a token enrolment names from h when the config names none, since the platform admits a token only for a release.
 func withRelease(cfg Config, h http.Handler) (Config, error) {
-	if cfg.BlockID == "" && cfg.Version == "" {
-		if named, ok := h.(releaseNamer); ok {
-			cfg.BlockID, cfg.Version = named.Release()
-		}
-	}
-	if cfg.BlockID == "" || cfg.Version == "" {
+	named, _ := h.(ReleaseNamer)
+	if cfg = releaseNamedBy(cfg, named); cfg.BlockID == "" || cfg.Version == "" {
 		return cfg, fmt.Errorf("sender: a copy enrolling by %s needs Config.BlockID and Config.Version, or a handler that names its release", TokenFileSetting)
 	}
 	return cfg, nil
+}
+
+func releaseNamedBy(cfg Config, named ReleaseNamer) Config {
+	if cfg.BlockID == "" && cfg.Version == "" && named != nil {
+		cfg.BlockID, cfg.Version = named.Release()
+	}
+	return cfg
 }
 
 func (cfg Config) withDefaults() Config {
@@ -181,7 +188,7 @@ type copyClient struct {
 }
 
 // fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, on the wait a 429 names, or on a back-off after another answer it could not use.
-func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
+func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) error {
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
@@ -235,7 +242,7 @@ func (c *copyClient) fetchLoop(ctx context.Context, h http.Handler) error {
 		go func() {
 			defer jobs.Done()
 			defer func() { <-slots }()
-			c.serve(ctx, h, *j)
+			c.serve(jobsCtx, h, *j)
 		}()
 	}
 }
