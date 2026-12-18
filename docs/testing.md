@@ -631,6 +631,55 @@ The check judges the calls `main` makes before `CallOut` returns, then stops
 the process. A call `main` starts later, such as a retry in the background, is
 not judged, so make `CallOut` wait for the answer that follows the call out.
 
+### Proving main fetches its jobs only once enrolled
+
+`kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
+`sender.Run` beside its server, on the routes it serves, as the helpers
+guide's section on [starting the sender](helpers.md#starting-the-sender) sets
+out. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
+is one running instance of your block, an
+[enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
+is the platform's record that a copy may fetch its block's requests, and each
+request it fetches is a
+[job](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#job).
+The check stands in for the platform's agent routes with a test server of its
+own, and starts your test binary twice as a separate process that runs your
+`main`:
+
+1. With no enrolment code, it sends your call to `/hook` and keeps the answer.
+   `main` must write the sender's line `sender: no enrolment` and send no
+   request to the agent routes.
+2. With an enrolment code, the stand-in hands your call out as a job. `main`
+   must enrol, fetch the job and send back the answer `/hook` gave in the
+   first run.
+
+It returns the first run's status and body, so your test can compare them with
+what your handler answers the same call. Your `TestMain` must call
+`kittest.RunMainWhenAsked(main)` first, as for the egress check. Fill
+`FetchingProcess` with:
+
+- `ListenSetting`, the setting `main` reads its listen address from, which
+  `main` must log once it listens there;
+- `Env`, each further setting `main` needs, as `NAME=value`;
+- `Signer`, the `kittest.Signer` that signs the call and the job, whose key
+  set `main` must trust through `Env`;
+- `Operation` and `Body`, the call's verb and its signed body.
+
+```go
+signer := kittest.NewSigner(t, "kid-example", 7)
+status, answer := kittest.AssertFetchesJobsOnlyOnceEnrolled(t, kittest.FetchingProcess{
+	ListenSetting: "LISTEN_ADDR",
+	Env:           []string{"MITSTACK_JWKS_URL=" + signer.JWKSServer(t)},
+	Signer:        signer,
+	Operation:     "subscribe",
+	Body:          subscribeBody,
+})
+```
+
+The check sets `MITSTACK_API_ORIGIN`, `MITSTACK_ENROLMENT_CODE` and
+`MITSTACK_SENDER_KEY_FILE` itself, and `SSL_CERT_FILE` so that `main` trusts
+the stand-in's certificate, so `Env` must leave those four out.
+
 ## Reading a manifest in a test
 
 `kittest.ReadManifest` parses a manifest file through `contract.ParseManifest`

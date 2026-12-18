@@ -276,12 +276,13 @@ func freeLoopbackAddress() (string, error) {
 	return addr, listener.Close()
 }
 
-// namedOutput keeps what main writes and closes named once that holds the address main was told to listen on.
+// namedOutput keeps what main writes, closes named once that holds the address main was told to listen on, and wakes a waiter on wrote at each write.
 type namedOutput struct {
 	mu      sync.Mutex
 	text    strings.Builder
 	address string
 	named   chan struct{}
+	wrote   chan struct{}
 }
 
 func (o *namedOutput) Write(p []byte) (int, error) {
@@ -291,6 +292,10 @@ func (o *namedOutput) Write(p []byte) (int, error) {
 	if o.address != "" && strings.Contains(o.text.String(), o.address) {
 		close(o.named)
 		o.address = ""
+	}
+	select {
+	case o.wrote <- struct{}{}:
+	default:
 	}
 	return len(p), nil
 }
@@ -319,7 +324,7 @@ type mainProcess struct {
 
 // startMain starts this test binary as the block's process and returns once main has written addr, the signal that it listens there.
 func startMain(addr string, settings []string) (mainProcess, error) {
-	output := &namedOutput{address: addr, named: make(chan struct{})}
+	output := &namedOutput{address: addr, named: make(chan struct{}), wrote: make(chan struct{}, 1)}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = settingsOver(os.Environ(), settings)
 	cmd.Stdout, cmd.Stderr = output, output
