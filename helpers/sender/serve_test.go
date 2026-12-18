@@ -79,51 +79,54 @@ func TestServe_ACopyWithATokenFileEnrolsForTheReleaseItsKitHandlerNamesAndAnswer
 		"the copy enrolled with %s and answered its job %d; want the cluster token and release test-block 1.0.0, and the job answered 200 through /hook", e.raw, status)
 }
 
-func TestServe_AJobFetchedBeforeAStopDeliversItsResultWithinTheLimitAndOneStillRunningAtTheLimitIsReported(t *testing.T) {
-	const limit = time.Second
-	for name, answers := range map[string]bool{"answers within the limit": true, "still runs at the limit": false} {
-		t.Run(name, func(t *testing.T) {
-			platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
-			started, release := make(chan struct{}), make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			job := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				close(started)
-				<-release
-				w.WriteHeader(http.StatusAccepted)
-			})
-			ctx, stop := context.WithCancel(context.Background())
-			_, served := serve(ctx, t, sender.Serving{Server: server(job), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: limit})
-			platform.place(op.job("job_1", op.body(nil)))
-			<-started
+func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	job := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { started <- struct{}{}; <-release })
+	ctx, stop := context.WithCancel(context.Background())
+	_, served := serve(ctx, t, sender.Serving{Server: server(job), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 5 * time.Second})
+	platform.place(op.job("job_1", op.body(nil)))
+	<-started
 
-			stop()
-			if answers {
-				select {
-				case err := <-served:
-					t.Fatalf("Serve returned %v on the stop while the job it fetched still ran", err)
-				case <-time.After(300 * time.Millisecond):
-				}
-				release <- struct{}{}
-				result := platform.nextMessage("result")
-				status, _ := resultOf(t, result)
-				require(t, result["job"] == "job_1" && status == http.StatusAccepted, "the platform received %v after the stop; want job_1's 202 result", result)
-			}
-			err := <-served
-
-			require(t, (err == nil) == answers && (answers || strings.Contains(err.Error(), limit.String())),
-				"Serve returned %v; want nil once the fetched job delivered its result, or an error naming the %s limit while it still runs", err, limit)
-		})
+	stop()
+	select {
+	case err := <-served:
+		t.Fatalf("Serve returned %v on the stop while the job it fetched still ran", err)
+	case <-time.After(300 * time.Millisecond):
 	}
+	close(release)
+	result := platform.nextMessage("result")
+	status, _ := resultOf(t, result)
+	require(t, result["job"] == "job_1" && status == http.StatusOK && <-served == nil, "the platform received %v after the stop; want job_1's 200 result, then Serve returning nil", result)
 }
 
-func TestServe_ReturnsTheListenersFailureOnceItsSenderHasStopped(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require(t, err == nil, "listening on a loopback port: %v", err)
+func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsWhatStillRunsBesideTheFailure(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	held, release := make(chan struct{}, 2), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	hold := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { held <- struct{}{}; <-release })
+	ln, served := serve(context.Background(), t, sender.Serving{Server: server(hold), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 500 * time.Millisecond})
+	platform.place(op.job("job_1", op.body(nil)))
+	go func() { _, _ = http.Post("http://"+ln.Addr().String()+"/hook", "application/json", nil) }()
+	<-held
+	<-held
+
 	_ = ln.Close()
+	err := <-served
 
-	err = sender.Serve(context.Background(), sender.Serving{Server: server(newPlainOperator(t).h), Listener: ln, StopLimit: time.Second})
+	said := func(s string) bool { return err != nil && strings.Contains(err.Error(), s) }
+	require(t, said("serving the platform's calls on "+ln.Addr().String()) && said("calls in flight did not answer within 500ms") && said("jobs this copy fetched did not deliver their results within 500ms"), "Serve on a failed listener = %v; want the listener's failure, then the calls in flight and the fetched jobs still running at the 500ms limit", err)
+}
 
-	require(t, err != nil && strings.Contains(err.Error(), "serving the platform's calls on "+ln.Addr().String()), "Serve on a closed listener = %v; want the listener's failure naming its address", err)
+func TestServe_AStopWhileTheCopyEnrolsLogsNoStoppedSender(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	ctx, stop := context.WithCancel(context.Background())
+	platform.enrolAnswers, platform.retryAfter, platform.answeringAtOnce = []int{http.StatusTooManyRequests}, "30", stop
+	cfg := platform.config("code-1", keyFile(t))
+	logged := captureLog(&cfg)
+	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Config: cfg, StopLimit: time.Second})
+
+	require(t, <-served == nil && !logged.has("sender: stopped"), "a stop while the copy enrolled logged %q; want Serve returning nil and no stopped sender", logged.all())
 }
 
 func TestServe_RefusesAServingMissingWhatItNeedsBeforeItServes(t *testing.T) {
