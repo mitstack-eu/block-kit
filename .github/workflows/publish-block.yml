@@ -69,8 +69,9 @@
 # CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a caller can send its
 # checks to a shared runner pool while the jobs holding a credential stay off
 # it. Each waits for `credential-runner`, which passes only a label GitHub
-# hosts or the variable's own value, so a call naming another runner, or an
-# organisation with no variable, fails before any credential is handed out.
+# hosts or the variable's own value, so a call naming another runner, or one
+# naming no runner where the variable is unset, fails before any credential is
+# handed out.
 #
 # Two more jobs call the platform with the MITSTACK_API_TOKEN secret, each
 # only when the caller sets its input. `platform-verdict` asks for a dry-run
@@ -144,9 +145,9 @@ on:
         required: false
         type: string
         default: '[]'
-      # The runner of every job, as a JSON list of labels such as
-      # '["ubuntu-latest"]', with no default, so no caller lands on a paid
-      # runner it never chose.
+      # The runner of every job holding no credential, as a JSON list of
+      # labels such as '["ubuntu-latest"]', with no default, so no caller
+      # lands on a paid runner it never chose.
       runs-on:
         required: true
         type: string
@@ -213,11 +214,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout block-kit
+      # job.workflow_sha is the commit of this workflow, so the gate judging a
+      # caller is the one of the release it called, whichever kit-ref it names.
+      - name: Check out the gate at this release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mitstack-eu/block-kit
-          ref: ${{ inputs.kit-ref }}
+          ref: ${{ job.workflow_sha }}
           path: block-kit
           persist-credentials: false
 

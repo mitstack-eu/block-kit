@@ -23,11 +23,18 @@ if ! jq -se 'length == 1' >/dev/null 2>&1 <<<"$runner"; then
   echo "::error::$from $(printable "$runner") is no JSON value; pass a list of runner labels such as [\"ubuntu-latest\"]"
   exit 1
 fi
+# A value no job can run on, such as null or [], would otherwise pass by equalling the variable it came from.
+if ! jq -e 'def is_label: type == "string" and test("\\A\\S+\\z");
+    def is_labels: is_label or (type == "array" and length > 0 and all(.[]; is_label));
+    is_labels or (type == "object" and length > 0 and all(to_entries[]; (.key == "group" and (.value | is_label)) or (.key == "labels" and (.value | is_labels))))' >/dev/null <<<"$runner"; then
+  echo "::error::$from $(printable "$runner") is no runner: pass a list of runner labels such as [\"ubuntu-latest\"], or a runner group"
+  exit 1
+fi
 if [ -n "$ACCEPTED" ] && jq -ne --argjson accepted "$ACCEPTED" --argjson runner "$runner" '$accepted == $runner' >/dev/null 2>&1; then
   echo "the jobs holding a credential run on $(printable "$runner"), the CREDENTIAL_RUNS_ON variable's value"
   exit 0
 fi
-if jq -e '(if type == "array" and length == 1 then .[0] else . end) | type == "string" and test("^ubuntu-(latest|[0-9]{2}\\.[0-9]{2})$")' >/dev/null <<<"$runner"; then
+if jq -e '(if type == "array" and length == 1 then .[0] else . end) | type == "string" and test("\\Aubuntu-(latest|[0-9]{2}\\.[0-9]{2})\\z")' >/dev/null <<<"$runner"; then
   echo "the jobs holding a credential run on $(printable "$runner"), a runner GitHub hosts"
   exit 0
 fi
