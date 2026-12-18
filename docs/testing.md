@@ -658,9 +658,10 @@ and starts your test binary three times as a separate process that runs your
    the answer `/hook` gave in the first run, naming the job it fetched.
 3. Once the second run passes, the check gives `main` a token file, as a
    cluster would, and no code. `main` must enrol with that token, naming a
-   block id and a version, and then pass as in the second run. The routes,
-   your own mux, name no release, so the sender needs the kit handler beside
-   them. A `main` that calls `sender.Run` with its routes fails only this run,
+   block id and a version, and then pass as in the second run. The sender
+   reads that block id and version from the kit handler, through its
+   `Release` method. Your routes are a plain mux with no such method, so
+   `main` must hand the sender the kit handler as well. A `main` that calls `sender.Run` with its routes fails only this run,
    and the check quotes the sender's refusal. A `main` that calls
    `sender.Serve` with its routes as `Server.Handler` and no `Release` is
    refused at its first start, so it fails the first run. To pass, set
