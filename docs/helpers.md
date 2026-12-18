@@ -361,8 +361,9 @@ through the server's own handler, so a job gets the same answer as the same
 call to `/hook`.
 
 In the example below, `h` is the kit's handler from `handler.New`, and `routes`
-is the handler that sends `/hook` and `/logs` to it and answers `/healthz`. `ln`
-is your listener, and `ctx` ends when your process gets SIGTERM:
+is your operator's own `http.ServeMux`, which sends `/hook` and `/logs` to `h`
+and answers `/healthz`. `ln` is your listener, and `ctx` ends when your process
+gets SIGTERM:
 
 ```go
 ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -376,11 +377,13 @@ err := sender.Serve(ctx, sender.Serving{
 })
 ```
 
-`Release` is what names the block and version a token enrolment declares. The
+`Release` is what names the block and version a token enrolment declares, a
+token enrolment being a copy enrolling by the token its cluster gave it, as the
+token file paragraph further down this section sets out. The
 kit's handler answers them from the manifest, so no operator types them. With
 no `Release`, `Serve` takes them from the server's handler when that handler is
 the kit's own. `Config.BlockID` and `Config.Version`, when you set them, win
-over both.
+over both. `sender.ConfigFromEnv` leaves those two fields empty.
 
 When `ctx` ends, `Serve` fetches no new job. The calls in flight still get
 their answers and the jobs in flight still send their results to the platform,
@@ -427,7 +430,8 @@ handler's `Release` method, which answers the manifest's id and version, unless
 since a mux or a middleware in front of it has no `Release` method; otherwise
 set both fields, or `sender.Run` refuses to start.
 
-A copy given a code beside a token file enrols with the code, as before. A copy
+A copy given a code beside a token file enrols with the code alone, as a copy
+given only a code does. A copy
 enrolling by token may leave `MITSTACK_SENDER_KEY_FILE` unset, and then holds
 its key in memory and enrols again after each restart. A copy given neither a
 code nor a token file starts no sender: `sender.Run` logs a line beginning

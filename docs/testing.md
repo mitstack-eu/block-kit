@@ -661,6 +661,9 @@ and starts your test binary three times as a separate process that runs your
    block id and a version, and then pass as in the second run. A `main` that
    hands the sender its own routes in place of the kit handler fails this run,
    since the routes name no release, and the check quotes the sender's refusal.
+   To pass it, serve your routes through `sender.Serve` with `Release` set to
+   the kit handler, as [Starting the sender](helpers.md#starting-the-sender)
+   shows.
 
 The check fails when `/hook` answers 401 or 403, since `main` then does not
 trust `Signer` and the later runs prove nothing. It returns the first run's
