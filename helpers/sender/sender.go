@@ -57,7 +57,7 @@ const (
 	KeyFileSetting   = "MITSTACK_SENDER_KEY_FILE"
 )
 
-// Config is how a copy reaches the platform; a code wins over a token file, either is read only while no key fits it, and BlockID and Version, when unset, come from a handler that names its release.
+// Config is how a copy reaches the platform; a code wins over a token file, a token file must be readable at start even when a stored key fits, and BlockID and Version, when unset, come from a handler that names its release.
 type Config struct {
 	Origin           string
 	EnrolmentCode    string

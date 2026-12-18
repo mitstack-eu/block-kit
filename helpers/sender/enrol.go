@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and a hash of the code or the release that made it, so a new code or release enrols the copy again.
+// storedKey is what the key file holds: the copy's private key, the enrolment it proves, and the hash of the code or the block and version that made it, so a new code or release enrols the copy again.
 type storedKey struct {
 	EnrolmentID string             `json:"enrolmentId"`
 	PrivateKey  ed25519.PrivateKey `json:"privateKey"`
@@ -134,7 +134,7 @@ func (c *copyClient) enrolBody(pub ed25519.PublicKey) ([]byte, error) {
 	return json.Marshal(req)
 }
 
-// enrol makes the copy's key pair, enrols its public half with the code or the cluster's token and stores the private key with the enrolment it proves, waiting out a platform that cannot answer.
+// enrol stores the private key with the enrolment it proves, so a restart reuses it, and waits out a platform that cannot answer.
 func (c *copyClient) enrol(ctx context.Context) (*storedKey, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

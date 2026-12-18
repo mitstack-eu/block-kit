@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/mitstack-eu/block-kit/helpers/sender"
 )
 
 const (
@@ -33,7 +34,7 @@ var mainListenLimit = 10 * time.Second
 // clearedSettings never pass from the test process to the block's, so each run names its own route out.
 var clearedSettings = []string{
 	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
-	egressnames.GuardAddressSetting, egressnames.TokenFileSetting,
+	egressnames.GuardAddressSetting, egressnames.TokenFileSetting, sender.TokenFileSetting,
 }
 
 // OperatorProcess says how AssertCallsOutThroughTheGuard runs a block's own main and makes it call out.

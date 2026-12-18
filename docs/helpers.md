@@ -382,7 +382,9 @@ file in place before the token ends. The platform checks the token against the
 cluster's own keys, and enrols the copy only for a release it admitted that an
 app uses. The enrol request names that release: `sender.Run` reads it from the
 handler's `Release` method, which answers the manifest's id and version, unless
-`Config.BlockID` and `Config.Version` name it.
+`Config.BlockID` and `Config.Version` name it. Pass the kit's handler itself,
+since a mux or a middleware in front of it has no `Release` method; otherwise
+set both fields, or `sender.Run` refuses to start.
 
 A copy given a code beside a token file enrols with the code, as before. A copy
 enrolling by token may leave `MITSTACK_SENDER_KEY_FILE` unset, and then holds
