@@ -89,7 +89,6 @@ func Run(ctx context.Context, h http.Handler, cfg Config) error {
 	return run(ctx, ctx, h, cfg)
 }
 
-// run fetches until ctx ends and serves each fetched job until jobsCtx ends, so a stop can let the jobs in flight deliver their results.
 func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config) error {
 	cfg = cfg.withDefaults()
 	stored, err := loadKey(cfg.KeyFile)
@@ -144,7 +143,6 @@ func withRelease(cfg Config, h http.Handler) (Config, error) {
 	return cfg, nil
 }
 
-// releaseNamedBy fills the release from named when the config names neither half of it.
 func releaseNamedBy(cfg Config, named ReleaseNamer) Config {
 	if cfg.BlockID == "" && cfg.Version == "" && named != nil {
 		cfg.BlockID, cfg.Version = named.Release()
