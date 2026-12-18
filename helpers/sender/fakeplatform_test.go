@@ -37,7 +37,7 @@ type taken struct {
 	enrolment         string
 }
 
-// fakePlatform stands in for the platform's agent routes, which no kit fake models yet: it enrols with the codes it holds, verifies each copy token, hands out the jobs a test places and records every message.
+// fakePlatform stands in for the platform's agent routes, which no kit fake models yet: it enrols with the codes and cluster tokens it holds, verifies each copy token, hands out the jobs a test places and records every message.
 type fakePlatform struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -52,7 +52,9 @@ type fakePlatform struct {
 	// fetchAnswers and enrolAnswers answer the first fetches or enrolments with these statuses, at once, a 429 naming retryAfter.
 	fetchAnswers, enrolAnswers []int
 	retryAfter                 string
-	refuse                     map[string][]int
+	// answeringAtOnce, when set, runs as a fetch or an enrolment is answered one of those statuses, before the copy reads the answer.
+	answeringAtOnce func()
+	refuse          map[string][]int
 	// renewHold, when set, holds each renewal until the test closes it, telling renewsHeld as one arrives.
 	renewHold, renewsHeld chan struct{}
 	moved                 string
@@ -64,11 +66,12 @@ type fakePlatform struct {
 	messages chan map[string]any
 }
 
-func newFakePlatform(t *testing.T, validCodes ...string) *fakePlatform {
+// newFakePlatform enrols a copy sending one of valid as its code or as its cluster token.
+func newFakePlatform(t *testing.T, valid ...string) *fakePlatform {
 	t.Helper()
 	p := &fakePlatform{t: t, codes: map[string]bool{}, keys: map[string]ed25519.PublicKey{},
 		jobs: make(chan fakeJob, 64), fetches: make(chan struct{}, 64), messages: make(chan map[string]any, 64)}
-	for _, c := range validCodes {
+	for _, c := range valid {
 		p.codes[c] = true
 	}
 	p.released = sync.NewCond(&p.mu)
@@ -80,6 +83,11 @@ func newFakePlatform(t *testing.T, validCodes ...string) *fakePlatform {
 // config is a sender config pointed at the fake, trusting its certificate.
 func (p *fakePlatform) config(code, keyFile string) sender.Config {
 	return sender.Config{Origin: p.srv.URL, EnrolmentCode: code, KeyFile: keyFile, Client: p.srv.Client()}
+}
+
+// tokenConfig is a sender config pointed at the fake that proves the copy by the cluster token in tokenFile.
+func (p *fakePlatform) tokenConfig(tokenFile, keyFile string) sender.Config {
+	return sender.Config{Origin: p.srv.URL, TokenFile: tokenFile, KeyFile: keyFile, Client: p.srv.Client()}
 }
 
 func (p *fakePlatform) place(j fakeJob) { p.jobs <- j }
@@ -171,6 +179,7 @@ func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// answeredAtOnce answers the next queued status, a refusal with an error body naming it.
 func (p *fakePlatform) answeredAtOnce(w http.ResponseWriter, answers *[]int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -179,10 +188,13 @@ func (p *fakePlatform) answeredAtOnce(w http.ResponseWriter, answers *[]int) boo
 	}
 	status := (*answers)[0]
 	*answers = (*answers)[1:]
+	if p.answeringAtOnce != nil {
+		p.answeringAtOnce()
+	}
 	if status == http.StatusTooManyRequests && p.retryAfter != "" {
 		w.Header().Set("Retry-After", p.retryAfter)
 	}
-	w.WriteHeader(status)
+	http.Error(w, fmt.Sprintf(`{"error":"the platform's queued answer %d"}`, status), status)
 	return true
 }
 
@@ -190,9 +202,10 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, body map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	code, _ := body["code"].(string)
+	token, _ := body["serviceAccountToken"].(string)
 	pubText, _ := body["publicKey"].(string)
 	pub, err := base64.RawURLEncoding.DecodeString(pubText)
-	if !p.codes[code] || err != nil || len(pub) != ed25519.PublicKeySize {
+	if !p.codes[code] && !p.codes[token] || err != nil || len(pub) != ed25519.PublicKeySize {
 		http.Error(w, `{"error":"enrolment refused"}`, http.StatusUnauthorized)
 		return
 	}

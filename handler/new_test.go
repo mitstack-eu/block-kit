@@ -142,6 +142,20 @@ func wantParserRefusal(t *testing.T, manifest []byte, path string, err error) {
 	}
 }
 
+func TestHandler_ReleaseNamesTheManifestsBlockIDAndVersion(t *testing.T) {
+	s := kittest.NewSigner(t, "kid-1", 7)
+	h, err := handler.New(baseConfig(t, &kittest.FakeResource{}, s))
+	if err != nil {
+		t.Fatalf("handler.New: %v", err)
+	}
+
+	blockID, version := h.Release()
+
+	if blockID != "test-block" || version != "1.0.0" {
+		t.Errorf("Release() = %q, %q; want the manifest's test-block, 1.0.0", blockID, version)
+	}
+}
+
 func TestConfig_CarriesNoOBOEscapeHatch(t *testing.T) {
 	typ := reflect.TypeOf(handler.Config{})
 

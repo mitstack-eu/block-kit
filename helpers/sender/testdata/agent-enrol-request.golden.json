@@ -1,0 +1,37 @@
+{
+  "source": {
+    "repository": "mitstack-eu/mitstack",
+    "commit": "94788f0584d0462db6682be4873fe5d3d95589ea",
+    "file": "api/openapi.yaml",
+    "schema": "#/components/schemas/AgentEnrolRequest"
+  },
+  "schema": {
+    "type": "object",
+    "required": [
+      "publicKey"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "type": "string",
+        "description": "The code an owner or admin of the block's org issued, sent when serviceAccountToken is not."
+      },
+      "publicKey": {
+        "type": "string",
+        "description": "The copy's Ed25519 public key, 32 bytes as unpadded base64url."
+      },
+      "serviceAccountToken": {
+        "type": "string",
+        "description": "The token the cluster's API server issued the block's program, sent in place of code, with blockId and version.\n"
+      },
+      "blockId": {
+        "type": "string",
+        "description": "The block the copy runs, which must be its code's block when sent, and is required with serviceAccountToken."
+      },
+      "version": {
+        "type": "string",
+        "description": "The version the copy runs, with or without a leading v, which must be its code's version when sent, and is required with serviceAccountToken.\n"
+      }
+    }
+  }
+}
