@@ -12,6 +12,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/helpers/egressforward"
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/mitstack-eu/block-kit/helpers/sender"
 )
 
 // The settings fakeOperatorMain reads, exported so the external tests can start it.
@@ -25,6 +26,9 @@ const (
 	FakeOperatorLogsTokenSetting        = "KITTEST_FAKE_OPERATOR_LOGS_TOKEN"
 	FakeOperatorLogsTokenAtStartSetting = "KITTEST_FAKE_OPERATOR_LOGS_TOKEN_AT_START"
 	FakeOperatorExitsAtStartSetting     = "KITTEST_FAKE_OPERATOR_EXITS_AT_START"
+	FakeOperatorStartsSenderSetting     = "KITTEST_FAKE_OPERATOR_STARTS_SENDER"
+	// FakeOperatorSenderServesOtherSetting makes the fake's sender serve jobs through a handler other than its server's.
+	FakeOperatorSenderServesOtherSetting = "KITTEST_FAKE_OPERATOR_SENDER_SERVES_OTHER"
 )
 
 // The setting that marks the process AssertCallsOutThroughTheGuard started, and the token it hands the stand-in guard, exported for the external tests.
@@ -97,6 +101,17 @@ func fakeOperatorMain() {
 	}
 	if os.Getenv(FakeOperatorNamesNoAddressSetting) == "" {
 		log.Printf("fake operator listening on %s", addr)
+	}
+	if os.Getenv(FakeOperatorStartsSenderSetting) != "" {
+		var jobs http.Handler = serve
+		if os.Getenv(FakeOperatorSenderServesOtherSetting) != "" {
+			jobs = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+		}
+		go func() {
+			if err := sender.Run(context.Background(), jobs, sender.ConfigFromEnv(os.Getenv)); err != nil {
+				log.Printf("the fake operator's sender stopped: %v", err)
+			}
+		}()
 	}
 	server := &http.Server{Handler: serve, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.Serve(listener))
