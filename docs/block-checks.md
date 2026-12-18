@@ -221,9 +221,10 @@ jobs:
 
 This call, like every full example call in this guide, passes no
 `credential-runs-on` input to name a runner for the jobs holding a credential.
-So beside `runs-on` it needs the `CREDENTIAL_RUNS_ON` variable, or its first
-job, `credential-runner`, stops the run. The paragraphs on `runs-on` below say
-what to set it to.
+It therefore needs the Actions variable `CREDENTIAL_RUNS_ON`, set on the
+repository or its organisation to a JSON list such as `["ubuntu-latest"]`.
+Without it the workflow's first job, `credential-runner`, stops the run. The
+paragraphs on `runs-on` below explain both.
 
 The `permissions` block grants the most the workflow's jobs may use, because
 a called job gets no more than its caller grants. GitHub refuses to start the
@@ -315,17 +316,22 @@ credential starts in four cases:
 
 - Neither the input nor the variable is set.
 - The value it takes is not JSON.
-- The value names no runner, such as `null`, `[]` or a label with a space in
-  it.
-- The value is neither a hosted label nor equal to the variable's value. A
-  hosted label is `ubuntu-latest`, or `ubuntu-` followed by a version of two
-  digits, a dot and two digits, such as `ubuntu-24.04`, given alone or as a list of that one label, such as
-  `["ubuntu-latest"]`. Equal means the same JSON, with spacing and key order
-  aside. Any other label, such as `["ubuntu-24.04-arm"]`, passes only when the
-  variable holds the same value.
+- The value names no runner, such as `null`, `[]` or a label holding a space,
+  as in `["a b"]`.
+- The value is neither a hosted label nor equal to the variable's value.
 
-So a call can send these jobs to a hosted runner or to the runner whoever set
-the variable chose, and nowhere else.
+A hosted label is `ubuntu-latest`, or `ubuntu-` followed by a version of two
+digits, a dot and two digits, such as `ubuntu-24.04`. It passes as a JSON
+string, such as `"ubuntu-latest"`, or as a list holding that one label, such
+as `["ubuntu-latest"]`. A list of two labels is no hosted label, even when both
+are hosted. Equal means the same JSON, with spacing and the order of an
+object's keys aside, but a list's order counts, so `["a", "b"]` does not equal
+`["b", "a"]`. Any other label, such as `["ubuntu-24.04-arm"]`, passes only when
+the variable holds the same value.
+
+So a call can send these jobs to a runner GitHub hosts, or to the runner named
+in the variable by whoever administers the repository or organisation, and
+nowhere else.
 
 ```yaml
     with:
