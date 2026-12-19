@@ -51,12 +51,12 @@ func (p *ContentPace) wait(ctx context.Context, base, token string) error {
 	if delay <= 0 {
 		return nil
 	}
-	err := context.DeadlineExceeded
-	// A wait the call's deadline would cut short would spend the call's remaining time and send nothing.
-	if deadline, ok := ctx.Deadline(); !ok || !deadline.Before(slot) {
-		err = p.sleep(ctx, delay)
+	// A wait the deadline would cut short spends the call's remaining time and sends nothing.
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(slot) {
+		p.unbook(key, slot)
+		return fmt.Errorf("GitHub's %d content-creating requests a minute allow the next in %v, after the call's deadline: %w", contentPerWindow, delay, context.DeadlineExceeded)
 	}
-	if err != nil {
+	if err := p.sleep(ctx, delay); err != nil {
 		p.unbook(key, slot)
 		return fmt.Errorf("waiting %v to keep within GitHub's %d content-creating requests a minute: %w", delay, contentPerWindow, err)
 	}
