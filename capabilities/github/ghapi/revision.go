@@ -184,7 +184,7 @@ func (c *Client) BuildCommit(ctx context.Context, repoFullName, parent, message 
 	return c.buildCommit(ctx, repo, parent, message, changes)
 }
 
-// buildCommit sends each changed file as a blob of its own and a tree naming only blob SHAs, so no request grows with the size of the change set.
+// buildCommit sends each changed file as a blob of its own and a tree naming only blob SHAs, so no request carries more than one file's content.
 func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, changes map[string]*string) (BuiltCommit, error) {
 	if len(changes) == 0 {
 		return c.unchangedParent(ctx, repo, parent)
@@ -229,7 +229,7 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
 }
 
-// changeEntries uploads each changed file tree does not already hold and returns the tree entries naming the uploaded blobs and each deleted path, in path order.
+// changeEntries skips a file the parent already holds or GitHub was already sent, so neither spends any of GitHub's content-creating request limit.
 func (c *Client) changeEntries(ctx context.Context, repo string, changes map[string]*string, held map[string]string) ([]map[string]any, error) {
 	paths := make([]string, 0, len(changes))
 	for p := range changes {
@@ -260,7 +260,7 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 	return entries, nil
 }
 
-// heldBlobs maps each regular file in tree and its subtrees to its blob SHA; a listing GitHub truncated only leaves the unlisted files to be uploaded again.
+// heldBlobs maps each mode-100644 file in tree to its blob SHA; a listing GitHub truncated only leaves the unlisted files to be uploaded again.
 func (c *Client) heldBlobs(ctx context.Context, repo, tree string) (map[string]string, error) {
 	path := "/repos/" + repo + "/git/trees/" + url.PathEscape(tree) + "?recursive=1"
 	status, raw, _, err := c.get(ctx, path, maxTreeBody)
@@ -290,7 +290,6 @@ func (c *Client) heldBlobs(ctx context.Context, repo, tree string) (map[string]s
 	return held, nil
 }
 
-// postContent sends a request creating a git object once the client's pace allows it.
 func (c *Client) postContent(ctx context.Context, path string, payload any) (string, error) {
 	if err := c.pace().wait(ctx, c.Base, c.Token); err != nil {
 		return "", fmt.Errorf("ghapi: POST %s: %w", path, err)

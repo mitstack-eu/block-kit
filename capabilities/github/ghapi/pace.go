@@ -44,7 +44,6 @@ func (c *Client) pace() *ContentPace {
 	return processPace
 }
 
-// wait books the next moment the token's window allows a content-creating request and sleeps until then.
 func (p *ContentPace) wait(ctx context.Context, base, token string) error {
 	delay := p.book(paceKey{base: base, token: callhold.KeyOf(token)})
 	if delay <= 0 {
