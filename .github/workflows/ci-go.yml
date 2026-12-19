@@ -97,6 +97,10 @@ on:
         description: Run the tests with Go's race detector
         type: boolean
         default: false
+      test-shards:
+        description: The number of runners the build job splits each module's tests across; the coverage floor is judged on every runner's coverage joined
+        type: number
+        default: 1
       private-images:
         description: Refuse to push to a package an anonymous reader can read, and fail a push whose image one can read afterwards
         type: boolean
@@ -119,7 +123,7 @@ on:
         value: ${{ jobs.push.outputs.digests }}
       coverage:
         description: The joined statement coverage of every module, in percent, whether or not it met the floor
-        value: ${{ jobs.build.outputs.coverage }}
+        value: ${{ jobs.coverage.outputs.coverage }}
       base-images:
         description: 'The base images each image built on, as {"<name>": [{"reference", "digest"}]}'
         value: ${{ jobs.image.outputs.base-images }}
@@ -141,7 +145,18 @@ jobs:
     outputs:
       commit: ${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}
       repository: ${{ inputs.repository || github.repository }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
+      - name: List the shards the build job splits the tests into
+        id: shards
+        env:
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          if ! [[ "$TEST_SHARDS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::test-shards is '$TEST_SHARDS'; want a whole number from 1"
+            exit 1
+          fi
+          echo "shards=$(jq -cn --argjson n "$TEST_SHARDS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
         with:
@@ -177,14 +192,17 @@ jobs:
           retention-days: 1
 
   build:
-    name: build and test
+    name: ${{ inputs.test-shards > 1 && format('build and test {0}', matrix.shard) || 'build and test' }}
     needs: source
+    # Every shard runs to its end when another fails, so one run names every failing test.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.source.outputs.shards) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
       packages: read # a test may build an image on a private package the caller publishes
-    outputs:
-      coverage: ${{ steps.build.outputs.coverage }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
@@ -249,11 +267,48 @@ jobs:
         env:
           FLOOR: ${{ inputs.coverage-floor }}
           RACE: ${{ inputs.race }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.test-shards }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/build-go.sh" . "$FLOOR" "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-go-coverage-${{ matrix.shard }}
+          path: ${{ runner.temp }}/build/coverage-*.out
+          if-no-files-found: error
+          retention-days: 1
       # A self-hosted runner keeps the home folder docker stores the login in.
       - name: Log out of ghcr.io
         if: always() && inputs.repository == ''
         run: docker logout ghcr.io
+
+  # Each shard's profile holds only what its share of the tests covered, so the floor holds for them joined.
+  coverage:
+    name: coverage
+    needs: [source, build]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      coverage: ${{ steps.coverage.outputs.coverage }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-go-coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Judge the coverage floor on every shard's profiles joined
+        id: coverage
+        env:
+          FLOOR: ${{ inputs.coverage-floor }}
+        run: bash scripts/join-coverage.sh "$FLOOR" "$RUNNER_TEMP/coverage"
 
   govulncheck:
     name: govulncheck
@@ -448,7 +503,7 @@ jobs:
   # A job runs only once each job it needs succeeded, so reaching this one means every gate passed.
   push:
     name: push
-    needs: [source, build, govulncheck, image, security]
+    needs: [source, build, coverage, govulncheck, image, security]
     if: inputs.push && inputs.images != '[]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')
     runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     permissions:
@@ -521,7 +576,7 @@ jobs:
 
   report:
     name: security report
-    needs: [source, build, govulncheck, image, security, push, sign]
+    needs: [source, build, coverage, govulncheck, image, security, push, sign]
     if: always()
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:

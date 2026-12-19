@@ -20,9 +20,13 @@ same verdict the merged commit gets.
    repository" below explains.
 2. The build job first builds each frontend your Go code embeds, as
    "Building a frontend your Go code embeds" below explains. It then builds,
-   vets, lints and tests every Go module in your repository, and fails when
-   statement coverage drops below your floor. A module that holds no Go
-   package, such as one that only pins tools, is skipped and named in the log.
+   vets, lints and tests every Go module in your repository. A module that
+   holds no Go package, such as one that only pins tools, is skipped and named
+   in the log. The coverage job then joins the coverage of every module's tests
+   and fails when it drops below your floor, which the build job also judges
+   when the tests run on one runner. Tests too slow for one runner can
+   be split across several with the `test-shards` input, as "Splitting slow
+   tests across runners" below explains.
 3. The govulncheck job looks for a known vulnerability in a function your code
    calls.
 4. The security job runs the source scanners: gitleaks over the commits the run
@@ -34,7 +38,7 @@ same verdict the merged commit gets.
    can write each folder listed under the image's `writable-paths` key, which
    the second table below describes, and records the base images the build
    pulled.
-6. Only when the build, govulncheck, security and image jobs all pass, the
+6. Only when the build, coverage, govulncheck, security and image jobs all pass, the
    push job pushes each image, tagged with the commit id it was built from. It never pushes on a pull request, or on
    the run GitHub's merge queue makes to test a pull request before merging it.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
@@ -108,6 +112,7 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
+| `test-shards` | The number of runners the build job splits each module's tests across, as [Splitting slow tests across runners](#splitting-slow-tests-across-runners) describes; a whole number from 1 | `1` |
 | `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
 | `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
@@ -182,7 +187,7 @@ The template hands four outputs to the job that called it.
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor |
 | `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; the list comes from the record of pulled images that Docker writes during the build, and an image whose record cannot be read lists none, and its log says so without failing the run |
-| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `coverage`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version. A block's `publish-block.yml` calls it the same
@@ -197,6 +202,28 @@ Every repository is linted with the kit's settings in
 No input loosens a scan. A run that should report a finding always fails until
 the code is fixed or the finding is accepted as "Accepting a finding you cannot
 fix yet" below shows.
+
+## Splitting slow tests across runners
+
+GitHub stops a job after six hours, and a test run under the race detector can
+outgrow a sensible timeout on one runner long before that. Set `test-shards` to
+split every module's tests across that many runners, each running at the same
+time as a shard of the build job.
+
+Each shard lists the module's top-level test names, sorts them and takes every
+n-th one, starting at its own number, so the split is the same on every run.
+A test's subtests run with it. A shard that gets none of a module's tests
+still writes a coverage profile for it, with every statement uncovered. Only
+the first shard builds, vets and lints, since the result is the same on every
+runner. Every shard runs to its end when another fails, so one run names every
+failing test.
+
+With one shard the build job's check is named "build and test". With more, each
+shard's check is named "build and test" followed by its number, from 1, so a
+branch rule that requires a check by name must name each shard. The coverage
+job joins every shard's profiles, counts a statement as covered when any shard
+covered it, and judges your floor once, so the figure is the same as one runner
+would report.
 
 ## Building a frontend your Go code embeds
 
@@ -544,7 +571,8 @@ jobs:
 | The SBOM rescan | `.github/workflows/scan-sbom.yml` |
 | The Go version the build and govulncheck jobs install | `scripts/go-version-file.sh` |
 | Finding and building each frontend the Go code embeds | `scripts/embedded-frontends.sh` |
-| Build, vet, lint, test and the coverage floor | `scripts/build-go.sh` |
+| Build, vet, lint and test, one shard's share of the tests included | `scripts/build-go.sh` |
+| The coverage floor, judged on every shard's profiles joined | `scripts/join-coverage.sh` |
 | Each source scanner's run | `scripts/scan-source.sh` and `scripts/scan-govulncheck.sh` |
 | The image build, scan, SBOM, writable folders and base images | `scripts/image-gates.sh` |
 | The push, the private check, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
