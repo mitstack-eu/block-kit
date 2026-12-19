@@ -858,6 +858,31 @@ func TestRun_RefusesAnUnsafeConfigurationBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+func TestJWKSURLFromEnv_AnswersTheSetAddressElseTheKeySetBeneathAnOriginTheSenderAccepts(t *testing.T) {
+	const origin, keys = "https://api.example.test", "https://api.example.test/.well-known/jwks.json"
+	cases := []struct {
+		name, jwks, origin, want string
+		refused                  bool
+	}{
+		{"a set address is answered unchanged over the origin", "https://k.example.test/k.json", origin, "https://k.example.test/k.json", false},
+		{"an origin alone answers the platform's key set beneath it", "", origin, keys, false},
+		{"an origin with a trailing slash answers the same key set", "", origin + "/", keys, false},
+		{"a blank address counts as unset and answers the key set beneath the origin", " \n", origin, keys, false},
+		{"an origin with a query is refused", "", origin + "?x=1", "", true},
+		{"neither setting answers nothing, so the handler's own refusal still fires", "", "", "", false},
+		{"an origin that is not https is refused", "", "http://api.example.test", "", true},
+		{"an origin with a path is refused", "", origin + "/v1", "", true},
+		{"an origin carrying a password is refused without quoting it", "", "https://u:pw-secret@api.example.test", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := sender.JWKSURLFromEnv(env(map[string]string{sender.JWKSURLSetting: tc.jwks, sender.OriginSetting: tc.origin}))
+
+			require(t, got == tc.want && (err != nil) == tc.refused && (err == nil || !strings.Contains(err.Error(), "pw-secret")), "JWKSURLFromEnv(%q, %q) = %q, %v; want %q, refused %v, quoting no password", tc.jwks, tc.origin, got, err, tc.want, tc.refused)
+		})
+	}
+}
+
 type logLines struct {
 	mu    sync.Mutex
 	lines []string

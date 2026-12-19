@@ -55,7 +55,11 @@ const (
 	// TokenFileSetting names the file holding the token the copy's cluster issued it, which the cluster renews in place.
 	TokenFileSetting = "MITSTACK_PLATFORM_TOKEN_FILE"
 	KeyFileSetting   = "MITSTACK_SENDER_KEY_FILE"
+	JWKSURLSetting   = "MITSTACK_JWKS_URL"
 )
+
+// JWKSPath is where the platform publishes its signing keys beneath its origin.
+const JWKSPath = "/.well-known/jwks.json"
 
 // Config is how a copy reaches the platform; a code wins over a token file, a token file must be readable at start even when a stored key fits, and BlockID and Version, when unset, come from a handler that names its release.
 type Config struct {
@@ -77,6 +81,22 @@ func ConfigFromEnv(getenv func(string) string) Config {
 		TokenFile:     getenv(TokenFileSetting),
 		KeyFile:       getenv(KeyFileSetting),
 	}
+}
+
+// JWKSURLFromEnv lets a copy given only MITSTACK_API_ORIGIN still name the platform's signing keys, refusing an origin Run refuses, and answers empty when neither setting names them.
+func JWKSURLFromEnv(getenv func(string) string) (string, error) {
+	if set := getenv(JWKSURLSetting); strings.TrimSpace(set) != "" {
+		return set, nil
+	}
+	raw := getenv(OriginSetting)
+	if raw == "" {
+		return "", nil
+	}
+	origin, err := httpsOrigin(raw)
+	if err != nil {
+		return "", err
+	}
+	return origin + JWKSPath, nil
 }
 
 // ReleaseNamer names the block and version a copy serves, as *handler.Handler does.

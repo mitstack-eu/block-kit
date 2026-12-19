@@ -277,7 +277,7 @@ provider and in `capabilities` per provider:
 | `observe` | Every block | Observers for common resource types, such as `observe.HetznerFirewall`, and listers, which your tests use to find everything marked with a subscription's id |
 | `webhook` | Every block | The signature checks the handler runs, and `webhook.LogBuffer`, which holds the recent log lines mitstack reads from your operator |
 | `verify/kittest` | Every block's tests | The checks blockverify requires your tests to run |
-| `verify/platformstandin` | A block's scratch test that proves its server enrols and signs its reports | A stand-in for the platform's enrolment, report and node-reports routes, started on a scratch Hetzner server and deleted after; see [Proving enrolment and signed reports on a scratch server](docs/testing.md#proving-enrolment-and-signed-reports-on-a-scratch-server) |
+| `verify/platformstandin` | A block's scratch test that proves its server enrols and signs its reports | A stand-in for the platform's enrolment (where a server registers itself), report and node-reports routes, started on a scratch Hetzner server and deleted after; see [Proving enrolment and signed reports on a scratch server](docs/testing.md#proving-enrolment-and-signed-reports-on-a-scratch-server) |
 | `helpers/safe` | A block that logs values from a call, or calls an API at an address a call supplies | Secret scrubbing for logs, and an allowlist of the hosts the operator trusts, so a call cannot redirect it |
 | `helpers/bounded` | A block that calls an API with its own HTTP client | One read of an answer in bounded memory, which fails naming the call and the bound when the answer runs past it |
 | `helpers/guardedhttp` | A capability operator that calls its vendor with an org's credential | An HTTP client that sends only https requests to declared hosts, follows no redirect, and refuses a loopback, private, link-local or unspecified address before it connects |
@@ -452,11 +452,15 @@ func (b block) Ensure(ctx context.Context, d contract.Desired) error {
   `Manifest` and `Types` hold the manifest and the type snapshot, and `Logs` a
   log buffer. [Serving lifecycle calls](docs/handler.md) explains each field.
 - `main.go` embeds `manifest.yaml` and `type-snapshot.json`, and sets the
-  config's `JWKSURL` from `MITSTACK_JWKS_URL`, the address of the JSON Web Key
-  Set holding mitstack's public keys, which the `webhook` checks verify
-  signatures with: `https://api.mitstack.dev/.well-known/jwks.json` in
-  production. It passes the config to `handler.New(cfg)` and serves the
-  returned handler at the root of an `http.Server` on port 8080.
+  config's `JWKSURL` from `sender.JWKSURLFromEnv(os.Getenv)`. That address is
+  the JSON Web Key Set holding mitstack's public keys, which the `webhook`
+  checks verify signatures with: `https://api.mitstack.dev/.well-known/jwks.json`
+  in production. The function answers `MITSTACK_JWKS_URL` when it is set, and
+  otherwise the key set beneath the platform origin in `MITSTACK_API_ORIGIN`.
+  A deployment whose copies fetch their jobs may set only that origin, so
+  the operator needs no second address. `main.go` passes the config to
+  `handler.New(cfg)` and serves the returned handler at the root of an
+  `http.Server` on port 8080.
 - `hetzner.go` makes the Hetzner Cloud calls and labels each firewall with the
   subscription's id.
 - `type-snapshot.json` is the `hetzner.firewall` entry of mitstack's type

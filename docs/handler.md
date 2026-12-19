@@ -22,7 +22,9 @@ cfg, err := newConfig(newHetzner(hetznerAPI), logs)
 if err != nil {
 	log.Fatal(err)
 }
-cfg.JWKSURL = os.Getenv("MITSTACK_JWKS_URL")
+if cfg.JWKSURL, err = sender.JWKSURLFromEnv(os.Getenv); err != nil {
+	log.Fatal(err)
+}
 h, err := handler.New(cfg)
 if err != nil {
 	log.Fatal(err)
@@ -30,11 +32,32 @@ if err != nil {
 server := &http.Server{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}
 ```
 
+`sender.JWKSURLFromEnv(getenv func(string) string) (string, error)`, from
+`helpers/sender`, takes `os.Getenv` and returns the address of the platform's
+public keys. It needs no running sender, so any operator can call it. It works
+through three cases in order:
+
+1. When `MITSTACK_JWKS_URL` is set and not blank, it returns that value as is,
+   with a nil error.
+2. Otherwise, when `MITSTACK_API_ORIGIN` is set, it returns that origin, the
+   `https://host` of the platform, followed by `sender.JWKSPath`,
+   `/.well-known/jwks.json`. It returns an error instead for an origin that is
+   not https or carries a user, a path or a query, the origins `sender.Run`
+   refuses too.
+3. With neither setting it returns an empty string and a nil error, and
+   `handler.New` then refuses the config.
+
+The second case serves an operator whose copies, its running processes, fetch
+their jobs from the platform, as
+[Starting the sender](helpers.md#starting-the-sender) describes. The
+deployment that runs such copies may set only `MITSTACK_API_ORIGIN`, because
+that origin already names the platform.
+
 | Field | Required | What it holds |
 |---|---|---|
 | `Resource` | Yes | Your block's code, a `handler.Resource` |
 | `Manifest` | Yes | The bytes of your `manifest.yaml`, whose `metadata.id` the signed token in every call, the OBO token the next section describes, must name. Without it `handler.New` refuses a config that sets any observer, and `kittest.AssertBlock`, which blockverify requires, fails |
-| `JWKSURL` | Yes | Where mitstack publishes its public keys, `https://api.mitstack.dev/.well-known/jwks.json` in production |
+| `JWKSURL` | Yes | Where mitstack publishes its public keys, `https://api.mitstack.dev/.well-known/jwks.json` in production, as `sender.JWKSURLFromEnv` answers it |
 | `Observers` | One per declared resource | A `handler.Observer` for each resource your manifest declares, keyed by the resource's name |
 | `Types` | Yes, for the checks | The type snapshot your manifest names its types from, which `kittest.AssertBlock` and the unsubscribe of an `endsWithSubscription` type read |
 | `TypeObservers` | No | Observers keyed by type id, for a resource an earlier version of the block declared |

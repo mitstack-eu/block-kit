@@ -433,6 +433,12 @@ constant rather than typing the name again.
 | `MITSTACK_PLATFORM_TOKEN_FILE`, the constant `sender.TokenFileSetting` | The path of the token the copy's cluster issued it, such as `/var/run/secrets/mitstack/token` |
 | `MITSTACK_SENDER_KEY_FILE`, the constant `sender.KeyFileSetting` | The file the copy keeps its key and enrolment in, on a volume that outlives a restart |
 
+The package also names `MITSTACK_JWKS_URL`, the address of the platform's
+signing keys, as `sender.JWKSURLSetting`. `sender.JWKSURLFromEnv` reads it for
+the handler's `JWKSURL`, and falls back to the key set beneath
+`MITSTACK_API_ORIGIN`, as [Building a handler](handler.md#building-a-handler)
+shows.
+
 A token file lets a copy enrol with nobody acting. The cluster that runs the
 copy mounts a Kubernetes service-account token, the credential Kubernetes
 issues a pod, whose audience is the platform's origin. The cluster renews the

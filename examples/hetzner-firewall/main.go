@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/sender"
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
@@ -30,7 +31,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg.JWKSURL = os.Getenv("MITSTACK_JWKS_URL")
+	if cfg.JWKSURL, err = sender.JWKSURLFromEnv(os.Getenv); err != nil {
+		log.Fatal(err)
+	}
 	h, err := handler.New(cfg)
 	if err != nil {
 		log.Fatal(err)
