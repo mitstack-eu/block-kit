@@ -264,7 +264,7 @@ func (g *Guard) build(job Job) *heldSet {
 	set := &heldSet{version: job.Version, keys: job.Keys, blockOf: map[string]string{}, reaches: map[string]map[hostPort]bool{}, answered: g.now()}
 	shared, named := map[string]bool{}, map[string]bool{}
 	for _, b := range job.Blocks {
-		if err := egressnames.CheckBlockID(b.Block); err != nil {
+		if _, _, err := contract.ParseBlockID(b.Block); err != nil {
 			g.drop(job.Version, b.Block, "", err.Error())
 			continue
 		}

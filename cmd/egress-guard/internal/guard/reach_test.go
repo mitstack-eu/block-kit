@@ -3,7 +3,6 @@ package guard_test
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,11 +101,7 @@ func TestFollow_AppliesAChangedSetAndClosesEveryTunnelToAHostItRemoved(t *testin
 	follow(t, r, route, reachToken)
 	first := route.nextFetch(t)
 	held := route.nextFetch(t)
-	old := r.vendors["203.0.113.11:443"]
-	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
-	if err := client.Handshake(); err != nil {
-		t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
-	}
+	client := r.handshake(t, c, "old.example.net")
 
 	route.replies <- reply{job: trimmed}
 
