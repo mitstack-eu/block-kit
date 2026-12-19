@@ -658,3 +658,43 @@ func TestCommitChanges_ACommitWhoseBlobUploadFailedPartWayLandsOnceWhenRunAgain(
 		t.Errorf("main moved %d times; want once", moves)
 	}
 }
+
+func TestCommitChanges_ACommitWhoseCallRanOutWaitingOnThePaceSendsNoBlobTwiceWhenRunAgain(t *testing.T) {
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	c := serve(t, f)
+	clock := &fakeClock{now: paceStart}
+	c.Pace = ghapi.NewContentPace(clock.Now, func(context.Context, time.Duration) error { return context.DeadlineExceeded })
+	files := clusterFiles()
+
+	_, ranOut := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+	sentFirst := len(f.callsTo(post(gitops + "/git/blobs")))
+	sha, err := pacedOn(c, &fakeClock{now: paceStart}).CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+
+	if !errors.Is(ranOut, context.DeadlineExceeded) || sentFirst != 80 {
+		t.Fatalf("a commit whose call ran out waiting on the pace = %v after %d uploads; want context.DeadlineExceeded after 80", ranOut, sentFirst)
+	}
+	if err != nil || sha != shaNewCommit {
+		t.Fatalf("the commit run again = %q, %v; want %q and no error", sha, err, shaNewCommit)
+	}
+	if again := len(f.callsTo(post(gitops+"/git/blobs"))) - sentFirst; again != len(files)-sentFirst {
+		t.Errorf("the run again uploaded %d blobs; want only the %d its first run never sent", again, len(files)-sentFirst)
+	}
+}
+
+func TestCommitChanges_ATreeGitHubRefusedSendsEveryBlobAgainWhenRunAgain(t *testing.T) {
+	routes := firstCommitRoutes()
+	routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"GitRPC::BadObjectState"}`}, {http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}}
+	f := &fakeGitHub{routes: routes}
+	c := pacedOn(serve(t, f), &fakeClock{now: paceStart})
+	files := map[string]string{"a.yaml": manifest("a", 64), "b.yaml": manifest("b", 64)}
+
+	_, refused := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+	sha, err := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+
+	if refused == nil || err != nil || sha != shaNewCommit {
+		t.Fatalf("a commit whose tree GitHub refused, then run again = %v, then %q, %v; want an error, then %q and no error", refused, sha, err, shaNewCommit)
+	}
+	if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != 2*len(files) {
+		t.Errorf("blob uploads = %d; want each of the %d files sent again, since a refused tree may name a blob GitHub no longer keeps", got, len(files))
+	}
+}
