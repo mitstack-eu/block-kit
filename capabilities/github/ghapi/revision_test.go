@@ -471,7 +471,6 @@ func TestCommittedAt_ReadsWhenTheCommitWasCommitted(t *testing.T) {
 	})
 }
 
-// paceStart is when every paced test's clock starts.
 var paceStart = time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 
 // clusterFiles is a new cluster's first commit at a small scale: 103 manifests of 8 KiB and one of 64 KiB, as Kyverno's dwarfs the rest.
@@ -681,20 +680,90 @@ func TestCommitChanges_ACommitWhoseCallRanOutWaitingOnThePaceSendsNoBlobTwiceWhe
 	}
 }
 
-func TestCommitChanges_ATreeGitHubRefusedSendsEveryBlobAgainWhenRunAgain(t *testing.T) {
-	routes := firstCommitRoutes()
-	routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"GitRPC::BadObjectState"}`}, {http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}}
-	f := &fakeGitHub{routes: routes}
-	c := pacedOn(serve(t, f), &fakeClock{now: paceStart})
-	files := map[string]string{"a.yaml": manifest("a", 64), "b.yaml": manifest("b", 64)}
+func TestCommitChanges_ARerunSendsEveryBlobAgainWhereARefusedTreeMayNameOneGitHubNoLongerHolds(t *testing.T) {
+	refused, created := reply{http.StatusUnprocessableEntity, `{"message":"GitRPC::BadObjectState"}`}, reply{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}
+	for name, trees := range map[string][]reply{
+		"a tree GitHub refused leaves no blob remembered for the run again":       {refused, created},
+		"a tree refused on remembered blobs uploads them again and lands at once": {{http.StatusBadGateway, `{"message":"Server Error"}`}, refused, created},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := firstCommitRoutes()
+			routes[post(gitops+"/git/trees")] = trees
+			f := &fakeGitHub{routes: routes}
+			c := pacedOn(serve(t, f), &fakeClock{now: paceStart})
+			files := map[string]string{"a.yaml": manifest("a", 64), "b.yaml": manifest("b", 64)}
 
-	_, refused := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
-	sha, err := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+			_, failed := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+			sha, err := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
 
-	if refused == nil || err != nil || sha != shaNewCommit {
-		t.Fatalf("a commit whose tree GitHub refused, then run again = %v, then %q, %v; want an error, then %q and no error", refused, sha, err, shaNewCommit)
+			if failed == nil || err != nil || sha != shaNewCommit {
+				t.Fatalf("a commit whose tree failed, then run again = %v, then %q, %v; want an error, then %q and no error", failed, sha, err, shaNewCommit)
+			}
+			if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != 2*len(files) {
+				t.Errorf("blob uploads = %d; want each of the %d files sent again, since a refused tree may name a blob GitHub no longer keeps", got, len(files))
+			}
+		})
 	}
-	if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != 2*len(files) {
-		t.Errorf("blob uploads = %d; want each of the %d files sent again, since a refused tree may name a blob GitHub no longer keeps", got, len(files))
+}
+
+func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineFailsAtOnceAndGivesTheSlotBack(t *testing.T) {
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	start := time.Now()
+	clock := &fakeClock{now: start}
+	c := pacedOn(serve(t, f), clock)
+	named := func(prefix string, n int) map[string]*string {
+		files := map[string]string{}
+		for i := range n {
+			files[fmt.Sprintf("%s-%03d.yaml", prefix, i)] = manifest(fmt.Sprintf("%s-%03d", prefix, i), 256)
+		}
+		return changesOf(files)
+	}
+	deadline, cancel := context.WithDeadline(context.Background(), start.Add(30*time.Second))
+	defer cancel()
+
+	_, first := c.CommitChanges(context.Background(), revRepo, "", "first", named("a", 78))
+	_, late := c.CommitChanges(deadline, revRepo, "", "second", named("b", 1))
+	waitedForSecond := clock.Now().Sub(start)
+	_, third := c.CommitChanges(context.Background(), revRepo, "", "third", named("c", 78))
+
+	if first != nil {
+		t.Fatalf("a first commit of 78 files, which sends 80 content-creating requests = %v; want no error", first)
+	}
+	if !errors.Is(late, context.DeadlineExceeded) || waitedForSecond != 0 {
+		t.Errorf("a commit whose slot falls a minute out under a 30s deadline = %v after waiting %v; want context.DeadlineExceeded at once", late, waitedForSecond)
+	}
+	if third != nil || clock.Now().Sub(start) != time.Minute {
+		t.Errorf("a third commit of 80 requests = %v, ending %v after the first; want no error and a minute, so no slot stays booked for the request that never went out", third, clock.Now().Sub(start))
+	}
+}
+
+func TestSleepFor_WaitsOutItsDelayAndEndsWithTheContextsCause(t *testing.T) {
+	start := time.Now()
+	err := ghapi.SleepFor(context.Background(), 5*time.Millisecond)
+	if took := time.Since(start); err != nil || took < 5*time.Millisecond {
+		t.Errorf("SleepFor of 5ms = %v after %v; want no error after at least 5ms", err, took)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("the call ended")
+	cancel(cause)
+	if err := ghapi.SleepFor(ctx, time.Hour); !errors.Is(err, cause) {
+		t.Errorf("SleepFor of an hour on an ended context = %v; want its cause at once", err)
+	}
+}
+
+func TestContentPace_KeepsNoCountForATokenQuietForAWholeMinute(t *testing.T) {
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	clock := &fakeClock{now: paceStart}
+	pace := ghapi.NewContentPace(clock.Now, clock.Sleep)
+	quiet, active := serve(t, f), serve(t, f)
+	quiet.Pace, active.Pace, active.Token = pace, pace, "ghs_another"
+	changes := map[string]*string{"a.yaml": strp("a\n")}
+
+	_, err := quiet.CommitChanges(context.Background(), revRepo, "", "first", changes)
+	_ = clock.Sleep(context.Background(), time.Minute)
+	_, err2 := active.CommitChanges(context.Background(), revRepo, "", "second", changes)
+
+	if err != nil || err2 != nil || pace.PacedKeys() != 1 {
+		t.Errorf("two tokens a minute apart = %v, %v, with counts kept for %d tokens; want no errors and only the active token counted", err, err2, pace.PacedKeys())
 	}
 }

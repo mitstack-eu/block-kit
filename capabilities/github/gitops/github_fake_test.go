@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
 const fakeRepo = "acme/gitops"
@@ -40,10 +42,7 @@ type fakeGitHub struct {
 	failStatus int
 }
 
-func gitBlob(content string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
-	return hex.EncodeToString(sum[:])
-}
+func gitBlob(content string) string { return ghapi.BlobSHA([]byte(content)) }
 
 func hashOf(parts ...string) string {
 	h := sha1.New()

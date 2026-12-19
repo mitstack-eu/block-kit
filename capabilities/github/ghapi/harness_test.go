@@ -2,9 +2,7 @@ package ghapi_test
 
 import (
 	"context"
-	"crypto/sha1"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,11 +135,7 @@ func answerBlob(w http.ResponseWriter, body map[string]any) {
 	_, _ = fmt.Fprintf(w, `{"sha":%q,"url":"https://api.github.com/repos/acme/gitops/git/blobs/%s"}`, sha, sha)
 }
 
-// blobSHA is the Git blob SHA of content, the name GitHub gives a blob.
-func blobSHA(content string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
-	return hex.EncodeToString(sum[:])
-}
+func blobSHA(content string) string { return ghapi.BlobSHA([]byte(content)) }
 
 func (f *fakeGitHub) callsTo(key string) []call {
 	f.mu.Lock()
