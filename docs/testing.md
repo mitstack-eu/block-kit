@@ -687,8 +687,9 @@ first, as "Proving main starts the forwarder first" above sets out. Fill
 In this example, `MITSTACK_JWKS_URL` is the setting your `main` reads the
 platform's key set from, and `signer.JWKSServer(t)` serves the key set
 holding `signer`'s key. Set it even when your `main` reads the address through
-`sender.JWKSURLFromEnv`, because the check's stand-in for the platform serves
-no key set beneath its origin:
+`sender.JWKSURLFromEnv`. That function prefers a set `MITSTACK_JWKS_URL` over
+the origin, and the check's stand-in for the platform serves no key set beneath
+its origin:
 
 ```go
 signer := kittest.NewSigner(t, "kid-example", 7)

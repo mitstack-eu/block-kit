@@ -32,14 +32,26 @@ if err != nil {
 server := &http.Server{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}
 ```
 
-`sender.JWKSURLFromEnv`, from `helpers/sender`, answers `MITSTACK_JWKS_URL`
-when it is set. Otherwise it answers the key set at `sender.JWKSPath`,
-`/.well-known/jwks.json`, beneath the platform origin in `MITSTACK_API_ORIGIN`.
-A deployment whose copies fetch their jobs from the platform may give them
-only that origin, since it already names the platform, so the copy needs no
-second address. The function refuses an origin the sender refuses, one that is
-not https or carries a user, a path or a query. With neither setting it
-answers empty, and `handler.New` then refuses the config.
+`sender.JWKSURLFromEnv(getenv func(string) string) (string, error)`, from
+`helpers/sender`, takes `os.Getenv` and returns the address of the platform's
+public keys. It needs no running sender, so any operator can call it. It works
+through three cases in order:
+
+1. When `MITSTACK_JWKS_URL` is set and not blank, it returns that value as is,
+   with a nil error.
+2. Otherwise, when `MITSTACK_API_ORIGIN` is set, it returns that origin, the
+   `https://host` of the platform, followed by `sender.JWKSPath`,
+   `/.well-known/jwks.json`. It returns an error instead for an origin that is
+   not https or carries a user, a path or a query, the origins `sender.Run`
+   refuses too.
+3. With neither setting it returns an empty string and a nil error, and
+   `handler.New` then refuses the config.
+
+The second case serves an operator whose copies, its running processes, fetch
+their jobs from the platform, as
+[Starting the sender](helpers.md#starting-the-sender) describes. The
+deployment that runs such copies may set only `MITSTACK_API_ORIGIN`, because
+that origin already names the platform.
 
 | Field | Required | What it holds |
 |---|---|---|
