@@ -89,7 +89,7 @@ func TestFake_BeforeWriteRefusesTheWriteItErrsOn(t *testing.T) {
 	if err == nil || len(f.Main()) != 1 {
 		t.Errorf("CommitChanges with its tree refused = %v, leaving %v; want an error and main unchanged", err, f.Main())
 	}
-	if want := []string{"POST /repos/" + repo + "/git/trees"}; !slices.Equal(asked, want) {
+	if want := []string{"POST /repos/" + repo + "/git/blobs", "POST /repos/" + repo + "/git/trees"}; !slices.Equal(asked, want) {
 		t.Errorf("BeforeWrite was asked about %q; want %q, and never about a read", asked, want)
 	}
 }

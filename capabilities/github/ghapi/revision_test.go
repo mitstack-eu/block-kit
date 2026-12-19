@@ -1,9 +1,15 @@
 package ghapi_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 )
 
 const (
@@ -94,11 +101,11 @@ func TestHeadCommit_CutsARefusalPastItsBoundToTheBound(t *testing.T) {
 }
 
 func TestCommitChanges(t *testing.T) {
-	parentCommit, trees, commits := get(gitops+"/git/commits/"+shaParent), post(gitops+"/git/trees"), post(gitops+"/git/commits")
-	update, create := patch(gitops+"/git/refs/heads/main"), post(gitops+"/git/refs")
+	parentCommit, listing, trees, commits := get(gitops+"/git/commits/"+shaParent), get(gitops+"/git/trees/"+shaParentTree+"?recursive=1"), post(gitops+"/git/trees"), post(gitops+"/git/commits")
+	blobs, update, create := post(gitops+"/git/blobs"), patch(gitops+"/git/refs/heads/main"), post(gitops+"/git/refs")
 	onParent := func(extra map[string][]reply) map[string][]reply {
-		routes := map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, trees: {{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}},
-			commits: {{http.StatusCreated, `{"sha":"` + shaNewCommit + `"}`}}}
+		routes := map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, listing: {{body: listingOf(shaParentTree, map[string]string{"apps/app-alpha/old.yaml": "old\n"})}},
+			trees: {{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}}, commits: {{http.StatusCreated, `{"sha":"` + shaNewCommit + `"}`}}}
 		for k, v := range extra {
 			routes[k] = v
 		}
@@ -121,51 +128,65 @@ func TestCommitChanges(t *testing.T) {
 		}
 	}
 	runAPICases(t, []apiCase{
-		{name: "it lands one fast-forward commit on the parent, writing and deleting paths", routes: onParent(map[string][]reply{update: {{}}}),
+		{name: "it lands one fast-forward commit on the parent, uploading the written path's blob and deleting a path with no upload", routes: onParent(map[string][]reply{update: {{}}}),
 			call: onto(shaParent, map[string]*string{"apps/app-alpha/deploy.yaml": strp("image: v2\n"), "apps/app-alpha/old.yaml": nil}),
-			want: shaNewCommit, requests: []string{parentCommit, trees, commits, update},
+			want: shaNewCommit, requests: []string{parentCommit, listing, blobs, trees, commits, update},
 			check: wantBodies(map[string]string{
-				trees: `{"base_tree":"` + shaParentTree + `","tree":[{"path":"apps/app-alpha/deploy.yaml","mode":"100644","type":"blob","content":"image: v2\n"},` +
+				blobs: blobBody("image: v2\n"),
+				trees: `{"base_tree":"` + shaParentTree + `","tree":[{"path":"apps/app-alpha/deploy.yaml","mode":"100644","type":"blob","sha":"` + blobSHA("image: v2\n") + `"},` +
 					`{"path":"apps/app-alpha/old.yaml","mode":"100644","type":"blob","sha":null}]}`,
 				commits: `{"message":"app-alpha: update","tree":"` + shaNewTree + `","parents":["` + shaParent + `"]}`,
 				update:  `{"sha":"` + shaNewCommit + `"}`,
 			})},
-		{name: "an empty parent creates main", routes: onParent(map[string][]reply{create: {{status: http.StatusCreated}}}),
-			call: onto("", one), want: shaNewCommit, requests: []string{trees, commits, create},
+		{name: "an update rewriting one of the files main holds uploads that file alone and names only its blob SHA in the tree",
+			routes: onParent(map[string][]reply{listing: {{body: listingOf(shaParentTree, map[string]string{"a.yaml": "a\n", "b.yaml": "b\n"})}}, update: {{}}}),
+			call:   onto(shaParent, map[string]*string{"a.yaml": strp("a\n"), "b.yaml": strp("b2\n")}), want: shaNewCommit, requests: []string{parentCommit, listing, blobs, trees, commits, update},
+			check: wantBodies(map[string]string{blobs: blobBody("b2\n"), trees: `{"base_tree":"` + shaParentTree + `","tree":[{"path":"b.yaml","mode":"100644","type":"blob","sha":"` + blobSHA("b2\n") + `"}]}`})},
+		{name: "an update writing only what main already holds sends no blob, tree or commit and returns the parent",
+			routes: onParent(map[string][]reply{listing: {{body: listingOf(shaParentTree, map[string]string{"a.yaml": "a\n"})}}}),
+			call:   onto(shaParent, one), want: shaParent, requests: []string{parentCommit, listing}},
+		{name: "an empty parent creates main from uploaded blobs", routes: onParent(map[string][]reply{create: {{status: http.StatusCreated}}}),
+			call: onto("", one), want: shaNewCommit, requests: []string{blobs, trees, commits, create},
 			check: wantBodies(map[string]string{
-				trees:   `{"tree":[{"path":"a.yaml","mode":"100644","type":"blob","content":"a\n"}]}`,
+				blobs:   blobBody("a\n"),
+				trees:   `{"tree":[{"path":"a.yaml","mode":"100644","type":"blob","sha":"` + blobSHA("a\n") + `"}]}`,
 				commits: `{"message":"app-alpha: update","tree":"` + shaNewTree + `","parents":[]}`,
 				create:  `{"ref":"refs/heads/main","sha":"` + shaNewCommit + `"}`,
 			})},
 		{name: "a create-tree answer over 8 KiB still sends the tree's SHA to the commit", routes: onParent(map[string][]reply{trees: {{http.StatusCreated, treeAnswer(shaNewTree, 48)}}, update: {{}}}),
-			call: onto(shaParent, one), want: shaNewCommit, requests: []string{parentCommit, trees, commits, update}, check: sentTree(commits, shaNewTree)},
+			call: onto(shaParent, one), want: shaNewCommit, requests: []string{parentCommit, listing, blobs, trees, commits, update}, check: sentTree(commits, shaNewTree)},
 		{name: "a first commit sends the tree's SHA from a create-tree answer over 8 KiB", routes: onParent(map[string][]reply{trees: {{http.StatusCreated, treeAnswer(shaNewTree, 48)}},
-			create: {{status: http.StatusCreated}}}), call: onto("", one), want: shaNewCommit, requests: []string{trees, commits, create}, check: sentTree(commits, shaNewTree)},
+			create: {{status: http.StatusCreated}}}), call: onto("", one), want: shaNewCommit, requests: []string{blobs, trees, commits, create}, check: sentTree(commits, shaNewTree)},
 		{name: "a create-tree answer past the bound is an error that names its route, and nothing is committed",
 			routes: onParent(map[string][]reply{trees: {{http.StatusCreated, `{"sha":"` + shaNewTree + `","padding":"` + strings.Repeat("a", 32<<20) + `"}`}}}),
-			call:   onto(shaParent, one), want: "", err: errAny, errHas: "POST " + gitops + "/git/trees", requests: []string{parentCommit, trees}},
+			call:   onto(shaParent, one), want: "", err: errAny, errHas: "POST " + gitops + "/git/trees", requests: []string{parentCommit, listing, blobs, trees}},
 		{name: "a parent commit answer over 8 KiB still yields its tree", routes: onParent(map[string][]reply{parentCommit: {{body: longCommit(shaParent, shaParentTree)}}, update: {{}}}),
-			call: onto(shaParent, one), want: shaNewCommit, requests: []string{parentCommit, trees, commits, update}, check: sentTree(commits, shaNewTree)},
+			call: onto(shaParent, one), want: shaNewCommit, requests: []string{parentCommit, listing, blobs, trees, commits, update}, check: sentTree(commits, shaNewTree)},
 		{name: "a parent commit answer past the bound is an error naming the call and the bound, and nothing is built",
 			routes: onParent(map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"},"padding":"` + strings.Repeat("a", 32<<20) + `"}`}}}),
 			call:   onto(shaParent, one), want: "", err: errAny, errHas: "GET " + gitops + "/git/commits/" + shaParent + ": the answer is longer than 33554432 bytes", requests: []string{parentCommit}},
-		{name: "an unchanged tree makes no commit and returns the parent", routes: onParent(map[string][]reply{trees: {{http.StatusCreated, `{"sha":"` + shaParentTree + `"}`}}}),
-			call: onto(shaParent, one), want: shaParent, requests: []string{parentCommit, trees}},
+		{name: "a parent tree listing GitHub fails is an error, and nothing is uploaded or committed",
+			routes: onParent(map[string][]reply{listing: {{http.StatusInternalServerError, `{"message":"failure for {auth}"}`}}}),
+			call:   onto(shaParent, one), want: "", err: errAny, errHas: "returned 500", requests: []string{parentCommit, listing}},
+		{name: "a tree GitHub answers with the parent's own tree makes no commit and returns the parent", routes: onParent(map[string][]reply{trees: {{http.StatusCreated, `{"sha":"` + shaParentTree + `"}`}}}),
+			call: onto(shaParent, one), want: shaParent, requests: []string{parentCommit, listing, blobs, trees}},
 		{name: "a parent that is no longer the tip wraps ErrNotFastForward and does not replay", routes: onParent(map[string][]reply{update: {notFastForward}}),
-			call: onto(shaParent, one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{parentCommit, trees, commits, update}},
+			call: onto(shaParent, one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{parentCommit, listing, blobs, trees, commits, update}},
 		{name: "an empty parent when main exists wraps ErrNotFastForward and never moves main",
 			routes: onParent(map[string][]reply{create: {{http.StatusUnprocessableEntity, `{"message":"Reference already exists"}`}}}),
-			call:   onto("", one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{trees, commits, create}},
+			call:   onto("", one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{blobs, trees, commits, create}},
 		{name: "another refusal is an error but not ErrNotFastForward", routes: onParent(map[string][]reply{update: {{http.StatusUnprocessableEntity, `{"message":"Object does not exist"}`}}}),
-			call: onto(shaParent, one), want: shaNewCommit, err: errAny, notErr: ghapi.ErrNotFastForward, requests: []string{parentCommit, trees, commits, update}},
+			call: onto(shaParent, one), want: shaNewCommit, err: errAny, notErr: ghapi.ErrNotFastForward, requests: []string{parentCommit, listing, blobs, trees, commits, update}},
 		{name: "an unknown parent is an error and moves no ref", routes: onParent(nil),
 			call: onto(shaUnknown, one), want: "", err: errAny, errHas: "returned 404", requests: []string{get(gitops + "/git/commits/" + shaUnknown)}},
 		{name: "a fast forward refusal echoing the token never carries it", routes: onParent(map[string][]reply{update: {{http.StatusUnprocessableEntity, `{"message":"Update is not a fast forward for {auth}"}`}}}),
-			call: onto(shaParent, one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{parentCommit, trees, commits, update}},
+			call: onto(shaParent, one), want: shaNewCommit, err: ghapi.ErrNotFastForward, requests: []string{parentCommit, listing, blobs, trees, commits, update}},
 		{name: "a server error echoing the token never carries it", routes: onParent(map[string][]reply{update: {{http.StatusInternalServerError, `{"message":"boom {auth}"}`}}}),
-			call: onto(shaParent, one), want: shaNewCommit, err: errAny, errHas: "returned 500", requests: []string{parentCommit, trees, commits, update}},
+			call: onto(shaParent, one), want: shaNewCommit, err: errAny, errHas: "returned 500", requests: []string{parentCommit, listing, blobs, trees, commits, update}},
 		{name: "a tree refusal echoing the token never carries it", routes: onParent(map[string][]reply{trees: {{http.StatusUnprocessableEntity, `{"message":"failure for {auth}"}`}}}),
-			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, trees}},
+			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, listing, blobs, trees}},
+		{name: "a blob refusal echoing the token never carries it, and nothing is committed", routes: onParent(map[string][]reply{blobs: {{http.StatusUnprocessableEntity, `{"message":"failure for {auth}"}`}}}),
+			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, listing, blobs}},
 		{name: "a parent with an empty change set returns the parent and posts no tree, no commit and no ref move", routes: onParent(nil),
 			call: onto(shaParent, map[string]*string{}), want: shaParent, requests: []string{parentCommit}},
 		{name: "an empty parent with an empty change set fails naming the empty change set before any request", routes: onParent(nil),
@@ -173,11 +194,27 @@ func TestCommitChanges(t *testing.T) {
 	})
 }
 
+// listingOf is GitHub's recursive listing of tree holding each of files as a blob of mode 100644.
+func listingOf(tree string, files map[string]string) string {
+	var entries []string
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		entries = append(entries, fmt.Sprintf(`{"path":%q,"mode":"100644","type":"blob","sha":%q,"size":%d}`, path, blobSHA(files[path]), len(files[path])))
+	}
+	return `{"sha":"` + tree + `","truncated":false,"tree":[` + strings.Join(entries, ",") + `]}`
+}
+
+// blobBody is the create-blob request carrying content alone.
+func blobBody(content string) string {
+	return `{"content":"` + base64.StdEncoding.EncodeToString([]byte(content)) + `","encoding":"base64"}`
+}
+
 func TestBuildCommit(t *testing.T) {
-	parentCommit, trees, commits := get(gitops+"/git/commits/"+shaParent), post(gitops+"/git/trees"), post(gitops+"/git/commits")
+	parentCommit, listing, trees, commits := get(gitops+"/git/commits/"+shaParent), get(gitops+"/git/trees/"+shaParentTree+"?recursive=1"), post(gitops+"/git/trees"), post(gitops+"/git/commits")
+	blobs := post(gitops + "/git/blobs")
 	routes := func(extra map[string][]reply) map[string][]reply {
-		r := map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, trees: {{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}},
-			commits: {{http.StatusCreated, `{"sha":"` + shaNewCommit + `"}`}}}
+		r := map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, listing: {{body: listingOf(shaParentTree, nil)}},
+			trees: {{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}}, commits: {{http.StatusCreated, `{"sha":"` + shaNewCommit + `"}`}},
+			blobs: {{http.StatusCreated, `{"sha":"` + blobSHA("a\n") + `"}`}}}
 		for k, v := range extra {
 			r[k] = v
 		}
@@ -193,23 +230,27 @@ func TestBuildCommit(t *testing.T) {
 	}
 	runAPICases(t, []apiCase{
 		{name: "it builds the tree and commit on the parent and moves no ref", routes: routes(nil), call: build(shaParent),
-			want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, trees, commits},
+			want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, listing, blobs, trees, commits},
 			check: func(t *testing.T, f *fakeGitHub) {
 				want := jsonBody(t, `{"message":"app-alpha: update","tree":"`+shaNewTree+`","parents":["`+shaParent+`"]}`)
 				if got := f.bodies(commits); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 					t.Errorf("%s bodies = %v, want once %v", commits, got, want)
 				}
 			}},
-		{name: "an unchanged tree makes no commit and returns the parent and its tree", routes: routes(map[string][]reply{trees: {{http.StatusCreated, `{"sha":"` + shaParentTree + `"}`}}}),
-			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit, trees}},
+		{name: "a tree GitHub answers with the parent's own tree makes no commit and returns the parent and its tree",
+			routes: routes(map[string][]reply{trees: {{http.StatusCreated, `{"sha":"` + shaParentTree + `"}`}}}),
+			call:   build(shaParent), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit, listing, blobs, trees}},
+		{name: "a change set the parent's tree already holds sends no blob, tree or commit and returns the parent and its tree",
+			routes: routes(map[string][]reply{listing: {{body: listingOf(shaParentTree, map[string]string{"a.yaml": "a\n", "b.yaml": "b\n"})}}}),
+			call:   build(shaParent), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit, listing}},
 		{name: "an empty parent builds a root commit and moves no ref", routes: routes(nil), call: build(""),
-			want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{trees, commits}},
+			want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{blobs, trees, commits}},
 		{name: "a create-tree answer over 8 KiB still builds on the tree's SHA", routes: routes(map[string][]reply{trees: {{http.StatusCreated, treeAnswer(shaNewTree, 48)}}}),
-			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, trees, commits}, check: sentTree(commits, shaNewTree)},
+			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, listing, blobs, trees, commits}, check: sentTree(commits, shaNewTree)},
 		{name: "a parent commit answer over 8 KiB still builds on its tree", routes: routes(map[string][]reply{parentCommit: {{body: longCommit(shaParent, shaParentTree)}}}),
-			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, trees, commits}},
+			call: build(shaParent), want: ghapi.BuiltCommit{SHA: shaNewCommit, Tree: shaNewTree}, requests: []string{parentCommit, listing, blobs, trees, commits}},
 		{name: "a commit answer that is not a full SHA is an error naming the call", routes: routes(map[string][]reply{commits: {{http.StatusCreated, `{"sha":""}`}}}),
-			call: build(shaParent), want: ghapi.BuiltCommit{}, err: errAny, errHas: "POST " + gitops + "/git/commits", requests: []string{parentCommit, trees, commits}},
+			call: build(shaParent), want: ghapi.BuiltCommit{}, err: errAny, errHas: "POST " + gitops + "/git/commits", requests: []string{parentCommit, listing, blobs, trees, commits}},
 		{name: "a parent with an empty change set returns the parent and its tree unchanged and posts nothing", routes: routes(nil),
 			call: buildOf(shaParent, map[string]*string{}), want: ghapi.BuiltCommit{SHA: shaParent, Tree: shaParentTree, Unchanged: true}, requests: []string{parentCommit}},
 		{name: "a parent with a nil change set returns the parent and its tree unchanged and posts nothing", routes: routes(nil),
@@ -263,8 +304,16 @@ func TestTreePaths(t *testing.T) {
 
 func TestSHAReadingCalls_FailNamingTheRouteOnAnAnswerThatIsNotAFullSHA(t *testing.T) {
 	ref, parentCommit, trees, commits := get(gitops+"/git/ref/heads/main"), get(gitops+"/git/commits/"+shaParent), post(gitops+"/git/trees"), post(gitops+"/git/commits")
-	commitOf := get(gitops + "/commits/" + shaRev2)
+	commitOf, listing, blobs := get(gitops+"/commits/"+shaRev2), get(gitops+"/git/trees/"+shaParentTree+"?recursive=1"), post(gitops+"/git/blobs")
 	goodTree := reply{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}
+	parentRead := map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, listing: {{body: listingOf(shaParentTree, nil)}}}
+	withBlob := func(routes map[string][]reply) map[string][]reply {
+		out := map[string][]reply{blobs: {{http.StatusCreated, `{"sha":"` + blobSHA("a\n") + `"}`}}}
+		for k, v := range routes {
+			out[k] = v
+		}
+		return out
+	}
 	commitChanges := func(parent string) func(c *ghapi.Client) (any, error) {
 		return func(c *ghapi.Client) (any, error) {
 			return c.CommitChanges(context.Background(), revRepo, parent, "m", map[string]*string{"a.yaml": strp("a\n")})
@@ -291,12 +340,14 @@ func TestSHAReadingCalls_FailNamingTheRouteOnAnAnswerThatIsNotAFullSHA(t *testin
 			return commitInfo{parent, paths}, err
 		}, want: commitInfo{}, route: commitOf, shape: `{"parents":[{"sha":%s}],"files":[]}`},
 		{name: "CommitChanges reading its parent's tree", call: commitChanges(shaParent), want: "", route: parentCommit, shape: `{"tree":{"sha":%s}}`},
+		{name: "CommitChanges reading an uploaded blob", call: commitChanges(shaParent), want: "",
+			before: parentRead, prior: []string{parentCommit, listing}, route: blobs, shape: `{"sha":%s}`},
 		{name: "CommitChanges reading the new tree", call: commitChanges(shaParent), want: "",
-			before: map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}}, prior: []string{parentCommit}, route: trees, shape: `{"sha":%s}`},
+			before: withBlob(parentRead), prior: []string{parentCommit, listing, blobs}, route: trees, shape: `{"sha":%s}`},
 		{name: "CommitChanges reading the new commit", call: commitChanges(shaParent), want: "",
-			before: map[string][]reply{parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, trees: {goodTree}}, prior: []string{parentCommit, trees}, route: commits, shape: `{"sha":%s}`},
+			before: withBlob(map[string][]reply{parentCommit: parentRead[parentCommit], listing: parentRead[listing], trees: {goodTree}}), prior: []string{parentCommit, listing, blobs, trees}, route: commits, shape: `{"sha":%s}`},
 		{name: "CommitChanges reading a first commit", call: commitChanges(""), want: "",
-			before: map[string][]reply{trees: {goodTree}}, prior: []string{trees}, route: commits, shape: `{"sha":%s}`},
+			before: withBlob(map[string][]reply{trees: {goodTree}}), prior: []string{blobs, trees}, route: commits, shape: `{"sha":%s}`},
 		{name: "CommitFiles reading main's ref", call: commitFiles, route: ref, shape: `{"object":{"sha":%s}}`},
 		{name: "CommitFiles reading an empty repository's first tree", call: commitFiles,
 			before: map[string][]reply{ref: {notFound}}, prior: []string{ref}, route: trees, shape: `{"sha":%s}`},
@@ -418,4 +469,192 @@ func TestCommittedAt_ReadsWhenTheCommitWasCommitted(t *testing.T) {
 		{name: "CommittedAt fails on any other status", routes: map[string][]reply{commit: {notFound}},
 			call: committedAt, want: time.Time{}, err: errAny, errHas: "returned 404", requests: []string{commit}},
 	})
+}
+
+// paceStart is when every paced test's clock starts.
+var paceStart = time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+
+// clusterFiles is a new cluster's first commit at a small scale: 103 manifests of 8 KiB and one of 64 KiB, as Kyverno's dwarfs the rest.
+func clusterFiles() map[string]string {
+	files := map[string]string{"components/kyverno/install.yaml": manifest("kyverno", 64<<10)}
+	for i := range 103 {
+		name := fmt.Sprintf("component-%03d", i)
+		files["components/"+name+"/install.yaml"] = manifest(name, 8<<10)
+	}
+	return files
+}
+
+// manifest is a manifest of size bytes that no other manifest's content contains.
+func manifest(name string, size int) string {
+	head := "# " + name + "\nkind: ConfigMap\nmetadata:\n  name: " + name + "\ndata:\n  padding: "
+	return head + strings.Repeat(name[:1], size-len(head)-1) + "\n"
+}
+
+func changesOf(files map[string]string) map[string]*string {
+	changes := make(map[string]*string, len(files))
+	for path, content := range files {
+		changes[path] = strp(content)
+	}
+	return changes
+}
+
+// firstCommitRoutes answers the tree, commit and ref that land a first commit.
+func firstCommitRoutes() map[string][]reply {
+	return map[string][]reply{
+		post(gitops + "/git/trees"):   {{http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}},
+		post(gitops + "/git/commits"): {{http.StatusCreated, `{"sha":"` + shaNewCommit + `"}`}},
+		post(gitops + "/git/refs"):    {{status: http.StatusCreated}},
+	}
+}
+
+// slowLink carries a request's body at perByte for each byte and fails one it cannot carry within limit, as a client timeout does.
+type slowLink struct{ perByte, limit time.Duration }
+
+func (l slowLink) RoundTrip(r *http.Request) (*http.Response, error) {
+	out := r.Clone(r.Context())
+	var raw []byte
+	if r.Body != nil {
+		var err error
+		if raw, err = io.ReadAll(r.Body); err != nil {
+			return nil, err
+		}
+		out.Body = io.NopCloser(bytes.NewReader(raw))
+	}
+	if took := time.Duration(len(raw)) * l.perByte; took > l.limit {
+		return nil, fmt.Errorf("carrying %d bytes takes %v, past the %v limit: %w", len(raw), took, l.limit, context.DeadlineExceeded)
+	}
+	return http.DefaultTransport.RoundTrip(out)
+}
+
+func TestCommitChanges_LandsAFirstCommitOf104FilesOverALinkTooSlowToCarryThemInOneRequest(t *testing.T) {
+	link := slowLink{perByte: 500 * time.Nanosecond, limit: 150 * time.Millisecond}
+	files := clusterFiles()
+	wholeSet, largest := 0, 0
+	for _, content := range files {
+		wholeSet += len(content)
+		largest = max(largest, base64.StdEncoding.EncodedLen(len(content)))
+	}
+	if time.Duration(wholeSet)*link.perByte <= link.limit || time.Duration(largest)*link.perByte >= link.limit/2 {
+		t.Fatalf("the slow link carries the whole set in %v and the largest file in %v; want the set over the %v limit and one file well under it",
+			time.Duration(wholeSet)*link.perByte, time.Duration(largest)*link.perByte, link.limit)
+	}
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c := pacedOn(ghapi.NewClient(srv.URL, token, &http.Client{Transport: link}), &fakeClock{now: paceStart})
+
+	sha, err := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+
+	if err != nil || sha != shaNewCommit {
+		t.Fatalf("CommitChanges of %d files over a slow link = %q, %v; want %q and no error", len(files), sha, err, shaNewCommit)
+	}
+	if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != len(files) {
+		t.Errorf("blob uploads = %d; want one for each of the %d files", got, len(files))
+	}
+	assertNoBodyCarriesTwoFiles(t, f, files)
+}
+
+// assertNoBodyCarriesTwoFiles fails for each request whose body holds more than one of files' contents, raw or base64-encoded.
+func assertNoBodyCarriesTwoFiles(t *testing.T, f *fakeGitHub, files map[string]string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		raw := fmt.Sprint(c.body)
+		var carried []string
+		for path, content := range files {
+			if strings.Contains(raw, content) || strings.Contains(raw, base64.StdEncoding.EncodeToString([]byte(content))) {
+				carried = append(carried, path)
+			}
+		}
+		if len(carried) > 1 {
+			t.Errorf("%s carried the content of %d files %q; want at most one", c.key, len(carried), carried)
+		}
+	}
+}
+
+func TestCommitChanges_UploadsA104FileCommitAtNoMoreThan80BlobsInAnyMinute(t *testing.T) {
+	clock := &fakeClock{now: paceStart}
+	f := &fakeGitHub{now: clock.Now, routes: firstCommitRoutes()}
+	c := pacedOn(serve(t, f), clock)
+	files := clusterFiles()
+
+	_, err := c.CommitChanges(context.Background(), revRepo, "", "cluster: first commit", changesOf(files))
+
+	if err != nil {
+		t.Fatalf("CommitChanges of %d files = %v; want no error", len(files), err)
+	}
+	sent := f.callsTo(post(gitops + "/git/blobs"))
+	if len(sent) != len(files) {
+		t.Fatalf("blob uploads = %d; want one for each of the %d files", len(sent), len(files))
+	}
+	const perMinute = 80
+	for i := 0; i+perMinute < len(sent); i++ {
+		if gap := sent[i+perMinute].at.Sub(sent[i].at); gap < time.Minute {
+			t.Errorf("blob uploads %d and %d went out %v apart; want at most %d in any minute", i+1, i+perMinute+1, gap, perMinute)
+		}
+	}
+}
+
+func TestCommitChanges_ARateLimitRefusalPartWayThroughTheUploadsReturnsErrRateLimitedAndMovesNoBranch(t *testing.T) {
+	parentCommit, listing, blobs := get(gitops+"/git/commits/"+shaParent), get(gitops+"/git/trees/"+shaParentTree+"?recursive=1"), post(gitops+"/git/blobs")
+	f := &fakeGitHub{routes: map[string][]reply{
+		parentCommit: {{body: `{"tree":{"sha":"` + shaParentTree + `"}}`}}, listing: {{body: listingOf(shaParentTree, nil)}},
+		blobs: {{http.StatusCreated, `{"sha":"` + shaRev1 + `"}`}, {http.StatusCreated, `{"sha":"` + shaRev2 + `"}`},
+			{http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`}},
+	}}
+	clock := &fakeClock{now: paceStart}
+	c := pacedOn(heldClient(t, f, token, clock.Now), clock)
+
+	_, err := c.CommitChanges(context.Background(), revRepo, shaParent, "cluster: update", changesOf(clusterFiles()))
+
+	if !errors.Is(err, ghapi.ErrRateLimited) {
+		t.Errorf("CommitChanges refused part way through its uploads = %v; want it to match ghapi.ErrRateLimited", err)
+	}
+	if want := []string{parentCommit, listing, blobs, blobs, blobs}; !slices.Equal(f.keys(), want) {
+		t.Errorf("requests = %q\nwant       %q, with no tree, commit or ref move after the refusal", f.keys(), want)
+	}
+}
+
+func TestCommitChanges_ACommitWhoseBlobUploadFailedPartWayLandsOnceWhenRunAgain(t *testing.T) {
+	f := landingtest.New(t, revRepo)
+	f.Seed(map[string]string{"cluster/README.md": "# cluster\n"})
+	head := f.Head()
+	uploads := 0
+	f.BeforeWrite(func(method, path string) error {
+		if method == http.MethodPost && strings.HasSuffix(path, "/git/blobs") {
+			if uploads++; uploads == 2 {
+				f.AnswerNext(method, path, http.StatusBadGateway)
+			}
+		}
+		return nil
+	})
+	c := pacedOn(ghapi.NewClient(f.URL, token, f.Client()), &fakeClock{now: paceStart})
+	files := map[string]string{"components/argocd/install.yaml": manifest("argocd", 512), "components/kyverno/install.yaml": manifest("kyverno", 2048),
+		"components/kyverno/policies.yaml": manifest("policies", 256)}
+
+	_, failed := c.CommitChanges(context.Background(), revRepo, head, "cluster: update", changesOf(files))
+	headAfterFailure := f.Head()
+	landed, err := c.CommitChanges(context.Background(), revRepo, head, "cluster: update", changesOf(files))
+
+	if failed == nil || headAfterFailure != head {
+		t.Errorf("a commit whose second upload failed = %v with main at %s; want an error and main still at %s", failed, headAfterFailure, head)
+	}
+	if err != nil || f.Head() != landed {
+		t.Fatalf("the commit run again = %q, %v with main at %s; want it landed on main and no error", landed, err, f.Head())
+	}
+	want := map[string]string{"cluster/README.md": "# cluster\n"}
+	maps.Copy(want, files)
+	if got := f.Main(); !maps.Equal(got, want) {
+		t.Errorf("main holds %d files; want the %d seeded and committed", len(got), len(want))
+	}
+	moves := 0
+	for _, r := range f.Writes() {
+		if r.Method == http.MethodPatch && r.Path == gitops+"/git/refs/heads/main" {
+			moves++
+		}
+	}
+	if moves != 1 {
+		t.Errorf("main moved %d times; want once", moves)
+	}
 }
