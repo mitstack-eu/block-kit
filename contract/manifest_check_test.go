@@ -125,3 +125,21 @@ func TestCheckManifest_AcceptsAnHTTPEndpointOnlyWhenAllowed(t *testing.T) {
 		t.Errorf("CheckManifest with AllowInsecureEndpoint refused an ftp:// endpoint with %q; want %q", got, want)
 	}
 }
+
+func TestCheckManifest_AcceptsALifecycleNamingNoEndpointWhenHTTPIsAllowed(t *testing.T) {
+	var fetchOnly contract.ManifestVerdict
+	for _, row := range verdictRows(t) {
+		if row.Name == "lifecycle-without-endpoint.yaml" {
+			fetchOnly = row
+		}
+	}
+	if fetchOnly.Manifest == nil {
+		t.Fatal("the verdict table has no lifecycle-without-endpoint.yaml row")
+	}
+
+	got := checkRow(t, fetchOnly, contract.CheckOptions{AllowInsecureEndpoint: true})
+
+	if got != "" {
+		t.Errorf("CheckManifest(lifecycle-without-endpoint.yaml) with AllowInsecureEndpoint refused %q; want it accepted", got)
+	}
+}

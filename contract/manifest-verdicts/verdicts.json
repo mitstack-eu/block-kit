@@ -11,6 +11,7 @@
   {"manifest": "release-class-unknown.yaml", "refusal": "spec.releaseClass \"hotfix\" is not one of breaking, correctness-fix, feature"},
   {"manifest": "correctness-fix-without-note.yaml", "refusal": "spec.releaseNote is required when spec.releaseClass is correctness-fix"},
   {"manifest": "endpoint-not-https.yaml", "refusal": "spec.lifecycle.endpoint must be an https:// URL"},
+  {"manifest": "lifecycle-without-endpoint.yaml", "refusal": ""},
   {"manifest": "operation-unknown.yaml", "refusal": "spec.lifecycle.operations: \"deploy\" is not one of subscribe, unsubscribe, upgrade, validate, rotate, logs, log-values, verify-connection, lease, snapshot, restore"},
   {"manifest": "operation-logs.yaml", "refusal": ""},
   {"manifest": "operation-log-values.yaml", "refusal": ""},
