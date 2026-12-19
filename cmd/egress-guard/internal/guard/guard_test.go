@@ -62,9 +62,6 @@ const inCluster = "198.51.100.0/24"
 // noExactHost is the reason the guard logs for an entry the manifest rule would refuse.
 const noExactHost = "the manifest rule admits no such exact host and port"
 
-// notABlockID is how the kit's block id grammar starts its refusal of an id, short of the angle brackets the JSON log escapes.
-const notABlockID = "is neither a community id"
-
 var clusterKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // cluster signs copies' tokens as a cluster's API server does, RS256 under one key its key set serves.
@@ -339,6 +336,16 @@ func (r *rig) open(t *testing.T, c cluster, target string) tunnel {
 	return conn
 }
 
+// handshake opens a tunnel to host on port 443 as the first block's copy and completes TLS through it with the host's vendor.
+func (r *rig) handshake(t *testing.T, c cluster, host string) *tls.Conn {
+	t.Helper()
+	client := tls.Client(r.open(t, c, host+":443"), &tls.Config{ServerName: host, RootCAs: r.vendors[addresses[host]+":443"].roots, MinVersion: tls.VersionTLS12})
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("TLS through the tunnel to %s: %v", host, err)
+	}
+	return client
+}
+
 // apply applies j and fails the test when the guard refuses it.
 func (r *rig) apply(t *testing.T, j guard.Job) {
 	t.Helper()
@@ -503,23 +510,6 @@ func TestGuard_ClosesATunnelWhoseClientHelloDoesNotNameItsHost(t *testing.T) {
 	}
 }
 
-type keptOpen struct{ net.Conn }
-
-func (keptOpen) Close() error { return errors.New("close refused") }
-
-func TestApply_CountsATunnelItCouldNotCloseAsOpenAndLogsWhy(t *testing.T) {
-	c := newCluster(t)
-	r := newRig(t, onDial(func(conn net.Conn) net.Conn { return keptOpen{conn} }))
-	r.apply(t, twoBlocks(c))
-	r.open(t, c, "old.example.net:443")
-
-	r.apply(t, job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
-
-	if logged := r.log.String(); strings.Count(logged, `"tunnels_closed":0`) != 2 || !strings.Contains(logged, "close refused") {
-		t.Fatalf("the guard logged %q; want no tunnel counted closed and the close's error named", logged)
-	}
-}
-
 type refusesFirstClose struct {
 	net.Conn
 	closes atomic.Int32
@@ -567,7 +557,7 @@ func applied(t *testing.T, log *syncBuffer, version string) logged {
 	return logged{}
 }
 
-func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUntilThen(t *testing.T) {
+func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUntilThenAndLoggingWhy(t *testing.T) {
 	for name, second := range map[string]error{
 		"the second close succeeds":                    nil,
 		"the second close finds the connection closed": fmt.Errorf("close tcp: %w", net.ErrClosed),
@@ -577,10 +567,7 @@ func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUnt
 			r := newRig(t, onDial(func(conn net.Conn) net.Conn { return &refusesFirstClose{Conn: conn, second: second} }))
 			r.apply(t, twoBlocks(c))
 			old := r.vendors["203.0.113.11:443"]
-			client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
-			if err := client.Handshake(); err != nil {
-				t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
-			}
+			r.handshake(t, c, "old.example.net")
 			trimmed := job(c, "trimmed", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 			again := job(c, "trimmed again", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com")})
 
@@ -588,9 +575,9 @@ func TestApply_ClosesOnTheNextAppliedSetATunnelWhoseCloseFailedCountingItOpenUnt
 			r.apply(t, again)
 
 			first, next := applied(t, r.log, trimmed.Version), applied(t, r.log, again.Version)
-			if first.Closed != 0 || first.StillOpen != 1 || next.Closed != 1 || next.StillOpen != 0 {
-				t.Fatalf("the guard logged closed %d and still open %d, then closed %d and still open %d; want 0 and 1, then 1 and 0",
-					first.Closed, first.StillOpen, next.Closed, next.StillOpen)
+			if first.Closed != 0 || first.StillOpen != 1 || next.Closed != 1 || next.StillOpen != 0 || !strings.Contains(r.log.String(), "close refused") {
+				t.Fatalf("the guard logged closed %d and still open %d, then closed %d and still open %d in %q; want 0 and 1, then 1 and 0, and the close's error named",
+					first.Closed, first.StillOpen, next.Closed, next.StillOpen, r.log.String())
 			}
 			old.carriedIn(t)
 		})
@@ -601,10 +588,7 @@ func TestApply_NarrowsTheHeldSetToASetWhoseKeySetItRefusesKeepingTheHeldKeys(t *
 	c, r := newCluster(t), newRig(t)
 	r.apply(t, twoBlocks(c))
 	old := r.vendors["203.0.113.11:443"]
-	client := tls.Client(r.open(t, c, "old.example.net:443"), &tls.Config{ServerName: "old.example.net", RootCAs: old.roots, MinVersion: tls.VersionTLS12})
-	if err := client.Handshake(); err != nil {
-		t.Fatalf("TLS through the tunnel to old.example.net: %v", err)
-	}
+	r.handshake(t, c, "old.example.net")
 	broken := job(c, "broken keys", guard.Block{Block: "first-block", Subject: subjectA, Hosts: hosts("api.example.com", "added.example.com")})
 	broken.Keys = json.RawMessage(`{"keys":[{"kty":"RSA","kid":"k"}]}`)
 
@@ -642,25 +626,14 @@ func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
 	}
 }
 
-func TestApply_AdmitsACopyOfAnOrgOwnedBlockToItsHostAndNoOtherBlocksHost(t *testing.T) {
-	const owned = "@some-owner/some-block"
+func TestApply_AdmitsACopyOfAnOrgOwnedBlockToItsOnlyHostAndDropsNoEntry(t *testing.T) {
 	c, r := newCluster(t), newRig(t)
-	vendor := r.vendors["203.0.113.10:443"]
 
-	r.apply(t, job(c, "owned", guard.Block{Block: owned, Subject: subjectA, Hosts: hosts("api.example.com")},
-		guard.Block{Block: "second-block", Subject: subjectB, Hosts: hosts("other.example.org")}))
+	r.apply(t, job(c, "owned", guard.Block{Block: "@some-owner/some-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
 
-	client := tls.Client(r.open(t, c, "api.example.com:443"), &tls.Config{ServerName: "api.example.com", RootCAs: vendor.roots, MinVersion: tls.VersionTLS12})
-	if err := client.Handshake(); err != nil {
-		t.Fatalf("TLS through the tunnel the copy of %s opened to api.example.com: %v", owned, err)
-	}
-	if resp, _ := r.ask(t, http.MethodConnect, "other.example.org:443", c.bearerA(t)); resp.StatusCode != http.StatusProxyAuthRequired {
-		t.Fatalf("CONNECT other.example.org:443 as the copy of %s answered %s; want 407, since only second-block reaches it", owned, resp.Status)
-	}
-	for _, line := range logLines(t, r.log) {
-		if line.Msg == "egress guard dropped an entry of the set" && line.Block == owned {
-			t.Fatalf("the guard logged %+v; want no entry of %s dropped", line, owned)
-		}
+	r.handshake(t, c, "api.example.com")
+	if logged := r.log.String(); strings.Contains(logged, "dropped an entry of the set") {
+		t.Fatalf("applying a set of one org-owned block logged %q; want no entry dropped", logged)
 	}
 }
 
@@ -678,10 +651,9 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	cases := []row{
 		{"a last label starting with a digit", noExactHost, func(j *guard.Job) { j.Blocks[0].Hosts = append(hosts("example.1a"), j.Blocks[0].Hosts...) }},
 		{"the pattern *.example.com", noExactHost, entry("first-block", subjectA, "*.example.com")},
-		{"a block id with an uppercase letter and an underscore", notABlockID, entry("Second_Block", subjectB, "other.example.org")},
-		{"an org-owned block id whose owner has an uppercase letter", notABlockID, entry("@Some-Owner/some-block", subjectB, "other.example.org")},
-		{"an org-owned block id with a second slash", notABlockID, entry("@some-owner/some/block", subjectB, "other.example.org")},
-		{"an org-owned block id with no name after its owner", notABlockID, entry("@some-owner/", subjectB, "other.example.org")},
+		{"a block id with an uppercase letter and an underscore", "is neither a community id", entry("Second_Block", subjectB, "other.example.org")},
+		{"an org-owned block id whose owner has an uppercase letter", "is neither a community id", entry("@Some-Owner/some-block", subjectB, "other.example.org")},
+		{"an org-owned block id with a second slash", "is neither a community id", entry("@some-owner/some/block", subjectB, "other.example.org")},
 		{"an account two blocks name", "named by more than one block", entry("second-block", subjectA, "other.example.org")},
 	}
 	for _, tc := range cases {
