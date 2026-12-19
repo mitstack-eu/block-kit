@@ -2365,12 +2365,14 @@ all of these hold:
 1. The request is a CONNECT and names no onward proxy.
 2. The token verifies against the cluster's key set, names
    `mitstack-egress-guard` as its audience and has not expired, and its
-   subject is the account the set maps to one block. When the guard applies
-   a set, it judges each entry's block id with `contract.ParseBlockID`, the
-   grammar a manifest's `metadata.id` follows. That grammar admits a
-   community id such as `some-block` and an id an org owns such as
-   `@some-owner/some-block`. The guard drops and logs each entry whose id
-   that grammar refuses, such as `Some_Block`.
+   subject is the account the set maps to one block. A block's id is the
+   name its manifest gives it in `metadata.id`. When the guard applies a set,
+   it judges each entry's id with `contract.ParseBlockID`, the grammar every
+   manifest's id follows. That grammar admits a community id such as
+   `some-block` and an id an org owns such as `@some-owner/some-block`. The
+   guard drops and logs each entry whose id that grammar refuses, such as
+   `Some_Block`. It never writes an id into a label value or an account name,
+   so the narrower `CheckBlockID` rule above does not apply to it.
 3. That block's hosts hold the exact host name and port asked for. When the
    guard applies a set, it judges each entry with `contract.IsReachHost`, the
    rule the manifest parser holds. It drops and logs each entry that rule
