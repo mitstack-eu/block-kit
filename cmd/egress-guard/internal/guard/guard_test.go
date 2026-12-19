@@ -336,7 +336,6 @@ func (r *rig) open(t *testing.T, c cluster, target string) tunnel {
 	return conn
 }
 
-// handshake opens a tunnel to host on port 443 as the first block's copy and completes TLS through it with the host's vendor.
 func (r *rig) handshake(t *testing.T, c cluster, host string) *tls.Conn {
 	t.Helper()
 	client := tls.Client(r.open(t, c, host+":443"), &tls.Config{ServerName: host, RootCAs: r.vendors[addresses[host]+":443"].roots, MinVersion: tls.VersionTLS12})
@@ -626,14 +625,16 @@ func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
 	}
 }
 
-func TestApply_AdmitsACopyOfAnOrgOwnedBlockToItsOnlyHostAndDropsNoEntry(t *testing.T) {
+func TestApply_AdmitsACopyOfAnOrgOwnedBlockToItsHostAndNoOtherBlocksHostDroppingNoEntry(t *testing.T) {
 	c, r := newCluster(t), newRig(t)
 
-	r.apply(t, job(c, "owned", guard.Block{Block: "@some-owner/some-block", Subject: subjectA, Hosts: hosts("api.example.com")}))
+	r.apply(t, job(c, "owned", guard.Block{Block: "@some-owner/some-block", Subject: subjectA, Hosts: hosts("api.example.com")},
+		guard.Block{Block: "second-block", Subject: subjectB, Hosts: hosts("other.example.org")}))
 
 	r.handshake(t, c, "api.example.com")
-	if logged := r.log.String(); strings.Contains(logged, "dropped an entry of the set") {
-		t.Fatalf("applying a set of one org-owned block logged %q; want no entry dropped", logged)
+	resp, _ := r.ask(t, http.MethodConnect, "other.example.org:443", c.bearerA(t))
+	if logged := r.log.String(); resp.StatusCode != http.StatusProxyAuthRequired || strings.Contains(logged, "dropped an entry of the set") {
+		t.Fatalf("the copy of @some-owner/some-block asking for other.example.org:443 answered %s and the guard logged %q; want 407 and no entry dropped", resp.Status, logged)
 	}
 }
 
@@ -654,6 +655,7 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 		{"a block id with an uppercase letter and an underscore", "is neither a community id", entry("Second_Block", subjectB, "other.example.org")},
 		{"an org-owned block id whose owner has an uppercase letter", "is neither a community id", entry("@Some-Owner/some-block", subjectB, "other.example.org")},
 		{"an org-owned block id with a second slash", "is neither a community id", entry("@some-owner/some/block", subjectB, "other.example.org")},
+		{"an org-owned block id with no name after its owner", "is neither a community id", entry("@some-owner/", subjectB, "other.example.org")},
 		{"an account two blocks name", "named by more than one block", entry("second-block", subjectA, "other.example.org")},
 	}
 	for _, tc := range cases {
