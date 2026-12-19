@@ -3570,7 +3570,10 @@ takes a little over a minute this way. Every client in a process shares one
 count by default, kept by `ContentPace` in
 `capabilities/github/ghapi/pace.go`. A test sets the client's `Pace` to
 `ghapi.NewContentPace(now, sleep)` with a clock of its own, so it never
-sleeps. A refusal that still comes, such as GitHub's hourly limit of 500,
+sleeps. A commit whose call runs out of time while it waits runs again on
+the next call. The process remembers each blob it already sent there, so that
+run uploads only the rest. Once GitHub creates or refuses the tree, the process
+forgets them again. A refusal that still comes, such as GitHub's hourly limit of 500,
 fails the call before the tree, the commit or any ref move. A client with
 `Holds` then answers `ghapi.ErrRateLimited`, as described below.
 

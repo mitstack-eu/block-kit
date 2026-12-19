@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/bounded"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
 )
@@ -212,6 +213,9 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 	}
 	tree["tree"] = entries
 	treeSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	if refused := new(handler.Refused); err == nil || errors.As(err, &refused) {
+		uploadedBlobs.forget(blobRepo{c.Base, repo})
+	}
 	if err != nil {
 		return BuiltCommit{}, err
 	}
@@ -232,16 +236,22 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
+	at := blobRepo{c.Base, repo}
 	entries := make([]map[string]any, 0, len(paths))
 	for _, p := range paths {
 		entry := map[string]any{"path": p, "mode": "100644", "type": "blob", "sha": nil}
 		if content := changes[p]; content != nil {
-			if held[p] == BlobSHA([]byte(*content)) {
+			sha := BlobSHA([]byte(*content))
+			if held[p] == sha {
 				continue
 			}
-			sha, err := c.postContent(ctx, "/repos/"+repo+"/git/blobs", map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(*content)), "encoding": "base64"})
-			if err != nil {
-				return nil, fmt.Errorf("ghapi: upload %s to %s: %w", p, repo, err)
+			if !uploadedBlobs.has(at, sha) {
+				sent, err := c.postContent(ctx, "/repos/"+repo+"/git/blobs", map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(*content)), "encoding": "base64"})
+				if err != nil {
+					return nil, fmt.Errorf("ghapi: upload %s to %s: %w", p, repo, err)
+				}
+				uploadedBlobs.add(at, sent)
+				sha = sent
 			}
 			entry["sha"] = sha
 		}
