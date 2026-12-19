@@ -117,7 +117,7 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
-| `test-shards` | The number of runners the build job splits the tests across, a whole number from 1, each one a runner that `runs-on` names. GitHub runs at most 256 copies of one job and fails the run above that. Changing it renames the build job's checks, the results GitHub shows on a pull request for each job, so a branch rule naming them must change too. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) gives the names and says how to choose the number | `1` |
+| `test-shards` | The number of runners the build job splits the tests across, a whole number from 1, each one a runner that `runs-on` names. GitHub runs at most 256 copies of one job and fails the run above that. Changing it renames the build job's checks, the results GitHub shows on a pull request for each job, so a branch rule naming them must change too. A branch rule is the repository setting that holds a pull request back until the checks it names pass. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) gives the names and says how to choose the number | `1` |
 | `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
 | `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
@@ -210,10 +210,13 @@ fix yet" below shows.
 
 ## Splitting slow tests across runners
 
-A test run can take longer than the test timeout you set, for example with
-`GOFLAGS=-timeout=45m` in the `setup` input, most often when `race: true` runs
-it under Go's race detector. The build job then fails. A higher timeout lets it
-pass, but the run still takes as long on one runner. Instead, set `test-shards`
+A test run that takes longer than its test timeout fails the build job. This
+happens most often when `race: true` runs the tests under Go's race detector.
+A `setup` input of `echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"` raises the
+timeout for the build job's later steps, since writing to the file that
+`GITHUB_ENV` names is how a step hands a variable to the steps after it. A
+higher timeout lets the run pass, but it still takes as long on one runner.
+Instead, set `test-shards`
 to the number of runners to split the tests across. Each runner is called a
 shard: a copy of the build job that runs on its own runner, one that `runs-on`
 names, at the same time as the others. GitHub runs at most 256 copies of one
@@ -227,13 +230,14 @@ line below splits the tests across four runners.
 ```
 
 Every shard does what the build job does on one runner, the `setup` command
-and the frontend builds included, so a timeout set in `setup` holds on each.
-Only the first shard builds, vets and lints, since the result is the same on
-every runner. Each shard lists every module's top-level test names, sorts them
-and takes one name in every `test-shards` names. With four shards, shard 1
-takes the first, fifth and ninth names, shard 2 the second, sixth and tenth,
-and so on. The split is the same on every run,
-but it counts tests, not their time, so one shard can take longer than another.
+and the frontend builds included, so a timeout `setup` writes to `GITHUB_ENV`
+holds on each. Only the first shard builds, vets and lints, since the result is
+the same on every runner. Each shard splits every Go module on its own: it
+lists the module's top-level test names, sorts them and takes one name in
+every `test-shards` names. With four shards, shard 1 takes the first, fifth
+and ninth names, shard 2 the second, sixth and tenth, and so on. The split is
+the same on every run, but it counts tests, not their time, so one shard can
+take longer than another.
 A test's subtests run with it. A shard that gets none of a module's tests still
 writes a coverage profile for it, with every statement uncovered. Every shard
 runs to its end when another fails, so one run names every failing test.
