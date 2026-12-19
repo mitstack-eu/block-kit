@@ -62,8 +62,8 @@ const inCluster = "198.51.100.0/24"
 // noExactHost is the reason the guard logs for an entry the manifest rule would refuse.
 const noExactHost = "the manifest rule admits no such exact host and port"
 
-// notABlockID is how the kit's block id grammar starts its refusal of an id.
-const notABlockID = "is neither a community id <name> nor a private id @<org>/<name>"
+// notABlockID is how the kit's block id grammar starts its refusal of an id, short of the angle brackets the JSON log escapes.
+const notABlockID = "is neither a community id"
 
 var clusterKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
