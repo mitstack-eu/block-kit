@@ -46,10 +46,12 @@ type Fake struct {
 	*httptest.Server
 	Repo string
 
-	mu        sync.Mutex
-	commits   map[string]commit
-	messages  map[string]string
-	trees     map[string]map[string]string
+	mu       sync.Mutex
+	commits  map[string]commit
+	messages map[string]string
+	trees    map[string]map[string]string
+	// blobs holds each blob's content by its SHA, whether uploaded or held in a stored tree.
+	blobs     map[string]string
 	refs      map[string]string
 	pulls     []*Pull
 	required  []string
@@ -111,6 +113,7 @@ func New(t testing.TB, repo string) *Fake {
 		commits:   map[string]commit{},
 		messages:  map[string]string{},
 		trees:     map[string]map[string]string{},
+		blobs:     map[string]string{},
 		refs:      map[string]string{},
 		checks:    map[string]string{},
 		running:   map[string]string{},
@@ -535,6 +538,8 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 		return f.listTree(strings.TrimPrefix(rest, "/git/trees/"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/contents/"):
 		return f.readContents(strings.TrimPrefix(rest, "/contents/"), r.URL.Query().Get("ref"))
+	case method == http.MethodPost && rest == "/git/blobs":
+		return f.createBlob(body)
 	case method == http.MethodPost && rest == "/git/trees":
 		return f.createTree(body)
 	case method == http.MethodPost && rest == "/git/commits":
@@ -678,7 +683,7 @@ func (f *Fake) listTree(id string) (int, any) {
 	}
 	entries := []any{}
 	for _, path := range slices.Sorted(maps.Keys(tree)) {
-		entries = append(entries, map[string]any{"path": path, "type": "blob", "sha": blob(tree[path])})
+		entries = append(entries, map[string]any{"path": path, "mode": "100644", "type": "blob", "sha": blob(tree[path])})
 	}
 	return http.StatusOK, map[string]any{"sha": id, "truncated": false, "tree": entries}
 }
@@ -700,13 +705,35 @@ func (f *Fake) createTree(body map[string]any) (int, any) {
 	for _, e := range entries {
 		entry, _ := e.(map[string]any)
 		content, has := entry["content"].(string)
-		if !has {
+		sha, named := entry["sha"].(string)
+		stored, known := f.blobs[sha]
+		switch {
+		case has:
+			tree[str(entry["path"])] = content
+		case !named:
 			delete(tree, str(entry["path"]))
-			continue
+		case !known:
+			return http.StatusUnprocessableEntity, map[string]any{"message": "GitRPC::BadObjectState", "status": "422"}
+		default:
+			tree[str(entry["path"])] = stored
 		}
-		tree[str(entry["path"])] = content
 	}
 	return http.StatusCreated, map[string]any{"sha": f.storeTree(tree)}
+}
+
+// createBlob stores a blob's content, sent base64-encoded or as UTF-8 text, and answers its SHA, as GitHub does.
+func (f *Fake) createBlob(body map[string]any) (int, any) {
+	content := str(body["content"])
+	if str(body["encoding"]) == "base64" {
+		decoded, err := base64.StdEncoding.DecodeString(content)
+		if err != nil {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Invalid Base64 content", "status": "422"}
+		}
+		content = string(decoded)
+	}
+	sha := blob(content)
+	f.blobs[sha] = content
+	return http.StatusCreated, map[string]any{"sha": sha, "url": "https://api.github.com/repos/" + f.Repo + "/git/blobs/" + sha}
 }
 
 func (f *Fake) createCommit(body map[string]any) (int, any) {
@@ -971,6 +998,9 @@ func (f *Fake) pullBody(p *Pull) map[string]any {
 func (f *Fake) storeTree(tree map[string]string) string {
 	id := f.treeID(tree)
 	f.trees[id] = maps.Clone(tree)
+	for _, content := range tree {
+		f.blobs[blob(content)] = content
+	}
 	return id
 }
 

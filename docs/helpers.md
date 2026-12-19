@@ -3535,6 +3535,28 @@ with the error below, where the repository you passed stands in place of
 ghapi: an empty change set has no tree to build on <owner>/<name>, which has no commit
 ```
 
+Both methods send each changed file to GitHub as a blob of its own, so no
+request grows with the size of the change set. A request carrying a whole
+cluster's manifests can outlast an HTTP client's timeout on a slow link,
+while one file at a time stays well inside it. With a parent, they first list
+the parent's tree and skip each file it already holds unchanged. The tree they
+then create names only blob SHAs and deleted paths. A change set the parent
+already holds sends no blob, tree or commit, and comes back `Unchanged`. The
+code is `buildCommit` in `capabilities/github/ghapi/revision.go`, and
+`BlobSHA` in `blob.go` beside it computes the name git gives a file's content.
+
+GitHub's [secondary rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits)
+refuse more than 80 content-creating requests a minute from one token. Each
+blob, tree and commit request therefore waits its turn, so a token sends at
+most 80 of them in any minute to one API base. A first commit of 104 files
+takes a little over a minute this way. Every client in a process shares one
+count by default, kept by `ContentPace` in
+`capabilities/github/ghapi/pace.go`. A test sets the client's `Pace` to
+`ghapi.NewContentPace(now, sleep)` with a clock of its own, so it never
+sleeps. A refusal that still comes, such as GitHub's hourly limit of 500,
+fails the call before the tree, the commit or any ref move. A client with
+`Holds` then answers `ghapi.ErrRateLimited`, as described below.
+
 A block that follows a repository's releases reads them through four more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 
