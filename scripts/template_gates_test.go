@@ -956,27 +956,19 @@ var namedFailures = writes("m_test.go", "package m\n\nimport \"testing\"\n\nfunc
 var splitTests = writes("m_test.go", "package m\n\nimport \"testing\"\n\nfunc TestFalse(t *testing.T) {\n\tif Half(false) != 0 {\n\t\tt.Fatal(\"Half(false) != 0\")\n\t}\n}\n\nfunc TestTrue(t *testing.T) {\n\tif Half(true) != 1 {\n\t\tt.Fatal(\"Half(true) != 1\")\n\t}\n}\n")
 
 func TestBuildGo_RunsOnlyItsShareOfEachModulesSortedTests(t *testing.T) {
-	for _, c := range []struct {
-		shard        string
-		ran, skipped []string
-	}{
-		{"1", []string{"ran TestA", "ran TestC"}, []string{"ran TestB"}},
-		{"2", []string{"ran TestB"}, []string{"ran TestA", "ran TestC"}},
-	} {
-		t.Run("shard "+c.shard+" of 2", func(t *testing.T) {
-			repo, _ := gitRepo(t, append(goModule("", "example.com/m"), namedFailures)...)
-			g := newGateRun(t, repo, []string{"golangci-lint"})
-			g.answer("golangci-lint", "", "0")
+	for shard, share := range map[string]string{"1": "AC", "2": "B"} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), namedFailures)...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
 
-			text, exit := g.run([]string{"SHARDS=2", "SHARD=" + c.shard}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "0", t.TempDir())
 
-			wantNaming(t, "build-go.sh", text, exit, 1, c.ran...)
-			for _, skipped := range c.skipped {
-				if strings.Contains(text, skipped) {
-					t.Errorf("shard %s of 2 output names %q, a test of the other shard:\n%s", c.shard, skipped, text)
-				}
+		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, 1)
+		for _, test := range "ABC" {
+			if ran, want := strings.Contains(text, "ran Test"+string(test)), strings.ContainsRune(share, test); ran != want {
+				t.Errorf("shard %s of 2 ran Test%c: %v; want %v\n%s", shard, test, ran, want, text)
 			}
-		})
+		}
 	}
 }
 
@@ -984,23 +976,19 @@ func TestBuildGo_RunsOnlyItsShareOfEachModulesSortedTests(t *testing.T) {
 var unreachable = writes("u.go", "package m\n\nfunc Unreachable() int {\n\treturn 1\n\tpanic(\"never\")\n}\n")
 
 func TestBuildGo_BuildsVetsAndLintsOnTheFirstShardAlone(t *testing.T) {
-	for _, c := range []struct {
-		shard string
-		exit  int
-		lints bool
-	}{{"1", 1, true}, {"2", 0, false}} {
+	for shard, first := range map[string]bool{"1": true, "2": false} {
 		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), unreachable)...)
 		g := newGateRun(t, repo, []string{"golangci-lint"})
 		g.answer("golangci-lint", "", "0")
 
-		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + c.shard}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "0", t.TempDir())
 
-		wantNaming(t, "build-go.sh shard "+c.shard+" of 2", text, exit, c.exit)
-		if vets := strings.Contains(text, "go vet failed"); vets != c.lints {
-			t.Errorf("shard %s of 2 failed go vet: %v; want %v\n%s", c.shard, vets, c.lints, text)
+		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, map[bool]int{true: 1}[first])
+		if vets := strings.Contains(text, "go vet failed"); vets != first {
+			t.Errorf("shard %s of 2 failed go vet: %v; want %v\n%s", shard, vets, first, text)
 		}
-		if lints := readLog(t, filepath.Join(g.log, "golangci-lint.args")) != ""; lints != c.lints {
-			t.Errorf("shard %s of 2 ran golangci-lint: %v; want %v", c.shard, lints, c.lints)
+		if lints := readLog(t, filepath.Join(g.log, "golangci-lint.args")) != ""; lints != first {
+			t.Errorf("shard %s of 2 ran golangci-lint: %v; want %v", shard, lints, first)
 		}
 	}
 }
