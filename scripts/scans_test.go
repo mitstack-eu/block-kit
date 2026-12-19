@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,11 +36,12 @@ var goBuildCache = sync.OnceValue(func() string {
 	return strings.TrimSpace(string(out))
 })
 
-// hermeticEnv keeps the caller's git settings and a CI runner's own variables out of the throwaway repository and the scripts.
+// hermeticEnv keeps the caller's git settings, a CI runner's own variables and those the template's build step exports to build-go.sh out of the throwaway repository and the scripts.
 func hermeticEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if prefix, _, _ := strings.Cut(kv, "_"); prefix != "GIT" && prefix != "GITHUB" && prefix != "RUNNER" && prefix != "ACTIONS" {
+		name, _, _ := strings.Cut(kv, "=")
+		if prefix, _, _ := strings.Cut(name, "_"); !slices.Contains([]string{"GIT", "GITHUB", "RUNNER", "ACTIONS"}, prefix) && !slices.Contains([]string{"RACE", "SHARD", "SHARDS"}, name) {
 			env = append(env, kv)
 		}
 	}

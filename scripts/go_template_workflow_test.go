@@ -102,7 +102,7 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 		{"the template runs the security workflow from its own repository and commit, not its caller's", fieldOf(all, "jobs.security.uses"), "$/.github/workflows/security.yml"},
 		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
 		{"no input or event skips a gate job, so a merge runs every gate again", fieldOf(all, "jobs.build.if") + fieldOf(all, "jobs.govulncheck.if") + fieldOf(all, "jobs.image.if") + fieldOf(all, "jobs.security.if"), "<absent><absent><absent><absent>"},
-		{"the push waits for every gate, and the signing for the push alone, so only a pushed digest is signed", fieldOf(all, "jobs.push.needs") + " " + fieldOf(all, "jobs.sign.needs"), "[source, build, govulncheck, image, security] push"},
+		{"the push waits for every gate, and the signing for the push alone, so only a pushed digest is signed", fieldOf(all, "jobs.push.needs") + " " + fieldOf(all, "jobs.sign.needs"), "[source, build, coverage, govulncheck, image, security] push"},
 	}
 	checkFields(t, "ci-go.yml", "", cases)
 }
@@ -171,7 +171,7 @@ const callerGoMod = "${{ steps.go-mod.outputs.file }}"
 func TestGoTemplate_EveryGoSetupReadsItsGoFromAGoMod(t *testing.T) {
 	const kitMoved = "${{ runner.temp }}/block-kit/go.mod"
 	for file, want := range map[string]map[string]string{
-		"ci-go.yml":    {"build": callerGoMod, "govulncheck": callerGoMod, "image": kitMoved, "report": "go.mod"},
+		"ci-go.yml":    {"build": callerGoMod, "coverage": "go.mod", "govulncheck": callerGoMod, "image": kitMoved, "report": "go.mod"},
 		"security.yml": {"policy": kitMoved, "scan": kitMoved, "report": "go.mod"},
 	} {
 		if got := goSetups(templateFields(t, file)); !maps.Equal(got, want) {
@@ -288,7 +288,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	notInput := func(k string) bool { return strings.Count(k, ".") != 3 || !strings.Contains(k, ".inputs.") }
 	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
-		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images judge-images-against-base login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
+		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images judge-images-against-base login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign test-shards third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
 		{"repository, ref, checkout-token-url and checkout-token-audience name the code to build, by default the caller's own, and the route and audience that exchange the run's identity",
 			inputOf(ci, "repository") + " " + inputOf(ci, "ref") + " " + inputOf(ci, "checkout-token-url") + " " + inputOf(ci, "checkout-token-audience"), "string '' string '' string '' string ''"},
 		{"runs-on and credential-runs-on list the runner labels of every job holding no OIDC grant and of every job holding one", inputOf(ci, "runs-on") + " " + inputOf(ci, "credential-runs-on"), `string '["ubuntu-latest"]' string '["ubuntu-latest"]'`},
@@ -296,7 +296,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"race runs the tests with the race detector, private-images fails a push whose image reads as public, and refuse-fixable-exceptions refuses an exception for a fixable vulnerability",
 			inputOf(ci, "race") + " " + inputOf(ci, "private-images") + " " + inputOf(ci, "refuse-fixable-exceptions"), "boolean false boolean false boolean false"},
 		{"the template outputs the joined coverage, each image's base images, and each gate's result and the verdict", fieldOf(ci, "on.workflow_call.outputs.coverage.value") + " " + fieldOf(ci, "on.workflow_call.outputs.base-images.value") + " " + fieldOf(ci, "on.workflow_call.outputs.gates.value"),
-			"${{ jobs.build.outputs.coverage }} ${{ jobs.image.outputs.base-images }} ${{ jobs.report.outputs.gates }}"},
+			"${{ jobs.coverage.outputs.coverage }} ${{ jobs.image.outputs.base-images }} ${{ jobs.report.outputs.gates }}"},
 		{"source holds the OIDC grant and reads contents", fieldOf(ci, "jobs.source.permissions.id-token") + " " + fieldOf(ci, "jobs.source.permissions.contents"), "write read"},
 		{"source outputs the commit it checked out", fieldOf(ci, "jobs.source.outputs.commit"), "${{ steps.commit.outputs.commit || steps.fetch.outputs.commit }}"},
 		{"source fetches under the id its output reads, only when a repository is named", fetch["id"] + " " + fetch["if"], "fetch inputs.repository != ''"},
@@ -317,7 +317,7 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"build runs the setup command as written, stopping at its first failing command", setup["run"], `bash -eo pipefail -c "$SETUP"`},
 		{"build is handed the race input", build["env.RACE"], "${{ inputs.race }}"},
 		{"build names its step for its output", build["id"], "build"},
-		{"build outputs the joined coverage", fieldOf(ci, "jobs.build.outputs.coverage"), "${{ steps.build.outputs.coverage }}"},
+		{"coverage outputs the joined coverage", fieldOf(ci, "jobs.coverage.outputs.coverage"), "${{ steps.coverage.outputs.coverage }}"},
 		{"build grants setup no more than contents read", fieldOf(ci, "jobs.build.permissions.id-token") + " " + fieldOf(ci, "jobs.build.permissions.contents"), "<absent> read"},
 		{"push assumes an AWS role only when one is named", stepWhere(ci, "push", uses("aws-actions/configure-aws-credentials"))["if"], "inputs.login == 'ecr' && inputs.aws-role != ''"},
 		{"sign assumes an AWS role only when one is named", stepWhere(ci, "sign", uses("aws-actions/configure-aws-credentials"))["if"], "inputs.login == 'ecr' && inputs.aws-role != ''"},
@@ -471,4 +471,43 @@ func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJo
 			fmt.Sprint(in >= 0 && first >= 0 && in < first, out > last, " ", stepWhere(all, job, runs("docker logout ghcr.io"))["if"]), "true true always() && inputs.repository == ''"})
 	}
 	checkFields(t, "ci-go.yml", "", cases)
+}
+
+// A caller whose tests outlast one runner splits them into shards, each on its own runner, and the floor is judged once on every shard's profiles joined.
+func TestGoTemplate_SplitsTheTestsIntoShardsAndJudgesTheFloorOnceOnTheirJoinedCoverage(t *testing.T) {
+	ci := templateFields(t, "ci-go.yml")
+	build, upload := stepWhere(ci, "build", runs("scripts/build-go.sh")), stepWhere(ci, "build", uses("actions/upload-artifact"))
+	checkout, download, join := stepWhere(ci, "coverage", uses("actions/checkout")), stepWhere(ci, "coverage", uses("actions/download-artifact")), stepWhere(ci, "coverage", runs("scripts/join-coverage.sh"))
+	checkFields(t, "ci-go.yml", "", []struct{ name, got, want string }{
+		{"test-shards is a number, one by default", inputOf(ci, "test-shards"), "number 1"},
+		{"source lists the shards from the test-shards input", fieldOf(ci, "jobs.source.outputs.shards") + " " + stepWhere(ci, "source", withID("shards"))["env.TEST_SHARDS"], "${{ steps.shards.outputs.shards }} ${{ inputs.test-shards }}"},
+		{"build runs once per shard, and every shard runs to its end when another fails", fieldOf(ci, "jobs.build.strategy.matrix.shard") + " " + fieldOf(ci, "jobs.build.strategy.fail-fast"), "${{ fromJSON(needs.source.outputs.shards) }} false"},
+		{"build keeps its check name for one shard and numbers each of several", fieldOf(ci, "jobs.build.name"), "${{ inputs.test-shards > 1 && format('build and test {0}', matrix.shard) || 'build and test' }}"},
+		{"build hands build-go.sh its shard and the shard count", build["env.SHARD"] + " " + build["env.SHARDS"], "${{ matrix.shard }} ${{ inputs.test-shards }}"},
+		{"each shard uploads its coverage profiles under its own name, failing when it wrote none", upload["with.name"] + " " + upload["with.path"] + " " + upload["with.if-no-files-found"], "ci-go-coverage-${{ matrix.shard }} ${{ runner.temp }}/build/coverage-*.out error"},
+		{"a shard whose tests failed still uploads its profiles, and the join still runs, so the coverage output holds a figure", upload["if"] + " " + fieldOf(ci, "jobs.coverage.if"), "${{ !cancelled() }} ${{ !cancelled() && needs.source.result == 'success' }}"},
+		{"coverage waits for every shard", fieldOf(ci, "jobs.coverage.needs"), "[source, build]"},
+		{"coverage checks out the kit alone and reads contents alone", checkout["with.repository"] + " " + fieldOf(ci, "jobs.coverage.permissions.contents") + " " + fieldOf(ci, "jobs.coverage.permissions.packages"), "mitstack-eu/block-kit read <absent>"},
+		{"coverage downloads every shard's profiles", download["with.pattern"] + " " + download["with.path"], "ci-go-coverage-* ${{ runner.temp }}/coverage"},
+		{"coverage judges the floor on the joined profiles under the id its output reads", join["id"] + " " + join["env.FLOOR"], "coverage ${{ inputs.coverage-floor }}"},
+		{"the report reads the coverage gate", fieldOf(ci, "jobs.report.needs"), "[source, build, coverage, govulncheck, image, security, push, sign]"},
+	})
+}
+
+func TestGoTemplate_ListsOneShardPerTestShardAndRefusesAnyCountButAWholeNumberFromOne(t *testing.T) {
+	run := stepWhere(templateFields(t, "ci-go.yml"), "source", withID("shards"))["run"]
+	for _, c := range []struct{ shards, want string }{{"1", "shards=[1]"}, {"3", "shards=[1,2,3]"}, {"0", ""}, {"-1", ""}, {"2.5", ""}, {"", ""}} {
+		output := filepath.Join(t.TempDir(), "github-output")
+		writeFile(t, output, "")
+
+		out, exit := runBash(t, []string{"TEST_SHARDS=" + c.shards, "GITHUB_OUTPUT=" + output}, "-c", run)
+
+		got := strings.TrimSpace(readLog(t, output))
+		if c.want != "" && (exit != 0 || got != c.want) {
+			t.Errorf("test-shards %q: exit %d, output %q; want exit 0 and %q\n%s", c.shards, exit, got, c.want, out)
+		}
+		if c.want == "" && (exit == 0 || got != "" || !strings.Contains(out, "test-shards")) {
+			t.Errorf("test-shards %q: exit %d, output %q; want a failure naming test-shards and no shard list\n%s", c.shards, exit, got, out)
+		}
+	}
 }
