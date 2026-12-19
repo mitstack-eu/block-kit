@@ -1,7 +1,7 @@
 exceptions:
   - rule: semgrep:kit.security.semgrep.go.go-weak-hash
-    object: capabilities/github/landing/record.go
-    reason: Git names a blob by the SHA-1 of its content, and GitHub's contents API reports that hash as a file's sha, so BlobHash must compute SHA-1 to match it.
+    object: capabilities/github/ghapi/blob.go
+    reason: Git names a blob by the SHA-1 of its content, and GitHub's tree and contents APIs report that hash as a file's sha, so BlobSHA must compute SHA-1 to match it.
     proof: https://git-scm.com/book/en/v2/Git-Internals-Git-Objects
     expires: 2027-06-01
   - rule: semgrep:kit.security.semgrep.go.go-weak-hash
