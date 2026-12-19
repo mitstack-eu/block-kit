@@ -219,7 +219,7 @@ func TestLandAndOffer_ThatDropNoFileReadMainAndEachListedFileOnce(t *testing.T) 
 		want  []string
 	}{
 		{"Offer", offer, reads},
-		{"Land", land, append(slices.Clone(reads), "GET /git/commits/HEAD", "POST /git/trees")},
+		{"Land", land, append(slices.Clone(reads), "GET /git/commits/HEAD", "GET /git/trees/{sha}?recursive=1")},
 	} {
 		t.Run(tc.verb, func(t *testing.T) {
 			f := landingtest.New(t, repo)
@@ -231,7 +231,7 @@ func TestLandAndOffer_ThatDropNoFileReadMainAndEachListedFileOnce(t *testing.T) 
 			var got []string
 			for _, r := range f.Requests()[mark:] {
 				path := strings.NewReplacer("/repos/"+repo, "", "?ref="+head, "", head, "HEAD").Replace(r.Path)
-				got = append(got, r.Method+" "+path)
+				got = append(got, r.Method+" "+sha.ReplaceAllString(path, "{sha}"))
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("requests = %q, want %q", got, tc.want)

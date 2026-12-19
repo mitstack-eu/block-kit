@@ -1,7 +1,10 @@
 package ghapi_test
 
 import (
+	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -50,15 +54,17 @@ type call struct {
 	body   map[string]any
 	auth   string
 	accept string
+	at     time.Time
 }
 
-// fakeGitHub answers each "METHOD request-URI" from its routes, consuming replies in order with the last one repeating, and records every request.
+// fakeGitHub answers each "METHOD request-URI" from its routes, consuming replies in order with the last one repeating, answers an unscripted create-blob request with its content's Git blob SHA as GitHub does, and records every request, stamped by now when set.
 type fakeGitHub struct {
 	mu       sync.Mutex
 	routes   map[string][]reply
 	headers  map[string]http.Header
 	fallback *reply
 	calls    []call
+	now      func() time.Time
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -67,9 +73,17 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.RequestURI()
 	var body map[string]any
 	decodeErr := json.NewDecoder(r.Body).Decode(&body)
-	f.calls = append(f.calls, call{key: key, body: body, auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept")})
+	var at time.Time
+	if f.now != nil {
+		at = f.now()
+	}
+	f.calls = append(f.calls, call{key: key, body: body, auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept"), at: at})
 	if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
 		http.Error(w, "the fake GitHub could not decode the request body: "+decodeErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if _, scripted := f.routes[key]; !scripted && isBlobPost(r) {
+		answerBlob(w, body)
 		return
 	}
 	if isEmptyTreePost(r, body) {
@@ -105,6 +119,65 @@ func isEmptyTreePost(r *http.Request, body map[string]any) bool {
 	}
 	entries, ok := body["tree"].([]any)
 	return ok && len(entries) == 0
+}
+
+func isBlobPost(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/blobs")
+}
+
+// answerBlob answers a create-blob request with the SHA of its base64 content, and refuses any other encoding, which the kit never sends.
+func answerBlob(w http.ResponseWriter, body map[string]any) {
+	content, err := base64.StdEncoding.DecodeString(fmt.Sprint(body["content"]))
+	if body["encoding"] != "base64" || err != nil {
+		http.Error(w, `{"message":"the fake GitHub takes only base64 blobs"}`, http.StatusUnprocessableEntity)
+		return
+	}
+	sha := blobSHA(string(content))
+	w.WriteHeader(http.StatusCreated)
+	_, _ = fmt.Fprintf(w, `{"sha":%q,"url":"https://api.github.com/repos/acme/gitops/git/blobs/%s"}`, sha, sha)
+}
+
+// blobSHA is the Git blob SHA of content, the name GitHub gives a blob.
+func blobSHA(content string) string {
+	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (f *fakeGitHub) callsTo(key string) []call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []call
+	for _, c := range f.calls {
+		if c.key == key {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// fakeClock is a clock whose Sleep moves it forward at once, so a paced test waits on no wall time.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
+
+// pacedOn gives c a content pace of its own on clock, so its waits move clock forward and share no other test's window.
+func pacedOn(c *ghapi.Client, clock *fakeClock) *ghapi.Client {
+	c.Pace = ghapi.NewContentPace(clock.Now, clock.Sleep)
+	return c
 }
 
 func (f *fakeGitHub) keys() []string {
