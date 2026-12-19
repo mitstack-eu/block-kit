@@ -316,6 +316,11 @@ with no enrolment keeps serving
 lifecycle calls unchanged: `sender.Run` returns at once, and the platform keeps
 calling its `/hook`.
 
+A release whose manifest names no `spec.lifecycle.endpoint` has no `/hook` for
+the platform to call. The platform then places every job of that release for
+its enrolled copies to fetch. A copy of such a release that holds no enrolment
+gets no job at all, so enrol each copy before an app subscribes to the release.
+
 No platform release takes event messages yet. The one that will is the first
 platform release built on the kit release that ships this sender, since the
 platform checks each message against the kit's schema. Until then the platform's

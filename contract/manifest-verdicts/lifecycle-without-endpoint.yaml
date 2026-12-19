@@ -1,0 +1,13 @@
+apiVersion: mitstack/v1beta
+type: block
+metadata:
+  id: "@acme/billing-bucket"
+  name: Billing bucket
+  owner: acme
+spec:
+  version: 1.2.0
+  description: Keeps one S3 bucket for the billing exports of each app.
+  resources: [aws.s3-bucket]
+  lifecycle:
+    operations: [subscribe, unsubscribe, upgrade, validate]
+    contract: kit/v1

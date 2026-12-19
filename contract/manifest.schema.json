@@ -264,7 +264,6 @@
               "type": "string"
             },
             "endpoint": {
-              "minLength": 1,
               "type": "string"
             },
             "needsCredentialRefresh": {
@@ -301,7 +300,6 @@
             }
           },
           "required": [
-            "endpoint",
             "operations",
             "contract"
           ],

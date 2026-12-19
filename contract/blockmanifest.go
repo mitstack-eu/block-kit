@@ -218,7 +218,7 @@ func (r ManifestResource) Names(held []string) []string {
 }
 
 type ManifestLifecycle struct {
-	Endpoint               string        `json:"endpoint"`
+	Endpoint               string        `json:"endpoint,omitempty"`
 	Operations             []string      `json:"operations"`
 	Contract               string        `json:"contract"`
 	NeedsCredentialRefresh bool          `json:"needsCredentialRefresh,omitempty"`

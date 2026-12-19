@@ -99,6 +99,7 @@ func checkRelease(s ManifestSpec) error {
 
 func checkLifecycle(l ManifestLifecycle, opts CheckOptions) error {
 	switch {
+	case l.Endpoint == "":
 	case strings.HasPrefix(l.Endpoint, "https://"):
 	case opts.AllowInsecureEndpoint && strings.HasPrefix(l.Endpoint, "http://"):
 	case opts.AllowInsecureEndpoint:
