@@ -204,7 +204,7 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 		tree["base_tree"] = baseTree
 		parents = []string{parent}
 	}
-	entries, err := c.changeEntries(ctx, repo, changes, held)
+	entries, remembered, err := c.changeEntries(ctx, repo, changes, held)
 	if err != nil {
 		return BuiltCommit{}, err
 	}
@@ -212,10 +212,7 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 	}
 	tree["tree"] = entries
-	treeSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
-	if refused := new(handler.Refused); err == nil || errors.As(err, &refused) {
-		uploadedBlobs.forget(blobRepo{c.Base, repo})
-	}
+	treeSHA, err := c.postTree(ctx, repo, tree, changes, held, remembered)
 	if err != nil {
 		return BuiltCommit{}, err
 	}
@@ -230,7 +227,7 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 }
 
 // changeEntries skips a file the parent already holds or GitHub was already sent, so neither spends any of GitHub's content-creating request limit.
-func (c *Client) changeEntries(ctx context.Context, repo string, changes map[string]*string, held map[string]string) ([]map[string]any, error) {
+func (c *Client) changeEntries(ctx context.Context, repo string, changes map[string]*string, held map[string]string) ([]map[string]any, bool, error) {
 	paths := make([]string, 0, len(changes))
 	for p := range changes {
 		paths = append(paths, p)
@@ -238,6 +235,7 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 	sort.Strings(paths)
 	at := blobRepo{c.Base, repo}
 	entries := make([]map[string]any, 0, len(paths))
+	remembered := false
 	for _, p := range paths {
 		entry := map[string]any{"path": p, "mode": "100644", "type": "blob", "sha": nil}
 		if content := changes[p]; content != nil {
@@ -245,10 +243,12 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 			if held[p] == sha {
 				continue
 			}
-			if !uploadedBlobs.has(at, sha) {
+			if uploadedBlobs.has(at, sha) {
+				remembered = true
+			} else {
 				sent, err := c.postContent(ctx, "/repos/"+repo+"/git/blobs", map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(*content)), "encoding": "base64"})
 				if err != nil {
-					return nil, fmt.Errorf("ghapi: upload %s to %s: %w", p, repo, err)
+					return nil, false, fmt.Errorf("ghapi: upload %s to %s: %w", p, repo, err)
 				}
 				uploadedBlobs.add(at, sent)
 				sha = sent
@@ -257,7 +257,25 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 		}
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	return entries, remembered, nil
+}
+
+// postTree uploads remembered blobs again once when GitHub refuses a tree naming them, since GitHub may no longer hold one, as when the repository was deleted and created again.
+func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
+	at := blobRepo{c.Base, repo}
+	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	refused := new(handler.Refused)
+	if remembered && errors.As(err, &refused) {
+		uploadedBlobs.forget(at)
+		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
+			return "", err
+		}
+		sha, err = c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	}
+	if err == nil || errors.As(err, &refused) {
+		uploadedBlobs.forget(at)
+	}
+	return sha, err
 }
 
 // heldBlobs maps each mode-100644 file in tree to its blob SHA; a listing GitHub truncated only leaves the unlisted files to be uploaded again.

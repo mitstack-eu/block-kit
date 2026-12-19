@@ -3,6 +3,7 @@ package ghapi
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,30 +46,54 @@ func (c *Client) pace() *ContentPace {
 }
 
 func (p *ContentPace) wait(ctx context.Context, base, token string) error {
-	delay := p.book(paceKey{base: base, token: callhold.KeyOf(token)})
+	key := paceKey{base: base, token: callhold.KeyOf(token)}
+	slot, delay := p.book(key)
 	if delay <= 0 {
 		return nil
 	}
-	if err := p.sleep(ctx, delay); err != nil {
+	err := context.DeadlineExceeded
+	// A wait the call's deadline would cut short would spend the call's remaining time and send nothing.
+	if deadline, ok := ctx.Deadline(); !ok || !deadline.Before(slot) {
+		err = p.sleep(ctx, delay)
+	}
+	if err != nil {
+		p.unbook(key, slot)
 		return fmt.Errorf("waiting %v to keep within GitHub's %d content-creating requests a minute: %w", delay, contentPerWindow, err)
 	}
 	return nil
 }
 
-// book keeps the times of the key's last contentPerWindow requests, booked in order, so the next falls a whole window after the oldest of them.
-func (p *ContentPace) book(key paceKey) time.Duration {
+// book drops the key's bookings a whole window old and books the next request a whole window after the booking contentPerWindow places back, so no window holds more than contentPerWindow.
+func (p *ContentPace) book(key paceKey) (slot time.Time, delay time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
 	p.forgetQuietKeys(now)
 	sent := p.sent[key]
-	slot := now
-	if len(sent) == contentPerWindow {
-		slot = later(now, sent[0].Add(contentWindow))
+	for len(sent) > 0 && !sent[0].Add(contentWindow).After(now) {
 		sent = sent[1:]
 	}
+	slot = now
+	if len(sent) >= contentPerWindow {
+		slot = later(now, sent[len(sent)-contentPerWindow].Add(contentWindow))
+	}
 	p.sent[key] = append(sent, slot)
-	return slot.Sub(now)
+	return slot, slot.Sub(now)
+}
+
+// unbook gives back the slot of a request that never went out, so it holds back no later request.
+func (p *ContentPace) unbook(key paceKey, slot time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := p.sent[key]
+	if i := slices.IndexFunc(sent, slot.Equal); i >= 0 {
+		sent = slices.Delete(sent, i, i+1)
+	}
+	if len(sent) == 0 {
+		delete(p.sent, key)
+		return
+	}
+	p.sent[key] = sent
 }
 
 // forgetQuietKeys drops each key whose newest request is a whole window old, so a process that sees tokens rotate keeps no count for a spent one.
