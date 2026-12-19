@@ -22,7 +22,9 @@ cfg, err := newConfig(newHetzner(hetznerAPI), logs)
 if err != nil {
 	log.Fatal(err)
 }
-cfg.JWKSURL = os.Getenv("MITSTACK_JWKS_URL")
+if cfg.JWKSURL, err = sender.JWKSURLFromEnv(os.Getenv); err != nil {
+	log.Fatal(err)
+}
 h, err := handler.New(cfg)
 if err != nil {
 	log.Fatal(err)
@@ -30,11 +32,20 @@ if err != nil {
 server := &http.Server{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}
 ```
 
+`sender.JWKSURLFromEnv`, from `helpers/sender`, answers `MITSTACK_JWKS_URL`
+when it is set. Otherwise it answers the key set at `sender.JWKSPath`,
+`/.well-known/jwks.json`, beneath the platform origin in `MITSTACK_API_ORIGIN`.
+A deployment whose copies fetch their jobs from the platform may give them
+only that origin, since it already names the platform, so the copy needs no
+second address. The function refuses an origin the sender refuses, one that is
+not https or carries a user, a path or a query. With neither setting it
+answers empty, and `handler.New` then refuses the config.
+
 | Field | Required | What it holds |
 |---|---|---|
 | `Resource` | Yes | Your block's code, a `handler.Resource` |
 | `Manifest` | Yes | The bytes of your `manifest.yaml`, whose `metadata.id` the signed token in every call, the OBO token the next section describes, must name. Without it `handler.New` refuses a config that sets any observer, and `kittest.AssertBlock`, which blockverify requires, fails |
-| `JWKSURL` | Yes | Where mitstack publishes its public keys, `https://api.mitstack.dev/.well-known/jwks.json` in production |
+| `JWKSURL` | Yes | Where mitstack publishes its public keys, `https://api.mitstack.dev/.well-known/jwks.json` in production, as `sender.JWKSURLFromEnv` answers it |
 | `Observers` | One per declared resource | A `handler.Observer` for each resource your manifest declares, keyed by the resource's name |
 | `Types` | Yes, for the checks | The type snapshot your manifest names its types from, which `kittest.AssertBlock` and the unsubscribe of an `endsWithSubscription` type read |
 | `TypeObservers` | No | Observers keyed by type id, for a resource an earlier version of the block declared |
