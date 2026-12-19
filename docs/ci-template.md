@@ -117,7 +117,7 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
-| `test-shards` | The number of runners, from 1 to 256, that the build job splits the tests across, each one a runner that `runs-on` names. Changing it renames the build job's checks, the results a branch rule requires by name. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) says how to choose it | `1` |
+| `test-shards` | The number of runners the build job splits the tests across, a whole number from 1, each one a runner that `runs-on` names. GitHub runs at most 256 copies of one job and fails the run above that. Changing it renames the build job's checks, the results GitHub shows on a pull request for each job, so a branch rule naming them must change too. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) gives the names and says how to choose the number | `1` |
 | `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
 | `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
@@ -190,9 +190,9 @@ The template hands four outputs to the job that called it.
 | Output | What it holds |
 |---|---|
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
-| `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor and even when a test failed. It is empty only when no test run wrote a coverage profile, such as when no module compiled |
+| `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor and even when a test failed. With several shards it comes from every shard's profiles joined. It is empty only when no test run wrote a coverage profile, such as when no module compiled |
 | `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; the list comes from the record of pulled images that Docker writes during the build, and an image whose record cannot be read lists none, and its log says so without failing the run |
-| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `coverage`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `coverage`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. GitHub gives the build job one result for all its shards together, so `build` is one key however many shards run. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version. A block's `publish-block.yml` calls it the same
@@ -210,22 +210,29 @@ fix yet" below shows.
 
 ## Splitting slow tests across runners
 
-A test run under the race detector can take longer than the test timeout you
-set, for example with `GOFLAGS=-timeout=45m` in the `setup` input, and the
-build job then fails. A higher timeout lets it pass, but the run still takes as
-long on one runner. Instead, set `test-shards` to the number of runners to
-split the tests across. Each runner is called a shard: a copy of the build job
-that runs on its own runner, one that `runs-on` names, at the same time as the
-others. GitHub runs at most 256 copies of one job, so that is the upper limit.
-A good first value is the run's current test time divided by the time you
-want, rounded up.
+A test run can take longer than the test timeout you set, for example with
+`GOFLAGS=-timeout=45m` in the `setup` input, most often when `race: true` runs
+it under Go's race detector. The build job then fails. A higher timeout lets it
+pass, but the run still takes as long on one runner. Instead, set `test-shards`
+to the number of runners to split the tests across. Each runner is called a
+shard: a copy of the build job that runs on its own runner, one that `runs-on`
+names, at the same time as the others. GitHub runs at most 256 copies of one
+job, so that is the upper limit. A good first value is the run's current test
+time divided by the time you want, rounded up. Added to the example above, the
+line below splits the tests across four runners.
+
+```yaml
+    with:
+      test-shards: 4
+```
 
 Every shard does what the build job does on one runner, the `setup` command
 and the frontend builds included, so a timeout set in `setup` holds on each.
 Only the first shard builds, vets and lints, since the result is the same on
 every runner. Each shard lists every module's top-level test names, sorts them
-and takes every n-th one, where n is the `test-shards` value. Shard 1 takes the
-first name, shard 2 the second, and so on. The split is the same on every run,
+and takes one name in every `test-shards` names. With four shards, shard 1
+takes the first, fifth and ninth names, shard 2 the second, sixth and tenth,
+and so on. The split is the same on every run,
 but it counts tests, not their time, so one shard can take longer than another.
 A test's subtests run with it. A shard that gets none of a module's tests still
 writes a coverage profile for it, with every statement uncovered. Every shard
@@ -239,17 +246,24 @@ also hands its test names to `go test` as one argument, which Linux caps at
 build job then fails with "argument list too long". Move some of its packages
 into a Go module of their own, since each module's names are passed apart.
 
-A check is the result GitHub shows for each job on a pull request, which a
-branch rule can require by name. With one shard the build job's check is named
-`build and test`. With more, each shard's check is named `build and test`, a
-space and its number, from `build and test 1` up. A branch rule that requires
-the check by name must then name each shard, and must change whenever
-`test-shards` does.
+A check is the result GitHub shows for each job on a pull request. A branch
+rule, the repository setting that holds a pull request back until the checks
+it names pass, names each check in full: the id of your job that calls the
+template, a space, a slash, a space and the template job's name. With the `go`
+job of the example above and one shard, the build job's check is
+`go / build and test`. With four shards there are four checks,
+`go / build and test 1` to `go / build and test 4`, and no check named
+`go / build and test`. A rule naming the build job must therefore list each
+shard's check, and must change whenever `test-shards` does. The coverage job
+has one check whatever the number of shards, `go / coverage`. It judges only
+the floor and runs after a failed shard too, so it passes with a failing test
+and cannot stand in for the shards' checks.
 
-Each shard uploads its coverage profiles as the artifact `ci-go-coverage-<n>`,
-even when one of its tests failed. The coverage job downloads every one, joins
-them, counts a statement as covered when any shard covered it, and judges your
-floor once, so the figure is the same as one runner would report.
+Each shard uploads its coverage profiles as an artifact named after its
+number, `ci-go-coverage-1`, `ci-go-coverage-2` and so on, even when one of its
+tests failed. The coverage job downloads every one, joins them, counts a
+statement as covered when any shard covered it, and judges your floor once, so
+the figure is the same as one runner would report.
 
 ## Building a frontend your Go code embeds
 
