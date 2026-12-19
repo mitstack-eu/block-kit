@@ -271,6 +271,7 @@ jobs:
           SHARDS: ${{ inputs.test-shards }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/build-go.sh" . "$FLOOR" "$RUNNER_TEMP/build"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
         with:
           name: ci-go-coverage-${{ matrix.shard }}
           path: ${{ runner.temp }}/build/coverage-*.out
@@ -281,10 +282,12 @@ jobs:
         if: always() && inputs.repository == ''
         run: docker logout ghcr.io
 
-  # Each shard's profile holds only what its share of the tests covered, so the floor holds for them joined.
+  # Each shard's profile holds only what its share of the tests covered, so the floor holds for them joined. It runs
+  # after a failed shard too, so the coverage output holds a figure whenever a test ran.
   coverage:
     name: coverage
     needs: [source, build]
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
