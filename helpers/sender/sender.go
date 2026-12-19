@@ -55,8 +55,7 @@ const (
 	// TokenFileSetting names the file holding the token the copy's cluster issued it, which the cluster renews in place.
 	TokenFileSetting = "MITSTACK_PLATFORM_TOKEN_FILE"
 	KeyFileSetting   = "MITSTACK_SENDER_KEY_FILE"
-	// JWKSURLSetting names the address of the key set the platform signs every job and call with, which the kit's handler verifies them against.
-	JWKSURLSetting = "MITSTACK_JWKS_URL"
+	JWKSURLSetting   = "MITSTACK_JWKS_URL"
 )
 
 // JWKSPath is where the platform publishes its signing keys beneath its origin.
