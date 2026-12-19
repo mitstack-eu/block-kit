@@ -867,6 +867,8 @@ func TestJWKSURLFromEnv_AnswersTheSetAddressElseTheKeySetBeneathAnOriginTheSende
 		{"a set address is answered unchanged over the origin", "https://k.example.test/k.json", origin, "https://k.example.test/k.json", false},
 		{"an origin alone answers the platform's key set beneath it", "", origin, keys, false},
 		{"an origin with a trailing slash answers the same key set", "", origin + "/", keys, false},
+		{"a blank address counts as unset and answers the key set beneath the origin", " \n", origin, keys, false},
+		{"an origin with a query is refused", "", origin + "?x=1", "", true},
 		{"neither setting answers nothing, so the handler's own refusal still fires", "", "", "", false},
 		{"an origin that is not https is refused", "", "http://api.example.test", "", true},
 		{"an origin with a path is refused", "", origin + "/v1", "", true},
