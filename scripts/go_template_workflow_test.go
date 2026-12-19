@@ -101,7 +101,7 @@ func TestGoTemplate_TakesTheImagesARegistryALoginMethodAndOneExtraCheck(t *testi
 		{"the template hands the pushed digests to its caller", fieldOf(all, "on.workflow_call.outputs.digests.value"), "${{ jobs.push.outputs.digests }}"},
 		{"the template runs the security workflow from its own repository and commit, not its caller's", fieldOf(all, "jobs.security.uses"), "$/.github/workflows/security.yml"},
 		{"the report runs whatever failed before it", fieldOf(all, "jobs.report.if"), "always()"},
-		{"no input or event skips a gate job, so a merge runs every gate again", fieldOf(all, "jobs.build.if") + fieldOf(all, "jobs.coverage.if") + fieldOf(all, "jobs.govulncheck.if") + fieldOf(all, "jobs.image.if") + fieldOf(all, "jobs.security.if"), "<absent><absent><absent><absent><absent>"},
+		{"no input or event skips a gate job, so a merge runs every gate again", fieldOf(all, "jobs.build.if") + fieldOf(all, "jobs.govulncheck.if") + fieldOf(all, "jobs.image.if") + fieldOf(all, "jobs.security.if"), "<absent><absent><absent><absent>"},
 		{"the push waits for every gate, and the signing for the push alone, so only a pushed digest is signed", fieldOf(all, "jobs.push.needs") + " " + fieldOf(all, "jobs.sign.needs"), "[source, build, coverage, govulncheck, image, security] push"},
 	}
 	checkFields(t, "ci-go.yml", "", cases)
@@ -485,6 +485,7 @@ func TestGoTemplate_SplitsTheTestsIntoShardsAndJudgesTheFloorOnceOnTheirJoinedCo
 		{"build keeps its check name for one shard and numbers each of several", fieldOf(ci, "jobs.build.name"), "${{ inputs.test-shards > 1 && format('build and test {0}', matrix.shard) || 'build and test' }}"},
 		{"build hands build-go.sh its shard and the shard count", build["env.SHARD"] + " " + build["env.SHARDS"], "${{ matrix.shard }} ${{ inputs.test-shards }}"},
 		{"each shard uploads its coverage profiles under its own name, failing when it wrote none", upload["with.name"] + " " + upload["with.path"] + " " + upload["with.if-no-files-found"], "ci-go-coverage-${{ matrix.shard }} ${{ runner.temp }}/build/coverage-*.out error"},
+		{"a shard whose tests failed still uploads its profiles, and the join still runs, so the coverage output holds a figure", upload["if"] + " " + fieldOf(ci, "jobs.coverage.if"), "${{ !cancelled() }} ${{ !cancelled() && needs.source.result == 'success' }}"},
 		{"coverage waits for every shard", fieldOf(ci, "jobs.coverage.needs"), "[source, build]"},
 		{"coverage checks out the kit alone and reads contents alone", checkout["with.repository"] + " " + fieldOf(ci, "jobs.coverage.permissions.contents") + " " + fieldOf(ci, "jobs.coverage.permissions.packages"), "mitstack-eu/block-kit read <absent>"},
 		{"coverage downloads every shard's profiles", download["with.pattern"] + " " + download["with.path"], "ci-go-coverage-* ${{ runner.temp }}/coverage"},
