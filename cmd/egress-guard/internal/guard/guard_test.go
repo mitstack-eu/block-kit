@@ -62,6 +62,9 @@ const inCluster = "198.51.100.0/24"
 // noExactHost is the reason the guard logs for an entry the manifest rule would refuse.
 const noExactHost = "the manifest rule admits no such exact host and port"
 
+// notABlockID is how the kit's block id grammar starts its refusal of an id.
+const notABlockID = "is neither a community id <name> nor a private id @<org>/<name>"
+
 var clusterKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // cluster signs copies' tokens as a cluster's API server does, RS256 under one key its key set serves.
@@ -639,6 +642,28 @@ func TestApply_LogsABlockWithHostsAndNoAccountOncePerAppliedSet(t *testing.T) {
 	}
 }
 
+func TestApply_AdmitsACopyOfAnOrgOwnedBlockToItsHostAndNoOtherBlocksHost(t *testing.T) {
+	const owned = "@some-owner/some-block"
+	c, r := newCluster(t), newRig(t)
+	vendor := r.vendors["203.0.113.10:443"]
+
+	r.apply(t, job(c, "owned", guard.Block{Block: owned, Subject: subjectA, Hosts: hosts("api.example.com")},
+		guard.Block{Block: "second-block", Subject: subjectB, Hosts: hosts("other.example.org")}))
+
+	client := tls.Client(r.open(t, c, "api.example.com:443"), &tls.Config{ServerName: "api.example.com", RootCAs: vendor.roots, MinVersion: tls.VersionTLS12})
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("TLS through the tunnel the copy of %s opened to api.example.com: %v", owned, err)
+	}
+	if resp, _ := r.ask(t, http.MethodConnect, "other.example.org:443", c.bearerA(t)); resp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("CONNECT other.example.org:443 as the copy of %s answered %s; want 407, since only second-block reaches it", owned, resp.Status)
+	}
+	for _, line := range logLines(t, r.log) {
+		if line.Msg == "egress guard dropped an entry of the set" && line.Block == owned {
+			t.Fatalf("the guard logged %+v; want no entry of %s dropped", line, owned)
+		}
+	}
+}
+
 func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	c := newCluster(t)
 	type row = struct {
@@ -653,7 +678,10 @@ func TestApply_DropsAndLogsEachEntryNoCopyCouldUse(t *testing.T) {
 	cases := []row{
 		{"a last label starting with a digit", noExactHost, func(j *guard.Job) { j.Blocks[0].Hosts = append(hosts("example.1a"), j.Blocks[0].Hosts...) }},
 		{"the pattern *.example.com", noExactHost, entry("first-block", subjectA, "*.example.com")},
-		{"a block id that is no DNS label", "is not a lowercase DNS label", entry("Second_Block", subjectB, "other.example.org")},
+		{"a block id with an uppercase letter and an underscore", notABlockID, entry("Second_Block", subjectB, "other.example.org")},
+		{"an org-owned block id whose owner has an uppercase letter", notABlockID, entry("@Some-Owner/some-block", subjectB, "other.example.org")},
+		{"an org-owned block id with a second slash", notABlockID, entry("@some-owner/some/block", subjectB, "other.example.org")},
+		{"an org-owned block id with no name after its owner", notABlockID, entry("@some-owner/", subjectB, "other.example.org")},
 		{"an account two blocks name", "named by more than one block", entry("second-block", subjectA, "other.example.org")},
 	}
 	for _, tc := range cases {
