@@ -981,7 +981,7 @@ func TestBuildGo_RunsOnlyItsShareOfEachModulesSortedTests(t *testing.T) {
 }
 
 // unreachable holds code go vet refuses and go test's own vet pass allows, so only a run of go vet fails on it.
-var unreachable = writes("u.go", "package m\n\nfunc Unreachable() int {\n\treturn 1\n\tprintln(\"never\")\n}\n")
+var unreachable = writes("u.go", "package m\n\nfunc Unreachable() int {\n\treturn 1\n\tpanic(\"never\")\n}\n")
 
 func TestBuildGo_BuildsVetsAndLintsOnTheFirstShardAlone(t *testing.T) {
 	for _, c := range []struct {
