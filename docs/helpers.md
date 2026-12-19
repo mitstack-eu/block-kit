@@ -2369,10 +2369,10 @@ all of these hold:
    name its manifest gives it in `metadata.id`. When the guard applies a set,
    it judges each entry's id with `contract.ParseBlockID`, the grammar every
    manifest's id follows. That grammar admits a community id such as
-   `some-block`, and an id an org owns such as `@some-owner/some-block`. Each
-   part is 1 to 40 lowercase letters, digits and dashes, and starts and ends
-   with a letter or digit. The guard drops and
-   logs each entry whose id that grammar refuses, such as `Some_Block`. It
+   `some-block`, and an id an org owns such as `@some-owner/some-block`. The
+   owner and the name are each 1 to 40 lowercase letters, digits and dashes,
+   and each starts and ends with a letter or digit. The guard drops and logs
+   each entry whose id that grammar refuses, such as `Some_Block`. It
    never writes an id into a label value or an account name, so the narrower
    `CheckBlockID` rule above does not apply to it. A cluster is still bound by
    that rule. It can write a community id into a label value or an account
