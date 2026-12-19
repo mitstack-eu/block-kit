@@ -84,9 +84,9 @@ func ConfigFromEnv(getenv func(string) string) Config {
 	}
 }
 
-// JWKSURLFromEnv answers the address of the platform's signing keys: MITSTACK_JWKS_URL when set, else JWKSPath beneath MITSTACK_API_ORIGIN, refused as Run refuses it, else empty, since a deployment may give a copy only the origin.
+// JWKSURLFromEnv lets a copy given only MITSTACK_API_ORIGIN still name the platform's signing keys, refusing an origin Run refuses, and answers empty when neither setting names them.
 func JWKSURLFromEnv(getenv func(string) string) (string, error) {
-	if set := getenv(JWKSURLSetting); set != "" {
+	if set := getenv(JWKSURLSetting); strings.TrimSpace(set) != "" {
 		return set, nil
 	}
 	raw := getenv(OriginSetting)
