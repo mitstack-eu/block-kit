@@ -151,6 +151,7 @@ func TestManifestSchema_ListsEachOptionalFieldWithItsType(t *testing.T) {
 	}{
 		{"receivesAppSecrets", "boolean", []string{"properties", "spec"}, false},
 		{"reaches", "array", []string{"properties", "spec"}, false},
+		{"endpoint", "string", []string{"properties", "spec", "properties", "lifecycle"}, true},
 		{"needsCredentialRefresh", "boolean", []string{"properties", "spec", "properties", "lifecycle"}, true},
 		{"settleBudget", "string", []string{"properties", "spec", "properties", "lifecycle"}, false},
 	}

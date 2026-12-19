@@ -509,6 +509,39 @@ func TestManifestTypes_EncodeEachOptionalFlagUnderItsKeyOnlyWhenSet(t *testing.T
 	}
 }
 
+func TestParseManifest_ReadsALifecycleNamingNoEndpointAndEncodesNoEndpointKey(t *testing.T) {
+	raw := edit(t, betaManifest, "    endpoint: https://example.test/hook\n", "")
+
+	lc := parseBeta(t, raw).Spec.Lifecycle
+	fields := marshalObject(t, lc)
+	var back contract.ManifestLifecycle
+	encoded, err := json.Marshal(lc)
+	if err == nil {
+		err = json.Unmarshal(encoded, &back)
+	}
+
+	want := contract.ManifestLifecycle{Operations: []string{"subscribe", "unsubscribe"}, Contract: "kit/v1"}
+	if !reflect.DeepEqual(lc, want) {
+		t.Errorf("spec.lifecycle of a manifest naming no endpoint = %+v, want %+v", lc, want)
+	}
+	if _, ok := fields["endpoint"]; ok {
+		t.Errorf("json.Marshal(%+v) carries endpoint %v, want the key omitted when the lifecycle names no address", lc, fields["endpoint"])
+	}
+	if err != nil || !reflect.DeepEqual(back, lc) {
+		t.Errorf("ManifestLifecycle after a JSON round trip = %+v (err %v), want %+v", back, err, lc)
+	}
+}
+
+func TestManifestLifecycle_EncodesAnEndpointItNames(t *testing.T) {
+	lc := contract.ManifestLifecycle{Endpoint: "https://example.test/hook", Operations: []string{"subscribe", "unsubscribe"}, Contract: "kit/v1"}
+
+	fields := marshalObject(t, lc)
+
+	if got := fields["endpoint"]; got != lc.Endpoint {
+		t.Errorf("json.Marshal(%+v)[endpoint] = %v, want %q", lc, got, lc.Endpoint)
+	}
+}
+
 const v1alphaManifest = `apiVersion: mitstack/v1alpha
 kind: Block
 metadata:
