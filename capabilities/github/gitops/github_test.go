@@ -18,11 +18,12 @@ import (
 
 var _ gitops.Repository = (*gitops.GitHubRepository)(nil)
 
-func newGitHubRepo(t *testing.T, f *fakeGitHub) *gitops.GitHubRepository {
+func newGitHubRepo(t *testing.T) (*gitops.GitHubRepository, *fakeGitHub) {
 	t.Helper()
+	f := &fakeGitHub{t: t, commits: map[string]fakeCommit{}, trees: map[string]map[string]string{"": {}}, blobs: map[string]string{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	return &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, githubToken, srv.Client()), Repo: fakeRepo}
+	return &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, githubToken, srv.Client()), Repo: fakeRepo}, f
 }
 
 func landOn(t *testing.T, repo *gitops.GitHubRepository, parent string, changes map[string][]byte) string {
@@ -35,7 +36,7 @@ func landOn(t *testing.T, repo *gitops.GitHubRepository, parent string, changes 
 }
 
 func TestGitHubRepository_HeadOfARepositoryWithoutMainIsEmpty(t *testing.T) {
-	repo := newGitHubRepo(t, newFakeGitHub(t, githubToken))
+	repo, _ := newGitHubRepo(t)
 
 	head, err := repo.Head(context.Background())
 
@@ -46,8 +47,7 @@ func TestGitHubRepository_HeadOfARepositoryWithoutMainIsEmpty(t *testing.T) {
 
 func TestGitHubRepository_CommitWritesAndDeletesOnTheParentAndChangedReportsIt(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeGitHub(t, githubToken)
-	repo := newGitHubRepo(t, f)
+	repo, f := newGitHubRepo(t)
 
 	first := landOn(t, repo, "", map[string][]byte{"a.yaml": []byte("a1\n"), "b.yaml": []byte("b1\n")})
 	firstHead := f.head()
@@ -80,8 +80,7 @@ func TestGitHubRepository_ACommitOnAParentNoLongerTheTipWrapsErrStaleBaseAndLand
 		{"an empty parent on an existing main", func(string) string { return "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeGitHub(t, githubToken)
-			repo := newGitHubRepo(t, f)
+			repo, f := newGitHubRepo(t)
 			first := landOn(t, repo, "", map[string][]byte{"a.yaml": []byte("a1\n")})
 			second := landOn(t, repo, first, map[string][]byte{"a.yaml": []byte("a2\n")})
 
@@ -99,7 +98,7 @@ func TestGitHubRepository_ACommitOnAParentNoLongerTheTipWrapsErrStaleBaseAndLand
 
 func TestGitHubRepository_ReadsAtARevision(t *testing.T) {
 	ctx := context.Background()
-	repo := newGitHubRepo(t, newFakeGitHub(t, githubToken))
+	repo, _ := newGitHubRepo(t)
 	first := landOn(t, repo, "", map[string][]byte{"a.yaml": []byte("a\n")})
 	const neverHeld = "a8db2ef26f6eba24af5a02f74ca37d18a198b309"
 
@@ -117,8 +116,7 @@ func TestGitHubRepository_ReadsAtARevision(t *testing.T) {
 
 func TestGitHubRepository_CommitManifestsRevertAndAStaleParentEndToEnd(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeGitHub(t, githubToken)
-	repo := newGitHubRepo(t, f)
+	repo, f := newGitHubRepo(t)
 	commit := func(files map[string]string, message string) (string, bool, error) {
 		manifests := map[string][]byte{}
 		for p, c := range files {
@@ -178,8 +176,7 @@ func TestGitHubRepository_CommitManifestsRevertAndAStaleParentEndToEnd(t *testin
 }
 
 func TestGitHubRepository_ACommitForAContextMarkedReadOnlyIsRefusedAndLandsNothing(t *testing.T) {
-	f := newFakeGitHub(t, githubToken)
-	repo := newGitHubRepo(t, f)
+	repo, f := newGitHubRepo(t)
 	marked := contract.WithReadOnly(context.Background())
 	files := map[string][]byte{"a.yaml": []byte("a1\n")}
 	rev := landOn(t, repo, "", files)
@@ -198,8 +195,7 @@ func TestGitHubRepository_ACommitForAContextMarkedReadOnlyIsRefusedAndLandsNothi
 
 func TestGitHubRepository_ErrorsNeverCarryTheTokenEvenWhenGitHubEchoesIt(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeGitHub(t, githubToken)
-	repo := newGitHubRepo(t, f)
+	repo, f := newGitHubRepo(t)
 	first := landOn(t, repo, "", map[string][]byte{"a.yaml": []byte("a\n")})
 	f.mu.Lock()
 	f.failStatus = 500

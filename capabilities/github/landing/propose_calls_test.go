@@ -34,7 +34,8 @@ func TestPropose_MakesTheSameRequestsInTheSameOrderThroughAProposalsLife(t *test
 		standing  = []string{"GET " + r + "/git/ref/heads/main", readFile, "GET " + r + "/git/ref/heads/" + branch, "GET " + r + "/git/commits/{sha}"}
 		checks    = []string{"GET " + r + "/branches/main", "GET " + r + "/rules/branches/main", "GET " + r + "/commits/{sha}/check-runs?per_page=100"}
 		running   = slices.Concat(checks, []string{"GET " + r + "/commits/{sha}/status"})
-		rebuild   = []string{"GET " + r + "/git/commits/{sha}", "POST " + r + "/git/trees", "POST " + r + "/git/commits", "PATCH " + r + "/git/refs/heads/" + branch, openPulls}
+		upload    = []string{"GET " + r + "/git/trees/{sha}?recursive=1", "POST " + r + "/git/blobs"}
+		rebuild   = slices.Concat([]string{"GET " + r + "/git/commits/{sha}"}, upload, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "PATCH " + r + "/git/refs/heads/" + branch, openPulls})
 	)
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
@@ -48,7 +49,7 @@ func TestPropose_MakesTheSameRequestsInTheSameOrderThroughAProposalsLife(t *test
 		want    []string
 	}{
 		{"a first proposal opens its pull request and waits on the check", func() {}, "COMMIT=1\n",
-			slices.Concat(standing, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "POST " + r + "/git/refs", openPulls, "POST " + r + "/pulls"}, running)},
+			slices.Concat(standing, upload, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "POST " + r + "/git/refs", openPulls, "POST " + r + "/pulls"}, running)},
 		{"a second call while the check runs only reads", runs, "COMMIT=1\n",
 			slices.Concat(standing, []string{readFile, openPulls}, running)},
 		{"the check passed, so the call merges", func() { f.ReportCheck("managed-ci", "success") }, "COMMIT=1\n",

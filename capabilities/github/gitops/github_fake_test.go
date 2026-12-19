@@ -3,16 +3,20 @@ package gitops_test
 // fakeGitHub serves one repository through just enough of GitHub's REST API for GitHubRepository, keeping real trees and refusing a ref update that is no fast forward.
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
 const fakeRepo = "acme/gitops"
@@ -22,13 +26,13 @@ type fakeCommit struct {
 }
 
 type fakeGitHub struct {
-	t     *testing.T
-	token string
+	t *testing.T
 
 	mu      sync.Mutex
 	tip     string
 	commits map[string]fakeCommit
 	trees   map[string]map[string]string
+	blobs   map[string]string
 	seq     int
 
 	fastForwardRefusals int
@@ -38,14 +42,7 @@ type fakeGitHub struct {
 	failStatus int
 }
 
-func newFakeGitHub(t *testing.T, token string) *fakeGitHub {
-	return &fakeGitHub{
-		t:       t,
-		token:   token,
-		commits: map[string]fakeCommit{},
-		trees:   map[string]map[string]string{"": {}},
-	}
-}
+func gitBlob(content string) string { return ghapi.BlobSHA([]byte(content)) }
 
 func hashOf(parts ...string) string {
 	h := sha1.New()
@@ -57,13 +54,8 @@ func hashOf(parts ...string) string {
 }
 
 func (f *fakeGitHub) storeTreeLocked(files map[string]string) string {
-	paths := make([]string, 0, len(files))
-	for p := range files {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	parts := []string{"tree"}
-	for _, p := range paths {
+	for _, p := range slices.Sorted(maps.Keys(files)) {
 		parts = append(parts, p, files[p])
 	}
 	sha := hashOf(parts...)
@@ -79,15 +71,8 @@ func (f *fakeGitHub) storeCommitLocked(parent, tree, message string) string {
 }
 
 func (f *fakeGitHub) landLocked(changes map[string]string, message string) string {
-	files := map[string]string{}
-	if f.tip != "" {
-		for p, c := range f.trees[f.commits[f.tip].tree] {
-			files[p] = c
-		}
-	}
-	for p, c := range changes {
-		files[p] = c
-	}
+	files := maps.Clone(f.trees[f.commits[f.tip].tree])
+	maps.Copy(files, changes)
 	f.tip = f.storeCommitLocked(f.tip, f.storeTreeLocked(files), message)
 	return f.tip
 }
@@ -95,11 +80,7 @@ func (f *fakeGitHub) landLocked(changes map[string]string, message string) strin
 func (f *fakeGitHub) filesAt(commit string) map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := map[string]string{}
-	for p, c := range f.trees[f.commits[commit].tree] {
-		out[p] = c
-	}
-	return out
+	return maps.Clone(f.trees[f.commits[commit].tree])
 }
 
 func (f *fakeGitHub) parentOf(commit string) string {
@@ -136,7 +117,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.failStatus, message("upstream failure for "+r.Header.Get("Authorization")))
 		return
 	}
-	if got := r.Header.Get("Authorization"); got != "Bearer "+f.token {
+	if got := r.Header.Get("Authorization"); got != "Bearer "+githubToken {
 		f.t.Errorf("%s %s carried Authorization %q, want the client's bearer token", r.Method, r.URL.Path, got)
 		reply(w, http.StatusUnauthorized, message("Bad credentials"))
 		return
@@ -159,6 +140,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "git/commits/"):
 		f.getGitCommit(w, strings.TrimPrefix(rest, "git/commits/"))
+
+	case r.Method == http.MethodPost && rest == "git/blobs":
+		f.postBlob(w, r)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(rest, "git/trees/") && r.URL.Query().Get("recursive") == "1":
+		f.listTree(w, strings.TrimPrefix(rest, "git/trees/"))
 
 	case r.Method == http.MethodPost && rest == "git/trees":
 		f.postTree(w, r)
@@ -190,17 +177,24 @@ func (f *fakeGitHub) getGitCommit(w http.ResponseWriter, sha string) {
 		reply(w, http.StatusNotFound, message("Not Found"))
 		return
 	}
-	parents := []map[string]string{}
-	if c.parent != "" {
-		parents = append(parents, map[string]string{"sha": c.parent})
-	}
-	reply(w, http.StatusOK, map[string]any{"sha": sha, "message": c.message, "tree": map[string]string{"sha": c.tree}, "parents": parents})
+	reply(w, http.StatusOK, map[string]any{"sha": sha, "message": c.message, "tree": map[string]string{"sha": c.tree}, "parents": parentsOf(c)})
 }
 
+func parentsOf(c fakeCommit) []map[string]string {
+	if c.parent == "" {
+		return []map[string]string{}
+	}
+	return []map[string]string{{"sha": c.parent}}
+}
+
+// postTree takes each entry as a blob SHA or a null deletion, and refuses inline content, which GitHub takes but the client never sends.
 func (f *fakeGitHub) postTree(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		BaseTree *string                      `json:"base_tree"`
-		Tree     []map[string]json.RawMessage `json:"tree"`
+		BaseTree *string `json:"base_tree"`
+		Tree     []struct {
+			Path, Mode, Type string
+			SHA              json.RawMessage
+		} `json:"tree"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		f.t.Errorf("tree POST: %v", err)
@@ -214,40 +208,55 @@ func (f *fakeGitHub) postTree(w http.ResponseWriter, r *http.Request) {
 			reply(w, http.StatusUnprocessableEntity, message("base_tree is not a valid tree oid"))
 			return
 		}
-		for p, c := range base {
-			files[p] = c
-		}
+		maps.Copy(files, base)
 	}
-	for _, entry := range body.Tree {
-		var path, mode, typ string
-		_ = json.Unmarshal(entry["path"], &path)
-		_ = json.Unmarshal(entry["mode"], &mode)
-		_ = json.Unmarshal(entry["type"], &typ)
-		if path == "" || mode != "100644" || typ != "blob" {
-			f.t.Errorf("tree entry %s: want a path, mode 100644 and type blob", entry)
+	for _, e := range body.Tree {
+		var named *string
+		if e.Path == "" || e.Mode != "100644" || e.Type != "blob" || json.Unmarshal(e.SHA, &named) != nil {
+			f.t.Errorf("tree entry for %q with mode %q, type %q and sha %s; want a path, mode 100644, type blob and a blob sha or null", e.Path, e.Mode, e.Type, cmp.Or(string(e.SHA), "absent"))
 			reply(w, http.StatusUnprocessableEntity, message("Invalid tree info"))
 			return
 		}
-		content, hasContent := entry["content"]
-		sha, hasSHA := entry["sha"]
-		switch {
-		case hasContent && !hasSHA:
-			var s string
-			if err := json.Unmarshal(content, &s); err != nil {
-				f.t.Errorf("tree entry %s: content is not a string", entry)
-				reply(w, http.StatusUnprocessableEntity, message("Invalid tree info"))
-				return
-			}
-			files[path] = s
-		case hasSHA && !hasContent && string(sha) == "null":
-			delete(files, path)
-		default:
-			f.t.Errorf("tree entry %s: want either content or \"sha\": null", entry)
-			reply(w, http.StatusUnprocessableEntity, message("Invalid tree info"))
+		if named == nil {
+			delete(files, e.Path)
+			continue
+		}
+		blob, ok := f.blobs[*named]
+		if !ok {
+			reply(w, http.StatusUnprocessableEntity, message("GitRPC::BadObjectState"))
 			return
 		}
+		files[e.Path] = blob
 	}
 	reply(w, http.StatusCreated, map[string]string{"sha": f.storeTreeLocked(files)})
+}
+
+func (f *fakeGitHub) postBlob(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Content  []byte `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Encoding != "base64" {
+		f.t.Errorf("blob POST: %v, encoding %q; want base64 content", err, body.Encoding)
+		reply(w, http.StatusUnprocessableEntity, message("Invalid blob"))
+		return
+	}
+	sha := gitBlob(string(body.Content))
+	f.blobs[sha] = string(body.Content)
+	reply(w, http.StatusCreated, map[string]string{"sha": sha})
+}
+
+func (f *fakeGitHub) listTree(w http.ResponseWriter, sha string) {
+	files, ok := f.trees[sha]
+	if !ok {
+		reply(w, http.StatusNotFound, message("Not Found"))
+		return
+	}
+	entries := []map[string]string{}
+	for p, content := range files {
+		entries = append(entries, map[string]string{"path": p, "mode": "100644", "type": "blob", "sha": gitBlob(content)})
+	}
+	reply(w, http.StatusOK, map[string]any{"sha": sha, "truncated": false, "tree": entries})
 }
 
 func (f *fakeGitHub) postCommit(w http.ResponseWriter, r *http.Request) {
@@ -384,9 +393,5 @@ func (f *fakeGitHub) getCommit(w http.ResponseWriter, sha string) {
 			files = append(files, map[string]string{"filename": p, "status": "removed"})
 		}
 	}
-	parents := []map[string]string{}
-	if c.parent != "" {
-		parents = append(parents, map[string]string{"sha": c.parent})
-	}
-	reply(w, http.StatusOK, map[string]any{"sha": sha, "parents": parents, "files": files})
+	reply(w, http.StatusOK, map[string]any{"sha": sha, "parents": parentsOf(c), "files": files})
 }

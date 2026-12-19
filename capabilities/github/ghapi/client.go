@@ -25,6 +25,8 @@ type Client struct {
 	Token string
 	// Holds, when set, answers every call on a token GitHub rate-limited with a RateLimited error, unsent, until the hold ends; nil sends every call.
 	Holds *Holds
+	// Pace, when set, paces the git objects c creates in place of the pace every other client in the process shares.
+	Pace *ContentPace
 }
 
 // NewClient builds a Client from a resolved base URL, a token and an *http.Client where nil uses http.DefaultClient.
@@ -33,7 +35,7 @@ func NewClient(baseURL, token string, httpClient *http.Client) *Client {
 }
 
 // routeSegments names the fixed segments of the routes this client and landing call, since an owner, repository or branch name reads as a word; any other segment logs as {id}.
-var routeSegments = calllog.FixedSegments("access", "actions", "assets", "branches", "check-runs", "commits", "contents", "git", "heads", "installation", "matching-refs", "merge", "orgs", "permissions", "protection", "public-key", "pulls", "ref", "refs", "releases", "repos", "repositories", "reviews", "rules", "rulesets", "secrets", "status", "trees", "variables")
+var routeSegments = calllog.FixedSegments("access", "actions", "assets", "blobs", "branches", "check-runs", "commits", "contents", "git", "heads", "installation", "matching-refs", "merge", "orgs", "permissions", "protection", "public-key", "pulls", "ref", "refs", "releases", "repos", "repositories", "reviews", "rules", "rulesets", "secrets", "status", "trees", "variables")
 
 var defaultClient = calllog.Client(http.DefaultClient, routeSegments)
 

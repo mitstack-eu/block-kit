@@ -79,7 +79,6 @@ func getJSON(t *testing.T, f *landingtest.Fake, path string, into any) {
 	}
 }
 
-// filesAt returns which of paths commit holds, with the content of each.
 func filesAt(t *testing.T, f *landingtest.Fake, commit string, paths ...string) map[string]string {
 	t.Helper()
 	held := map[string]string{}

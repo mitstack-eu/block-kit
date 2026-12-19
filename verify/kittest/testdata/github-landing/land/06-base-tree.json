@@ -1,0 +1,16 @@
+{
+  "name": "base-tree",
+  "request": {"method": "GET", "path": "/repos/acme/weather/git/trees/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b?recursive=1", "headers": {"Authorization": "*"}},
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json; charset=utf-8"},
+    "body": {
+      "sha": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+      "url": "https://api.github.com/repos/acme/weather/git/trees/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+      "tree": [
+        {"path": "LICENSE", "mode": "100644", "type": "blob", "sha": "8aa26455d23acf904be3ed9dfb3a3efe3e49245a", "size": 1071, "url": "https://api.github.com/repos/acme/weather/git/blobs/8aa26455d23acf904be3ed9dfb3a3efe3e49245a"}
+      ],
+      "truncated": false
+    }
+  }
+}
