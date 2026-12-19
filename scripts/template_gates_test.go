@@ -949,6 +949,113 @@ func TestBuildGo_WritesTheJoinedCoverageAsAnOutputWhetherOrNotItMeetsTheFloor(t 
 	}
 }
 
+// namedFailures replaces the module's tests with three that each fail naming themselves, so the output names every test a run ran.
+var namedFailures = writes("m_test.go", "package m\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { t.Fatal(\"ran TestA\") }\n\nfunc TestB(t *testing.T) { t.Fatal(\"ran TestB\") }\n\nfunc TestC(t *testing.T) { t.Fatal(\"ran TestC\") }\n")
+
+// splitTests replaces the module's tests with two that each cover one branch, so only their joined coverage reaches 100%.
+var splitTests = writes("m_test.go", "package m\n\nimport \"testing\"\n\nfunc TestFalse(t *testing.T) {\n\tif Half(false) != 0 {\n\t\tt.Fatal(\"Half(false) != 0\")\n\t}\n}\n\nfunc TestTrue(t *testing.T) {\n\tif Half(true) != 1 {\n\t\tt.Fatal(\"Half(true) != 1\")\n\t}\n}\n")
+
+func TestBuildGo_RunsOnlyItsShareOfEachModulesSortedTests(t *testing.T) {
+	for _, c := range []struct {
+		shard        string
+		ran, skipped []string
+	}{
+		{"1", []string{"ran TestA", "ran TestC"}, []string{"ran TestB"}},
+		{"2", []string{"ran TestB"}, []string{"ran TestA", "ran TestC"}},
+	} {
+		t.Run("shard "+c.shard+" of 2", func(t *testing.T) {
+			repo, _ := gitRepo(t, append(goModule("", "example.com/m"), namedFailures)...)
+			g := newGateRun(t, repo, []string{"golangci-lint"})
+			g.answer("golangci-lint", "", "0")
+
+			text, exit := g.run([]string{"SHARDS=2", "SHARD=" + c.shard}, "build-go.sh", repo, "0", t.TempDir())
+
+			wantNaming(t, "build-go.sh", text, exit, 1, c.ran...)
+			for _, skipped := range c.skipped {
+				if strings.Contains(text, skipped) {
+					t.Errorf("shard %s of 2 output names %q, a test of the other shard:\n%s", c.shard, skipped, text)
+				}
+			}
+		})
+	}
+}
+
+// unreachable holds code go vet refuses and go test's own vet pass allows, so only a run of go vet fails on it.
+var unreachable = writes("u.go", "package m\n\nfunc Unreachable() int {\n\treturn 1\n\tprintln(\"never\")\n}\n")
+
+func TestBuildGo_BuildsVetsAndLintsOnTheFirstShardAlone(t *testing.T) {
+	for _, c := range []struct {
+		shard string
+		exit  int
+		lints bool
+	}{{"1", 1, true}, {"2", 0, false}} {
+		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), unreachable)...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
+
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + c.shard}, "build-go.sh", repo, "0", t.TempDir())
+
+		wantNaming(t, "build-go.sh shard "+c.shard+" of 2", text, exit, c.exit)
+		if vets := strings.Contains(text, "go vet failed"); vets != c.lints {
+			t.Errorf("shard %s of 2 failed go vet: %v; want %v\n%s", c.shard, vets, c.lints, text)
+		}
+		if lints := readLog(t, filepath.Join(g.log, "golangci-lint.args")) != ""; lints != c.lints {
+			t.Errorf("shard %s of 2 ran golangci-lint: %v; want %v", c.shard, lints, c.lints)
+		}
+	}
+}
+
+func TestBuildGo_WritesAProfileOfEveryStatementAndLeavesTheFloorToTheJoinWhenTheTestsAreSplit(t *testing.T) {
+	for _, shard := range []string{"1", "2"} {
+		repo, _ := gitRepo(t, goModule("", "example.com/m")...)
+		g := newGateRun(t, repo, []string{"golangci-lint"})
+		g.answer("golangci-lint", "", "0")
+		out := t.TempDir()
+
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "100", out)
+
+		wantNaming(t, "build-go.sh shard "+shard+" of 2 under a floor of 100 its one test misses", text, exit, 0)
+		if profile := readLog(t, filepath.Join(out, "coverage-1.out")); strings.Count(profile, "/m.go:") != 3 {
+			t.Errorf("shard %s of 2 wrote the profile %q; want every statement of m.go, whether or not the shard ran a test", shard, profile)
+		}
+	}
+}
+
+func TestBuildGo_RefusesAShardOutsideTheShardCount(t *testing.T) {
+	repo, _ := gitRepo(t, goModule("", "example.com/m")...)
+	g := newGateRun(t, repo, []string{"golangci-lint"})
+	g.answer("golangci-lint", "", "0")
+	for _, env := range [][]string{{"SHARDS=2", "SHARD=0"}, {"SHARDS=2", "SHARD=3"}, {"SHARDS=2", "SHARD=x"}, {"SHARDS=0", "SHARD=1"}, {"SHARDS=2"}} {
+		text, exit := g.run(env, "build-go.sh", repo, "0", t.TempDir())
+
+		wantNaming(t, "build-go.sh with "+strings.Join(env, " "), text, exit, 2, "SHARD")
+	}
+}
+
+func TestJoinCoverage_JudgesTheFloorOnEveryShardsProfilesJoined(t *testing.T) {
+	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), splitTests)...)
+	g := newGateRun(t, repo, []string{"golangci-lint"})
+	g.answer("golangci-lint", "", "0")
+	shards := t.TempDir()
+	for _, shard := range []string{"1", "2"} {
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "100", filepath.Join(shards, "ci-go-coverage-"+shard))
+		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, 0)
+	}
+	output := filepath.Join(t.TempDir(), "github-output")
+	writeFile(t, output, "")
+
+	text, exit := g.run([]string{"GITHUB_OUTPUT=" + output}, "join-coverage.sh", "100", shards)
+
+	wantNaming(t, "join-coverage.sh over both shards", text, exit, 0)
+	if got := coverageOutput.FindString(readLog(t, output)); got != "coverage=100.0" {
+		t.Errorf("join-coverage.sh wrote %q; want coverage=100.0, since each shard covers the branch the other leaves", got)
+	}
+	text, exit = g.run(nil, "join-coverage.sh", "100", filepath.Join(shards, "ci-go-coverage-1"))
+	wantNaming(t, "join-coverage.sh over one shard", text, exit, 1, "below the floor of 100%")
+	text, exit = g.run(nil, "join-coverage.sh", "0", t.TempDir())
+	wantNaming(t, "join-coverage.sh over no profile", text, exit, 1, "no coverage profile")
+}
+
 // govulncheckStub answers like govulncheck: a directory holding no Go file matches no package, which it reports as an error.
 const govulncheckStub = `#!/usr/bin/env bash
 printf '%s\n' "$PWD" >> "$STUB_LOG/govulncheck.dirs"
