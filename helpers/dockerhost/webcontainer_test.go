@@ -33,7 +33,7 @@ func newWiki(t *testing.T) (*dockerhosttest.Host, dockerhost.WebContainer) {
 	t.Helper()
 	h := dockerhosttest.New(t, dockerhosttest.Repo, dockerhosttest.Sub, wikiBlock, wikiBlock)
 	return h, dockerhost.WebContainer{
-		Block: wikiBlock, Kind: "wiki", Image: wikiImage, Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 * gib,
+		Block: wikiBlock, Resource: "wiki", Kind: "wiki", Image: wikiImage, Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 * gib,
 		Reports: h, GitHub: h.GitHub, Now: func() time.Time { return time.Unix(1793620800, 0) },
 	}
 }
@@ -297,6 +297,18 @@ func TestWebContainer_RemoveTakesTheFinalBackupFirstAndThenEveryFile(t *testing.
 	}
 	if err := w.Remove(ctx, wikiDesired("notes")); err != nil {
 		t.Errorf("Remove of what is already gone = %v; want nil", err)
+	}
+}
+
+func TestWebContainer_RemoveFindsTheRepositoryItRecordedOnceTheHostNamesNone(t *testing.T) {
+	h, w := newWiki(t)
+	landWiki(t, w, "notes")
+	d := wikiDesired("notes")
+	d.Bindings["host"] = map[string]string{"subscriptionId": dockerhosttest.Sub}
+	d.RecordedResources = map[string]contract.RecordedResource{"wiki": {Identity: map[string]string{"repo": dockerhosttest.Repo, "app": "notes"}}}
+
+	if err := w.Remove(context.Background(), d); err != nil || len(h.Under("notes")) != 0 {
+		t.Errorf("Remove = %v leaving %v; want the recorded repository's files gone", err, paths(h.Under("notes")))
 	}
 }
 
