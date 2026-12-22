@@ -1998,7 +1998,7 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | Field | What it is |
 |---|---|
 | `Block` | The name of the container's files, service and volume, as a lowercase slug |
-| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the host's binding names no repository or `appName` has changed since |
+| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the host's binding names another repository or none, or `appName` has changed since |
 | `Kind` | What a refusal calls it, such as `wiki` |
 | `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |

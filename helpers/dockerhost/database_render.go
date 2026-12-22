@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The files a Database writes in an app's directory, beside the app's own, as the host's pull agent reads them.
+// The files a Database or a WebContainer writes in an app's directory, beside the app's own, as the host's pull agent reads them.
 const (
 	composeSuffix  = ".compose.yaml"
 	envNamesSuffix = ".env.names"
@@ -84,7 +84,7 @@ type composeNetwork struct {
 	Name string `json:"name"`
 }
 
-// ComposeVolume's size label holds the volume to the disk the database reserves.
+// ComposeVolume's size label holds the volume to the disk its container reserves.
 type ComposeVolume struct {
 	Labels map[string]string `json:"labels"`
 }

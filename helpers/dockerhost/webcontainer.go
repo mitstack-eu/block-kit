@@ -23,7 +23,7 @@ const routeFile = "route.caddy"
 
 // WebContainer runs one container with a web address and a kept folder, backed up daily, at most once per Docker host.
 type WebContainer struct {
-	// Block names the container's files, service and volume on the host, as a lowercase slug.
+	// Block, a lowercase slug, names the container's service, its volume and every file but its route on the host.
 	Block string
 	// Resource is the declared resource whose recorded identity is the one Land answers.
 	Resource string
@@ -115,16 +115,21 @@ func (w WebContainer) recordedApp(d contract.Desired) string {
 	return d.RecordedResources[w.Resource].Identity["app"]
 }
 
-// openRecorded opens the directory the recorded identity names, since a name changed later would point past the container.
+// openRecorded opens the repository and directory the recorded identity names, since a name or host changed later would point past the container.
 func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error) {
 	if app := w.recordedApp(d); app != "" {
 		d.Params = map[string]string{paramApp: app}
 	}
+	if repo := d.RecordedResources[w.Resource].Identity["repo"]; repo != "" {
+		host := maps.Clone(d.Bindings[reqHost])
+		delete(host, "clusterRepoUrl")
+		d.Bindings = map[string]map[string]string{reqHost: host}
+	}
 	return w.open(d)
 }
 
-// Land writes the container's files into its own directory on the host once every check passes, commits nothing when
-// main already holds them, and answers the identity its resource records.
+// Land writes the container's files into its own directory on the host once every check passes, drops any backup request
+// an earlier removal left, and answers the identity its resource records.
 func (w WebContainer) Land(ctx context.Context, d contract.Desired, ask WebContainerAsk) (map[string]string, error) {
 	repo, h, err := w.open(d)
 	if err != nil {
@@ -246,8 +251,8 @@ func (w WebContainer) refuseTaken(ctx context.Context, d contract.Desired, repo 
 	return nil
 }
 
-// holds says whether the directory is this subscription's: by its compose file, or, with that file lost, by the block's
-// other files under the name the platform recorded.
+// holds says whether the directory is this subscription's: by its compose file, or, with that file lost, by its backup or
+// reservation file under the recorded name, and never by the route, which an app that took the name since writes too.
 func (w WebContainer) holds(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot, h hosted) (bool, error) {
 	owner, err := w.owner(ctx, repo, snap, h.app)
 	if err != nil || owner != "" {
@@ -334,8 +339,8 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 	}
 }
 
-// Observe reads the container absent while its directory holds nothing of this subscription, present once the host runs
-// its files, and unhealthy with one of causes when it stops serving after it once did.
+// Observe reads the container absent while this subscription holds no directory for it, present only once the host runs it
+// and it has served, and unhealthy with one of causes when it then stops serving.
 func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes ContainerCauses) (contract.Observation, error) {
 	repo, h, err := w.openRecorded(d)
 	if err != nil {
@@ -355,8 +360,8 @@ func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes Co
 	return h.observe(ctx, d, repo, snap, causes, nil)
 }
 
-// Remove waits for the host to upload a final backup of the kept folder, and only then takes the container's files, and
-// with them its volume, off the host. It deletes no backup, and leaves a directory this subscription does not hold.
+// Remove takes this subscription's files, and with them the volume, off the host, after a final backup of any kept folder
+// the host has made, and deletes no backup.
 func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
 	repo, h, err := w.openRecorded(d)
 	if err != nil {
@@ -385,8 +390,11 @@ func (h hosted) awaitVolume(ctx context.Context, d contract.Desired, repo *hostR
 	if err != nil {
 		return err
 	}
-	if !found || report.absence != nil {
-		return nil // the final backup waits for a first report itself, and an absent host holds no data
+	if !found {
+		return handler.Wait("the host has sent no node report, so %s is kept until one shows whether it holds data", h.what)
+	}
+	if report.absence != nil {
+		return nil // an absent host holds no data
 	}
 	var parts finalBackupParts
 	if err := report.Decode(&parts); err != nil {

@@ -18,11 +18,11 @@ import (
 
 const Uploaded = "uploaded"
 
-// Host is the fake host. Its fields say what its next node report holds, and each zero value reports a healthy host.
+// Host is the fake host, whose fields say what its next node report holds, and New sets them for a healthy one.
 type Host struct {
 	*landingtest.Fake
 	Sub string
-	// Block and Service name the compose file the host runs, <app>/<Block>.compose.yaml, as <app>-<Service>.
+	// Block names the compose file the host runs, <app>/<Block>.compose.yaml, and Service its container <app>-<Service> and volume <Service>-data.
 	Block, Service   string
 	Allocatable      dockerhost.Reservation
 	Silent, Unsynced bool
@@ -33,7 +33,7 @@ type Host struct {
 	BackupResult string
 	// Probe is what the report says of the host's copy of the health probe, nil for a host release that copies none.
 	Probe any
-	// Containers replaces an app's running container with the fields it holds, such as state, health and logs.
+	// Containers overrides, per app, fields of its running container, such as state, health and logs.
 	Containers map[string]map[string]any
 }
 

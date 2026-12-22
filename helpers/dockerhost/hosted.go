@@ -19,7 +19,7 @@ import (
 type hosted struct {
 	target
 	block, container string
-	// what names it in every message, such as "shop's database", and kind says what it is, such as "database".
+	// what names this one, such as "shop's database" or an app's name, and kind its sort, such as "database".
 	what, kind string
 	// landed are the files whose presence at main decides its state.
 	landed  []string
@@ -53,7 +53,7 @@ func (h hosted) heldDisk(ctx context.Context, repo *hostRepo, snap snapshot) (in
 }
 
 // checkFits waits for a host that has reported no capacity, and refuses a host that takes no backups or one without
-// room for size beyond what the others hold. It answers the report it judged.
+// room for size beyond what the others hold.
 func (h hosted) checkFits(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot, size Reservation) (Report, error) {
 	others, err := otherReservations(ctx, repo, snap, appPath(h.app, reservationFile(h.block)))
 	if err != nil {
@@ -91,7 +91,7 @@ func (h hosted) land(ctx context.Context, repo *hostRepo, snap snapshot, files m
 	return repo.commit(ctx, snap.head, h.commitMessage("lands"), changes)
 }
 
-// remove takes every landed file off the host, waiting first for the final backup of a container the compose file shows held.
+// remove takes the landed files and any backup request off the host, after the final backup when held says the container is this subscription's.
 func (h hosted) remove(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot, held bool) error {
 	if held {
 		done, err := h.finalBackup(repo, snap).Done(ctx, h.reports, d, h.hostSub)
@@ -219,7 +219,7 @@ func (h hosted) changedSince(ctx context.Context, repo *hostRepo, synced, head s
 	return "", nil
 }
 
-// hostReport is the host's newest node report, with the parts only a hosted container reads.
+// hostReport is the host's newest node report as a hosted container reads it.
 type hostReport struct {
 	Report
 	Host struct {
