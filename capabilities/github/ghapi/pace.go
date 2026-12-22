@@ -64,7 +64,7 @@ func (p *ContentPace) wait(ctx context.Context, base, token string) error {
 	return nil
 }
 
-// turnPastDeadline is a request whose turn falls after its call's deadline. It waits the block's step until that turn with a redrive, so a subscribe is sent again and its commit runs again, and it matches context.DeadlineExceeded.
+// turnPastDeadline is a request whose turn falls after its call's deadline, which waits the step for a redrive at that turn and matches context.DeadlineExceeded.
 type turnPastDeadline struct {
 	delay time.Duration
 	slot  time.Time

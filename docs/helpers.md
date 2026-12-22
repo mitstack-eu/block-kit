@@ -3576,11 +3576,11 @@ client's `Pace` to `ghapi.NewContentPace(now, sleep)` with a clock of its
 own, so it never sleeps.
 
 A request whose turn falls after its context's deadline gives its turn back
-and returns at once, sending nothing. Its error is a `handler.Waiting` that
-looks again at that turn and asks for a redrive, and it also matches
-`context.DeadlineExceeded`. So a subscribe that commits through these methods
-answers still pending, and mitstack sends it again, which runs the commit
-again. The process keeps in memory each blob it uploaded to that repository,
+and returns at once, sending nothing. Its error unwraps to a
+`handler.Waiting` that looks again at that turn and asks for a redrive, and
+it also matches `context.DeadlineExceeded`. So a subscribe that commits
+through these methods answers still pending, and mitstack sends it again,
+which runs the commit again. The process keeps in memory each blob it uploaded to that repository,
 so the next run uploads only the rest. The memory lives until GitHub creates
 the commit or refuses the tree. When GitHub refuses a tree naming a
 remembered blob, the method uploads the blobs once more and sends the tree
