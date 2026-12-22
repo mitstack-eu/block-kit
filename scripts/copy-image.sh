@@ -9,7 +9,7 @@
 #   exit 0  the tag names the digest in the second registry, copied now or found there from an earlier run
 #   exit 1  the tag already names another digest and is not moved, or a tool fetch, a read of the second
 #           registry or the copy failed, or that registry reports another digest after the copy
-#   exit 2  the first argument names no digest
+#   exit 2  the arguments are not two, or the first names no digest
 #
 # Why this exists. A release two registries hold is one release only while both name one digest, so a run stops
 # here, before anything records the release, when they do not.
@@ -19,7 +19,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
 readonly BY_DIGEST='^[^@[:space:]]+@sha256:[0-9a-f]{64}$'
-# Registries word a missing tag or repository differently, and Harbor answers NOT_FOUND for both.
+# Registries word a missing tag or repository differently, and Harbor's NOT_FOUND is no code of the OCI specification.
 readonly ABSENT='MANIFEST_UNKNOWN|NAME_UNKNOWN|NOT_FOUND|status code 404\b'
 
 fail() {

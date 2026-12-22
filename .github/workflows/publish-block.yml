@@ -107,7 +107,7 @@
 # that rerun is a rerun of the failed jobs, which reads the first hand-over
 # while GitHub keeps it. A rerun of every job hands over a new build, and
 # `publish` refuses to complete the record with it. A tag that already has
-# its record ends green with no writes.
+# its record gets no more writes in that registry.
 #
 # A caller that names a platform in `record-api-url` has the publish job post
 # the release's record to that platform's record route once the release is
@@ -123,13 +123,15 @@
 # A caller that names a Harbor registry in `harbor-registry`, with its
 # repository and login address in the two inputs beside it, gets each version
 # in Harbor beside ECR, under one digest. `publish` logs in with the run's own
-# identity before it gives ECR a version tag, so a refused login releases
-# no version in either registry, and it logs out whatever the run ended with. It
-# copies the image ECR holds by its digest and fails when Harbor reports
-# another one. The record, the release tag and the post come after that, so
-# none is made for an image Harbor was asked to hold and does not. The version
-# then stays in ECR without a record, which a rerun of the failed jobs
-# completes. A caller that names no Harbor registry gets none of these steps.
+# identity before it gives ECR a version tag, so a refused login releases no
+# new version, and it logs out whatever the run ended with. It copies the
+# image ECR holds by its digest and fails when Harbor reports another one. The
+# record, the release tag and the post come after that, so none is made for an
+# image Harbor was asked to hold and does not. A new version whose copy failed
+# stays in ECR without a record, which a rerun of the failed jobs completes
+# once Harbor takes the copy. A version that has its record is still copied
+# where Harbor lacks it. A caller that sets none of the three inputs gets none
+# of these steps, and one that sets any of them but no `ecr-repository` fails.
 #
 # Every event judges the block's image with the template's image gates, which
 # refuse an exception for a finding that has a fixed version. A Go block's
@@ -968,8 +970,8 @@ jobs:
       ECR_REPOSITORY: ${{ inputs.ecr-repository }}
       BLOCK_ID: ${{ inputs.block-id }}
     steps:
-      # A call that left one input out would otherwise publish to ECR alone
-      # and end green.
+      # A call that left harbor-registry out would otherwise publish to ECR
+      # alone and end green.
       - name: Refuse a Harbor registry named by only some of its inputs
         if: inputs.harbor-registry != '' || inputs.harbor-repository != '' || inputs.harbor-login-address != ''
         env:
@@ -1037,8 +1039,9 @@ jobs:
           echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
           aws ecr get-login-password --region "$ECR_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
-      # Every step after this one treats these files as data: none runs an
-      # action, builds, or runs a file from the working directory.
+      # Every step after this one treats these files as data: none builds or
+      # runs a file from the working directory, and the only action one runs is
+      # the kit's own registry login.
       - name: Fetch what the release signs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1122,9 +1125,8 @@ jobs:
         run: bash "$RUNNER_TEMP/block-kit/scripts/release-tag.sh" check "$TAG"
 
       # The login comes before the version tag, so a run Harbor's OpenBao does
-      # not admit fails with the version in neither registry. $/ names the
-      # action in this repository at this workflow's own commit, never a file
-      # of the block's.
+      # not admit tags no new version in ECR. $/ names the action in this
+      # repository at this workflow's own commit, never a file of the block's.
       - name: Log in to Harbor for this run alone
         if: inputs.harbor-registry != ''
         uses: $/scripts/registry-login
@@ -1197,9 +1199,11 @@ jobs:
           exit 1
 
       # Every step that records or announces the release comes after this one,
-      # so none runs for an image Harbor was asked to hold and does not.
+      # so none runs for an image Harbor was asked to hold and does not. The
+      # limit ends a copy to a registry that takes the connection and stalls.
       - name: Copy the image to Harbor under the digest ECR holds
         if: inputs.harbor-registry != ''
+        timeout-minutes: 10
         env:
           HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
           HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
@@ -1357,5 +1361,13 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}
     steps:
+      # publish copies to Harbor only what it gave ECR, so this call would
+      # otherwise end green with Harbor holding nothing.
+      - name: Refuse a Harbor registry named beside no ECR repository
+        if: inputs.harbor-registry != '' || inputs.harbor-repository != '' || inputs.harbor-login-address != ''
+        run: |
+          echo "::error::the input ecr-repository is empty, and a version reaches a Harbor registry only as a copy of the image ECR holds, so nothing was published. Name both, or neither" >&2
+          exit 1
+
       - name: Say that no registry was named and nothing was published
         run: echo "No image registry was named in the ecr-repository input, so nothing was published." >> "$GITHUB_STEP_SUMMARY"

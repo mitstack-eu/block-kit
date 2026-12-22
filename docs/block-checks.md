@@ -526,7 +526,8 @@ each push to `main` that workflow does three things with the token:
 A block named in `ecr-repository` can also publish each version to a Harbor
 registry, beside ECR. Name that registry in three inputs, which you pass
 together. A run given only some of them fails before it publishes a version,
-and a call that names none of them publishes to ECR alone.
+and so does one that names them without `ecr-repository`. A call that names
+none of them publishes to ECR alone.
 
 | Input | Where its value comes from | Example |
 |---|---|---|
@@ -558,8 +559,13 @@ after that check.
 |---|---|
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
 | The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
-| The copy to Harbor failed or was cancelled | ECR holds the version with no build record and no release tag. Re-run only the failed jobs, which find the version in ECR and copy it |
+| The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version with no build record and no release tag. Re-run only the failed jobs, which find the version in ECR and copy it |
+| The logout failed | Both registries hold the version, with no build record and no release tag. Re-run only the failed jobs |
+| `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input and release a new version |
 | Harbor's tag already names another digest | The tag is not moved. Release a new version |
+
+GitHub keeps the files a rerun of the failed jobs reads for one day. After
+that, release a new version instead.
 
 ### Running chosen Go tests on a branch of your block
 
