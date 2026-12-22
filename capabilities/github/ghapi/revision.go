@@ -268,8 +268,7 @@ func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any,
 	at := blobRepo{c.Base, repo}
 	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
 	refused := new(handler.Refused)
-	if remembered && errors.As(err, &refused) {
-		uploadedBlobs.forget(at)
+	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(at) {
 		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
 			return "", err
 		}
@@ -283,32 +282,43 @@ func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any,
 
 // heldBlobs maps each mode-100644 file in tree to its blob SHA; a listing GitHub truncated only leaves the unlisted files to be uploaded again.
 func (c *Client) heldBlobs(ctx context.Context, repo, tree string) (map[string]string, error) {
-	path := "/repos/" + repo + "/git/trees/" + url.PathEscape(tree) + "?recursive=1"
-	status, raw, _, err := c.get(ctx, path, maxTreeBody)
+	listed, _, err := c.listTree(ctx, repo, tree)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
-	}
-	var listed struct {
-		Tree []struct {
-			Path string `json:"path"`
-			Mode string `json:"mode"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-		} `json:"tree"`
-	}
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, fmt.Errorf("ghapi: decode tree from GET %s: %w", path, err)
-	}
-	held := make(map[string]string, len(listed.Tree))
-	for _, e := range listed.Tree {
+	held := make(map[string]string, len(listed))
+	for _, e := range listed {
 		if e.Type == "blob" && e.Mode == "100644" {
 			held[e.Path] = e.SHA
 		}
 	}
 	return held, nil
+}
+
+type treeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+	SHA  string `json:"sha"`
+}
+
+// listTree reads every entry of tree and its subtrees in one request, with whether GitHub truncated the listing.
+func (c *Client) listTree(ctx context.Context, repo, tree string) ([]treeEntry, bool, error) {
+	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
+	if err != nil {
+		return nil, false, err
+	}
+	if status != http.StatusOK {
+		return nil, false, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
+	}
+	var listed struct {
+		Truncated bool        `json:"truncated"`
+		Tree      []treeEntry `json:"tree"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		return nil, false, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
+	}
+	return listed.Tree, listed.Truncated, nil
 }
 
 func (c *Client) postContent(ctx context.Context, path string, payload any) (string, error) {
@@ -402,28 +412,15 @@ func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]st
 	if err := CheckRevision(tree); err != nil {
 		return nil, err
 	}
-	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
+	listed, truncated, err := c.listTree(ctx, repo, tree)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
-	}
-	var listed struct {
-		Truncated bool `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Type string `json:"type"`
-		} `json:"tree"`
-	}
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
-	}
-	if listed.Truncated {
+	if truncated {
 		return nil, fmt.Errorf("ghapi: github truncated the listing of tree %s of %s, so its files cannot all be named", tree, repo)
 	}
 	var paths []string
-	for _, e := range listed.Tree {
+	for _, e := range listed {
 		if e.Type == "blob" {
 			paths = append(paths, e.Path)
 		}
