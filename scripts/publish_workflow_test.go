@@ -733,8 +733,11 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
-		{"the gate runs on every event, on a runner GitHub hosts, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
-			"<absent> ubuntu-latest jobs.credential-runner.permissions.contents read"},
+		{"the gate runs on every event, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"<absent> jobs.credential-runner.permissions.contents read"},
+		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not a JSON list fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
+			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
+		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},
 		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
 			"mitstack-eu/block-kit ${{ job.workflow_sha }} false <absent>"},
 		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
