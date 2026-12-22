@@ -575,13 +575,14 @@ that push and the copy together.
 | The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version in ECR and copy it |
 | Only the logout failed | The release is complete, and the login lives until its lease ends |
 | The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and skips the push to ECR, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |
-| `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input on `main`. The push that brings the correction to `main` also copies a version you had already released. For a version with no build record yet, release a new version |
+| `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input on `main`. The push that brings the correction to `main` also copies the version `manifest.yaml` carries, if you had already released it. For a version with no build record yet, release a new version |
 | Harbor's tag already names another digest | The tag is not moved. Release a new version |
 
-A rerun of the failed jobs reads the image the first run built, which GitHub
-keeps for one day. After that, release a new version wherever the table says to
-re-run. A version released earlier needs none,
-since the next push to `main` that still carries it copies it.
+A rerun of the failed jobs reads files the first run handed to the `publish`
+job, which GitHub keeps for one day. After that day a rerun fails. The next push
+to `main` that carries the same version then does the work, if ECR does not hold
+that version yet or you had already released it. A version ECR holds without a
+build record needs a new version instead.
 
 ### Running chosen Go tests on a branch of your block
 
