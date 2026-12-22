@@ -139,6 +139,22 @@ func TestManifestSchema_LetsOnlyAResourcesWhenBeSet(t *testing.T) {
 	wantField(t, "a requirement's when required", sortedStrings(requirement["required"]), []string{"input", "values"})
 }
 
+func TestManifestSchema_RequiresEachKeyOfALogFilterAndAWholeLongestLength(t *testing.T) {
+	d := jsonObject(t, contract.ManifestSchema)
+	lifecycle := schemaAt(t, d, d, "properties", "spec", "properties", "lifecycle")
+	props, _ := lifecycle["properties"].(map[string]any)
+	list, ok := props["logFilters"].(map[string]any)
+	if !ok {
+		t.Fatalf("the committed schema's lifecycle properties = %q, want logFilters among them", sortedKeys(props))
+	}
+
+	filter := schemaAt(t, d, list, "items")
+
+	props, _ = filter["properties"].(map[string]any)
+	wantField(t, "a log filter's required keys", sortedStrings(filter["required"]), []string{"description", "maxLength", "name", "pattern"})
+	wantField(t, "a log filter's maxLength", props["maxLength"], map[string]any{"type": "integer", "minimum": float64(1)})
+}
+
 func TestManifestSchema_ListsEachOptionalFieldWithItsType(t *testing.T) {
 	generated, err := contract.GenerateManifestSchema()
 	if err != nil {
@@ -154,6 +170,7 @@ func TestManifestSchema_ListsEachOptionalFieldWithItsType(t *testing.T) {
 		{"endpoint", "string", []string{"properties", "spec", "properties", "lifecycle"}, true},
 		{"needsCredentialRefresh", "boolean", []string{"properties", "spec", "properties", "lifecycle"}, true},
 		{"settleBudget", "string", []string{"properties", "spec", "properties", "lifecycle"}, false},
+		{"logFilters", "array", []string{"properties", "spec", "properties", "lifecycle"}, true},
 	}
 	for label, raw := range map[string][]byte{"committed": contract.ManifestSchema, "generated": generated} {
 		for _, tc := range cases {

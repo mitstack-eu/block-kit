@@ -1531,14 +1531,38 @@ own namespaces and pods and answers no lines for a name outside them. Never
 read a namespace or pod just because a filter names it, or one subscription
 reads another's lines.
 
+A block may declare filters of its own in its manifest, as
+[the manifest guide](manifest.md#the-blocks-own-log-filters) describes. Each
+arrives under its name in the same `filters` object, as text, and your
+function reads it from `d.LogsFilters.Own()`, a map from the filter's name to
+its value that also holds `namespace` and `pod` when they are set. Here `query`
+is the log store query your function builds, as in the example further down:
+
+```go
+if container := d.LogsFilters.Own()["container"]; container != "" {
+	query += " | container = " + strconv.Quote(container)
+}
+```
+
+For such a block the handler also runs `contract.LogsFilters.CheckOwn` before
+your function. It refuses a value outside the declaration's `pattern` or
+`maxLength`. It also refuses a filter that is neither declared nor common, and
+the common ones are `node`, `service`, `since`, `until`, `contains` and
+`limit`. Each refusal is a 400 that names the filter and never repeats its
+value. For a block that declares none, the handler passes an unknown filter
+through instead of refusing it.
+
 `d.LogsFilters.Window(now)` returns the window to read, `since` and then
 `until`, with the defaults filled in. `now` is your block's clock, the same
 clock the handler checked the filters against. `d.LogsFilters.Lines()` returns
 the most lines to answer.
 
-Honour every filter you can. A block that cannot apply one, such as a store
-that cannot match text, may ignore it and answer the wider set, but it never
-answers more than `Lines()` lines.
+Honour every filter you can. A block that cannot apply `since`, `until` or
+`contains`, such as a store that cannot match text, may ignore it and answer
+the wider set, but it never answers more than `Lines()` lines. A filter your
+manifest declares is different, and so are `node` and `service`: apply it, or
+refuse the request with `handler.Refuse`, since the person who set it takes the
+lines you answer as narrowed.
 
 The handler checks the shape of `contains`, not how your store reads it. So a
 block that builds a query from it writes `contains` as quoted text in the
@@ -1606,9 +1630,10 @@ if no filter were set.
 
 A block that lists `log-values` applies `node` and `service`, or returns a
 [`handler.Refuse` error](#errors-refusals-and-panics) naming the one it cannot
-apply. A block may ignore `namespace`, `pod` or `contains` when its store
-cannot apply them, but never `node` or `service`, since a wider answer would
-show other nodes' lines to a person who asked for one node's.
+apply. It never ignores one, since a wider answer would show other nodes' lines
+to a person who asked for one node's. A block may ignore `contains` when its
+store cannot apply it. The same goes for `namespace` and `pod`, but only in a
+block whose manifest declares no filter of its own.
 
 A `log-values` request is a signed `POST /logs` whose body holds, beside the
 fields every request carries, these three:

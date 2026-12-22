@@ -142,6 +142,7 @@ type Handler struct {
 
 	subscriptionLogs func(ctx context.Context, d contract.Desired) ([]string, error)
 	logValues        func(ctx context.Context, d contract.Desired) ([]string, error)
+	logFilters       []contract.ManifestLogFilter
 
 	verifier ConnectionVerifier
 
@@ -208,6 +209,7 @@ func New(cfg Config) (*Handler, error) {
 		logs:             cfg.Logs,
 		subscriptionLogs: cfg.SubscriptionLogs,
 		logValues:        cfg.SubscriptionLogValues,
+		logFilters:       declared.logFilters,
 		verifier:         cfg.Verifier,
 		now:              cfg.Now,
 		idempotency:      newIdempotencyCache(),

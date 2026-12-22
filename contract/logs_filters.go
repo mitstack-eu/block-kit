@@ -48,6 +48,8 @@ type LogsFilters struct {
 	Until     time.Time `json:"until,omitzero"`
 	Contains  string    `json:"contains,omitempty"`
 	Limit     int       `json:"limit,omitempty"`
+	// own is the JSON object of the filters sent that LogsFilters has no field for, declared or not, kept as text so two LogsFilters compare with ==.
+	own string
 }
 
 // Check refuses a filter outside its bound, naming the filter and never its value, so a refusal is safe to log; clockSkew is how far an until may run ahead of now, for the drift between the sender's clock and the reader's.
@@ -68,7 +70,7 @@ func (f LogsFilters) Check(now time.Time, clockSkew time.Duration) error {
 		return fmt.Errorf("contract: envelope field %q must be a service name of at most %d lowercase letters, digits and hyphens, starting and ending with a letter or digit",
 			"filters.service", maxServiceLength)
 	}
-	if err := checkContains(f.Contains); err != nil {
+	if err := checkText("filters.contains", f.Contains, MaxLogsContains); err != nil {
 		return err
 	}
 	if f.Limit < 0 || f.Limit > MaxLogsLines {
@@ -81,13 +83,13 @@ func leftOutOrShaped(name string, maxLength int, shape *regexp.Regexp) bool {
 	return name == "" || (len(name) <= maxLength && shape.MatchString(name))
 }
 
-func checkContains(text string) error {
-	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLogsContains {
-		return fmt.Errorf("contract: envelope field %q must be UTF-8 text of at most %d characters", "filters.contains", MaxLogsContains)
+func checkText(field, text string, maxLength int) error {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > maxLength {
+		return fmt.Errorf("contract: envelope field %q must be UTF-8 text of at most %d characters", field, maxLength)
 	}
 	for _, r := range text {
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return fmt.Errorf("contract: envelope field %q must hold no control, format or line-breaking character, such as a newline", "filters.contains")
+			return fmt.Errorf("contract: envelope field %q must hold no control, format or line-breaking character, such as a newline", field)
 		}
 	}
 	return nil

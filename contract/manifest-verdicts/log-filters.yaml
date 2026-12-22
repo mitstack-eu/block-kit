@@ -1,0 +1,27 @@
+apiVersion: mitstack/v1beta
+type: block
+metadata:
+  id: billing-bucket
+  name: Billing bucket
+  owner: acme
+spec:
+  version: 1.2.0
+  description: Keeps one S3 bucket for the billing exports of each app.
+  resources: [aws.s3-bucket]
+  lifecycle:
+    endpoint: https://billing-bucket.example.com/hook
+    operations: [subscribe, unsubscribe, validate, logs]
+    contract: kit/v1
+    logFilters:
+      - name: namespace
+        description: The Kubernetes namespace whose lines to read.
+        pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?"
+        maxLength: 63
+      - name: pod
+        description: The Kubernetes pod whose lines to read.
+        pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*"
+        maxLength: 253
+      - name: tenant
+        description: The tenant whose lines to read.
+        pattern: "[a-z]+(-[a-z]+)*"
+        maxLength: 40

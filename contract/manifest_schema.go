@@ -102,6 +102,12 @@ func typeSchema(t reflect.Type, required bool) (map[string]any, error) {
 		return s, nil
 	case reflect.Bool:
 		return map[string]any{"type": "boolean"}, nil
+	case reflect.Int:
+		s := map[string]any{"type": "integer"}
+		if required {
+			s["minimum"] = 1
+		}
+		return s, nil
 	case reflect.Float64:
 		return map[string]any{"type": "number"}, nil
 	case reflect.Pointer:

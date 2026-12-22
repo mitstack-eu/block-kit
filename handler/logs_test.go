@@ -247,31 +247,41 @@ func (x *harness) postLogValues(of string, extra map[string]any) (int, []byte) {
 	return x.postLogs(fields)
 }
 
-func TestServeLogs_RefusesANodeOrServiceFilterBeforeTheFunctionOfABlockListingNoLogValues(t *testing.T) {
-	cases := map[string]map[string]any{
-		"filters.node":    {"node": "cp-1"},
-		"filters.service": {"service": "etcd"},
+func declaresTenant(t *testing.T, manifest []byte) []byte {
+	return withManifestEdit(t, manifest, "contract: kit/v1\n", "contract: kit/v1\n    logFilters: [{name: tenant, description: The tenant whose lines to read., pattern: \"[a-z]+\", maxLength: 12}]\n")
+}
+
+func TestServeLogs_RefusesAFilterTheManifestDoesNotTakeBeforeTheFunction(t *testing.T) {
+	cases := map[string]struct {
+		manifest []byte
+		filters  map[string]any
+	}{
+		"filters.node":    {listsLogs(t), map[string]any{"node": "cp-1"}},
+		"filters.service": {listsLogs(t), map[string]any{"service": "etcd"}},
+		"filters.tenant":  {declaresTenant(t, listsLogs(t)), map[string]any{"tenant": "INJECT"}},
+		"filters.region":  {declaresTenant(t, listsLogs(t)), map[string]any{"region": "INJECT"}},
+		"filters.pod":     {declaresTenant(t, listsLogs(t)), map[string]any{"pod": "web-1"}},
 	}
-	for naming, filters := range cases {
+	for naming, tc := range cases {
 		l := &logsReader{lines: []string{"must not leave the block"}}
-		x := newHarness(t, &kittest.FakeResource{}, servesLogs(t, l))
+		x := newHarness(t, &kittest.FakeResource{}, then(servesLogs(t, l), servesBlock(tc.manifest)))
 
-		status, body := x.postLogs(map[string]any{"filters": filters})
+		status, body := x.postLogs(map[string]any{"filters": tc.filters})
 
-		if status != http.StatusBadRequest || !strings.Contains(string(body), naming) || len(l.calls) != 0 {
-			t.Errorf("a logs request with %v answered %d with %s after %d reads, want a 400 naming %s and no read", filters, status, body, len(l.calls), naming)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), naming) || strings.Contains(string(body), "INJECT") || len(l.calls) != 0 {
+			t.Errorf("a logs request with %v answered %d with %s after %d reads, want a 400 naming %s, never the value, and no read", tc.filters, status, body, len(l.calls), naming)
 		}
 	}
 }
 
-func TestServeLogs_HandsTheNodeAndServiceFiltersToTheFunctionOfABlockListingLogValues(t *testing.T) {
+func TestServeLogs_HandsTheNodeServiceAndDeclaredFiltersToTheFunctionOfABlockTakingThem(t *testing.T) {
 	l := &logsReader{lines: []string{"etcd: ready"}}
-	x := newHarness(t, &kittest.FakeResource{}, servesLogValues(t, l, &logsReader{}))
+	x := newHarness(t, &kittest.FakeResource{}, then(servesLogValues(t, l, &logsReader{}), servesBlock(declaresTenant(t, listsLogValues(t)))))
 
-	status, body := x.postLogs(map[string]any{"filters": map[string]any{"node": "cp-1", "service": "etcd"}})
+	status, body := x.postLogs(map[string]any{"filters": map[string]any{"node": "cp-1", "service": "etcd", "tenant": "acme"}})
 
-	if status != http.StatusOK || len(l.calls) != 1 || l.calls[0].LogsFilters.Node != "cp-1" || l.calls[0].LogsFilters.Service != "etcd" {
-		t.Errorf("answered %d with %s, and the function got %+v; want 200 and one read of node cp-1's etcd lines", status, body, l.calls)
+	if status != http.StatusOK || len(l.calls) != 1 || l.calls[0].LogsFilters.Node != "cp-1" || l.calls[0].LogsFilters.Service != "etcd" || l.calls[0].LogsFilters.Own()["tenant"] != "acme" {
+		t.Errorf("answered %d with %s, and the function got %+v; want 200 and one read of tenant acme's etcd lines on node cp-1", status, body, l.calls)
 	}
 }
 
