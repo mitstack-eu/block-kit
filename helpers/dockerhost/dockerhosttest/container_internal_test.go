@@ -112,8 +112,8 @@ func TestFollow_AnOutputThatEndsBeforeAMatchSaysSoWithTheLastLinesItPrinted(t *t
 	if found || err == nil || !strings.Contains(err.Error(), "the output ended before a line matched") || !strings.HasSuffix(err.Error(), "\n40\n41\nunknown flag: --follow") {
 		t.Errorf("follow = %v, %v; want no match and an error saying the output ended, with what docker printed last", found, err)
 	}
-	if err != nil && strings.Contains(err.Error(), "\n1\n2\n") {
-		t.Errorf("follow's error holds the first of 42 lines:\n%v\nwant the last 40", err)
+	if err != nil && !strings.Contains(err.Error(), "printed last:\n3\n4\n") {
+		t.Errorf("follow's error, on 42 lines printed, reads:\n%v\nwant the last 40, from line 3", err)
 	}
 }
 
