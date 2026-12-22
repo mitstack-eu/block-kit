@@ -320,6 +320,19 @@ type Observer interface {
 }
 ```
 
+`EnsureResources` returns one `contract.CreatedResource` for each resource it
+created or found already standing. The type has three fields:
+
+| Field | What your block puts in it |
+|---|---|
+| `Name` | The resource's name in the manifest's `spec.resources`, such as `hetzner.firewall`, or `<name>/<key>` for one member of an entry marked `many` |
+| `Type` | The type it was created as, one of those the manifest lists for that resource |
+| `Identity` | What addresses it at the provider, such as `{"firewallId": "38"}`, and never a secret |
+
+The handler refuses a resource the manifest does not declare, a name reported
+twice, a type the manifest does not list, and an identity that holds a secret
+of the org's connection.
+
 The handler calls `EnsureResources` in place of `Ensure`, so a block keeps
 `Ensure` only to complete the interface, as the example does. It observes each
 resource your manifest declares through that resource's observer. An observer
@@ -1131,6 +1144,17 @@ type ConnectionVerifier interface {
 	VerifyConnection(ctx context.Context, c handler.ConnectionCheck) (handler.Verification, error)
 }
 ```
+
+The two types hold plain values, and your code reads the first and fills in the
+second:
+
+| Field | What it holds |
+|---|---|
+| `ConnectionCheck.CapabilitySlug` | The slug of the capability the org connects to, which the handler has already matched to your manifest |
+| `ConnectionCheck.OrgID` | The connecting org |
+| `ConnectionCheck.Credential` | The entered fields, a map from the manifest's token field name to the value typed |
+| `Verification.Verdict` | `contract.VerdictVerified`, `contract.VerdictRejected` or `contract.VerdictUnreachable` |
+| `Verification.Detail` | One sentence for the person connecting, saying why |
 
 The handler answers 200 with `verdict` set to `verified`, `rejected` or
 `unreachable`, and `statusDetail` set to the verifier's `Detail` with every

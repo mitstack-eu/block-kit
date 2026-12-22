@@ -399,12 +399,16 @@ block's handler refuses each filter that is neither declared nor common. While
 it declares none, the handler checks the common filters alone and passes any
 other on unchecked.
 
-This holds for `namespace` and `pod` too. Up to v0.117.0, block-kit held those
-two to the Kubernetes name rules itself, declared or not. A block that reads
-them must declare both before it raises block-kit past that release. The two
-entries above keep the same rules. An undeclared value sent as anything but
-text is no longer refused either. The block never sees that value, so it
-answers more lines than the person asked for.
+This holds for `namespace` and `pod` too. In releases up to v0.117.0, block-kit
+checks those two itself, declared or not. It holds them to the Kubernetes name
+rules and refuses one sent as anything but text. A later release checks them
+only against your manifest. So if your block reads them, raise block-kit to
+v0.117.0 and declare both there, before you take a later release. The two
+entries above keep the Kubernetes rules.
+
+If your block takes a later release without declaring them, a `namespace` or
+`pod` sent as anything but text is not refused. Your block never sees that
+value, so it answers more lines than the person asked for.
 
 block-kit reads this key from v0.117.0 on, and an older release refuses the
 whole manifest, as it does for every key it does not know. So the platform must
