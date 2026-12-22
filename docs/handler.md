@@ -1494,7 +1494,8 @@ request carried scrubbed from every line.
 A logs request may carry a `filters` object, so a block can answer with the
 lines a person asked for instead of every line it holds. Each filter is
 optional, and a block that reads none answers as it always has. The platform
-sends filters such as these:
+sends filters such as these, here to a block whose manifest declares filters
+called `namespace` and `pod`:
 
 ```json
 "filters": {
@@ -1507,16 +1508,14 @@ sends filters such as these:
 }
 ```
 
-The handler checks each filter before your function runs, with
-`contract.LogsFilters.Check`, and refuses the request with a 400 that names the
-filter and never repeats its value. Your function receives the request as `d`,
-a `contract.Desired`, and reads the filters from `d.LogsFilters`, which only a
-`logs` or `log-values` request carries.
+Six filters are common to every block. The handler checks each before your
+function runs, with `contract.LogsFilters.Check`, and refuses the request with
+a 400 that names the filter and never repeats its value. Your function receives
+the request as `d`, a `contract.Desired`, and reads the filters from
+`d.LogsFilters`, which only a `logs` or `log-values` request carries.
 
 | Filter | What the handler accepts | When left out |
 |---|---|---|
-| `namespace` | A Kubernetes name of at most 63 lowercase letters, digits and hyphens | Every namespace the subscription owns |
-| `pod` | A Kubernetes object name of at most 253 characters, which may also hold dots | Every pod the subscription owns |
 | `node` | A Kubernetes node name of at most 253 characters, which may also hold dots, read only by a block whose manifest lists `log-values`, as [reading a node's own lines](#reading-a-nodes-own-lines-and-the-values-a-filter-takes) explains | Every node |
 | `service` | A name of at most 63 lowercase letters, digits and hyphens, such as `etcd` or `kernel`, which a node runs outside any pod, read only by a block whose manifest lists `log-values` | Pod lines and the lines of every service a node runs |
 | `since` | An RFC 3339 time before `until`, at most 24 hours before it, or 24 hours and the five-minute drift when `until` is left out, since the sender read its own clock | 15 minutes before `until` |
@@ -1524,19 +1523,12 @@ a `contract.Desired`, and reads the filters from `d.LogsFilters`, which only a
 | `contains` | Text of at most 256 characters holding no control character, line break, or zero-width or direction-changing character, such as a newline | No text match |
 | `limit` | A whole number from 1 to 1,000 | 1,000 |
 
-A filter only narrows what the subscription may already read. The handler
-checks that `namespace` and `pod` are well-formed names, not that the
-subscription owns them, so your function reads only from the subscription's
-own namespaces and pods and answers no lines for a name outside them. Never
-read a namespace or pod just because a filter names it, or one subscription
-reads another's lines.
-
 A block may declare filters of its own in its manifest, as
 [the manifest guide](manifest.md#the-blocks-own-log-filters) describes. Each
 arrives under its name in the same `filters` object, as text, and your
 function reads it from `d.LogsFilters.Own()`, a map from the filter's name to
-its value that also holds `namespace` and `pod` when they are set. Here `query`
-is the log store query your function builds, as in the example further down:
+its value. Here `query` is the log store query your function builds, as in the
+example further down:
 
 ```go
 if container := d.LogsFilters.Own()["container"]; container != "" {
@@ -1549,8 +1541,16 @@ your function. It refuses a value outside the declaration's `pattern` or
 `maxLength`. It also refuses a filter that is neither declared nor common, and
 the common ones are `node`, `service`, `since`, `until`, `contains` and
 `limit`. Each refusal is a 400 that names the filter and never repeats its
-value. For a block that declares none, the handler passes an unknown filter
-through instead of refusing it.
+value. For a block that declares none, the handler passes any other filter
+through unchecked instead of refusing it, so read no value from `Own()` in such
+a block.
+
+A filter only narrows what the subscription may already read. The handler
+checks that a value of `namespace` or `pod` has the shape your manifest
+declares, not that the subscription owns that namespace or pod. So your
+function reads only from the subscription's own namespaces and pods, and
+answers no lines for a name outside them. Otherwise one subscription reads
+another's lines.
 
 `d.LogsFilters.Window(now)` returns the window to read, `since` and then
 `until`, with the defaults filled in. `now` is your block's clock, the same
@@ -1570,11 +1570,12 @@ store's own query language and never pastes it in raw. In LogQL, for example,
 `contains` becomes a double-quoted string with each backslash and double quote
 escaped, as Go's `strconv.Quote` writes it.
 
-In the example below, `ownSelector` and `readStore` stand for your block's own
-code. `ownSelector` builds the LogQL selector for every pod the subscription
-owns, narrowed to the `namespace` and `pod` filters when they are set. It
-returns false when a filter names a namespace or pod the subscription does not
-own. `readStore` reads the lines from wherever your block keeps them:
+The example below is from a block that declares `namespace` and `pod`, and
+`ownSelector` and `readStore` stand for that block's own code. `ownSelector`
+builds the LogQL selector for every pod the subscription owns, narrowed to
+those two filters when they are set. It returns false when a filter names a
+namespace or pod the subscription does not own. `readStore` reads the lines
+from wherever your block keeps them:
 
 ```go
 cfg.SubscriptionLogs = func(ctx context.Context, d contract.Desired) ([]string, error) {
@@ -1614,7 +1615,7 @@ one filter takes.
 Each filter narrows the lines of the filters beside it, so the answer holds
 only lines meeting all of them, and never a line outside the subscription's
 own, as the section above requires. The table shows what `node` and `service`
-add.
+add, in a block that also declares `namespace` and `pod`.
 
 | Filters set | Lines the block answers |
 |---|---|
@@ -1632,8 +1633,7 @@ A block that lists `log-values` applies `node` and `service`, or returns a
 [`handler.Refuse` error](#errors-refusals-and-panics) naming the one it cannot
 apply. It never ignores one, since a wider answer would show other nodes' lines
 to a person who asked for one node's. A block may ignore `contains` when its
-store cannot apply it. The same goes for `namespace` and `pod`, but only in a
-block whose manifest declares no filter of its own.
+store cannot apply it.
 
 A `log-values` request is a signed `POST /logs` whose body holds, beside the
 fields every request carries, these three:

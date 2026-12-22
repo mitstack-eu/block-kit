@@ -329,8 +329,6 @@
       "description": "Read on a logs or log-values request alone: the lines a person asked for, each filter optional. A filter the block's manifest declares under spec.lifecycle.logFilters travels here under its own name, as a string. The kit's contract.LogsFilters.Check and CheckOwn hold each filter to its bound and refuse the request naming the filter.",
       "additionalProperties": true,
       "properties": {
-        "namespace": {"type": "string", "description": "A Kubernetes namespace name."},
-        "pod": {"type": "string", "description": "A Kubernetes pod name."},
         "node": {"type": "string", "description": "A Kubernetes node name, keeping that node's lines, its pods' included."},
         "service": {"type": "string", "description": "A service a node runs outside any pod, such as etcd, or kernel for the node's kernel."},
         "since": {"type": "string", "format": "date-time", "description": "The start of the window, by default 15 minutes before until."},

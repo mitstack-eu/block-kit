@@ -27,46 +27,34 @@ const (
 const LogsFailedAtStore = "store"
 
 const (
-	maxNamespaceLength = 63
-	maxPodLength       = 253
-	maxNodeLength      = 253
-	maxServiceLength   = 63
+	maxNodeLength    = 253
+	maxServiceLength = 63
 )
 
 var (
-	namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	podName       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	serviceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	nodeName    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 )
 
 // LogsFilters narrows a logs or log-values request, a zero field being a filter left out; Node keeps one node's lines, its pods' included, and Service those of one service a node runs outside any pod.
 type LogsFilters struct {
-	Namespace string    `json:"namespace,omitempty"`
-	Pod       string    `json:"pod,omitempty"`
-	Node      string    `json:"node,omitempty"`
-	Service   string    `json:"service,omitempty"`
-	Since     time.Time `json:"since,omitzero"`
-	Until     time.Time `json:"until,omitzero"`
-	Contains  string    `json:"contains,omitempty"`
-	Limit     int       `json:"limit,omitempty"`
+	Node     string    `json:"node,omitempty"`
+	Service  string    `json:"service,omitempty"`
+	Since    time.Time `json:"since,omitzero"`
+	Until    time.Time `json:"until,omitzero"`
+	Contains string    `json:"contains,omitempty"`
+	Limit    int       `json:"limit,omitempty"`
 	// own is the JSON object of the filters sent that LogsFilters has no field for, declared or not, kept as text so two LogsFilters compare with ==.
 	own string
 }
 
 // Check refuses a filter outside its bound, naming the filter and never its value, so a refusal is safe to log; clockSkew is how far an until may run ahead of now, for the drift between the sender's clock and the reader's.
 func (f LogsFilters) Check(now time.Time, clockSkew time.Duration) error {
-	if !leftOutOrShaped(f.Namespace, maxNamespaceLength, namespaceName) {
-		return fmt.Errorf("contract: envelope field %q must be a Kubernetes name of at most %d lowercase letters, digits and hyphens, starting and ending with a letter or digit",
-			"filters.namespace", maxNamespaceLength)
-	}
-	if !leftOutOrShaped(f.Pod, maxPodLength, podName) {
-		return fmt.Errorf("contract: envelope field %q must be a Kubernetes object name of at most %d lowercase letters, digits, hyphens and dots",
-			"filters.pod", maxPodLength)
-	}
-	if !leftOutOrShaped(f.Node, maxNodeLength, podName) {
+	if !leftOutOrShaped(f.Node, maxNodeLength, nodeName) {
 		return fmt.Errorf("contract: envelope field %q must be a Kubernetes node name of at most %d lowercase letters, digits, hyphens and dots",
 			"filters.node", maxNodeLength)
 	}
-	if !leftOutOrShaped(f.Service, maxServiceLength, namespaceName) {
+	if !leftOutOrShaped(f.Service, maxServiceLength, serviceName) {
 		return fmt.Errorf("contract: envelope field %q must be a service name of at most %d lowercase letters, digits and hyphens, starting and ending with a letter or digit",
 			"filters.service", maxServiceLength)
 	}

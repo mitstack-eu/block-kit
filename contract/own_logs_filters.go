@@ -17,8 +17,8 @@ const (
 	maxLogFilterValueLength   = 256
 )
 
-// commonLogFilters are the filter names whose meaning and bounds the contract sets itself, so no manifest declares one; namespace and pod have a field too, yet are a block's own to declare.
-var commonLogFilters = slices.DeleteFunc(logsFilterFields(), func(name string) bool { return name == "namespace" || name == "pod" })
+// commonLogFilters are the filter names whose meaning and bounds the contract sets itself, so no manifest declares one.
+var commonLogFilters = logsFilterFields()
 
 func logsFilterFields() []string {
 	var names []string
@@ -126,13 +126,13 @@ func (f LogsFilters) WithOwn(declared []ManifestLogFilter, values map[string]str
 	return f, nil
 }
 
-// Own answers each filter f carries that is not a common one, by name and declared or not, Namespace and Pod included; it leaves out one the request sent as anything but text, which CheckOwn refuses.
+// Own answers each filter f carries that is not a common one, by name and declared or not; it leaves out one the request sent as anything but text, which CheckOwn refuses.
 func (f LogsFilters) Own() map[string]string {
 	own, _ := f.readOwn()
 	return own
 }
 
-// CheckOwn holds the block's own filters f carries, Namespace and Pod included, to the manifest's declarations as CheckLogFilters does, and refuses one sent as anything but text.
+// CheckOwn holds the block's own filters f carries to the manifest's declarations as CheckLogFilters does, and refuses one sent as anything but text.
 func (f LogsFilters) CheckOwn(declared []ManifestLogFilter) error {
 	own, mistyped := f.readOwn()
 	if len(mistyped) > 0 {
@@ -142,7 +142,7 @@ func (f LogsFilters) CheckOwn(declared []ManifestLogFilter) error {
 }
 
 func (f LogsFilters) readOwn() (own map[string]string, mistyped []string) {
-	own = map[string]string{"namespace": f.Namespace, "pod": f.Pod}
+	own = map[string]string{}
 	var entries map[string]json.RawMessage
 	// f.own is empty or an object UnmarshalJSON wrote, so the only error is that of the empty text.
 	_ = json.Unmarshal([]byte(f.own), &entries)
@@ -201,5 +201,5 @@ func (f *LogsFilters) UnmarshalJSON(raw []byte) error {
 
 // hasNamedField matches in any letter case, as encoding/json matches a key to its field.
 func hasNamedField(name string) bool {
-	return slices.ContainsFunc(logsFilterFields(), func(field string) bool { return strings.EqualFold(field, name) })
+	return slices.ContainsFunc(commonLogFilters, func(field string) bool { return strings.EqualFold(field, name) })
 }
