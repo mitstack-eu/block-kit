@@ -267,7 +267,7 @@ jobs:
               echo "::error::commit $(git rev-parse HEAD) names no go test arguments in a Go-Test-Args: trailer"
               exit 1 ;;
             *[!A-Za-z0-9_./=,^\$\|\ -]*)
-              echo "::error::the Go-Test-Args: trailer ${args//$'\n'/ } holds a character outside letters, digits, spaces and _ . / = , ^ \$ | -"
+              echo "::error::the Go-Test-Args: trailer ${args//[$'\r\n']/ } holds a character outside letters, digits, spaces and _ . / = , ^ \$ | -"
               exit 1 ;;
           esac
           read -ra words <<<"$args"

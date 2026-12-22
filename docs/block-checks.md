@@ -314,11 +314,11 @@ runs on the runner the variable names, or on `ubuntu-latest` where the variable
 is unset. It never runs on a runner an input names, because a call could
 otherwise have the runner it asks for judge itself.
 
-When the variable holds a value that is not JSON, GitHub cannot place the
-`credential-runner` job. The run then fails and no job holding a credential
+When the variable holds `null` or a value that is not JSON, GitHub cannot place
+the `credential-runner` job. The run then fails and no job holding a credential
 starts, though a check that does not wait for that job still runs. When the
 variable names a label no runner has, `credential-runner` waits for one and
-those jobs wait with it.
+those jobs wait with it, whatever runner your call names.
 
 The `credential-runner` job judges the input where you pass one, and else the
 variable, and fails the run before any job holding a credential starts in four
@@ -543,6 +543,8 @@ the last paragraph of the commit message.
    In the call, pass
    `runs-on: ${{ inputs.runs-on || vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}`.
    A push or a pull request sets no such input, so it keeps your usual runner.
+   Merge this to your default branch first, since GitHub offers a dispatch only
+   for a workflow that has the trigger there.
 2. Commit the code to test with the trailer, and push it to a branch of its own:
 
    ```sh
@@ -566,7 +568,7 @@ them to `go test` as they stand, so `-run TestPlan|TestApply` needs no quotes.
 Give the test run a commit of its own, as `--allow-empty` does above. GitHub
 reports the skipped jobs on the tested commit, and it reads a skipped required
 check as passed, so a test run of a pull request's own commit could hide a check
-that has yet to run. Delete the branch once you have read the result.
+that failed or has yet to run. Delete the branch once you have read the result.
 
 ### How a block's imports are judged
 
