@@ -333,10 +333,10 @@ func TestWorkflow_ConformanceNeverPushesOrWritesARecord(t *testing.T) {
 	}
 }
 
-// A $/ reference names a workflow or an action of this repository at this workflow's own commit, so it needs no pin of its own.
+// A job's $/ call names a workflow of this repository at this workflow's own commit, so it needs no pin of its own.
 func TestWorkflow_EveryUsesIsPinnedToACommitSha(t *testing.T) {
 	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
-	own := regexp.MustCompile(`^jobs\.[^.]+(\.uses \$/\.github/workflows|\.steps\.\d+\.uses \$/scripts)/[^@]+$`)
+	sibling := regexp.MustCompile(`^jobs\.[^.]+\.uses$`)
 	n := 0
 
 	for path, ref := range allFields(t) {
@@ -344,7 +344,7 @@ func TestWorkflow_EveryUsesIsPinnedToACommitSha(t *testing.T) {
 			continue
 		}
 		n++
-		if own.MatchString(path + " " + ref) {
+		if sibling.MatchString(path) && strings.HasPrefix(ref, "$/.github/workflows/") && !strings.Contains(ref, "@") {
 			continue
 		}
 		if _, pin, ok := strings.Cut(ref, "@"); !ok || !sha.MatchString(pin) {
@@ -1058,7 +1058,7 @@ func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 	var afterTheFiles []string
 	fromHere := regexp.MustCompile(`(^|[\s"'(;|&])\./`)
 	for _, s := range steps[fetched+1:] {
-		if s["uses"] != "" && s["uses"] != "$/scripts/registry-login" || s["working-directory"] != "" || strings.Contains(s["run"], "go build") || fromHere.MatchString(s["run"]) {
+		if s["uses"] != "" || s["working-directory"] != "" || strings.Contains(s["run"], "go build") || fromHere.MatchString(s["run"]) {
 			afterTheFiles = append(afterTheFiles, s.label())
 		}
 	}
@@ -1069,7 +1069,7 @@ func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 		{"the block's files arrive under the name the conformance jobs upload", strings.SplitN(steps[fetched]["uses"], "@", 2)[0] + " " + steps[fetched]["with.name"], "actions/download-artifact block-release"},
 		{"the block's files arrive in the working directory, where the probe and blockprov read them", steps[fetched]["with.path"], ""},
 		{"blockprov is built into RUNNER_TEMP, where no file of the block's can replace it", steps[built]["run"], `go build -o "$RUNNER_TEMP/blockprov" ./verify/blockprov`},
-		{"no step after the block's files arrive runs an action but the kit's own registry login, builds, or runs a file from the directory they land in", strings.Join(afterTheFiles, ", "), ""},
+		{"no step after the block's files arrive runs an action, builds, or runs a file from the directory they land in", strings.Join(afterTheFiles, ", "), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
