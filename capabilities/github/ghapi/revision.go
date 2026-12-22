@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/bounded"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
 )
@@ -183,33 +184,148 @@ func (c *Client) BuildCommit(ctx context.Context, repoFullName, parent, message 
 	return c.buildCommit(ctx, repo, parent, message, changes)
 }
 
+// buildCommit sends each changed file as a blob of its own and a tree naming only blob SHAs, so no request carries more than one file's content.
 func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, changes map[string]*string) (BuiltCommit, error) {
 	if len(changes) == 0 {
 		return c.unchangedParent(ctx, repo, parent)
 	}
-	tree := map[string]any{"tree": changeEntries(changes)}
+	tree := map[string]any{}
 	parents := []string{}
 	var baseTree string
+	held := map[string]string{}
 	if parent != "" {
 		var err error
 		if baseTree, err = c.commitTree(ctx, repo, parent); err != nil {
 			return BuiltCommit{}, err
 		}
+		if held, err = c.heldBlobs(ctx, repo, baseTree); err != nil {
+			return BuiltCommit{}, err
+		}
 		tree["base_tree"] = baseTree
 		parents = []string{parent}
 	}
-	treeSHA, err := c.postForSHA(ctx, "/repos/"+repo+"/git/trees", tree)
+	entries, remembered, err := c.changeEntries(ctx, repo, changes, held)
 	if err != nil {
 		return BuiltCommit{}, err
 	}
-	if parent != "" && treeSHA == baseTree {
+	if parent != "" && len(entries) == 0 {
 		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 	}
-	commitSHA, err := c.postForSHA(ctx, "/repos/"+repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": parents})
+	tree["tree"] = entries
+	treeSHA, err := c.postTree(ctx, repo, tree, changes, held, remembered)
 	if err != nil {
 		return BuiltCommit{}, err
 	}
+	at := blobRepo{c.Base, repo}
+	if parent != "" && treeSHA == baseTree {
+		uploadedBlobs.forget(at)
+		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
+	}
+	commitSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": parents})
+	if err != nil {
+		return BuiltCommit{}, err
+	}
+	uploadedBlobs.forget(at)
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
+}
+
+// changeEntries skips the upload of a file the parent already holds or GitHub was already sent, so neither spends any of GitHub's content-creating request limit.
+func (c *Client) changeEntries(ctx context.Context, repo string, changes map[string]*string, held map[string]string) ([]map[string]any, bool, error) {
+	paths := make([]string, 0, len(changes))
+	for p := range changes {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	at := blobRepo{c.Base, repo}
+	entries := make([]map[string]any, 0, len(paths))
+	remembered := false
+	for _, p := range paths {
+		entry := map[string]any{"path": p, "mode": "100644", "type": "blob", "sha": nil}
+		if content := changes[p]; content != nil {
+			sha := BlobSHA([]byte(*content))
+			if held[p] == sha {
+				continue
+			}
+			if uploadedBlobs.has(at, sha) {
+				remembered = true
+			} else {
+				sent, err := c.postContent(ctx, "/repos/"+repo+"/git/blobs", map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(*content)), "encoding": "base64"})
+				if err != nil {
+					return nil, false, fmt.Errorf("ghapi: upload %s to %s: %w", p, repo, err)
+				}
+				uploadedBlobs.add(at, sent)
+				sha = sent
+			}
+			entry["sha"] = sha
+		}
+		entries = append(entries, entry)
+	}
+	return entries, remembered, nil
+}
+
+// postTree uploads remembered blobs again when GitHub refuses a tree naming them, once until a commit is created or a tree refused, since GitHub may no longer hold one, as when the repository was deleted and created again.
+func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
+	at := blobRepo{c.Base, repo}
+	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	refused := new(handler.Refused)
+	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(at) {
+		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
+			return "", err
+		}
+		sha, err = c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	}
+	if errors.As(err, &refused) {
+		uploadedBlobs.forget(at)
+	}
+	return sha, err
+}
+
+// heldBlobs maps each mode-100644 file in tree to its blob SHA; a listing GitHub truncated only leaves the unlisted files to be uploaded again.
+func (c *Client) heldBlobs(ctx context.Context, repo, tree string) (map[string]string, error) {
+	listed, _, err := c.listTree(ctx, repo, tree)
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[string]string, len(listed))
+	for _, e := range listed {
+		if e.Type == "blob" && e.Mode == "100644" {
+			held[e.Path] = e.SHA
+		}
+	}
+	return held, nil
+}
+
+type treeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+	SHA  string `json:"sha"`
+}
+
+// listTree reads every entry of tree and its subtrees in one request, with whether GitHub truncated the listing.
+func (c *Client) listTree(ctx context.Context, repo, tree string) ([]treeEntry, bool, error) {
+	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
+	if err != nil {
+		return nil, false, err
+	}
+	if status != http.StatusOK {
+		return nil, false, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
+	}
+	var listed struct {
+		Truncated bool        `json:"truncated"`
+		Tree      []treeEntry `json:"tree"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		return nil, false, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
+	}
+	return listed.Tree, listed.Truncated, nil
+}
+
+func (c *Client) postContent(ctx context.Context, path string, payload any) (string, error) {
+	if err := c.pace().wait(ctx, c.Base, c.Token); err != nil {
+		return "", fmt.Errorf("ghapi: POST %s: %w", path, err)
+	}
+	return c.postForSHA(ctx, path, payload)
 }
 
 // unchangedParent answers an empty change set with parent and its tree, since GitHub refuses a tree with no entries, and fails for a repository with no commit, which has no tree to keep.
@@ -296,53 +412,21 @@ func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]st
 	if err := CheckRevision(tree); err != nil {
 		return nil, err
 	}
-	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
+	listed, truncated, err := c.listTree(ctx, repo, tree)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
-	}
-	var listed struct {
-		Truncated bool `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Type string `json:"type"`
-		} `json:"tree"`
-	}
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
-	}
-	if listed.Truncated {
+	if truncated {
 		return nil, fmt.Errorf("ghapi: github truncated the listing of tree %s of %s, so its files cannot all be named", tree, repo)
 	}
 	var paths []string
-	for _, e := range listed.Tree {
+	for _, e := range listed {
 		if e.Type == "blob" {
 			paths = append(paths, e.Path)
 		}
 	}
 	sort.Strings(paths)
 	return paths, nil
-}
-
-func changeEntries(changes map[string]*string) []map[string]any {
-	paths := make([]string, 0, len(changes))
-	for p := range changes {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	entries := make([]map[string]any, 0, len(paths))
-	for _, p := range paths {
-		entry := map[string]any{"path": p, "mode": "100644", "type": "blob"}
-		if content := changes[p]; content != nil {
-			entry["content"] = *content
-		} else {
-			entry["sha"] = nil
-		}
-		entries = append(entries, entry)
-	}
-	return entries
 }
 
 func (c *Client) fastForwardMain(ctx context.Context, repo, commitSHA string) error {

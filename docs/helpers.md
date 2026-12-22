@@ -3552,6 +3552,59 @@ with the error below, where the repository you passed stands in place of
 ghapi: an empty change set has no tree to build on <owner>/<name>, which has no commit
 ```
 
+Git stores each file's content as a blob, named by a hash of that content.
+Both methods upload each changed file to GitHub as a blob of its own, so no
+request carries more than one file's content. One request carrying many large
+files, such as every manifest of a new cluster, can outlast an HTTP client's
+timeout on a slow link, while one file at a time stays well inside it. With a
+parent, they first list the parent's tree and skip each file it already holds
+unchanged. The tree they then create names only blob hashes and deleted
+paths. A change set the parent already holds sends no blob, tree or commit.
+`BuildCommit` then marks its answer `Unchanged`, and `CommitChanges` answers
+the parent itself. The code is `buildCommit` in
+`capabilities/github/ghapi/revision.go`, and `BlobSHA` in `blob.go` beside it
+computes the hash git names a blob by.
+
+GitHub's [secondary rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits)
+refuse more than 80 content-creating requests a minute from one access token.
+So each blob, tree and commit request these two methods send waits its turn,
+and they send at most 80 a minute for one token to one GitHub API address.
+Other writes, such as `CommitFiles` or moving a branch, do not wait and are
+not counted. A first commit of 104 files takes a little over a minute this
+way. Every client in a process shares one count by default, kept by
+`ContentPace` in `capabilities/github/ghapi/pace.go`. A test sets the
+client's `Pace` to `ghapi.NewContentPace(now, sleep)` with a clock of its
+own, so it never sleeps.
+
+A request whose turn falls after its context's deadline gives its turn back
+and returns at once, sending nothing. Its error unwraps to a
+`handler.Waiting`, the error that makes the handler answer a call still
+working. That wait names the turn as the time to look again and asks
+mitstack to send the same call once more, which is a redrive. The error also
+matches `context.DeadlineExceeded`. So a subscribe that commits through
+these methods answers still pending, and mitstack sends it again, which runs
+the commit again.
+
+The process keeps in memory each blob it uploaded to a repository for a
+commit not yet created, so the next run uploads only the rest. The memory
+lives until GitHub creates the commit, refuses the tree, or answers with the
+parent's own tree. When GitHub refuses a tree naming a remembered blob, the
+method uploads the blobs once more and sends the tree again, since GitHub
+may no longer hold them, as after the repository was deleted and created
+again. The blobs go up again only once before GitHub next creates a commit
+or refuses a tree. When those uploads run past the deadline, a later run
+sends the tree. If GitHub refuses that tree as well, the call answers with
+the refusal. So a tree GitHub refuses for good is reported rather than
+rebuilt on every run.
+
+GitHub can still refuse a request, for example once a token has made 500
+content-creating requests in an hour. The call then fails, and no branch
+moves. When GitHub refuses a blob, the method sends no tree. When it refuses
+a tree, the method sends no commit. When it refuses the commit request, the
+tree it made stays in the repository with no branch pointing at it. A
+client whose `Holds` is set answers `ghapi.ErrRateLimited`, as the part on
+waiting out GitHub's rate limit below describes.
+
 A block that follows a repository's releases reads them through four more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 

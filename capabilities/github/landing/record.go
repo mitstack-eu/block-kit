@@ -2,8 +2,6 @@
 package landing
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -66,12 +64,8 @@ func RecordFromIdentity(identity map[string]string) (Record, error) {
 	return Record{Repository: repo, Files: files}, nil
 }
 
-// BlobHash is the hash git gives content as a blob, which GitHub's contents API reports as a file's sha.
 func BlobHash(content []byte) string {
-	h := sha1.New()
-	fmt.Fprintf(h, "blob %d\x00", len(content))
-	h.Write(content)
-	return hex.EncodeToString(h.Sum(nil))
+	return ghapi.BlobSHA(content)
 }
 
 func (r Record) created(repo, path string) bool {
