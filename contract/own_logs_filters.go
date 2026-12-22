@@ -188,7 +188,7 @@ func (f *LogsFilters) UnmarshalJSON(raw []byte) error {
 		}
 	}
 	maps.DeleteFunc(entries, func(name string, value json.RawMessage) bool {
-		return hasNamedField(name) || !sent(value) || string(value) == `""`
+		return isCommonLogFilter(name) || !sent(value) || string(value) == `""`
 	})
 	f.own = ""
 	if len(entries) == 0 {
@@ -199,7 +199,7 @@ func (f *LogsFilters) UnmarshalJSON(raw []byte) error {
 	return err
 }
 
-// hasNamedField matches in any letter case, as encoding/json matches a key to its field.
-func hasNamedField(name string) bool {
+// isCommonLogFilter matches in any letter case, as encoding/json matches a key to its field.
+func isCommonLogFilter(name string) bool {
 	return slices.ContainsFunc(commonLogFilters, func(field string) bool { return strings.EqualFold(field, name) })
 }

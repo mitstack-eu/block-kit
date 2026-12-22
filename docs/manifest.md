@@ -374,6 +374,10 @@ lifecycle:
       description: The Kubernetes namespace whose lines to read.
       pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?"
       maxLength: 63
+    - name: pod
+      description: The Kubernetes pod whose lines to read.
+      pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*"
+      maxLength: 253
 ```
 
 Each entry needs all four keys, and `contract.CheckManifest` holds them to
@@ -387,15 +391,20 @@ these rules:
 | `maxLength` | The most characters a value may hold | 1 to 256 |
 
 A manifest lists at most ten filters, and only a manifest that lists `logs`
-in `spec.lifecycle.operations` may list any. Without the key, the block's logs
-read takes the common filters alone. With or without it, only a block that also
-lists `log-values` takes `node` and `service`.
+in `spec.lifecycle.operations` may list any. With or without the key, only a
+block that also lists `log-values` takes `node` and `service`.
 
-The handler of a block that declares any filter refuses each filter that is
-neither declared nor common, so declare every filter your block reads. That
-includes `namespace` and `pod`, which up to v0.117.0 block-kit held to the
-Kubernetes name rules itself. A block that reads them must declare both before
-it raises block-kit past that release, since nothing checks them otherwise.
+Declare every filter your block reads. Once a manifest declares any, the
+block's handler refuses each filter that is neither declared nor common. While
+it declares none, the handler checks the common filters alone and passes any
+other on unchecked.
+
+This holds for `namespace` and `pod` too. Up to v0.117.0, block-kit held those
+two to the Kubernetes name rules itself, declared or not. A block that reads
+them must declare both before it raises block-kit past that release. The two
+entries above keep the same rules. An undeclared value sent as anything but
+text is no longer refused either. The block never sees that value, so it
+answers more lines than the person asked for.
 
 block-kit reads this key from v0.117.0 on, and an older release refuses the
 whole manifest, as it does for every key it does not know. So the platform must
