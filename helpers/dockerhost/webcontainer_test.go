@@ -62,6 +62,13 @@ func landWiki(t *testing.T, w dockerhost.WebContainer, app string) {
 	}
 }
 
+// recordedWiki asks for app while the platform holds the identity an earlier Land answered for notes.
+func recordedWiki(app string) contract.Desired {
+	d := wikiDesired(app)
+	d.RecordedResources = map[string]contract.RecordedResource{"wiki": {Identity: map[string]string{"repo": dockerhosttest.Repo, "app": "notes"}}}
+	return d
+}
+
 // heldBySub is the compose file another subscription's wiki has under app.
 func heldBySub(app, sub string) map[string]string {
 	return map[string]string{app + "/org-wiki.compose.yaml": `{"services":{"org-wiki":{"labels":{"mitstack.dev/subscription":"` + sub + `"}}}}`}
@@ -127,6 +134,34 @@ func TestWebContainer_LandsOneDirectoryWithItsContainerRouteSizedVolumeAndDailyB
 	}
 }
 
+func TestWebContainer_RunsTheCommandItNamesWordForWordAndTheImagesOwnOtherwise(t *testing.T) {
+	for name, command := range map[string][]string{
+		"the image's own":            nil,
+		"a list with a shell's text": {"sh", "-c", `echo "$HOME" > /srv/pages/a b`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, w := newWiki(t)
+			w.Command = command
+
+			landWiki(t, w, "notes")
+
+			var c struct {
+				Services map[string]struct{ Command []string }
+			}
+			if err := json.Unmarshal([]byte(h.Main()["notes/org-wiki.compose.yaml"]), &c); err != nil {
+				t.Fatalf("the compose file does not parse: %v", err)
+			}
+			var ran []string
+			for _, word := range c.Services["org-wiki"].Command {
+				ran = append(ran, strings.ReplaceAll(word, "$$", "$"))
+			}
+			if !slices.Equal(ran, command) || strings.Count(strings.Join(c.Services["org-wiki"].Command, " "), "$$") != strings.Count(strings.Join(command, " "), "$") {
+				t.Errorf("the command reads %q; want %q with each $ doubled for Compose", c.Services["org-wiki"].Command, command)
+			}
+		})
+	}
+}
+
 func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t *testing.T) {
 	for _, tc := range []struct {
 		name, class, says string
@@ -153,12 +188,22 @@ func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t
 		{name: "a kept folder made at another size", class: "disk-fixed", says: "made at 10GiB, and the host cannot resize it to 5GiB", landedAt: 10 * gib},
 		{name: "a last check that refuses", class: "address-taken", says: "another system answers there",
 			ask: func(a *dockerhost.WebContainerAsk) {
-				a.BeforeCommit = func(context.Context) error {
+				a.LastCheck = func(context.Context) error {
 					return handler.Refuse("address-taken", "another system answers there")
 				}
 			}},
-		{name: "a hostname the edge cannot serve", says: `"notes" is not a lowercase hostname`,
+		{name: "a hostname the edge cannot serve", class: "invalid-param", says: `"notes" is not a lowercase hostname`,
 			ask: func(a *dockerhost.WebContainerAsk) { a.Hostname = "notes" }},
+		{name: "a hostname another app's route serves", class: "hostname-taken", says: `"shop" already serves notes.apps.example.org`,
+			host: func(h *dockerhosttest.Host) {
+				h.Set(map[string]string{"shop/route.caddy": "shop.example.org {\n  respond 204\n}\nnotes.apps.example.org {\n  respond 204\n}\n"})
+			}},
+		{name: "files left without a container by a subscription it has no record of", class: "app-taken", says: `the host already runs something named "notes"`,
+			host: func(h *dockerhosttest.Host) { h.Set(map[string]string{"notes/org-wiki.backup": "every=24h\n"}) }},
+		{name: "a compose file nobody can read", says: "notes/org-wiki.compose.yaml names no subscription",
+			host: func(h *dockerhosttest.Host) { h.Set(map[string]string{"notes/org-wiki.compose.yaml": "services: {\n"}) }},
+		{name: "no processor share", says: "CPUMillis is 0", ask: func(a *dockerhost.WebContainerAsk) { a.CPUMillis = 0 }},
+		{name: "less than no memory", says: "MemoryBytes is -1", ask: func(a *dockerhost.WebContainerAsk) { a.MemoryBytes = -1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, w := newWiki(t)
@@ -234,6 +279,36 @@ func TestWebContainer_ACheckWritesNothingAndARepeatedLandCommitsOnlyWhatChanged(
 	}
 }
 
+func TestWebContainer_ALostComposeFileReadsUnknownUntilTheNextLandWritesItAgain(t *testing.T) {
+	ctx := context.Background()
+	h, w := newWiki(t)
+	landWiki(t, w, "notes")
+	h.Remove("notes/org-wiki.compose.yaml")
+
+	obs, err := w.Observe(ctx, recordedWiki("notes"), wikiCauses)
+	if err != nil || obs.State != contract.Unknown || !strings.Contains(obs.StatusDetail, "without org-wiki.compose.yaml") {
+		t.Errorf("Observe = %+v, %v; want unknown naming the lost file", obs, err)
+	}
+
+	if _, err := w.Land(ctx, recordedWiki("notes"), wikiAsk("notes")); err != nil || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+		t.Errorf("Land = %v leaving %v; want %v back", err, paths(h.Under("notes")), wikiFiles)
+	}
+}
+
+func TestWebContainer_FailsToReadOrRemoveAContainerWhoseComposeFileNamesNoSubscription(t *testing.T) {
+	ctx := context.Background()
+	h, w := newWiki(t)
+	landWiki(t, w, "notes")
+	h.Set(map[string]string{"notes/org-wiki.compose.yaml": "services: {\n"})
+
+	obs, observed := w.Observe(ctx, recordedWiki("notes"), wikiCauses)
+	removed := w.Remove(ctx, recordedWiki("notes"))
+
+	if observed == nil || removed == nil || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+		t.Errorf("Observe = %+v, %v and Remove = %v leaving %v; want both to fail and every file kept", obs, observed, removed, paths(h.Under("notes")))
+	}
+}
+
 func TestWebContainer_ObserveReadsItPresentOnlyOnceTheHostRunsItsFilesHealthy(t *testing.T) {
 	for _, tc := range []struct {
 		name, says, cause string
@@ -300,15 +375,47 @@ func TestWebContainer_RemoveTakesTheFinalBackupFirstAndThenEveryFile(t *testing.
 	}
 }
 
-func TestWebContainer_RemoveFindsTheRepositoryItRecordedOnceTheHostNamesNone(t *testing.T) {
-	h, w := newWiki(t)
-	landWiki(t, w, "notes")
-	d := wikiDesired("notes")
-	d.Bindings["host"] = map[string]string{"subscriptionId": dockerhosttest.Sub}
-	d.RecordedResources = map[string]contract.RecordedResource{"wiki": {Identity: map[string]string{"repo": dockerhosttest.Repo, "app": "notes"}}}
+func TestWebContainer_RemoveTakesOffWhatItRecordedAndNeverPassesWithTheContainerLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name, app string
+		change    func(*dockerhosttest.Host, contract.Desired)
+	}{
+		{name: "the host names its repository no more", app: "notes", change: func(_ *dockerhosttest.Host, d contract.Desired) {
+			d.Bindings["host"] = map[string]string{"subscriptionId": dockerhosttest.Sub}
+		}},
+		{name: "its name changed after it landed", app: "renamed", change: func(*dockerhosttest.Host, contract.Desired) {}},
+		{name: "its compose file is gone", app: "notes", change: func(h *dockerhosttest.Host, _ contract.Desired) {
+			h.Remove("notes/org-wiki.compose.yaml")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w := newWiki(t)
+			landWiki(t, w, "notes")
+			d := recordedWiki(tc.app)
+			tc.change(h, d)
 
-	if err := w.Remove(context.Background(), d); err != nil || len(h.Under("notes")) != 0 {
-		t.Errorf("Remove = %v leaving %v; want the recorded repository's files gone", err, paths(h.Under("notes")))
+			if err := w.Remove(context.Background(), d); err != nil || len(h.Under("notes")) != 0 {
+				t.Errorf("Remove = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
+			}
+		})
+	}
+}
+
+func TestWebContainer_RemoveWaitsForAReportThatSawTheFilesBeforeItTakesNoVolumeToMeanNoData(t *testing.T) {
+	ctx := context.Background()
+	h, w := newWiki(t)
+	before := h.Head()
+	landWiki(t, w, "notes")
+	h.Lagging = before
+
+	if err := w.Remove(ctx, wikiDesired("notes")); !waitsForSignal(err) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+		t.Fatalf("Remove on a report from before the container landed = %v leaving %v; want a wait and every file kept", err, paths(h.Under("notes")))
+	}
+
+	gone := wikiDesired("notes")
+	gone.Absences = attestedAbsent(dockerhosttest.Sub).Absences
+	if err := w.Remove(ctx, gone); err != nil || len(h.Under("notes")) != 0 {
+		t.Errorf("Remove once the platform reads the host itself absent = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
 	}
 }
 
