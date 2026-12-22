@@ -19,7 +19,7 @@ package has [a page of its own](gitops.md).
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
-| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
+| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database or an org's one web container on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
@@ -1258,7 +1258,7 @@ report's body, such as the platform, reads it with
 `dockerhost.ReadReport(body)` instead, which fails only on a body that is not
 JSON. Each method below decodes its own part of the report, so a capacity or
 an agent the kit cannot read never stops your block reading the report's logs
-or releases. The report gives you eight things:
+or releases. The report gives you nine things:
 
 | Method | What it gives |
 |---|---|
@@ -1269,6 +1269,7 @@ or releases. The report gives you eight things:
 | `report.ReleaseAgainst(app, subscription, asked)` | The same release command judged against the image the app's newest deploy asked for, described below |
 | `report.AppContainers(app)` | The containers the report lists under the app, each a `dockerhost.Container` that judges its own health, described below |
 | `report.AppHealth(app, subscription, causes)` | The health of the app's own containers as one answer, described below |
+| `report.ProbeDir()` | The directory on the host that holds its copy of the kit's health probe, a small program that checks whether an address answers. A container without a shell mounts it to check itself. A host whose release copies no probe is refused with the class `host-release`, a copy that failed with `host-probe`, and a copy not made yet is a wait |
 | `report.Decode(&v)` | The report's whole body decoded into your own struct, for fields only your block reads, such as the host's volumes |
 
 `SyncedCommit` never reads the agent's log. The report carries only the log's
@@ -1982,6 +1983,76 @@ test after four minutes:
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
 | `Container.Recreate(service, network, env...)` | The container removed and made again from a newly rendered service on the same volume, as the host does when the service's settings change |
+
+### Running one web container for the whole org
+
+`dockerhost.WebContainer` runs one container on the org's Docker host with a
+web address and one kept folder, for a block that serves the whole org, such as
+an internal wiki. The host backs the folder up every day. A host runs at most
+one container of the block, and a second subscription is refused.
+
+Your block fills in the fields below and calls four methods. Each method takes
+the request's `contract.Desired`, which must hold the `appName` param, the
+GitHub connection and a requirement named `host` met by a Docker host.
+
+| Field | What it is |
+|---|---|
+| `Block` | The name of the container's files, service and volume, as a lowercase slug |
+| `Resource` | The declared resource that records the identity `Land` answers, so a removal still finds the host's repository once the host's binding names none |
+| `Kind` | What a refusal calls it, such as `wiki` |
+| `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
+| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe |
+| `Reports` | `observe.NodeReportsClient{}`, or a fake in your tests |
+| `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
+
+| Method | What it does |
+|---|---|
+| `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
+| `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
+| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` are the two causes your catalogue type lists for a container that stopped or reads unhealthy |
+| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. It leaves a directory another subscription holds as it is |
+
+The `dockerhost.WebContainerAsk` holds what one subscription asks: its
+`Hostname`, `CPUMillis`, `MemoryBytes` and `Environment`. Set `BeforeCommit` to
+a last check of your own, such as reading that the hostname is free. It runs
+after every other check, and its error leaves the host as it was.
+
+A `Land` for the name `notes` of a block `org-wiki` writes four files in the
+host's repository:
+
+| File | What it holds |
+|---|---|
+| `notes/org-wiki.compose.yaml` | The container, its limits, its health check and its volume |
+| `notes/route.caddy` | The edge's route from the hostname to the container |
+| `notes/org-wiki.backup` | The volume the host backs up every 24 hours |
+| `notes/reservations/org-wiki.json` | The CPU, memory and disk the container reserves |
+
+```go
+wiki := dockerhost.WebContainer{
+	Block: "org-wiki", Resource: "wiki", Kind: "wiki",
+	Image: image, Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 << 30,
+	Reports: observe.NodeReportsClient{},
+}
+identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
+	Hostname: "notes.apps.example.org", CPUMillis: 500, MemoryBytes: 512 << 20,
+	Environment: map[string]string{"WIKI_CLIENT": client},
+})
+```
+
+`Land` and `Check` refuse with one of these classes:
+
+| Class | When |
+|---|---|
+| `app-taken` | The host already holds a directory of that name which this subscription did not write |
+| `one-per-host` | The host already runs a container of this block under another name |
+| `host-full` | The container does not fit in what the host has free |
+| `host-takes-no-backups` | The host's report says its backups fail |
+| `host-release`, `host-probe` | The host holds no copy of the health probe, as `report.ProbeDir()` answers |
+| `host-absent` | The platform reads the host absent |
+| `disk-fixed` | `DiskBytes` differs from the size the volume was made at |
+
+Both wait, writing nothing, for a host that has not reported its capacity or
+copied its health probe yet.
 
 ### Shipping a host's journal, logs and metrics
 

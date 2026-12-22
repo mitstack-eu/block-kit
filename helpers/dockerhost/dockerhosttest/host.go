@@ -31,6 +31,8 @@ type Host struct {
 	BackupError  string
 	Volumes      map[string]bool
 	BackupResult string
+	// Probe is what the report says of the host's copy of the health probe, nil for a host release that copies none.
+	Probe any
 	// Containers replaces an app's running container with the fields it holds, such as state, health and logs.
 	Containers map[string]map[string]any
 }
@@ -43,6 +45,7 @@ func New(t testing.TB, repo, sub, block, service string) *Host {
 		Allocatable:  dockerhost.Reservation{CPUMillis: 3500, MemoryBytes: 7 << 30, DiskBytes: 70 << 30},
 		Volumes:      map[string]bool{},
 		BackupResult: Uploaded,
+		Probe:        map[string]any{"dir": "/usr/local/lib/host-probe"},
 		Containers:   map[string]map[string]any{},
 	}
 	h.Seed(map[string]string{readme: "The host's repository.\n"})
@@ -116,11 +119,15 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 	if h.Unsynced {
 		delete(agent, "syncedCommit")
 	}
-	body, err := json.Marshal(map[string]any{"host": map[string]any{
+	host := map[string]any{
 		"capacity": map[string]any{"allocatable": h.Allocatable},
 		"agent":    agent,
 		"apps":     apps, "volumes": volumes,
 		"backups": map[string]any{"runs": runs, "error": backupErr},
-	}})
+	}
+	if h.Probe != nil {
+		host["probe"] = h.Probe
+	}
+	body, err := json.Marshal(map[string]any{"host": host})
 	return []observe.NodeReport{{ReceivedAt: time.Now(), Body: body}}, err
 }
