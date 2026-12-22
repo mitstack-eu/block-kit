@@ -143,7 +143,7 @@ func (c Container) WaitHealthy() {
 	}
 }
 
-// follow runs a docker command that streams lines until one matches or the timeout ends it, and ends the command either way. An output that ends before a match puts its last lines in the error.
+// follow runs a docker command that streams lines until one matches or the timeout ends it, ends the command either way, and quotes the last lines of an output that ends before a match.
 func follow(match func(line string) bool, args ...string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
 	defer cancel()
