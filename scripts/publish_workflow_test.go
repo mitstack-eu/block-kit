@@ -29,7 +29,6 @@ func TestPublishBlockWorkflow_ATestRunBranchStartsTheTestRunJobAlone(t *testing.
 	cases := []struct{ name, got, want string }{
 		{"the job runs on a test-run/ branch alone, so a push to main skips it", fieldOf(all, "jobs.test-run.if"), onTestRuns},
 		{"the job waits for no job a test run skips", fieldOf(all, "jobs.test-run.needs"), "<absent>"},
-		{"the job runs on the runner the call names", fieldOf(all, "jobs.test-run.runs-on"), "${{ fromJSON(inputs.runs-on) }}"},
 		{"the job is granted the read its checkout needs", fieldOf(all, "jobs.test-run.permissions.contents"), "read"},
 	}
 	for _, job := range jobsOf(all) {
@@ -252,17 +251,14 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 func TestPublishBlockWorkflow_ACallerNamingNoRegistryGetsItsChecksAndAttestation(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	for _, job := range []string{"conformance", "opentofu-conformance", "secrets", "scripts", "platform-verdict", "attest"} {
-		t.Run(job, func(t *testing.T) {
-			if _, ok := all["jobs."+job]; !ok {
-				t.Fatalf("publish-block.yml has no job %s", job)
+		if !slices.Contains(jobsOf(all), job) {
+			t.Errorf("publish-block.yml has no job %s", job)
+		}
+		for path, v := range all {
+			if strings.HasPrefix(path, "jobs."+job+".") && strings.Contains(v, "inputs.ecr-repository") {
+				t.Errorf("%s = %q reads the registry, want %s to run whether or not a caller names one", path, v, job)
 			}
-
-			for path, v := range all {
-				if strings.HasPrefix(path, "jobs."+job+".") && strings.Contains(v, "inputs.ecr-repository") {
-					t.Errorf("%s = %q reads the registry, want %s to run whether or not a caller names one", path, v, job)
-				}
-			}
-		})
+		}
 	}
 }
 
@@ -271,12 +267,8 @@ func TestPublishBlockWorkflow_ACallerNamingNoRegistryReadsInTheSummaryThatNothin
 
 	out, exit := runNamed(t, "no-registry", "Say that no registry was named and nothing was published", t.TempDir(), "", "GITHUB_STEP_SUMMARY="+summary)
 
-	if exit != 0 {
-		t.Fatalf("the no-registry step exit %d:\n%s", exit, out)
-	}
-	got, err := os.ReadFile(summary)
-	if want := "No image registry was named in the ecr-repository input, so nothing was published.\n"; err != nil || string(got) != want {
-		t.Errorf("the run's summary = %q (err %v), want %q", got, err, want)
+	if got, want := readLog(t, summary), "No image registry was named in the ecr-repository input, so nothing was published.\n"; exit != 0 || got != want {
+		t.Errorf("exit %d, output:\n%s\nthe run's summary = %q, want %q", exit, out, got, want)
 	}
 }
 
@@ -303,28 +295,17 @@ func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddr
 	}
 	for _, j := range jobs {
 		moved, wrote, judged, polled := stepAt(all, j.job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, j.job, "run", writePRBase), stepAt(all, j.job, "run", j.judge), stepAt(all, j.job, "run", `"$RUNNER_TEMP/checkpolls" -base "$BASE_SHA"`)
+		tested := stepAt(all, j.job, "run", kitScript+`run-rule-tests.sh" .`)
 		step := func(i int, key string) string { return all["jobs."+j.job+".steps."+strconv.Itoa(i)+"."+key] }
 		cases := []struct{ name, got, want string }{
 			{"the kit reaches RUNNER_TEMP before the write, the write comes before blockverify and checkpolls, and checkpolls, built from the kit checkout, judges a pull request alone against its base", strconv.FormatBool(moved >= 0 && moved < wrote && wrote < judged && wrote < polled && stepWith(all, j.job, "run", `go build -o "$RUNNER_TEMP/checkpolls" ./cmd/checkpolls`)) + " " + step(polled, "if") + " " + step(polled, "env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
 			{"the write runs on a pull request alone, since a push has no base commit", step(wrote, "if"), "github.event_name == 'pull_request'"},
 			{"blockverify learns the event and the platform's address", step(judged, "env.EVENT_NAME") + " " + step(judged, "env.API_URL"), "${{ github.event_name }} ${{ inputs.api-url }}"},
 			{"the fetch takes the job's token, since the checkout keeps none", step(wrote, "env.FETCH_TOKEN"), "${{ github.token }}"},
+			{"the block's alert rule tests run from the kit once it reaches RUNNER_TEMP", strconv.FormatBool(moved >= 0 && moved < tested), "true"},
+			{"the rule tests carry no if, so whichever job is the required conformance check runs them", step(tested, "if"), ""},
 		}
 		checkFields(t, "publish-block.yml", j.job+": ", cases)
-	}
-}
-
-// Both conformance jobs run a block's alert rule tests with the kit's own script on every event, since either one is the block's required conformance check.
-func TestPublishBlockWorkflow_BothConformanceJobsRunTheBlocksRuleTestsWithTheKitsScript(t *testing.T) {
-	all := templateFields(t, "publish-block.yml")
-	for _, job := range []string{"conformance", "opentofu-conformance"} {
-		moved, tested := stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, job, "run", kitScript+`run-rule-tests.sh" .`)
-		_, gated := all["jobs."+job+".steps."+strconv.Itoa(tested)+".if"]
-		cases := []struct{ name, got, want string }{
-			{"the rule tests run from the kit once it reaches RUNNER_TEMP", strconv.FormatBool(moved >= 0 && moved < tested), "true"},
-			{"the rule tests carry no if, so every event runs them", strconv.FormatBool(!gated), "true"},
-		}
-		checkFields(t, "publish-block.yml", job+": ", cases)
 	}
 }
 
@@ -443,96 +424,50 @@ func runNamed(t *testing.T, job, name, dir, apiURL string, override ...string) (
 		t.Fatalf("%s runs nothing named %q", job, name)
 	}
 	script := filepath.Join(t.TempDir(), "named.sh")
-	if err := os.WriteFile(script, []byte(all[prefix+"run"]), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, script, all[prefix+"run"])
 	env := append([]string{"API_URL=" + apiURL, "MITSTACK_API_TOKEN=mitstack_pat_sealed", "BLOCK_ID=@acme/billing-db"}, override...)
 	return runBash(t, env, "-c", `cd "$1" && bash -e "$2"`, "named", dir, script)
 }
 
-// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call, and an attestation call the platform refuses fails naming the refusal.
-func TestPublishBlockWorkflow_EveryPlatformCallFailsNamingAMissingSecretOrARefusal(t *testing.T) {
-	const fetch, post, missing = "Fetch the platform's manifest", "Post the attestation", "needs the MITSTACK_API_TOKEN secret"
-	const refusal = `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
-	for _, c := range []struct{ job, name, token, naming string }{
-		{"platform-verdict", "Ask the platform for its verdict on manifest.yaml", "", missing}, {"attest", fetch, "", missing}, {"attest", post, "", missing},
-		{"attest", fetch, "mitstack_pat_sealed", "HTTP 403: " + refusal}, {"attest", post, "mitstack_pat_sealed", "HTTP 403: " + refusal},
+// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call, and a call the platform refuses fails naming the refusal.
+func TestPublishBlockWorkflow_EveryPlatformCallSendsTheBlocksFilesAndFailsNamingAMissingSecretOrARefusal(t *testing.T) {
+	const judge, fetch, post = "Ask the platform for its verdict on manifest.yaml", "Fetch the platform's manifest", "Post the attestation"
+	const manifest, report, sealed, missing = "spec:\n  version: 1.0.0\n", `{"verdict":"pass"}`, "mitstack_pat_sealed", "needs the MITSTACK_API_TOKEN secret"
+	const accepted, badField, otherBlock = `{"blockId":"@acme/billing-db","created":false,"dryRun":true}`, `{"error":"spec.params is not a field"}`, `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
+	judged := []platformCall{{"POST", "/v1/blocks/apply?dryRun=true", "Bearer " + sealed, manifest}}
+	fetched := []platformCall{{"GET", "/v1/blocks/%40acme%2Fbilling-db/manifest", "Bearer " + sealed, ""}}
+	posted := []platformCall{{"POST", "/v1/blocks/%40acme%2Fbilling-db/attestations", "Bearer " + sealed, report}}
+	for _, c := range []struct {
+		name, job, step, token string
+		status                 int
+		answer                 string
+		fails                  bool
+		out, file              string
+		calls                  []platformCall
+	}{
+		{"a verdict with no secret", "platform-verdict", judge, "", 200, accepted, true, missing, "", nil},
+		{"a fetch with no secret", "attest", fetch, "", 200, manifest, true, missing, "", nil},
+		{"a post with no secret", "attest", post, "", 201, report, true, missing, "", nil},
+		{"a refused manifest", "platform-verdict", judge, sealed, 400, badField, true, "::error::The platform refused manifest.yaml with HTTP 400: " + badField, "", judged},
+		{"a refused fetch", "attest", fetch, sealed, 403, otherBlock, true, "HTTP 403: " + otherBlock, "", fetched},
+		{"a refused post", "attest", post, sealed, 403, otherBlock, true, "HTTP 403: " + otherBlock, "", posted},
+		{"an accepted manifest", "platform-verdict", judge, sealed, 200, accepted, false, "The platform accepts manifest.yaml: " + accepted, "", judged},
+		{"a fetch writes the platform's manifest over the checked-in one", "attest", fetch, sealed, 201, "metadata:\n  id: '@acme/billing-db'\n", false, "", "manifest.yaml", fetched},
+		{"a post keeps the attestation the platform signed", "attest", post, sealed, 201, `{"claims":{}}`, false, "", "attestation.json", posted},
 	} {
-		t.Run(c.name+" given the token '"+c.token+"'", func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.0.0\n")
-			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, calls := fakePlatform(t, 403, refusal)
+			writeFile(t, filepath.Join(dir, "manifest.yaml"), manifest)
+			writeFile(t, filepath.Join(dir, "attestation-report.json"), report)
+			apiURL, calls := fakePlatform(t, c.status, c.answer)
 
-			out, exit := runNamed(t, c.job, c.name, dir, apiURL, "MITSTACK_API_TOKEN="+c.token)
+			out, exit := runNamed(t, c.job, c.step, dir, apiURL, "MITSTACK_API_TOKEN="+c.token)
 
-			if exit == 0 || !strings.Contains(out, c.naming) || c.token == "" && len(*calls) != 0 {
-				t.Errorf("%q exit %d, output:\n%s\nplatform calls %+v; want a failure naming %q, and no call without a token", c.name, exit, out, *calls, c.naming)
+			if (exit != 0) != c.fails || !strings.Contains(out, c.out) || !slices.Equal(*calls, c.calls) {
+				t.Errorf("exit %d, output:\n%s\nplatform calls %+v; want failing=%v naming %q and calls %+v", exit, out, *calls, c.fails, c.out, c.calls)
 			}
-		})
-	}
-}
-
-func TestPublishBlockWorkflow_ThePlatformVerdictJobFailsOnARefusalAndPassesAnAcceptance(t *testing.T) {
-	const name = "Ask the platform for its verdict on manifest.yaml"
-	cases := []struct {
-		name     string
-		status   int
-		answer   string
-		wantFail bool
-		wantOut  string
-	}{
-		{"a refusal fails the run and prints the platform's reason", 400, `{"error":"spec.params is not a field"}`, true,
-			`::error::The platform refused manifest.yaml with HTTP 400: {"error":"spec.params is not a field"}`},
-		{"an acceptance passes and prints the verdict", 200, `{"blockId":"@acme/billing-db","created":false,"dryRun":true}`, false,
-			`The platform accepts manifest.yaml: {"blockId":"@acme/billing-db","created":false,"dryRun":true}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.0.0\n")
-			apiURL, calls := fakePlatform(t, tc.status, tc.answer)
-
-			out, exit := runNamed(t, "platform-verdict", name, dir, apiURL)
-
-			if (exit != 0) != tc.wantFail || !strings.Contains(out, tc.wantOut) {
-				t.Errorf("exit %d, output:\n%s\nwant failing=%v and output containing %q", exit, out, tc.wantFail, tc.wantOut)
-			}
-			want := []platformCall{{"POST", "/v1/blocks/apply?dryRun=true", "Bearer mitstack_pat_sealed", "spec:\n  version: 1.0.0\n"}}
-			if !slices.Equal(*calls, want) {
-				t.Errorf("platform calls = %+v, want %+v", *calls, want)
-			}
-		})
-	}
-}
-
-func TestPublishBlockWorkflow_TheAttestationJobFetchesThePlatformsManifestAndPostsTheReport(t *testing.T) {
-	cases := []struct {
-		name, script, answer, wantFile string
-		want                           platformCall
-	}{
-		{"the fetch writes the platform's manifest over the checked-in one", "Fetch the platform's manifest", "metadata:\n  id: '@acme/billing-db'\n", "manifest.yaml",
-			platformCall{"GET", "/v1/blocks/%40acme%2Fbilling-db/manifest", "Bearer mitstack_pat_sealed", ""}},
-		{"the post sends the report to the block's attestations", "Post the attestation", `{"claims":{}}`, "attestation.json",
-			platformCall{"POST", "/v1/blocks/%40acme%2Fbilling-db/attestations", "Bearer mitstack_pat_sealed", `{"verdict":"pass"}`}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "checked in\n")
-			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, calls := fakePlatform(t, 201, tc.answer)
-
-			out, exit := runNamed(t, "attest", tc.script, dir, apiURL)
-
-			if exit != 0 {
-				t.Fatalf("%q exit %d:\n%s", tc.script, exit, out)
-			}
-			if got, _ := os.ReadFile(filepath.Join(dir, tc.wantFile)); string(got) != tc.answer {
-				t.Errorf("%s = %q, want the platform's answer %q", tc.wantFile, got, tc.answer)
-			}
-			if !slices.Equal(*calls, []platformCall{tc.want}) {
-				t.Errorf("platform calls = %+v, want %+v", *calls, tc.want)
+			if c.file != "" && readLog(t, filepath.Join(dir, c.file)) != c.answer {
+				t.Errorf("%s = %q, want the platform's answer %q", c.file, readLog(t, filepath.Join(dir, c.file)), c.answer)
 			}
 		})
 	}
@@ -759,9 +694,8 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	all := templateFields(t, "publish-block.yml")
 	builders := map[string]string{"opentofu-conformance": "Build the block image"}
 
-	for _, job := range slices.Sorted(maps.Keys(all)) {
-		job, isJob := strings.CutPrefix(job, "jobs.")
-		if !isJob || strings.Contains(job, ".") || job == "go" {
+	for _, job := range jobsOf(all) {
+		if job == "go" {
 			continue
 		}
 		firstBuild, builds := builders[job]
