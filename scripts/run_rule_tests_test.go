@@ -84,14 +84,7 @@ func TestRunRuleTests(t *testing.T) {
 
 			out, exit := runBash(t, nil, "run-rule-tests.sh", repo)
 
-			if exit != c.exit {
-				t.Errorf("run-rule-tests.sh exit = %d; want %d\n%s", exit, c.exit, out)
-			}
-			for _, want := range c.naming {
-				if !strings.Contains(out, want) {
-					t.Errorf("run-rule-tests.sh output does not name %q:\n%s", want, out)
-				}
-			}
+			wantNaming(t, "run-rule-tests.sh", out, exit, c.exit, c.naming...)
 			if changed := git(t, repo, "status", "--porcelain"); changed != "" {
 				t.Errorf("run-rule-tests.sh left the block's tree changed, which blockverify and the image build read next:\n%s", changed)
 			}

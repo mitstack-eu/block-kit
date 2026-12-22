@@ -683,10 +683,10 @@ func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publ
 	return out, exit, github
 }
 
-// harborSteps are the publish job's steps that touch Harbor, in the order they run.
-var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest ECR holds", "End the run's Harbor login"}
+// harborSteps are the steps that touch Harbor: publish's four in the order they run, then the no-registry job's refusal.
+var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest ECR holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no ECR repository"}
 
-// A caller naming no Harbor registry runs none of these steps, under the grants publish had before, and no other job, test-run included, touches Harbor. After a failed step only the logout runs, so a release Harbor was asked for and does not hold gets no record and no release tag.
+// Only a caller naming a Harbor input runs any of these steps, and no other step or job, test-run included, touches Harbor, so a failed login or copy stops every later step but the logout.
 func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePublishJob(t *testing.T) {
 	const named, loginInputs = "inputs.harbor-registry != ''", " openbao-jwt ${{ inputs.harbor-login-address }} ${{ inputs.harbor-registry }}"
 	all := templateFields(t, "publish-block.yml")
@@ -701,7 +701,8 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
 		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
 		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
-		{"the login and the copy run for a caller naming Harbor", step(1, "if") + " | " + step(2, "if"), named + " | " + named},
+		{"a call naming any Harbor input and no ECR repository is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
+		{"the login and the copy run for a caller naming Harbor, and the copy ends when the registry stalls", step(1, "if") + " | " + step(2, "if") + " | " + step(2, "timeout-minutes"), named + " | " + named + " | 10"},
 		{"the login is the kit's action at this workflow's own commit", login(1), "$/scripts/registry-login login" + loginInputs},
 		{"the logout runs after a failed or cancelled step too", step(3, "if"), "always() && " + named},
 		{"the logout ends the login this run opened", login(3), "$/scripts/registry-login logout" + loginInputs},
@@ -716,8 +717,8 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 	for _, job := range jobsOf(all) {
 		for _, fields := range jobSteps(all, job) {
 			for key, v := range fields {
-				if touches.MatchString(v) && (job != "publish" || !slices.Contains(harborSteps, fields["name"])) {
-					t.Errorf("jobs.%s step %q %s = %q touches Harbor outside publish's Harbor steps", job, fields["name"], key, v)
+				if i := slices.Index(harborSteps, fields["name"]); touches.MatchString(v) && (i < 0 || job != "publish" && (i != 4 || job != "no-registry")) {
+					t.Errorf("jobs.%s step %q %s = %q touches Harbor outside the Harbor steps", job, fields["name"], key, v)
 				}
 			}
 			if job == "publish" && fields["name"] != harborSteps[3] && (outlivesAFailure.MatchString(fields["if"]) || fields["continue-on-error"] != "") {
@@ -725,6 +726,12 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 			}
 		}
 	}
+}
+
+func TestPublishBlockWorkflow_AHarborRegistryBesideNoECRRepositoryFailsTheRun(t *testing.T) {
+	out, exit := runNamed(t, "no-registry", harborSteps[4], t.TempDir(), "")
+
+	wantNaming(t, harborSteps[4], out, min(exit, 1), 1, "::error::", "ecr-repository is empty")
 }
 
 func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t *testing.T) {
@@ -746,7 +753,7 @@ func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t
 	}
 }
 
-// The step runs the template's own copy-image.sh against a crane that answers what Harbor holds before the copy and after it.
+// The copy passes only where Harbor holds the digest ECR holds, and a Harbor tag naming another digest is never moved.
 func TestPublishBlockWorkflow_TheCopyPassesOnlyWhereHarborHoldsTheDigestECRHolds(t *testing.T) {
 	const from, to = "ecr.example.test/billing-db", "registry.example.test/shop/billing-db:v1.2.0"
 	ours, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
