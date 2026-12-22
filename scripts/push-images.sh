@@ -48,12 +48,11 @@ refused_to_anonymous() {
 
 main() {
   [ "$#" -eq 5 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>" >&2; exit 2; }
-  local dir="$1" registry="${2%/}" login="$3" tag="$4" identity="$5" crane cosign tar name built existing ref pushed status=0 digests='{}' err
+  local dir="$1" registry="${2%/}" login="$3" tag="$4" identity="$5" crane cosign tar name built existing ref pushed status=0 digests='{}'
   known_login "$login" || exit 2
   crane=$(template_tool crane) || exit 1
   cosign=$(template_tool cosign) || exit 1
   registry_login "$crane" "$registry" "$login" || exit 1
-  err=$(mktemp)
   for tar in "$dir"/*.tar; do
     [ -f "$tar" ] || { echo "FAIL: $dir holds no image tarball, so no image passed its gates"; exit 1; }
     name=$(basename "$tar" .tar)
@@ -67,7 +66,11 @@ main() {
       status=1
       continue
     fi
-    if existing=$("$crane" digest "$ref" 2>"$err"); then
+    if ! existing=$(tag_digest "$crane" "$ref"); then
+      echo "FAIL: $name: whether $ref exists cannot be read: $existing"
+      status=1
+      continue
+    elif [ -n "$existing" ]; then
       if [ "$existing" != "$built" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing"; then
         echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
         built=$existing
@@ -78,10 +81,6 @@ main() {
       else
         echo "ok: $ref already names $built"
       fi
-    elif ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|status code 404\b' "$err"; then
-      echo "FAIL: $name: whether $ref exists cannot be read: $(cat "$err")"
-      status=1
-      continue
     elif ! pushed=$("$crane" push "$tar" "$ref") || [ "${pushed##*@}" != "$built" ]; then
       echo "FAIL: $name: pushing $ref failed or pushed another digest (${pushed:-nothing})"
       status=1
@@ -93,7 +92,6 @@ main() {
     fi
     digests=$(jq -c --arg n "$name" --arg r "$registry/$name@$built" '. + {($n): $r}' <<<"$digests")
   done
-  rm -f "$err"
   printf '%s\n' "$digests"
   [ -z "${GITHUB_OUTPUT:-}" ] || printf 'digests=%s\n' "$digests" >> "$GITHUB_OUTPUT"
   exit "$status"

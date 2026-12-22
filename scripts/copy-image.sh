@@ -19,8 +19,6 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
 readonly BY_DIGEST='^[^@[:space:]]+@sha256:[0-9a-f]{64}$'
-# Registries word a missing tag or repository differently, and Harbor's NOT_FOUND is no code of the OCI specification.
-readonly ABSENT='MANIFEST_UNKNOWN|NAME_UNKNOWN|NOT_FOUND|status code 404\b'
 
 fail() {
   echo "FAIL: $*"
@@ -36,19 +34,17 @@ main() {
   fi
   digest=${source##*@}
   crane=$(template_tool crane) || exit 1
-  err=$(mktemp) || exit 1
-  trap 'rm -f "$err"' EXIT
 
-  if held=$("$crane" digest "$target" 2>"$err"); then
+  held=$(tag_digest "$crane" "$target") || fail "whether $target exists cannot be read: $held"
+  if [ -n "$held" ]; then
     [ "$held" = "$digest" ] || fail "$target already names $held, not $digest; moving it is refused"
     echo "ok: $target already names $digest"
     return 0
   fi
-  grep -qE "$ABSENT" "$err" || fail "whether $target exists cannot be read: $(cat "$err")"
 
   # crane writes the tag after every layer, so a copy that stops part way leaves no tag.
   "$crane" copy "$source" "$target" || fail "copying $source to $target failed"
-  held=$("$crane" digest "$target" 2>"$err") || fail "the digest $target names after the copy cannot be read: $(cat "$err")"
+  held=$("$crane" digest "$target") || fail "the digest $target names after the copy cannot be read"
   [ "$held" = "$digest" ] || fail "$target names $held after the copy, not $digest as $source does"
   echo "ok: $target names $digest, as $source does"
 }

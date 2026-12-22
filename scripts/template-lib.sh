@@ -143,6 +143,20 @@ registry_login() {
   return "$status"
 }
 
+# tag_digest prints the digest <ref> names, or nothing where the registry holds no such tag or repository, and
+# fails printing the registry's answer where that cannot be read.
+tag_digest() {
+  local crane="$1" ref="$2" err status=0
+  err=$(mktemp) || return 1
+  # Registries word a missing tag or repository differently, and Harbor's NOT_FOUND is no code of the OCI specification.
+  if ! "$crane" digest "$ref" 2>"$err" && ! grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN|NOT_FOUND|status code 404\b' "$err"; then
+    cat "$err"
+    status=1
+  fi
+  rm -f "$err"
+  return "$status"
+}
+
 # A keyless signature from a GitHub Actions run carries a certificate this issuer granted.
 readonly SIGNER_ISSUER=https://token.actions.githubusercontent.com
 
