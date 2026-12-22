@@ -17,6 +17,10 @@ The steps are easy to get subtly wrong, and a copy that forgets the revoke
 leaves a login alive. So block-kit holds them once, and every workflow calls
 the same action.
 
+A block that publishes through `publish-block.yml` calls no action itself. It
+names its registry in that workflow's inputs, as [Publishing to a Harbor
+registry too](block-checks.md#publishing-to-a-harbor-registry-too) explains.
+
 ## How it works
 
 The action runs in two steps of your job, `login` before the push and `logout`

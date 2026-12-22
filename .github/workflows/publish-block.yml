@@ -120,6 +120,17 @@
 # record, posts the same one. A caller that names no platform gets no such
 # step.
 #
+# A caller that names a Harbor registry in `harbor-registry`, with its
+# repository and login address in the two inputs beside it, gets each version
+# in Harbor beside ECR, under one digest. `publish` logs in with the run's own
+# identity before it gives ECR a version tag, so a refused login releases
+# no version in either registry, and it logs out whatever the run ended with. It
+# copies the image ECR holds by its digest and fails when Harbor reports
+# another one. The record, the release tag and the post come after that, so
+# none is made for an image Harbor was asked to hold and does not. The version
+# then stays in ECR without a record, which a rerun of the failed jobs
+# completes. A caller that names no Harbor registry gets none of these steps.
+#
 # Every event judges the block's image with the template's image gates, which
 # refuse an exception for a finding that has a fixed version. A Go block's
 # image is built, judged, pushed by its commit and signed by the template, the
@@ -193,6 +204,23 @@ on:
       # The platform the publish job posts each release's signed record to,
       # such as https://api.mitstack.dev. Empty posts nothing.
       record-api-url:
+        required: false
+        type: string
+        default: ''
+      # The Harbor registry that holds each version beside ECR, as host or
+      # host:port. Empty copies nothing to Harbor.
+      harbor-registry:
+        required: false
+        type: string
+        default: ''
+      # The repository in that registry, as <project>/<name>.
+      harbor-repository:
+        required: false
+        type: string
+        default: ''
+      # The address of the OpenBao that logs a run in to that registry, as
+      # https://host or https://host:port.
+      harbor-login-address:
         required: false
         type: string
         default: ''
@@ -940,6 +968,25 @@ jobs:
       ECR_REPOSITORY: ${{ inputs.ecr-repository }}
       BLOCK_ID: ${{ inputs.block-id }}
     steps:
+      # A call that left one input out would otherwise publish to ECR alone
+      # and end green.
+      - name: Refuse a Harbor registry named by only some of its inputs
+        if: inputs.harbor-registry != '' || inputs.harbor-repository != '' || inputs.harbor-login-address != ''
+        env:
+          HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
+          HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
+          HARBOR_LOGIN_ADDRESS: ${{ inputs.harbor-login-address }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            echo "::error::$1. A Harbor registry is named by harbor-registry, harbor-repository and harbor-login-address together, so nothing is published" >&2
+            exit 1
+          }
+          [ -n "$HARBOR_REGISTRY" ] || refuse "the input harbor-registry is empty"
+          [ -n "$HARBOR_REPOSITORY" ] || refuse "the input harbor-repository is empty"
+          [ -n "$HARBOR_LOGIN_ADDRESS" ] || refuse "the input harbor-login-address is empty"
+          [[ $HARBOR_REPOSITORY =~ ^[a-z0-9._-]+(/[a-z0-9._-]+)+$ ]] || refuse "the input harbor-repository '$HARBOR_REPOSITORY' is not <project>/<name>"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
@@ -1074,6 +1121,19 @@ jobs:
           TAG: ${{ steps.existing.outputs.tag }}
         run: bash "$RUNNER_TEMP/block-kit/scripts/release-tag.sh" check "$TAG"
 
+      # The login comes before the version tag, so a run Harbor's OpenBao does
+      # not admit fails with the version in neither registry. $/ names the
+      # action in this repository at this workflow's own commit, never a file
+      # of the block's.
+      - name: Log in to Harbor for this run alone
+        if: inputs.harbor-registry != ''
+        uses: $/scripts/registry-login
+        with:
+          mode: login
+          method: openbao-jwt
+          login-address: ${{ inputs.harbor-login-address }}
+          registry: ${{ inputs.harbor-registry }}
+
       # The template pushed the image under this commit's sha tag only once
       # every gate passed, and signed it. The version tag goes on that digest
       # only where the signature verifies as the template's at this release.
@@ -1135,6 +1195,25 @@ jobs:
           fi
           echo "::error::the image this run was handed is not the one published as ${published}, so its verdict cannot be signed for that image. Re-run only the failed jobs of the run that pushed it, while GitHub keeps that run's block-release artifact, or release a new version." >&2
           exit 1
+
+      # Every step that records or announces the release comes after this one,
+      # so none runs for an image Harbor was asked to hold and does not.
+      - name: Copy the image to Harbor under the digest ECR holds
+        if: inputs.harbor-registry != ''
+        env:
+          HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
+          HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
+          TAG: ${{ steps.existing.outputs.tag }}
+        run: bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$REGISTRY/$ECR_REPOSITORY@$IMAGE_DIGEST" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:$TAG"
+
+      - name: End the run's Harbor login
+        if: always() && inputs.harbor-registry != ''
+        uses: $/scripts/registry-login
+        with:
+          mode: logout
+          method: openbao-jwt
+          login-address: ${{ inputs.harbor-login-address }}
+          registry: ${{ inputs.harbor-registry }}
 
       # kit-ref names the kit that BUILT the tools above, not the one this
       # block compiles against, so the record's kitVersion comes from the

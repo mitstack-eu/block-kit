@@ -364,6 +364,10 @@ summary:
 No image registry was named in the ecr-repository input, so nothing was published.
 ```
 
+A block named in `ecr-repository` can go to a second registry as well, as
+[Publishing to a Harbor registry too](#publishing-to-a-harbor-registry-too)
+explains.
+
 The `conformance` job of `publish-block.yml` runs on every event your CI
 calls it for. It runs your tests and `blockverify --standalone`, which judges
 your block's directory on its own, and on a pull request it also runs
@@ -516,6 +520,46 @@ each push to `main` that workflow does three things with the token:
 2. It runs `blockverify --standalone --json .` into `report.json`.
 3. It posts the report to `POST https://api.mitstack.dev/v1/blocks/{id}/attestations`,
    and the platform signs a passing report as the block's attestation.
+
+### Publishing to a Harbor registry too
+
+A block named in `ecr-repository` can also publish each version to a Harbor
+registry, beside ECR. Name that registry in three inputs, which you pass
+together. A run given only some of them fails before it publishes a version,
+and a call that names none of them publishes to ECR alone.
+
+| Input | Where its value comes from | Example |
+|---|---|---|
+| `harbor-registry` | The registry's `registryHost` output, as `host` or `host:port` | `registry.example.com` |
+| `harbor-repository` | The Harbor project your repository may push to, a slash, and the image's name | `shop/billing-db` |
+| `harbor-login-address` | The registry's `loginAddress` output, the address of the OpenBao secret store that logs a run in | `https://openbao.example.com` |
+
+```yaml
+    with:
+      ecr-repository: billing-db
+      harbor-registry: registry.example.com
+      harbor-repository: shop/billing-db
+      harbor-login-address: https://openbao.example.com
+```
+
+No registry key is stored in GitHub. The `publish` job logs in with the run's
+own identity and logs out when it ends, also after a failure or a cancelled
+run, as [Logging a run in to a registry](registry-login.md) explains. Your call
+grants nothing more than before, since `publish` already needs
+`id-token: write` to reach ECR.
+
+Both registries hold a version under one digest, the hash that names an image's
+exact content. The job copies the image ECR holds to the tag `v<version>` in
+Harbor, reads back the digest Harbor reports, and fails when the two differ.
+The signed build record, the release tag and the post to the platform all come
+after that check.
+
+| What went wrong | What the run leaves, and what to do |
+|---|---|
+| Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
+| The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
+| The copy to Harbor failed or was cancelled | ECR holds the version with no build record and no release tag. Re-run only the failed jobs, which find the version in ECR and copy it |
+| Harbor's tag already names another digest | The tag is not moved. Release a new version |
 
 ### Running chosen Go tests on a branch of your block
 
