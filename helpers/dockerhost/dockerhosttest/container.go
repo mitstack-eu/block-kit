@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +19,9 @@ import (
 
 // dockerTimeout bounds one docker command and one wait, long enough for an image pull and a database's first setup.
 const dockerTimeout = 4 * time.Minute
+
+// quotedLines is how many of a command's or container's last lines a failure shows.
+const quotedLines = 40
 
 // Container is a service a Database rendered, run for real through the docker CLI, for a block's tests of its engine.
 type Container struct {
@@ -63,7 +65,7 @@ func Create(t testing.TB, s dockerhost.ComposeService, network string, env ...st
 	c.Must(createArgs(c.Name, s, network, env)...)
 	t.Cleanup(func() {
 		if t.Failed() {
-			logs, _ := Docker(nil, "logs", "--tail", "40", c.Name)
+			logs, _ := Docker(nil, "logs", "--tail", fmt.Sprint(quotedLines), c.Name)
 			t.Logf("%s's last lines:\n%s", c.Name, logs)
 		}
 	})
@@ -138,13 +140,13 @@ func (c Container) WaitHealthy() {
 	}
 	found, err := follow(func(line string) bool { return strings.TrimSpace(line) == "health_status: healthy" },
 		"events", "--since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()),
-		"--filter", "container="+c.Name, "--filter", "event=health_status", "--format", "{{.Status}}")
+		"--filter", "container="+c.Name, "--filter", "event=health_status", "--format", "{{.Action}}")
 	if !found {
 		c.t.Fatalf("%s never read healthy: %v", c.Name, err)
 	}
 }
 
-// follow runs a docker command that streams lines until one matches or the timeout ends it, and ends the command either way.
+// follow runs a docker command that streams lines until one matches or the timeout ends it, ends the command either way, and quotes the last lines of an output that ends before a match.
 func follow(match func(line string) bool, args ...string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
 	defer cancel()
@@ -166,10 +168,13 @@ func follow(match func(line string) bool, args ...string) (bool, error) {
 	}()
 	lines := bufio.NewScanner(r)
 	lines.Buffer(nil, 1<<20)
+	var last []string
 	for lines.Scan() {
 		if match(lines.Text()) {
 			return true, nil
 		}
+		last = append(last, lines.Text())
+		last = last[max(0, len(last)-quotedLines):]
 	}
 	switch {
 	case lines.Err() != nil:
@@ -177,7 +182,7 @@ func follow(match func(line string) bool, args ...string) (bool, error) {
 	case ctx.Err() != nil:
 		return false, fmt.Errorf("no line matched within %s", dockerTimeout)
 	}
-	return false, errors.New("the output ended before a line matched")
+	return false, fmt.Errorf("the output ended before a line matched, and docker %s printed last:\n%s", args[0], strings.Join(last, "\n"))
 }
 
 // Exec runs line through a shell in the container, as the host runs a backup file's line, and fails the test on an error.
