@@ -25,6 +25,8 @@ type hosted struct {
 	landed  []string
 	reports observe.NodeReportsAPI
 	now     time.Time
+	// maxBackupAge is the MaxAge of its FinalBackup.
+	maxBackupAge time.Duration
 }
 
 func (h hosted) fileRequest() string { return appPath(h.app, h.block+requestSuffix) }
@@ -118,7 +120,7 @@ func (h hosted) remove(ctx context.Context, d contract.Desired, repo *hostRepo, 
 func (h hosted) finalBackup(repo *hostRepo, snap snapshot) FinalBackup {
 	p := h.fileRequest()
 	return FinalBackup{
-		App: h.app, Block: h.block, Kept: h.what, Now: h.now,
+		App: h.app, Block: h.block, Kept: h.what, Now: h.now, MaxAge: h.maxBackupAge,
 		Held: func(ctx context.Context) (string, error) {
 			if !snap.paths[p] {
 				return "", nil

@@ -1640,6 +1640,14 @@ nothing. While the host has not uploaded it, the error is a `handler.Wait`. A
 failed run, or a host that takes no backups, gives an error naming why and
 nothing may be removed.
 
+Set `MaxAge` so that a removal tried again later loses nothing. Say someone
+removes a block, the host uploads the backup, and the removal then stops
+before it takes the data. The block keeps running, and a second try days later
+would find that old backup and accept it. With `MaxAge: time.Hour`, `Done`
+asks for a new backup when the uploaded one started over an hour ago, and
+waits for it. Give it longer than a backup takes, since `Done` otherwise never
+finds one new enough. Left out, `Done` accepts an upload of any age.
+
 A lost host can send no node report, so `Done` would wait on one until the
 delete budget ends. The wait ends sooner when the platform has seen the host
 gone itself: its own observer read the host's server absent, and the request
@@ -2011,7 +2019,7 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
 | `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
 | `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
-| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. It leaves a directory another subscription holds as it is |
+| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than an hour after that backup started asks for a new one. It leaves a directory another subscription holds as it is |
 
 `Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
 file names no subscription, since nobody can then tell whose container it is.

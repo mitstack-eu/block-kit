@@ -31,6 +31,8 @@ type Host struct {
 	BackupError  string
 	Volumes      map[string]bool
 	BackupResult string
+	// BackedUpAt is when the reported backup started, the time of the report when zero.
+	BackedUpAt time.Time
 	// Probe is what the report says of the host's copy of the health probe, nil for a host release that copies none.
 	Probe any
 	// Containers overrides, per app, fields of its running container, such as state, health and logs.
@@ -88,6 +90,10 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 	if subID != h.Sub || h.Silent {
 		return nil, nil
 	}
+	backedUpAt := h.BackedUpAt
+	if backedUpAt.IsZero() {
+		backedUpAt = time.Now()
+	}
 	main := h.Main()
 	apps, volumes, runs := map[string]any{}, []any{}, []any{}
 	for path := range main {
@@ -104,7 +110,7 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 		volumes = append(volumes, map[string]any{"app": app, "block": h.Block, "volume": h.Service + "-data", "mounted": true})
 		request := strings.TrimSpace(main[app+"/"+h.Block+".backup-request"])
 		if request != "" && h.BackupResult != "" {
-			runs = append(runs, map[string]any{"app": app, "block": h.Block, "object": app + "/20261102T120000Z-5f1c.age", "result": h.BackupResult, "request": request})
+			runs = append(runs, map[string]any{"app": app, "block": h.Block, "object": app + "/20261102T120000Z-5f1c.age", "result": h.BackupResult, "request": request, "at": backedUpAt.UTC().Format(time.RFC3339)})
 		}
 	}
 	var backupErr any

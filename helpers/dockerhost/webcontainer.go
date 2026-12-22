@@ -19,7 +19,11 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
-const routeFile = "route.caddy"
+const (
+	routeFile = "route.caddy"
+	// webBackupMaxAge leaves a removal time to see the upload in the host's next reports, and must outlast the backup itself.
+	webBackupMaxAge = time.Hour
+)
 
 // WebContainer runs one container with a web address and a kept folder, backed up daily, at most once per Docker host.
 type WebContainer struct {
@@ -99,6 +103,7 @@ func (w WebContainer) hosted(t target) hosted {
 	return hosted{
 		target: t, block: w.Block, container: t.app + "-" + w.Block, what: t.app, kind: w.Kind, reports: w.Reports, now: now,
 		landed: []string{w.fileCompose(), routeFile, w.Block + backupSuffix, reservationFile(w.Block)},
+		maxBackupAge: webBackupMaxAge,
 	}
 }
 
