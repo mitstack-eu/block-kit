@@ -236,21 +236,27 @@ func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t
 	}
 }
 
-func TestWebContainer_RefusesToMoveToAnotherHostSinceItsKeptFolderWouldStayBehind(t *testing.T) {
-	h, w := newWiki(t)
-	d := recordedWiki("notes")
-	d.RecordedResources["wiki"].Identity["repo"] = dockerhosttest.Owner + "/first-host"
+func TestWebContainer_RefusesAnotherHostOrNameSinceItsKeptFolderWouldStayBehind(t *testing.T) {
+	for _, tc := range []struct{ app, heldBy, class, says string }{
+		{app: "notes", heldBy: dockerhosttest.Owner + "/first-host", class: "host-fixed", says: "/first-host"},
+		{app: "renamed", heldBy: dockerhosttest.Repo, class: "name-fixed", says: `keep the name "notes"`},
+	} {
+		h, w := newWiki(t)
+		h.Set(heldBySub("notes", wikiDesired("notes").SubscriptionID))
+		d := recordedWiki(tc.app)
+		d.RecordedResources["wiki"].Identity["repo"] = tc.heldBy
 
-	checked := w.Check(context.Background(), d, wikiAsk("notes"))
-	_, landed := w.Land(context.Background(), d, wikiAsk("notes"))
+		checked := w.Check(context.Background(), d, wikiAsk(tc.app))
+		_, landed := w.Land(context.Background(), d, wikiAsk(tc.app))
 
-	for verb, err := range map[string]error{"Check": checked, "Land": landed} {
-		if refused(err) != "host-fixed" || !strings.Contains(err.Error(), "/first-host") {
-			t.Errorf("%s = %v; want a host-fixed refusal naming the host that keeps the folder", verb, err)
+		for verb, err := range map[string]error{"Check": checked, "Land": landed} {
+			if refused(err) != tc.class || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("%s = %v; want a %s refusal saying %q", verb, err, tc.class, tc.says)
+			}
 		}
-	}
-	if len(h.Writes()) != 0 {
-		t.Errorf("the refused move wrote %v; want nothing", h.Writes())
+		if len(h.Writes()) != 0 {
+			t.Errorf("the refused %s wrote %v; want nothing", tc.class, h.Writes())
+		}
 	}
 }
 
