@@ -1058,7 +1058,7 @@ func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 	var afterTheFiles []string
 	fromHere := regexp.MustCompile(`(^|[\s"'(;|&])\./`)
 	for _, s := range steps[fetched+1:] {
-		if s["uses"] != "" || s["working-directory"] != "" || strings.Contains(s["run"], "go build") || fromHere.MatchString(s["run"]) {
+		if s["uses"] != "" && s["uses"] != "$/scripts/registry-login" || s["working-directory"] != "" || strings.Contains(s["run"], "go build") || fromHere.MatchString(s["run"]) {
 			afterTheFiles = append(afterTheFiles, s.label())
 		}
 	}
@@ -1069,7 +1069,7 @@ func TestWorkflow_TheJobThatSignsRunsNoneOfTheBlocksCode(t *testing.T) {
 		{"the block's files arrive under the name the conformance jobs upload", strings.SplitN(steps[fetched]["uses"], "@", 2)[0] + " " + steps[fetched]["with.name"], "actions/download-artifact block-release"},
 		{"the block's files arrive in the working directory, where the probe and blockprov read them", steps[fetched]["with.path"], ""},
 		{"blockprov is built into RUNNER_TEMP, where no file of the block's can replace it", steps[built]["run"], `go build -o "$RUNNER_TEMP/blockprov" ./verify/blockprov`},
-		{"no step after the block's files arrive runs an action, builds, or runs a file from the directory they land in", strings.Join(afterTheFiles, ", "), ""},
+		{"no step after the block's files arrive runs an action but the kit's own registry login, builds, or runs a file from the directory they land in", strings.Join(afterTheFiles, ", "), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -114,9 +114,7 @@ func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPasse
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runNamed(t, "secrets", name, t.TempDir(), "", "OPENTOFU_ONLY="+c.opentofu, "GO="+c.goResult, "SECURITY="+c.security)
 
-			if (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) {
-				t.Errorf("exit %d, output:\n%s\nwant passing=%v naming %q", exit, out, c.naming == "", c.naming)
-			}
+			wantNaming(t, name, out, min(exit, 1), min(len(c.naming), 1), c.naming)
 		})
 	}
 }
@@ -534,9 +532,7 @@ func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSi
 			out, exit := runNamed(t, "publish", name, t.TempDir(), "", "RUNNER_TEMP="+temp, "ECR_REPOSITORY=mitstack-postgres-db", "DIGESTS="+digests, "TAG=v1.2.0",
 				"WORKFLOW_REF="+c.workflowRef, "GITHUB_ENV="+env, "STUB_EXIT="+c.exit)
 
-			if wantFail := c.naming != ""; (exit != 0) != wantFail || !strings.Contains(out, c.naming) {
-				t.Errorf("exit %d, output:\n%s\nwant failing=%v naming %q", exit, out, wantFail, c.naming)
-			}
+			wantNaming(t, name, out, min(exit, 1), min(len(c.naming), 1), c.naming)
 			if got := readLog(t, calls); got != c.wantCall {
 				t.Errorf("tag-image.sh called with %q; want %q", got, c.wantCall)
 			}
@@ -640,9 +636,7 @@ func TestPublishBlockWorkflow_TheReleaseStepsCutOneTagThatNeverMoves(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			out, exit, github := runReleaseStep(t, tc.step, tag, tc.tags, tc.publisher, tc.refuse)
-			if (exit != 0) != (tc.wantFail != "") || !strings.Contains(out, tc.wantFail) {
-				t.Errorf("%q exit %d, output:\n%s\nwant failing=%v naming %q", tc.step, exit, out, tc.wantFail != "", tc.wantFail)
-			}
+			wantNaming(t, tc.step, out, min(exit, 1), min(len(tc.wantFail), 1), tc.wantFail)
 			if !slices.Equal(github.calls, tc.wantCalls) {
 				t.Errorf("GitHub calls = %q, want %q", github.calls, tc.wantCalls)
 			}
@@ -696,24 +690,21 @@ var harborSteps = []string{"Refuse a Harbor registry named by only some of its i
 func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePublishJob(t *testing.T) {
 	const named, loginInputs = "inputs.harbor-registry != ''", " openbao-jwt ${{ inputs.harbor-login-address }} ${{ inputs.harbor-registry }}"
 	all := templateFields(t, "publish-block.yml")
-	step := func(i int, key string) string {
-		return fieldOf(all, stepOf(all, "publish", "name", harborSteps[i])+key)
-	}
+	step := func(i int, key string) string { return all[stepOf(all, "publish", "name", harborSteps[i])+key] }
 	login := func(i int) string {
 		return strings.Join([]string{step(i, "uses"), step(i, "with.mode"), step(i, "with.method"), step(i, "with.login-address"), step(i, "with.registry")}, " ")
 	}
 	granted := func(job string) string {
-		return strings.Join([]string{fieldOf(all, "jobs."+job+".permissions.contents"), fieldOf(all, "jobs."+job+".permissions.id-token"), fieldOf(all, "jobs."+job+".permissions.actions")}, " ")
+		return fieldOf(all, "jobs."+job+".permissions.contents") + " " + fieldOf(all, "jobs."+job+".permissions.id-token") + " " + fieldOf(all, "jobs."+job+".permissions.actions")
 	}
 	cases := []struct{ name, got, want string }{
-		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
-		{"the login runs for a caller naming Harbor", step(1, "if"), named},
-		{"the login is the kit's action at this workflow's own commit", login(1), "$/scripts/registry-login login" + loginInputs},
-		{"the copy runs for a caller naming Harbor", step(2, "if"), named},
-		{"the logout runs after a failed or cancelled step too", step(3, "if"), "always() && " + named},
-		{"the logout ends the login this run opened", login(3), "$/scripts/registry-login logout" + loginInputs},
 		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
 		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
+		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
+		{"the login and the copy run for a caller naming Harbor", step(1, "if") + " | " + step(2, "if"), named + " | " + named},
+		{"the login is the kit's action at this workflow's own commit", login(1), "$/scripts/registry-login login" + loginInputs},
+		{"the logout runs after a failed or cancelled step too", step(3, "if"), "always() && " + named},
+		{"the logout ends the login this run opened", login(3), "$/scripts/registry-login logout" + loginInputs},
 	}
 	for _, input := range []string{"harbor-registry", "harbor-repository", "harbor-login-address"} {
 		at := "on.workflow_call.inputs." + input
@@ -750,9 +741,7 @@ func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runNamed(t, "publish", harborSteps[0], t.TempDir(), "", "HARBOR_REGISTRY="+c.registry, "HARBOR_REPOSITORY="+c.repository, "HARBOR_LOGIN_ADDRESS="+c.address)
 
-			if (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) {
-				t.Errorf("exit %d, output:\n%s\nwant passing=%v naming %q", exit, out, c.naming == "", c.naming)
-			}
+			wantNaming(t, harborSteps[0], out, min(exit, 1), min(len(c.naming), 1), c.naming)
 		})
 	}
 }
@@ -915,9 +904,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobStopsWhereTheBaseImageJobDidNotSucce
 
 	out, exit := runNamed(t, job, name, t.TempDir(), "", "RESULT=failure")
 
-	if exit == 0 || !strings.Contains(out, "::error::the base image job ended failure") {
-		t.Errorf("exit %d, output:\n%s\nwant the step to fail naming how the base image job ended", exit, out)
-	}
+	wantNaming(t, name, out, min(exit, 1), 1, "::error::the base image job ended failure")
 }
 
 func TestPublishBlockWorkflow_TheOpenTofuJobBuildsOnTheBaseImagesItWasHanded(t *testing.T) {
