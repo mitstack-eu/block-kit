@@ -315,6 +315,10 @@ func TestParseManifest_V1BetaReadsEachFieldAsWritten(t *testing.T) {
 		{"verbConnections reads both lists", lifecycle("    verbConnections:\n      validate: [github]\n      unsubscribe: [github, hetzner]\n"),
 			func(b *contract.BlockManifest) any { return b.Spec.Lifecycle.VerbConnections },
 			&contract.ManifestVerbConnections{Validate: []string{"github"}, Unsubscribe: []string{"github", "hetzner"}}},
+		{"no logFilters reads no declaration", lifecycle(""),
+			func(b *contract.BlockManifest) any { return b.Spec.Lifecycle.LogFilters }, []contract.ManifestLogFilter(nil)},
+		{"logFilters reads each filter's name, description and bounds", lifecycle(tenantLogFilter),
+			func(b *contract.BlockManifest) any { return b.Spec.Lifecycle.LogFilters }, []contract.ManifestLogFilter{tenantFilter}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -424,6 +428,10 @@ func TestParseManifest_V1BetaRefusesAManifestNamingWhatIsWrong(t *testing.T) {
 		{"needsCredentialRefresh: null", lifecycle("    needsCredentialRefresh: null\n"), []string{"spec.lifecycle.needsCredentialRefresh"}},
 		{"an unknown lifecycle key beside needsCredentialRefresh", lifecycle("    needsCredentialRefresh: true\n    bogus: 1\n"),
 			[]string{"spec.lifecycle.bogus"}},
+		{"a log filter with no description", lifecycle(strings.Replace(tenantLogFilter, "        description: The tenant whose lines to read.\n", "", 1)),
+			[]string{"spec.lifecycle.logFilters[0].description is required"}},
+		{"a log filter with no longest length", lifecycle(strings.Replace(tenantLogFilter, "        maxLength: 12\n", "", 1)),
+			[]string{"spec.lifecycle.logFilters[0].maxLength is required"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {

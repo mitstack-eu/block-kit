@@ -3,6 +3,8 @@ package contract_test
 // CheckManifest gives each row of the shared verdict table its verdict, and accepts an http:// endpoint only when the options allow one.
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,6 +101,64 @@ func TestCheckManifest_HoldsSnapshotAndRestoreToTheStateTheManifestDeclares(t *t
 
 			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 				t.Errorf("CheckManifest(%s) refused %q; want a refusal naming %q (empty for accepted)", tc.label, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckManifest_HoldsEachDeclaredLogFilterToItsShapeNamingWhatIsWrong(t *testing.T) {
+	filters := func(n int) []contract.ManifestLogFilter {
+		list := slices.Repeat([]contract.ManifestLogFilter{tenantFilter}, n)
+		for i := range list {
+			list[i].Name = fmt.Sprintf("tenant-%d", i)
+		}
+		return list
+	}
+	edited := func(edit func(f *contract.ManifestLogFilter)) []contract.ManifestLogFilter {
+		f := tenantFilter
+		edit(&f)
+		return []contract.ManifestLogFilter{f}
+	}
+	named := func(name string) []contract.ManifestLogFilter {
+		return edited(func(f *contract.ManifestLogFilter) { f.Name = name })
+	}
+	cases := []struct {
+		name    string
+		filters []contract.ManifestLogFilter
+		naming  string
+	}{
+		{"a filter at each upper bound", []contract.ManifestLogFilter{{Name: strings.Repeat("t", 40), Description: strings.Repeat("d", 240), Pattern: strings.Repeat("a", 256), MaxLength: 256}}, ""},
+		{"ten filters", filters(10), ""},
+		{"eleven filters", filters(11), "at most 10"},
+		{"a name in capitals", named("Tenant"), `"Tenant"`},
+		{"a name holding an underscore", named("tenant_id"), `"tenant_id"`},
+		{"a name of 41 characters", named(strings.Repeat("t", 41)), "40 characters"},
+		{"the common name since", named("since"), `"since"`},
+		{"the common name until", named("until"), `"until"`},
+		{"the common name contains", named("contains"), `"contains"`},
+		{"the common name limit", named("limit"), `"limit"`},
+		{"the common name service", named("service"), `"service"`},
+		{"a blank description", edited(func(f *contract.ManifestLogFilter) { f.Description = strings.Repeat(" ", 20) }), "description"},
+		{"a description of 241 characters", edited(func(f *contract.ManifestLogFilter) { f.Description = strings.Repeat("d", 241) }), "description"},
+		{"a pattern that does not compile", edited(func(f *contract.ManifestLogFilter) { f.Pattern = "a)|(b" }), "does not compile"},
+		{"a pattern of 257 characters", edited(func(f *contract.ManifestLogFilter) { f.Pattern = strings.Repeat("a", 257) }), "pattern"},
+		{"a longest length of zero", edited(func(f *contract.ManifestLogFilter) { f.MaxLength = 0 }), "maxLength"},
+		{"a longest length of 257", edited(func(f *contract.ManifestLogFilter) { f.MaxLength = 257 }), "maxLength"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := parseBeta(t, []byte(betaManifest))
+			b.Metadata.Owner, b.Spec.Description = "acme", "Keeps a fixture block's network."
+			b.Spec.Lifecycle.Operations = []string{"subscribe", "unsubscribe", "logs"}
+			b.Spec.Lifecycle.LogFilters = tc.filters
+
+			err := contract.CheckManifest(b, platformSnapshot(t), contract.CheckOptions{})
+
+			if tc.naming == "" && err != nil {
+				t.Errorf("CheckManifest = %v, want the log filters accepted", err)
+			}
+			if tc.naming != "" && (err == nil || !strings.Contains(err.Error(), "spec.lifecycle.logFilters") || !strings.Contains(err.Error(), tc.naming)) {
+				t.Errorf("CheckManifest = %v, want a refusal of spec.lifecycle.logFilters naming %s", err, tc.naming)
 			}
 		})
 	}
