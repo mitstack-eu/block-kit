@@ -376,6 +376,24 @@ func TestWebContainer_RemoveTakesTheFinalBackupFirstAndThenEveryFile(t *testing.
 	}
 }
 
+func TestWebContainer_RemoveTriedAgainLaterTakesANewFinalBackupOfWhatWasWrittenSince(t *testing.T) {
+	ctx := context.Background()
+	h, w := newWiki(t)
+	landWiki(t, w, "notes")
+	h.Set(map[string]string{"notes/org-wiki.backup-request": "final-1793613000\n"})
+	h.Volumes["notes"], h.BackedUpAt = true, w.Now().Add(-2*time.Hour)
+
+	again := w.Remove(ctx, wikiDesired("notes"))
+	var waits *handler.Waiting
+	if !errors.As(again, &waits) || h.Main()["notes/org-wiki.backup-request"] != "final-1793620800\n" || h.Main()["notes/org-wiki.compose.yaml"] == "" {
+		t.Fatalf("Remove over a final backup two hours old = %v leaving %v; want a wait on a new one, the container kept", again, h.Under("notes"))
+	}
+	h.BackedUpAt = w.Now()
+	if err := w.Remove(ctx, wikiDesired("notes")); err != nil || len(h.Under("notes")) != 0 {
+		t.Errorf("Remove once the new backup is uploaded = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
+	}
+}
+
 func TestWebContainer_RemoveTakesOffWhatItRecordedAndNeverPassesWithTheContainerLeft(t *testing.T) {
 	for _, tc := range []struct {
 		name, app string
