@@ -741,7 +741,6 @@ func TestRun_ARenewalThePlatformIsSlowToTakeDelaysNotTheNextOneTwentySecondsLate
 func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimitAndItsSlotTakesTheNextJob(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	stuck := make(chan struct{})
-	var calls atomic.Int32
 	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
 	cfg, clock := platform.clockedConfig(t, "code-1")
 	for i := 1; i <= sender.MaxJobs; i++ {
@@ -749,8 +748,8 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	}
 	platform.place(op.job("job_next", op.body(map[string]any{"idempotencyKey": "idem-next"})))
 
-	startSender(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		if calls.Add(1) <= sender.MaxJobs {
+	startSender(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Mitstack-Idempotency-Key") != "idem-next" {
 			<-stuck
 		}
 	}), cfg)

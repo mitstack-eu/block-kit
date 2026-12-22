@@ -32,11 +32,12 @@
 # version the operator binary was built with.
 #
 # The block type's conformance job, `secrets` and `scripts` run on every
-# event. `secrets` passes exactly where the template's scans passed, gitleaks
-# over the run's commits among them, so the check every block's main requires
-# stands for all of them. `publish` runs only on a push to the caller's
-# default branch, so a pull-request run of a caller gets the three checks
-# with the publish job skipped. A caller whose calling job is named `block` reports them as
+# event, except on a test-run/ branch as set out below. `secrets` passes
+# exactly where the template's scans passed, gitleaks over the run's commits
+# among them, so the check every block's main requires stands for all of them.
+# `publish` runs only on a push to the caller's default branch, so a
+# pull-request run of a caller gets the three checks with the publish job
+# skipped. A caller whose calling job is named `block` reports them as
 # `block / conformance`, `block / secrets` and `block / scripts`, the contexts
 # its main requires.
 #
@@ -62,16 +63,24 @@
 # template's push and sign jobs, which ask for packages: write, even where the
 # ECR login skips them.
 #
-# Every job runs on the caller's `runs-on`, except those that read a secret
-# or are granted a write: base-image, delivery, platform-verdict, attest,
-# publish and the template's jobs that hold its identity. Those run on
-# `credential-runs-on` where the caller passes it, and else on the caller's
-# CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a caller can send its
-# checks to a shared runner pool while the jobs holding a credential stay off
-# it. Each waits for `credential-runner`, which passes only a label GitHub
-# hosts or the variable's own value, so a call naming another runner, or one
-# naming no runner where the variable is unset, fails before any credential is
-# handed out.
+# Every job but `credential-runner` runs on the caller's `runs-on`, except
+# those that read a secret or are granted a write: base-image, delivery,
+# platform-verdict, attest, publish and the template's jobs that hold its
+# identity. Those run on `credential-runs-on` where the caller passes it, and
+# else on the caller's CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a
+# caller can send its checks to a shared runner pool while the jobs holding a
+# credential stay off it. Each waits for `credential-runner`, which passes only
+# `ubuntu-latest`, an ubuntu version label such as `ubuntu-24.04` or the
+# variable's own value, so a call naming another runner, or one naming no
+# runner where the variable is unset, fails before any credential is handed
+# out. That job runs on the variable's own runner, or on ubuntu-latest where it
+# is unset, and never on one an input names.
+#
+# A run whose ref is a test-run/ branch runs the `test-run` job alone and
+# skips every other job, so no job holding a credential starts for it. That
+# job runs the block's Go tests on `runs-on` with the arguments the tested
+# commit names in its `Go-Test-Args:` trailer, and fails before the tests when
+# the trailer is missing or holds a character outside a fixed shape.
 #
 # Two more jobs call the platform with the MITSTACK_API_TOKEN secret, each
 # only when the caller sets its input. `platform-verdict` asks for a dry-run
@@ -207,10 +216,11 @@ env:
   PUBLISHES: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
-  # Runs on a runner GitHub hosts, since the runner it judges may be the one a
-  # caller should not have named, and holds no secret and no write.
+  # Never runs on a runner an input names, since a call naming one unaccepted
+  # runner in both inputs would then be judged on the machine it should refuse.
   credential-runner:
-    runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.ref, 'refs/heads/test-run/') }}
+    runs-on: ${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}
     permissions:
       contents: read
     steps:
@@ -230,11 +240,45 @@ jobs:
           ACCEPTED: ${{ vars.CREDENTIAL_RUNS_ON }}
         run: bash block-kit/scripts/credential-runner.sh
 
+  # Holds no secret and no write, since whoever pushes the branch decides what
+  # the test does.
+  test-run:
+    if: startsWith(github.ref, 'refs/heads/test-run/')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # The shape admits |, ^ and $ because a -run pattern is written with them,
+      # and go receives each word as it stands, since no shell reads it again.
+      - name: Run the go test arguments of the commit's trailer
+        run: |
+          args=$(git log -1 --format='%(trailers:key=Go-Test-Args,valueonly)')
+          case "$args" in
+            "")
+              echo "::error::commit $(git rev-parse HEAD) names no go test arguments in a Go-Test-Args: trailer"
+              exit 1 ;;
+            *[!A-Za-z0-9_./=,^\$\|\ -]*)
+              echo "::error::the Go-Test-Args: trailer ${args//[$'\r\n']/ } holds a character outside letters, digits, spaces and _ . / = , ^ \$ | -"
+              exit 1 ;;
+          esac
+          read -ra words <<<"$args"
+          echo "go test $args"
+          go test "${words[@]}"
+
   # A branch protection rule names one conformance check for every block type,
   # so whichever of the two conformance jobs runs takes the name.
   conformance:
     name: ${{ inputs.opentofu-only && 'go conformance' || 'conformance' }}
-    if: ${{ !inputs.opentofu-only }}
+    if: ${{ !inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
@@ -356,7 +400,7 @@ jobs:
   base-image:
     name: base image
     needs: credential-runner
-    if: inputs.opentofu-only
+    if: inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
@@ -406,7 +450,7 @@ jobs:
   opentofu-conformance:
     name: ${{ inputs.opentofu-only && 'conformance' || 'opentofu conformance' }}
     needs: base-image
-    if: ${{ !cancelled() && inputs.opentofu-only }}
+    if: ${{ !cancelled() && inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
@@ -590,7 +634,7 @@ jobs:
   # called workflow's with: cannot run a step, so this job names them.
   template-inputs:
     name: template inputs
-    if: ${{ !inputs.opentofu-only }}
+    if: ${{ !inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}
     outputs:
@@ -634,7 +678,7 @@ jobs:
   go:
     name: go
     needs: [template-inputs, credential-runner, conformance, scripts]
-    if: ${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' && !startsWith(github.ref, 'refs/heads/test-run/') }}
     permissions:
       contents: read
       packages: write # asked by the template's push and sign jobs, which GitHub counts even where the ECR login skips them
@@ -654,7 +698,7 @@ jobs:
   # An OpenTofu block builds no Go, so it takes the template's scans alone.
   security:
     name: scans
-    if: inputs.opentofu-only
+    if: inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')
     permissions:
       contents: read
     uses: $/.github/workflows/security.yml
@@ -666,7 +710,7 @@ jobs:
   # is skipped reads as passed, so it runs whatever they ended.
   secrets:
     needs: [go, security]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}
     steps:
@@ -687,6 +731,7 @@ jobs:
           fi
 
   scripts:
+    if: ${{ !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
@@ -714,7 +759,7 @@ jobs:
 
   delivery:
     needs: credential-runner
-    if: github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != ''
+    if: github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != '' && !startsWith(github.ref, 'refs/heads/test-run/')
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
@@ -757,7 +802,7 @@ jobs:
   # shows the platform's own verdict before anything is published.
   platform-verdict:
     needs: credential-runner
-    if: inputs.platform-verdict && github.event_name == 'pull_request'
+    if: inputs.platform-verdict && github.event_name == 'pull_request' && !startsWith(github.ref, 'refs/heads/test-run/')
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
@@ -794,7 +839,7 @@ jobs:
   # build that conformance runs.
   attest:
     needs: [credential-runner, conformance, secrets, scripts]
-    if: inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/')
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     permissions:
       contents: read
@@ -881,7 +926,7 @@ jobs:
   # asks that no need failed or was cancelled.
   publish:
     needs: [credential-runner, conformance, opentofu-conformance, secrets, scripts, go]
-    if: ${{ !cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ !cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     # contents: write cuts the release tag and actions: write starts the
     # publisher, so a caller grants both to the job calling this workflow.
@@ -1229,7 +1274,7 @@ jobs:
   # publishes nothing says so in the run's summary.
   no-registry:
     needs: [conformance, opentofu-conformance, secrets, scripts, go]
-    if: ${{ !cancelled() && !failure() && inputs.ecr-repository == '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ !cancelled() && !failure() && inputs.ecr-repository == '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}
     steps:

@@ -18,21 +18,81 @@ import (
 	"testing"
 )
 
+const (
+	onTestRuns  = "startsWith(github.ref, 'refs/heads/test-run/')"
+	offTestRuns = "!" + onTestRuns
+)
+
+// A run of a test-run/ branch starts the test-run job alone, so no job holding a credential starts for it, and a run of any other ref skips that job.
+func TestPublishBlockWorkflow_ATestRunBranchStartsTheTestRunJobAlone(t *testing.T) {
+	all := templateFields(t, "publish-block.yml")
+	cases := []struct{ name, got, want string }{
+		{"the job runs on a test-run/ branch alone, so a push to main skips it", fieldOf(all, "jobs.test-run.if"), onTestRuns},
+		{"the job waits for no job a test run skips", fieldOf(all, "jobs.test-run.needs"), "<absent>"},
+		{"the job is granted the read its checkout needs", fieldOf(all, "jobs.test-run.permissions.contents"), "read"},
+	}
+	for _, job := range jobsOf(all) {
+		if job == "test-run" {
+			continue
+		}
+		condition := strings.TrimSuffix(strings.TrimPrefix(fieldOf(all, "jobs."+job+".if"), "${{ "), " }}")
+		if (condition == offTestRuns || strings.HasSuffix(condition, " && "+offTestRuns)) && !strings.Contains(condition, "||") {
+			condition = "skipped"
+		}
+		cases = append(cases, struct{ name, got, want string }{job + " is skipped on a test-run/ branch, whatever else its condition asks", condition, "skipped"})
+	}
+
+	checkFields(t, "publish-block.yml", "", cases)
+}
+
+// The trailer comes from whoever pushed the branch, so go receives its words as they stand, and a trailer holding a character outside the fixed shape stops the job before go runs.
+func TestPublishBlockWorkflow_TheTestRunJobRunsTheCommitsGoTestArguments(t *testing.T) {
+	const missing, refused = "names no go test arguments in a Go-Test-Args: trailer", "holds a character outside"
+	for _, c := range []struct{ name, message, ran, naming string }{
+		{name: "one package and one test", message: "Go-Test-Args: ./internal/plan/ -run TestPlan -count=1", ran: "test ./internal/plan/ -run TestPlan -count=1"},
+		{name: "a pattern naming two tests reaches go as one unexpanded word", message: "Go-Test-Args: . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m", ran: "test . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m"},
+		{name: "a test that fails", message: "Go-Test-Args: . -run TestFails", ran: "test . -run TestFails", naming: "--- FAIL"},
+		{name: "a second command", message: "Go-Test-Args: . ; touch owned", naming: refused},
+		{name: "a command substitution", message: "Go-Test-Args: . -run $(touch owned)", naming: refused},
+		{name: "a backtick", message: "Go-Test-Args: . -run `touch owned`", naming: refused},
+		{name: "a redirection", message: "Go-Test-Args: . > owned", naming: refused},
+		{name: "a background command", message: "Go-Test-Args: . & touch owned", naming: refused},
+		{name: "a second trailer and a carriage return, refused on one line of the log", message: "Go-Test-Args: .\r-v\nGo-Test-Args: ./internal/plan/", naming: "trailer . -v ./internal/plan/ " + refused},
+		{name: "a commit with no trailer", message: "It changes the plan.", naming: missing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, _ := gitRepo(t)
+			git(t, dir, "commit", "-q", "--allow-empty", "-m", "Test the plan\n\n"+c.message)
+			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "words")
+			writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >'"+log+"'\ncase \"$*\" in *TestFails*) echo '--- FAIL'; exit 1 ;; esac\n")
+
+			out, exit := runNamed(t, "test-run", "Run the go test arguments of the commit's trailer", dir, "", "PATH="+bin+":"+os.Getenv("PATH"))
+
+			if words := strings.Join(strings.Fields(readLog(t, log)), " "); words != c.ran || (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) || !strings.Contains(out, c.ran) {
+				t.Errorf("go ran %q, exit %d, output:\n%s\nwant go to run %q and the log to show it, or a failure naming %q", words, exit, out, c.ran, c.naming)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "owned")); err == nil {
+				t.Error("the trailer ran a shell command in the job")
+			}
+		})
+	}
+}
+
 // The scans check every block's branch protection names stands for the template's scans, gitleaks over the run's commits among them, so it reads the result of the template's call rather than scanning on its own.
 func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	step := func(job, key, value string) string { return strconv.FormatBool(stepWith(all, job, key, value)) }
 	cases := []struct{ name, got, want string }{
 		{"the secrets job waits for the Go template's call and the OpenTofu block's scans and runs whatever they ended, so a failed or skipped call reads failed and never skipped, and is granted nothing, since it reads only the two results",
-			fieldOf(all, "jobs.secrets.needs") + " " + fieldOf(all, "jobs.secrets.if") + " " + fieldOf(all, "jobs.secrets.permissions"), "[go, security] ${{ !cancelled() }} {}"},
+			fieldOf(all, "jobs.secrets.needs") + " " + fieldOf(all, "jobs.secrets.if") + " " + fieldOf(all, "jobs.secrets.permissions"), "[go, security] ${{ !cancelled() && " + offTestRuns + " }} {}"},
 		{"the secrets job checks out nothing", step("secrets", "uses", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"), "false"},
-		{"the scripts job carries no if, so every event lints", fieldOf(all, "jobs.scripts.if"), "<absent>"},
+		{"every event but a test run lints", fieldOf(all, "jobs.scripts.if"), "${{ " + offTestRuns + " }}"},
 		{"the scripts job checks the block out beside the kit", step("scripts", "with.path", "block"), "true"},
 		{"the scripts job takes its lint from kit-ref", step("scripts", "with.ref", "${{ inputs.kit-ref }}"), "true"},
 		{"the scripts job lints the block with the kit's script", step("scripts", "run", "bash block-kit/scripts/lint-scripts.sh block"), "true"},
 		{"the scripts job fails a block whose shipped files fetch a tool from a release page", step("scripts", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
 		{"an OpenTofu block alone, since the Go template scans a Go block, runs the template's security workflow at this release, refusing an exception for a vulnerability a fixed version clears",
-			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only true"},
+			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only && " + offTestRuns + " true"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 }
@@ -71,7 +131,7 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		}
 	}
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
-		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' }}"},
+		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' && " + offTestRuns + " }}"},
 		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, credential-runner, conformance, scripts]"},
 		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
 		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.Join(with, " "), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on"},
@@ -81,7 +141,7 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		{"the template refuses an exception for a vulnerability a fixed version clears", fieldOf(all, "jobs.go.with.refuse-fixable-exceptions"), "true"},
 		{"the template pushes only on a push to main of a caller naming a registry, once the block-only checks passed", fieldOf(all, "jobs.go.with.push"),
 			"${{ inputs.ecr-repository != '' && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
-		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only }} {}"},
+		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only && " + offTestRuns + " }} {}"},
 		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.default"), "false string '[]'"},
 	})
 }
@@ -157,7 +217,7 @@ func TestPublishBlockWorkflow_EveryGoSetupReadsAGoMod(t *testing.T) {
 		t.Errorf("publish-block.yml holds %q; want no typed Go release and no call of the scan the template's image gates replace", typed)
 	}
 	const block, kit = "go.mod", "block-kit/go.mod"
-	want := map[string]string{"conformance": block, "opentofu-conformance": kit, "delivery": kit, "attest": block, "publish": kit}
+	want := map[string]string{"conformance": block, "opentofu-conformance": kit, "delivery": kit, "attest": block, "publish": kit, "test-run": block}
 	if got := goSetups(workflowFields(raw)); !maps.Equal(got, want) {
 		t.Errorf("publish-block.yml sets up Go from %q; want %q", got, want)
 	}
@@ -177,10 +237,10 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 	cases := []struct{ name, got, want string }{
 		{"ecr-repository is optional, so a block repository's ci.yml may name no registry", fieldOf(all, "on.workflow_call.inputs.ecr-repository.required"), "false"},
 		{"a caller naming no registry gets no publish on a push to main, and a caller naming one and holding its publish role publishes there as it does today",
-			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " }}"},
+			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
 		{"a caller naming a registry with no publish role fails at the credentials step, which carries no if", fieldOf(all, credentials+"if"), "<absent>"},
 		{"a caller naming no registry gets the no-registry summary on a push to main where publish would have run",
-			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " }}"},
+			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
 		{"the no-registry summary waits for every check, as publish does", fieldOf(all, "jobs.no-registry.needs"), everyCheck},
 		{"the no-registry summary job is granted nothing, since it only writes the summary", fieldOf(all, "jobs.no-registry.permissions"), "{}"},
 	}
@@ -191,17 +251,14 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 func TestPublishBlockWorkflow_ACallerNamingNoRegistryGetsItsChecksAndAttestation(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	for _, job := range []string{"conformance", "opentofu-conformance", "secrets", "scripts", "platform-verdict", "attest"} {
-		t.Run(job, func(t *testing.T) {
-			if _, ok := all["jobs."+job]; !ok {
-				t.Fatalf("publish-block.yml has no job %s", job)
+		if !slices.Contains(jobsOf(all), job) {
+			t.Errorf("publish-block.yml has no job %s", job)
+		}
+		for path, v := range all {
+			if strings.HasPrefix(path, "jobs."+job+".") && strings.Contains(v, "inputs.ecr-repository") {
+				t.Errorf("%s = %q reads the registry, want %s to run whether or not a caller names one", path, v, job)
 			}
-
-			for path, v := range all {
-				if strings.HasPrefix(path, "jobs."+job+".") && strings.Contains(v, "inputs.ecr-repository") {
-					t.Errorf("%s = %q reads the registry, want %s to run whether or not a caller names one", path, v, job)
-				}
-			}
-		})
+		}
 	}
 }
 
@@ -210,12 +267,8 @@ func TestPublishBlockWorkflow_ACallerNamingNoRegistryReadsInTheSummaryThatNothin
 
 	out, exit := runNamed(t, "no-registry", "Say that no registry was named and nothing was published", t.TempDir(), "", "GITHUB_STEP_SUMMARY="+summary)
 
-	if exit != 0 {
-		t.Fatalf("the no-registry step exit %d:\n%s", exit, out)
-	}
-	got, err := os.ReadFile(summary)
-	if want := "No image registry was named in the ecr-repository input, so nothing was published.\n"; err != nil || string(got) != want {
-		t.Errorf("the run's summary = %q (err %v), want %q", got, err, want)
+	if got, want := readLog(t, summary), "No image registry was named in the ecr-repository input, so nothing was published.\n"; exit != 0 || got != want {
+		t.Errorf("exit %d, output:\n%s\nthe run's summary = %q, want %q", exit, out, got, want)
 	}
 }
 
@@ -233,8 +286,8 @@ func stepAt(all map[string]string, job, key, value string) int {
 	return n
 }
 
-// Both conformance jobs hand blockverify a pull request's base manifest and changed files through the kit's two scripts, so the version rule reads one implementation, and the platform's address, so the type snapshot is compared on every event.
-func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddress(t *testing.T) {
+// Both conformance jobs hand blockverify a pull request's base manifest and changed files through the kit's two scripts, so the version rule reads one implementation, and the platform's address, so the type snapshot is compared on every event, and both run the block's alert rule tests, since either one is the block's required conformance check.
+func TestPublishBlockWorkflow_BothConformanceJobsHandBlockverifyItsInputsAndRunTheBlocksRuleTests(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	jobs := []struct{ job, judge string }{
 		{"conformance", kitScript + `run-blockverify.sh" ./blockverify blockverify-report.json "$EVENT_NAME" "$RUNNER_TEMP" --api-url "$API_URL"`},
@@ -242,28 +295,17 @@ func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddr
 	}
 	for _, j := range jobs {
 		moved, wrote, judged, polled := stepAt(all, j.job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, j.job, "run", writePRBase), stepAt(all, j.job, "run", j.judge), stepAt(all, j.job, "run", `"$RUNNER_TEMP/checkpolls" -base "$BASE_SHA"`)
+		tested := stepAt(all, j.job, "run", kitScript+`run-rule-tests.sh" .`)
 		step := func(i int, key string) string { return all["jobs."+j.job+".steps."+strconv.Itoa(i)+"."+key] }
 		cases := []struct{ name, got, want string }{
 			{"the kit reaches RUNNER_TEMP before the write, the write comes before blockverify and checkpolls, and checkpolls, built from the kit checkout, judges a pull request alone against its base", strconv.FormatBool(moved >= 0 && moved < wrote && wrote < judged && wrote < polled && stepWith(all, j.job, "run", `go build -o "$RUNNER_TEMP/checkpolls" ./cmd/checkpolls`)) + " " + step(polled, "if") + " " + step(polled, "env.BASE_SHA"), "true github.event_name == 'pull_request' ${{ github.event.pull_request.base.sha }}"},
 			{"the write runs on a pull request alone, since a push has no base commit", step(wrote, "if"), "github.event_name == 'pull_request'"},
 			{"blockverify learns the event and the platform's address", step(judged, "env.EVENT_NAME") + " " + step(judged, "env.API_URL"), "${{ github.event_name }} ${{ inputs.api-url }}"},
 			{"the fetch takes the job's token, since the checkout keeps none", step(wrote, "env.FETCH_TOKEN"), "${{ github.token }}"},
+			{"the block's alert rule tests run from the kit once it reaches RUNNER_TEMP", strconv.FormatBool(moved >= 0 && moved < tested), "true"},
+			{"the rule tests carry no if, so whichever job is the required conformance check runs them", fieldOf(all, "jobs."+j.job+".steps."+strconv.Itoa(tested)+".if"), "<absent>"},
 		}
 		checkFields(t, "publish-block.yml", j.job+": ", cases)
-	}
-}
-
-// Both conformance jobs run a block's alert rule tests with the kit's own script on every event, since either one is the block's required conformance check.
-func TestPublishBlockWorkflow_BothConformanceJobsRunTheBlocksRuleTestsWithTheKitsScript(t *testing.T) {
-	all := templateFields(t, "publish-block.yml")
-	for _, job := range []string{"conformance", "opentofu-conformance"} {
-		moved, tested := stepAt(all, job, "run", `mv block-kit "$RUNNER_TEMP/block-kit"`), stepAt(all, job, "run", kitScript+`run-rule-tests.sh" .`)
-		_, gated := all["jobs."+job+".steps."+strconv.Itoa(tested)+".if"]
-		cases := []struct{ name, got, want string }{
-			{"the rule tests run from the kit once it reaches RUNNER_TEMP", strconv.FormatBool(moved >= 0 && moved < tested), "true"},
-			{"the rule tests carry no if, so every event runs them", strconv.FormatBool(!gated), "true"},
-		}
-		checkFields(t, "publish-block.yml", job+": ", cases)
 	}
 }
 
@@ -329,9 +371,9 @@ func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testi
 		{"platform-verdict and post-attestation are off unless a starter sets them, and the sealed token is optional for a caller that turns neither on",
 			all["on.workflow_call.inputs.platform-verdict.default"] + " " + all["on.workflow_call.inputs.post-attestation.default"] + " " + all["on.workflow_call.secrets.MITSTACK_API_TOKEN.required"], "false false false"},
 		{"the platform's address defaults to production", all["on.workflow_call.inputs.api-url.default"], "https://api.mitstack.dev"},
-		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request'"},
+		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request' && " + offTestRuns},
 		{"the attestation runs on a push to the default branch alone, once every check passed", all["jobs.attest.if"] + " " + all["jobs.attest.needs"],
-			"inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) [credential-runner, conformance, secrets, scripts]"},
+			"inputs.post-attestation && " + onAPushToMain + " && " + offTestRuns + " [credential-runner, conformance, secrets, scripts]"},
 	})
 }
 
@@ -343,7 +385,7 @@ func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.
 		return all[stepOf(all, "delivery", "name", "Judge the commit order and the board keys")+"env."+name]
 	}
 	cases := []struct{ name, got, want string }{
-		{"the job runs on a pull request from a caller defining TRACKER_BASE_URL", all["jobs.delivery.if"], "github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != ''"},
+		{"the job runs on a pull request from a caller defining TRACKER_BASE_URL", all["jobs.delivery.if"], "github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != '' && " + offTestRuns},
 		{"the job reads contents alone", all["jobs.delivery.permissions.contents"], "read"},
 		{"the board token is optional for a caller with no board", all["on.workflow_call.secrets.TRACKER_API_TOKEN.required"], "false"},
 		{"the job checks out the full history the commit range needs", strconv.FormatBool(stepWith(all, "delivery", "with.fetch-depth", "0")), "true"},
@@ -353,7 +395,7 @@ func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.
 			"${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.title }}"},
 		{"the job reads the author's login from the pull request event", env("PR_AUTHOR"), "${{ github.event.pull_request.user.login }}"},
 		{"the job reads the board with the caller's address and token", env("TRACKER_BASE_URL") + " " + env("TRACKER_API_TOKEN"), "${{ vars.TRACKER_BASE_URL }} ${{ secrets.TRACKER_API_TOKEN }}"},
-		{"the Go conformance job still runs for every Go block", all["jobs.conformance.if"], "${{ !inputs.opentofu-only }}"},
+		{"the Go conformance job still runs for every Go block", all["jobs.conformance.if"], "${{ !inputs.opentofu-only && " + offTestRuns + " }}"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 }
@@ -382,96 +424,50 @@ func runNamed(t *testing.T, job, name, dir, apiURL string, override ...string) (
 		t.Fatalf("%s runs nothing named %q", job, name)
 	}
 	script := filepath.Join(t.TempDir(), "named.sh")
-	if err := os.WriteFile(script, []byte(all[prefix+"run"]), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, script, all[prefix+"run"])
 	env := append([]string{"API_URL=" + apiURL, "MITSTACK_API_TOKEN=mitstack_pat_sealed", "BLOCK_ID=@acme/billing-db"}, override...)
 	return runBash(t, env, "-c", `cd "$1" && bash -e "$2"`, "named", dir, script)
 }
 
-// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call, and an attestation call the platform refuses fails naming the refusal.
-func TestPublishBlockWorkflow_EveryPlatformCallFailsNamingAMissingSecretOrARefusal(t *testing.T) {
-	const fetch, post, missing = "Fetch the platform's manifest", "Post the attestation", "needs the MITSTACK_API_TOKEN secret"
-	const refusal = `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
-	for _, c := range []struct{ job, name, token, naming string }{
-		{"platform-verdict", "Ask the platform for its verdict on manifest.yaml", "", missing}, {"attest", fetch, "", missing}, {"attest", post, "", missing},
-		{"attest", fetch, "mitstack_pat_sealed", "HTTP 403: " + refusal}, {"attest", post, "mitstack_pat_sealed", "HTTP 403: " + refusal},
+// A caller that turns a job on without passing the secret, as a fork's pull request does, learns which secret is missing before any call, and a call the platform refuses fails naming the refusal.
+func TestPublishBlockWorkflow_EveryPlatformCallSendsTheBlocksFilesAndFailsNamingAMissingSecretOrARefusal(t *testing.T) {
+	const judge, fetch, post = "Ask the platform for its verdict on manifest.yaml", "Fetch the platform's manifest", "Post the attestation"
+	const manifest, report, sealed, missing = "spec:\n  version: 1.0.0\n", `{"verdict":"pass"}`, "mitstack_pat_sealed", "needs the MITSTACK_API_TOKEN secret"
+	const accepted, badField, otherBlock = `{"blockId":"@acme/billing-db","created":false,"dryRun":true}`, `{"error":"spec.params is not a field"}`, `{"error":"this token opens only the manifest, attestations and dry-run apply of block @acme/other"}`
+	judged := []platformCall{{"POST", "/v1/blocks/apply?dryRun=true", "Bearer " + sealed, manifest}}
+	fetched := []platformCall{{"GET", "/v1/blocks/%40acme%2Fbilling-db/manifest", "Bearer " + sealed, ""}}
+	posted := []platformCall{{"POST", "/v1/blocks/%40acme%2Fbilling-db/attestations", "Bearer " + sealed, report}}
+	for _, c := range []struct {
+		name, job, step, token string
+		status                 int
+		answer                 string
+		fails                  bool
+		out, file              string
+		calls                  []platformCall
+	}{
+		{"a verdict with no secret", "platform-verdict", judge, "", 200, accepted, true, missing, "", nil},
+		{"a fetch with no secret", "attest", fetch, "", 200, manifest, true, missing, "", nil},
+		{"a post with no secret", "attest", post, "", 201, report, true, missing, "", nil},
+		{"a refused manifest", "platform-verdict", judge, sealed, 400, badField, true, "::error::The platform refused manifest.yaml with HTTP 400: " + badField, "", judged},
+		{"a refused fetch", "attest", fetch, sealed, 403, otherBlock, true, "HTTP 403: " + otherBlock, "", fetched},
+		{"a refused post", "attest", post, sealed, 403, otherBlock, true, "HTTP 403: " + otherBlock, "", posted},
+		{"an accepted manifest", "platform-verdict", judge, sealed, 200, accepted, false, "The platform accepts manifest.yaml: " + accepted, "", judged},
+		{"a fetch writes the platform's manifest over the checked-in one", "attest", fetch, sealed, 201, "metadata:\n  id: '@acme/billing-db'\n", false, "", "manifest.yaml", fetched},
+		{"a post keeps the attestation the platform signed", "attest", post, sealed, 201, `{"claims":{}}`, false, "", "attestation.json", posted},
 	} {
-		t.Run(c.name+" given the token '"+c.token+"'", func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.0.0\n")
-			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, calls := fakePlatform(t, 403, refusal)
+			writeFile(t, filepath.Join(dir, "manifest.yaml"), manifest)
+			writeFile(t, filepath.Join(dir, "attestation-report.json"), report)
+			apiURL, calls := fakePlatform(t, c.status, c.answer)
 
-			out, exit := runNamed(t, c.job, c.name, dir, apiURL, "MITSTACK_API_TOKEN="+c.token)
+			out, exit := runNamed(t, c.job, c.step, dir, apiURL, "MITSTACK_API_TOKEN="+c.token)
 
-			if exit == 0 || !strings.Contains(out, c.naming) || c.token == "" && len(*calls) != 0 {
-				t.Errorf("%q exit %d, output:\n%s\nplatform calls %+v; want a failure naming %q, and no call without a token", c.name, exit, out, *calls, c.naming)
+			if (exit != 0) != c.fails || !strings.Contains(out, c.out) || !slices.Equal(*calls, c.calls) {
+				t.Errorf("exit %d, output:\n%s\nplatform calls %+v; want failing=%v naming %q and calls %+v", exit, out, *calls, c.fails, c.out, c.calls)
 			}
-		})
-	}
-}
-
-func TestPublishBlockWorkflow_ThePlatformVerdictJobFailsOnARefusalAndPassesAnAcceptance(t *testing.T) {
-	const name = "Ask the platform for its verdict on manifest.yaml"
-	cases := []struct {
-		name     string
-		status   int
-		answer   string
-		wantFail bool
-		wantOut  string
-	}{
-		{"a refusal fails the run and prints the platform's reason", 400, `{"error":"spec.params is not a field"}`, true,
-			`::error::The platform refused manifest.yaml with HTTP 400: {"error":"spec.params is not a field"}`},
-		{"an acceptance passes and prints the verdict", 200, `{"blockId":"@acme/billing-db","created":false,"dryRun":true}`, false,
-			`The platform accepts manifest.yaml: {"blockId":"@acme/billing-db","created":false,"dryRun":true}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "spec:\n  version: 1.0.0\n")
-			apiURL, calls := fakePlatform(t, tc.status, tc.answer)
-
-			out, exit := runNamed(t, "platform-verdict", name, dir, apiURL)
-
-			if (exit != 0) != tc.wantFail || !strings.Contains(out, tc.wantOut) {
-				t.Errorf("exit %d, output:\n%s\nwant failing=%v and output containing %q", exit, out, tc.wantFail, tc.wantOut)
-			}
-			want := []platformCall{{"POST", "/v1/blocks/apply?dryRun=true", "Bearer mitstack_pat_sealed", "spec:\n  version: 1.0.0\n"}}
-			if !slices.Equal(*calls, want) {
-				t.Errorf("platform calls = %+v, want %+v", *calls, want)
-			}
-		})
-	}
-}
-
-func TestPublishBlockWorkflow_TheAttestationJobFetchesThePlatformsManifestAndPostsTheReport(t *testing.T) {
-	cases := []struct {
-		name, script, answer, wantFile string
-		want                           platformCall
-	}{
-		{"the fetch writes the platform's manifest over the checked-in one", "Fetch the platform's manifest", "metadata:\n  id: '@acme/billing-db'\n", "manifest.yaml",
-			platformCall{"GET", "/v1/blocks/%40acme%2Fbilling-db/manifest", "Bearer mitstack_pat_sealed", ""}},
-		{"the post sends the report to the block's attestations", "Post the attestation", `{"claims":{}}`, "attestation.json",
-			platformCall{"POST", "/v1/blocks/%40acme%2Fbilling-db/attestations", "Bearer mitstack_pat_sealed", `{"verdict":"pass"}`}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "manifest.yaml"), "checked in\n")
-			writeFile(t, filepath.Join(dir, "attestation-report.json"), `{"verdict":"pass"}`)
-			apiURL, calls := fakePlatform(t, 201, tc.answer)
-
-			out, exit := runNamed(t, "attest", tc.script, dir, apiURL)
-
-			if exit != 0 {
-				t.Fatalf("%q exit %d:\n%s", tc.script, exit, out)
-			}
-			if got, _ := os.ReadFile(filepath.Join(dir, tc.wantFile)); string(got) != tc.answer {
-				t.Errorf("%s = %q, want the platform's answer %q", tc.wantFile, got, tc.answer)
-			}
-			if !slices.Equal(*calls, []platformCall{tc.want}) {
-				t.Errorf("platform calls = %+v, want %+v", *calls, tc.want)
+			if c.file != "" && readLog(t, filepath.Join(dir, c.file)) != c.answer {
+				t.Errorf("%s = %q, want the platform's answer %q", c.file, readLog(t, filepath.Join(dir, c.file)), c.answer)
 			}
 		})
 	}
@@ -698,9 +694,8 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	all := templateFields(t, "publish-block.yml")
 	builders := map[string]string{"opentofu-conformance": "Build the block image"}
 
-	for _, job := range slices.Sorted(maps.Keys(all)) {
-		job, isJob := strings.CutPrefix(job, "jobs.")
-		if !isJob || strings.Contains(job, ".") || job == "go" {
+	for _, job := range jobsOf(all) {
+		if job == "go" {
 			continue
 		}
 		firstBuild, builds := builders[job]
@@ -720,7 +715,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job stays on runs-on.
+// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job but the gate stays on runs-on.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
 	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
@@ -733,8 +728,11 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
-		{"the gate runs on every event, on a runner GitHub hosts, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + fieldOf(all, "jobs."+gate+".runs-on") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
-			"<absent> ubuntu-latest jobs.credential-runner.permissions.contents read"},
+		{"the gate runs on every event but a test run, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"${{ " + offTestRuns + " }} jobs.credential-runner.permissions.contents read"},
+		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not JSON fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
+			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
+		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},
 		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
 			"mitstack-eu/block-kit ${{ job.workflow_sha }} false <absent>"},
 		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
