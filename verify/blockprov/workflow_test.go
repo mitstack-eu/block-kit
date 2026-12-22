@@ -271,9 +271,9 @@ func TestWorkflow_Structure(t *testing.T) {
 	cases := []struct{ name, got, want string }{
 		{"it is a reusable workflow whose caller names the runner, since runs-on is required and has no default", field("on.workflow_call.inputs.runs-on.required") + " " + field("on.workflow_call.inputs.runs-on.default"), "true <absent>"},
 		{"publish needs both conformance jobs, both checks, the Go template's call and the credential runner gate, so a red check never starts it", field("jobs.publish.needs"), "[credential-runner, conformance, opentofu-conformance, secrets, scripts, go]"},
-		{"the OpenTofu conformance job runs for an OpenTofu-only block alone, and after a failed base image job too, so its check reads failed and never skipped", ifOf(field("jobs.opentofu-conformance.if")), "!cancelled() && inputs.opentofu-only"},
+		{"the OpenTofu conformance job runs for an OpenTofu-only block alone, and after a failed base image job too, so its check reads failed and never skipped", ifOf(field("jobs.opentofu-conformance.if")), "!cancelled() && inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')"},
 		{"the OpenTofu conformance job waits for the base image", field("jobs.opentofu-conformance.needs"), "base-image"},
-		{"the base image job runs for an OpenTofu-only block alone", ifOf(field("jobs.base-image.if")), "inputs.opentofu-only"},
+		{"the base image job runs for an OpenTofu-only block alone", ifOf(field("jobs.base-image.if")), "inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')"},
 		{"whichever conformance job runs reports as conformance", field("jobs.conformance.name") + " | " + field("jobs.opentofu-conformance.name"),
 			"${{ inputs.opentofu-only && 'go conformance' || 'conformance' }} | ${{ inputs.opentofu-only && 'conformance' || 'opentofu conformance' }}"},
 		{"the base image job assumes the verify role the caller names", field(stepPath(all, "base-image", "Configure AWS credentials for the verify role") + ".with.role-to-assume"), "${{ vars.AWS_BLOCK_VERIFY_ROLE_ARN }}"},
@@ -984,7 +984,7 @@ func TestWorkflow_NoJobThatRunsTheBlocksCodeCanAskForAnIdentityToken(t *testing.
 	if len(findings) != 0 {
 		t.Errorf("publish-block.yml lets the block's code ask for an identity token:\n  %s", strings.Join(findings, "\n  "))
 	}
-	if want := []string{"attest", "conformance", "delivery", "opentofu-conformance", "platform-verdict", "scripts"}; !slices.Equal(runBlockCode, want) {
+	if want := []string{"attest", "conformance", "delivery", "opentofu-conformance", "platform-verdict", "scripts", "test-run"}; !slices.Equal(runBlockCode, want) {
 		t.Errorf("the jobs that check out the block's tree or run its image are %q, want %q, so the rule is read against every one of them", runBlockCode, want)
 	}
 	if want := []string{"base-image", "go", "publish"}; !slices.Equal(holdAToken, want) {

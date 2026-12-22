@@ -303,7 +303,7 @@ func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddr
 			{"blockverify learns the event and the platform's address", step(judged, "env.EVENT_NAME") + " " + step(judged, "env.API_URL"), "${{ github.event_name }} ${{ inputs.api-url }}"},
 			{"the fetch takes the job's token, since the checkout keeps none", step(wrote, "env.FETCH_TOKEN"), "${{ github.token }}"},
 			{"the block's alert rule tests run from the kit once it reaches RUNNER_TEMP", strconv.FormatBool(moved >= 0 && moved < tested), "true"},
-			{"the rule tests carry no if, so whichever job is the required conformance check runs them", step(tested, "if"), ""},
+			{"the rule tests carry no if, so whichever job is the required conformance check runs them", fieldOf(all, "jobs."+j.job+".steps."+strconv.Itoa(tested)+".if"), "<absent>"},
 		}
 		checkFields(t, "publish-block.yml", j.job+": ", cases)
 	}
@@ -730,7 +730,7 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
 		{"the gate runs on every event but a test run, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
 			"${{ " + offTestRuns + " }} jobs.credential-runner.permissions.contents read"},
-		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not a JSON list fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
+		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not JSON fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
 			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
 		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},
 		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
