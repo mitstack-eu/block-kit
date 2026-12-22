@@ -1269,7 +1269,7 @@ or releases. The report gives you nine things:
 | `report.ReleaseAgainst(app, subscription, asked)` | The same release command judged against the image the app's newest deploy asked for, described below |
 | `report.AppContainers(app)` | The containers the report lists under the app, each a `dockerhost.Container` that judges its own health, described below |
 | `report.AppHealth(app, subscription, causes)` | The health of the app's own containers as one answer, described below |
-| `report.ProbeDir()` | The directory on the host that holds its copy of the kit's health probe, a small program that checks whether an address answers. A container without a shell mounts it to check itself. A host whose release copies no probe is refused with the class `host-release`, a copy that failed with `host-probe`, and a copy not made yet is a wait |
+| `report.ProbeDir()` | The directory on the host that holds its copy of the kit's health probe, a small program that checks whether an address answers. A container without a shell mounts it to check itself. The method answers a refusal of the class `host-release` when the host runs a version of its block too old to keep such a copy, and one of the class `host-probe` when the host failed to make it. Before the host's first try it answers a wait, so the platform asks again |
 | `report.Decode(&v)` | The report's whole body decoded into your own struct, for fields only your block reads, such as the host's volumes |
 
 `SyncedCommit` never reads the agent's log. The report carries only the log's
@@ -2002,7 +2002,7 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | `Kind` | What a refusal calls it, such as `wiki` |
 | `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
-| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, so declare that user by number, or it belongs to root |
+| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
 | `Reports` | `observe.NodeReportsClient{}`, or a fake in your tests |
 | `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
 
@@ -2010,25 +2010,29 @@ GitHub connection and a requirement named `host` met by a Docker host.
 |---|---|
 | `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
 | `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
-| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` are the two causes your catalogue type lists for a container that stopped or reads unhealthy |
+| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
 | `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. It leaves a directory another subscription holds as it is |
 
 `Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
 file names no subscription, since nobody can then tell whose container it is.
 Restore the file in the host's repository to go on.
 
-The `dockerhost.WebContainerAsk` holds what one subscription asks: its
-`Hostname`, `CPUMillis`, `MemoryBytes` and `Environment`. The environment is
-committed to the host's repository as plain text, so put no secret in it.
+`Land` and `Check` take a `dockerhost.WebContainerAsk` as `ask`, which holds
+what one subscription asks:
 
-Set `LastCheck` to a check of your own that runs after every other one, and
-whose error leaves the host as it was. Use it to read that the hostname is
-free, since a route on the host does not claim the address. It runs on every
-`Land` and `Check`, so it writes nothing, and it accepts an address this
-subscription already holds.
+| Field | What it is |
+|---|---|
+| `Hostname` | The address the host serves the container on, in lower case |
+| `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
+| `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them |
+| `LastCheck` | A check of your own, run after every other one. Its error leaves the host as it was. Leave it out when you have none |
 
-A `Land` for the name `notes` of a block `org-wiki` writes four files in the
-host's repository:
+Use `LastCheck` to read that nobody else holds the hostname, since a route on
+the host does not claim the address. It runs on every `Land` and `Check`, so it
+must write nothing, and must accept an address this subscription already holds.
+
+Say your block is called `org-wiki`, and someone subscribes with the `appName`
+`notes`. `Land` then writes four files in the host's repository:
 
 | File | What it holds |
 |---|---|
@@ -2063,8 +2067,9 @@ identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
 | `host-absent` | The platform reads the host absent |
 | `disk-fixed` | `DiskBytes` differs from the size the volume was made at |
 
-Both wait, writing nothing, for a host that has not reported its capacity or
-copied its health probe yet.
+When the host has not reported its capacity or copied its health probe yet,
+both write nothing and answer an error the kit reads as a wait. Return it as it
+is, and the platform asks again.
 
 ### Shipping a host's journal, logs and metrics
 

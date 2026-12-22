@@ -23,6 +23,8 @@ const (
 	restartPolicy = "unless-stopped"
 	backupEvery   = "24h"
 	healthRetries = 5
+
+	noNewPrivileges = "no-new-privileges:true"
 )
 
 func (db Database) fileCompose() string  { return db.Block + composeSuffix }
@@ -92,6 +94,18 @@ type ComposeVolume struct {
 // Network is the name of the app's own network.
 func (c Compose) Network(name string) string { return c.Networks[name].Name }
 
+func composeHealth(test []string) ComposeHealth {
+	return ComposeHealth{Test: test, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s"}
+}
+
+func composeNetworks(app string) map[string]composeNetwork {
+	return map[string]composeNetwork{"default": {Name: "app-" + app}}
+}
+
+func composeVolumes(name string, diskBytes int64) map[string]ComposeVolume {
+	return map[string]ComposeVolume{name: {Labels: map[string]string{sizeLabel: sizeText(diskBytes)}}}
+}
+
 // renderCompose writes JSON, which Compose reads as YAML, so no value needs quoting by hand.
 func (db Database) renderCompose(r request) (string, error) {
 	e, run := db.Engine, db.engineRun(r.version)
@@ -124,15 +138,13 @@ func (db Database) renderCompose(r request) (string, error) {
 			EnvFile:       []composeEnvFile{{Path: agentEnvDir + "/" + r.app + "." + db.Block + ".env", Required: true}},
 			Environment:   environment,
 			Volumes:       []string{db.volume() + ":" + run.dataDir},
-			Healthcheck: ComposeHealth{
-				Test: run.healthcheck, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
-			},
-			SecurityOpt: []string{"no-new-privileges:true"},
-			Labels:      labels,
-			Networks:    []string{"default"},
+			Healthcheck:   composeHealth(run.healthcheck),
+			SecurityOpt:   []string{noNewPrivileges},
+			Labels:        labels,
+			Networks:      []string{"default"},
 		}},
-		Networks: map[string]composeNetwork{"default": {Name: "app-" + r.app}},
-		Volumes:  map[string]ComposeVolume{db.volume(): {Labels: map[string]string{sizeLabel: sizeText(r.size.DiskBytes)}}},
+		Networks: composeNetworks(r.app),
+		Volumes:  composeVolumes(db.volume(), r.size.DiskBytes),
 	}
 	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {

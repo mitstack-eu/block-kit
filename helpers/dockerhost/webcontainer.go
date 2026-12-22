@@ -326,16 +326,13 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 				{Type: "bind", Source: probeDir, Target: path.Dir(tools.ProbePath), ReadOnly: true, Bind: &webBinds{}},
 				{Type: "volume", Source: w.volume(), Target: w.DataDir},
 			},
-			Healthcheck: ComposeHealth{
-				Test:     []string{"CMD", tools.ProbePath, fmt.Sprintf("http://127.0.0.1:%d/", w.Port)},
-				Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
-			},
-			SecurityOpt: []string{"no-new-privileges:true"},
+			Healthcheck: composeHealth([]string{"CMD", tools.ProbePath, fmt.Sprintf("http://127.0.0.1:%d/", w.Port)}),
+			SecurityOpt: []string{noNewPrivileges},
 			Labels:      map[string]string{labelSub: h.subID, labelApp: h.app},
 			Networks:    []string{"default"},
 		}},
-		Networks: map[string]composeNetwork{"default": {Name: "app-" + h.app}},
-		Volumes:  map[string]ComposeVolume{w.volume(): {Labels: map[string]string{sizeLabel: sizeText(size.DiskBytes)}}},
+		Networks: composeNetworks(h.app),
+		Volumes:  composeVolumes(w.volume(), size.DiskBytes),
 	}
 }
 

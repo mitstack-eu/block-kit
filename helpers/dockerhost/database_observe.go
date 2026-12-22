@@ -16,7 +16,6 @@ const (
 
 var databaseCauses = ContainerCauses{NotRunning: DatabaseNotRunning, Unhealthy: DatabaseUnhealthy}
 
-// Observers reads the database's resource.
 func (db Database) Observers() map[string]handler.Observer {
 	return map[string]handler.Observer{DatabaseResource: db}
 }
@@ -67,8 +66,7 @@ func (db Database) ObserveResource(ctx context.Context, r contract.ResourceRef) 
 	return obs, err
 }
 
-// DatabaseHealth judges a database's container among those listed beside it: why the answer waits while it starts or
-// is being replaced, or while it is down or unhealthy before the database ever read active, and otherwise its Unhealthy.
+// DatabaseHealth answers a database container's Unhealthy, or why to wait while it starts, is being replaced or has never read active.
 func (c Container) DatabaseHealth(neverActive bool, trouble *regexp.Regexp, listed []Container) (*contract.Unhealthy, string) {
 	return c.health("the database", databaseCauses, neverActive, trouble, listed)
 }
