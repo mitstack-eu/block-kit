@@ -509,6 +509,57 @@ each push to `main` that workflow does three things with the token:
 3. It posts the report to `POST https://api.mitstack.dev/v1/blocks/{id}/attestations`,
    and the platform signs a passing report as the block's attestation.
 
+### Running chosen Go tests on a branch of your block
+
+You can run chosen Go tests of your block on your CI's runner without starting
+any other check. Dispatch your CI workflow on a branch whose name starts with
+`test-run/`. The shared workflow then runs one job, `test-run`, and skips every
+other one, so no job that holds a credential starts and nothing is published.
+
+The job runs on `runs-on` and takes Go from your `go.mod`. It reads the
+arguments of `go test` from the last commit's `Go-Test-Args:` trailer, a line in
+the last paragraph of the commit message.
+
+1. Let a dispatch of your CI workflow name the runner:
+
+   ```yaml
+   on:
+     workflow_dispatch:
+       inputs:
+         runs-on:
+           description: The runner of the jobs that hold no credential, as a JSON list of labels
+           type: string
+           default: ''
+   ```
+
+   In the call, pass
+   `runs-on: ${{ inputs.runs-on || vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}`.
+   A push or a pull request sets no such input, so it keeps your usual runner.
+2. Commit the code to test with the trailer, and push it to a branch of its own:
+
+   ```sh
+   git switch -c test-run/plan
+   git commit --allow-empty -m "Test the plan" -m "Go-Test-Args: ./internal/plan/ -run TestPlan -count=1"
+   git push origin test-run/plan
+   ```
+3. Dispatch the workflow on that branch:
+
+   ```sh
+   gh workflow run ci.yml --ref test-run/plan -f runs-on='["ubuntu-latest"]'
+   ```
+
+The job's log shows the command it runs, here
+`go test ./internal/plan/ -run TestPlan -count=1`. The arguments may hold
+letters, digits, spaces and the characters `_ . / = , ^ $ | -`. Any other
+character, such as `;`, `&` or a quote, fails the job before a test runs, and so
+does a commit with no trailer. The job splits the arguments at spaces and hands
+them to `go test` as they stand, so `-run TestPlan|TestApply` needs no quotes.
+
+Give the test run a commit of its own, as `--allow-empty` does above. GitHub
+reports the skipped jobs on the tested commit, and it reads a skipped required
+check as passed, so a test run of a pull request's own commit could hide a check
+that has yet to run. Delete the branch once you have read the result.
+
 ### How a block's imports are judged
 
 A block builds on a kit and never on the platform's code or on another
