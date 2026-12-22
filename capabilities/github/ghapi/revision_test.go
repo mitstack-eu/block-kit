@@ -712,20 +712,13 @@ func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineWaitsUntilThatSlo
 	start := time.Now()
 	clock := &fakeClock{now: start}
 	c := pacedOn(serve(t, f), clock)
-	named := func(prefix string, n int) map[string]*string {
-		files := map[string]string{}
-		for i := range n {
-			files[fmt.Sprintf("%s-%03d.yaml", prefix, i)] = manifest(fmt.Sprintf("%s-%03d", prefix, i), 256)
-		}
-		return changesOf(files)
-	}
 	deadline, cancel := context.WithDeadline(context.Background(), start.Add(30*time.Second))
 	defer cancel()
 
-	_, first := c.CommitChanges(context.Background(), revRepo, "", "first", named("a", 78))
-	_, late := c.CommitChanges(deadline, revRepo, "", "second", named("b", 1))
+	_, first := c.CommitChanges(context.Background(), revRepo, "", "first", changesOf(manifestsOf(78)))
+	_, late := c.CommitChanges(deadline, revRepo, "", "second", changesOf(manifestsOf(1)))
 	waitedForSecond := clock.Now().Sub(start)
-	_, third := c.CommitChanges(context.Background(), revRepo, "", "third", named("c", 78))
+	_, third := c.CommitChanges(context.Background(), revRepo, "", "third", changesOf(manifestsOf(78)))
 
 	if first != nil {
 		t.Fatalf("a first commit of 78 files, which sends 80 content-creating requests = %v; want no error", first)
@@ -741,21 +734,12 @@ func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineWaitsUntilThatSlo
 
 func TestCommitChanges_A159FileCommitWhoseCommitRequestFallsPastTheCallsDeadlineLandsOnTheNextRunUploadingNothingAgain(t *testing.T) {
 	f := &fakeGitHub{routes: firstCommitRoutes()}
-	start := time.Now()
-	clock := &fakeClock{now: start}
+	clock := &fakeClock{now: time.Now()}
 	c := pacedOn(serve(t, f), clock)
-	files := map[string]string{}
-	for i := range 159 {
-		files[fmt.Sprintf("components/c-%03d.yaml", i)] = manifest(fmt.Sprintf("c-%03d", i), 256)
-	}
-	run := func() (string, error) {
-		ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(105*time.Second))
-		defer cancel()
-		return c.CommitChanges(ctx, revRepo, "", "cluster: first commit", changesOf(files))
-	}
+	files := manifestsOf(159)
 
-	_, ranOut := run()
-	sha, err := run()
+	_, ranOut := commitWithinACall(c, clock, files)
+	sha, err := commitWithinACall(c, clock, files)
 
 	if ranOut == nil || err != nil || sha != shaNewCommit {
 		t.Fatalf("a 159-file commit under a 105s deadline, run twice = %v, then %q, %v; want the first run out of time, then %q and no error", ranOut, sha, err, shaNewCommit)
@@ -763,6 +747,44 @@ func TestCommitChanges_A159FileCommitWhoseCommitRequestFallsPastTheCallsDeadline
 	if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != len(files) {
 		t.Errorf("blob uploads over both runs = %d; want each of the %d files once, since the first run's tree was created", got, len(files))
 	}
+}
+
+func TestCommitChanges_ATreeGitHubRefusesForGoodIsReportedRefusedOnceItsBlobsWereSentAgain(t *testing.T) {
+	twins := manifestsOf(159)
+	twins["components/twin-a.yaml"], twins["components/twin-b.yaml"] = manifest("twin", 256), manifest("twin", 256)
+	for name, files := range map[string]map[string]string{"200 files": manifestsOf(200), "159 files and two holding the same content": twins} {
+		t.Run(name, func(t *testing.T) {
+			routes := firstCommitRoutes()
+			routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"tree.path contains a malformed path component"}`}}
+			clock := &fakeClock{now: time.Now()}
+			c := pacedOn(serve(t, &fakeGitHub{routes: routes}), clock)
+
+			_, err := commitWithinACall(c, clock, files)
+			for run, wait := 1, new(handler.Waiting); run < 8 && errors.As(err, &wait); run++ {
+				_, err = commitWithinACall(c, clock, files)
+			}
+
+			if refused := new(handler.Refused); !errors.As(err, &refused) {
+				t.Errorf("a commit whose every tree GitHub refuses, run again while it waits, 8 times at most = %v; want GitHub's refusal", err)
+			}
+		})
+	}
+}
+
+// manifestsOf is a first commit of n distinct manifests.
+func manifestsOf(n int) map[string]string {
+	files := map[string]string{}
+	for i := range n {
+		files[fmt.Sprintf("components/c-%03d.yaml", i)] = manifest(fmt.Sprintf("c-%03d", i), 256)
+	}
+	return files
+}
+
+// commitWithinACall commits files as a first commit under a lifecycle call's 105 seconds on clock.
+func commitWithinACall(c *ghapi.Client, clock *fakeClock, files map[string]string) (string, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(105*time.Second))
+	defer cancel()
+	return c.CommitChanges(ctx, revRepo, "", "cluster: first commit", changesOf(files))
 }
 
 func TestSleepFor_WaitsOutItsDelayAndEndsWithTheContextsCause(t *testing.T) {
