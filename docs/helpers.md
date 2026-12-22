@@ -1643,10 +1643,12 @@ nothing may be removed.
 Set `MaxAge` so that a removal tried again later loses nothing. Say someone
 removes a block, the host uploads the backup, and the removal then stops
 before it takes the data. The block keeps running, and a second try days later
-would find that old backup and accept it. With `MaxAge: time.Hour`, `Done`
-asks for a new backup when the uploaded one started over an hour ago, and
-waits for it. Give it longer than a backup takes, since `Done` otherwise never
-finds one new enough. Left out, `Done` accepts an upload of any age.
+would find that old backup and accept it. With
+`MaxAge: dockerhost.LongestBackup + time.Hour`, `Done` asks for a new backup
+when the uploaded one started longer ago than that, and waits for it.
+`LongestBackup` is two hours, the longest a host works on one backup. Give
+`MaxAge` more than that, since `Done` might otherwise never find a backup new
+enough. Left out, `Done` accepts an upload of any age.
 
 A lost host can send no node report, so `Done` would wait on one until the
 delete budget ends. The wait ends sooner when the platform has seen the host
@@ -2019,7 +2021,7 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
 | `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
 | `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
-| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than an hour after that backup started asks for a new one. It leaves a directory another subscription holds as it is |
+| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than three hours after that backup started asks for a new one. It leaves a directory another subscription holds as it is, and a `route.caddy` that serves another container now |
 
 `Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
 file names no subscription, since nobody can then tell whose container it is.
@@ -2033,11 +2035,10 @@ what one subscription asks:
 | `Hostname` | The address the host serves the container on, in lower case |
 | `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
 | `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them |
-| `LastCheck` | A check of your own, run after every other one. Its error leaves the host as it was. Leave it out when you have none |
 
-Use `LastCheck` to read that nobody else holds the hostname, since a route on
-the host does not claim the address. It runs on every `Land` and `Check`, so it
-must write nothing, and must accept an address this subscription already holds.
+A route on the host does not claim the address. Read that nobody else holds the
+hostname before you call `Land` or `Check`, since both can answer a wait, and a
+taken address should be refused before that.
 
 Say your block is called `org-wiki`, and someone subscribes with the `appName`
 `notes`. `Land` then writes four files in the host's repository:
@@ -2065,8 +2066,9 @@ identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
 
 | Class | When |
 |---|---|
-| `app-taken` | The host already holds a directory of that name which this subscription did not write |
+| `app-taken` | The host already holds a directory of that name which this subscription did not write, or the directory's `route.caddy` serves another container since |
 | `one-per-host` | The host already runs a container of this block under another name |
+| `host-fixed` | The `host` requirement names another host than the one that holds the kept folder |
 | `invalid-param` | `appName` or `Hostname` is not a name the host can use |
 | `hostname-taken` | Another app's route on the host already serves the hostname |
 | `host-full` | The container does not fit in what the host has free |

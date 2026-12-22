@@ -17,13 +17,16 @@ const (
 	backupUploaded     = "uploaded"
 )
 
+// LongestBackup is how long a Docker host works on one backup at most, an hour to write it and an hour to upload it.
+const LongestBackup = 2 * time.Hour
+
 // FinalBackup is a per-app block's wait, on an unsubscribe, for the host to upload a last backup of what the block keeps there.
 type FinalBackup struct {
 	App, Block string
 	// Kept names what stays on the host until the upload, such as "shop's database".
 	Kept string
 	Now  time.Time
-	// MaxAge, when set, replaces an uploaded backup started longer ago, which misses what was written since; 0 accepts any.
+	// MaxAge, when set, replaces an uploaded backup started longer ago, which misses what was written since, so it must exceed LongestBackup; 0 accepts any.
 	MaxAge time.Duration
 	// Held reads the backup request the app's directory holds, "" when none; Ask commits a new one there.
 	Held func(context.Context) (string, error)

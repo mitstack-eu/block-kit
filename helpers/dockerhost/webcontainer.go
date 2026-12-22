@@ -21,8 +21,8 @@ import (
 
 const (
 	routeFile = "route.caddy"
-	// webBackupMaxAge leaves a removal time to see the upload in the host's next reports, and must outlast the backup itself.
-	webBackupMaxAge = time.Hour
+	// webBackupMaxAge leaves a removal an hour to read the longest backup in the host's reports.
+	webBackupMaxAge = LongestBackup + time.Hour
 )
 
 // WebContainer runs one container with a web address and a kept folder, backed up daily, at most once per Docker host.
@@ -52,8 +52,6 @@ type WebContainerAsk struct {
 	CPUMillis, MemoryBytes int64
 	// Environment holds no secret, since it is committed to the host's repository as plain text.
 	Environment map[string]string
-	// LastCheck, when set, runs once every other check passed, on each Land and Check, so it writes nothing and accepts what an earlier Land already holds.
-	LastCheck func(context.Context) error
 }
 
 type webCompose struct {
@@ -112,7 +110,7 @@ func (w WebContainer) open(d contract.Desired) (*hostRepo, hosted, error) {
 	if err != nil {
 		return nil, hosted{}, err
 	}
-	repo, err := dialHostRepo(d, d.RecordedResources[w.Resource].Identity["repo"], w.GitHub)
+	repo, err := dialHostRepo(d, w.recordedRepo(d), w.GitHub)
 	return repo, w.hosted(t), err
 }
 
@@ -120,12 +118,16 @@ func (w WebContainer) recordedApp(d contract.Desired) string {
 	return d.RecordedResources[w.Resource].Identity["app"]
 }
 
+func (w WebContainer) recordedRepo(d contract.Desired) string {
+	return d.RecordedResources[w.Resource].Identity["repo"]
+}
+
 // openRecorded opens the repository and directory the recorded identity names, since a name or host changed later would point past the container.
 func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error) {
 	if app := w.recordedApp(d); app != "" {
 		d.Params = map[string]string{paramApp: app}
 	}
-	if repo := d.RecordedResources[w.Resource].Identity["repo"]; repo != "" {
+	if w.recordedRepo(d) != "" {
 		host := maps.Clone(d.Bindings[reqHost])
 		delete(host, "clusterRepoUrl")
 		d.Bindings = map[string]map[string]string{reqHost: host}
@@ -167,6 +169,9 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	if err := checkWebAsk(ask); err != nil {
 		return snapshot{}, nil, err
 	}
+	if held := w.recordedRepo(d); held != "" && !strings.EqualFold(held, repo.fullName) {
+		return snapshot{}, nil, handler.Refuse("host-fixed", "the kept folder of %s is on the host of %s and cannot move to the host of %s; keep that host, or remove the %s and add it again", h.app, held, repo.fullName, w.Kind)
+	}
 	snap, err := repo.snapshot(ctx)
 	if err != nil {
 		return snapshot{}, nil, err
@@ -196,11 +201,6 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	files, err := w.renderFiles(h, ask, size, probe)
 	if err != nil {
 		return snapshot{}, nil, err
-	}
-	if ask.LastCheck != nil {
-		if err := ask.LastCheck(ctx); err != nil {
-			return snapshot{}, nil, err
-		}
 	}
 	return snap, files, nil
 }
@@ -252,7 +252,21 @@ func (w WebContainer) refuseTaken(ctx context.Context, d contract.Desired, repo 
 			return handler.Refuse("one-per-host", "the host already runs one %s, named %q, and takes no second; use that one, or remove it first", w.Kind, dir)
 		}
 	}
-	return nil
+	owns, err := w.ownsRoute(ctx, repo, snap, h)
+	if err == nil && !owns {
+		return handler.Refuse("app-taken", "%s serves another container than the %s's, so something else took the name %q since; remove that first", appPath(h.app, routeFile), w.Kind, h.app)
+	}
+	return err
+}
+
+// ownsRoute is false once the directory's route, which every block names alike, serves another container.
+func (w WebContainer) ownsRoute(ctx context.Context, repo *hostRepo, snap snapshot, h hosted) (bool, error) {
+	p := appPath(h.app, routeFile)
+	if !snap.paths[p] {
+		return true, nil
+	}
+	route, err := repo.read(ctx, snap.head, p)
+	return strings.Contains(route, " "+h.container+":"), err
 }
 
 // holds says whether the directory is this subscription's: by its compose file, or, with that file lost, by its backup or
@@ -380,7 +394,15 @@ func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
 		if err := h.awaitVolume(ctx, d, repo, snap); err != nil {
 			return err
 		}
-		return h.remove(ctx, d, repo, snap, true)
+		owns, err := w.ownsRoute(ctx, repo, snap, h)
+		if err != nil {
+			return err
+		}
+		mine := h
+		if !owns {
+			mine.landed = slices.DeleteFunc(slices.Clone(h.landed), func(name string) bool { return name == routeFile })
+		}
+		return mine.remove(ctx, d, repo, snap, true)
 	})
 }
 
