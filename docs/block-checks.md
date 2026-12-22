@@ -364,6 +364,10 @@ summary:
 No image registry was named in the ecr-repository input, so nothing was published.
 ```
 
+A block named in `ecr-repository` can go to a second registry as well, as
+[Publishing to a Harbor registry too](#publishing-to-a-harbor-registry-too)
+explains.
+
 The `conformance` job of `publish-block.yml` runs on every event your CI
 calls it for. It runs your tests and `blockverify --standalone`, which judges
 your block's directory on its own, and on a pull request it also runs
@@ -516,6 +520,69 @@ each push to `main` that workflow does three things with the token:
 2. It runs `blockverify --standalone --json .` into `report.json`.
 3. It posts the report to `POST https://api.mitstack.dev/v1/blocks/{id}/attestations`,
    and the platform signs a passing report as the block's attestation.
+
+### Publishing to a Harbor registry too
+
+A block named in `ecr-repository` can also publish each version to a Harbor
+registry, beside ECR. Name that registry in three inputs, which you pass
+together. A run given only some of them fails before it publishes a version,
+and so does one that names them without `ecr-repository`. A call that names
+none of them publishes to ECR alone.
+
+Before your first run, whoever runs the Harbor registry must admit your
+repository to it and tell you the Harbor project it may push to. Until then
+every run that names the registry fails at the login. The registry was created
+by a subscription, an order placed on mitstack. That subscription's outputs
+hold two of the values below, and the same person can read them for you.
+
+| Input | Where its value comes from | Example |
+|---|---|---|
+| `harbor-registry` | The `registryHost` output of the registry's subscription, as `host` or `host:port` | `registry.example.com` |
+| `harbor-repository` | The Harbor project your repository may push to, a slash, and the image's name | `shop/billing-db` |
+| `harbor-login-address` | The `loginAddress` output of the same subscription, the address of the OpenBao secret store that logs a run in | `https://openbao.example.com` |
+
+```yaml
+    with:
+      ecr-repository: billing-db
+      harbor-registry: registry.example.com
+      harbor-repository: shop/billing-db
+      harbor-login-address: https://openbao.example.com
+```
+
+No registry key is stored in GitHub. The `publish` job logs in with the run's
+own identity and logs out when it ends, also after a failure or a cancelled
+run, as [Logging a run in to a registry](registry-login.md) explains. Your call
+grants nothing more than before, since `publish` already needs
+`id-token: write` to reach ECR.
+
+Both registries hold a version under one digest, the hash that names an image's
+exact content. The job copies the image ECR holds to the tag `v<version>` in
+Harbor, reads back the digest Harbor reports, and fails when the two differ.
+The signed build record, the release tag and the post to the platform all come
+after that check. A version you released before you named the Harbor registry
+is copied too, when a push to `main` still carries that version.
+
+Two OpenBao words recur below. A role is the named set of rules that admits
+your repository, and its name ends in the repository's numeric id. A lease is
+the time a login lives before OpenBao ends it. Whoever runs the registry sets
+its length. The lease starts before the push to ECR, so it must last through
+that push and the copy together.
+
+| What went wrong | What the run leaves, and what to do |
+|---|---|
+| Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
+| The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
+| The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version in ECR and copy it |
+| Only the logout failed | The release is complete, and the login lives until its lease ends |
+| The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and skips the push to ECR, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |
+| `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input on `main`. The push that brings the correction to `main` also copies the version `manifest.yaml` carries, if you had already released it. For a version with no build record yet, release a new version |
+| Harbor's tag already names another digest | The tag is not moved. Release a new version |
+
+A rerun of the failed jobs reads files the first run handed to the `publish`
+job, which GitHub keeps for one day. After that day a rerun fails. The next push
+to `main` that carries the same version then does the work, if ECR does not hold
+that version yet or you had already released it. A version ECR holds without a
+build record needs a new version instead.
 
 ### Running chosen Go tests on a branch of your block
 

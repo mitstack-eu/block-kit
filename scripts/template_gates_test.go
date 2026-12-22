@@ -687,6 +687,7 @@ func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *tes
 		pushed, verified                          bool
 	}{
 		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", unread: "MANIFEST_UNKNOWN", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a repository the registry answers NOT_FOUND for is pushed to", login: "github-packages", unread: "NOT_FOUND: repository example/app not found", verifyExit: "1", naming: []string{"sha256:aaaa"}, pushed: true},
 		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", verifyExit: "1", exit: 1, naming: []string{"cannot be read", "timeout"}},
 		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", verifyExit: "1", exit: 0, naming: []string{"sha256:aaaa"}},
 		{name: "a re-run reuses the digest its tag names when the template signed it, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", verifyExit: "0", exit: 0,

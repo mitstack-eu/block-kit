@@ -1,6 +1,6 @@
 package scripts_test
 
-// publish-block.yml keeps no token in any checkout, hands a Go block's build, tests, scans, image gates, push and signing to the Go template at its own release and an OpenTofu block's scans and image gates to the template's scripts, runs a block's rule tests on every event before publish, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, and tags each release it builds at the commit that built it.
+// publish-block.yml keeps no token in any checkout, hands a Go block's build, tests, scans, image gates, push and signing to the Go template at its own release and an OpenTofu block's scans and image gates to the template's scripts, runs a block's rule tests on every event before publish, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, copies a release to Harbor under the digest ECR holds for a caller naming Harbor, and tags each release it builds at the commit that built it.
 
 import (
 	"cmp"
@@ -114,9 +114,7 @@ func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPasse
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runNamed(t, "secrets", name, t.TempDir(), "", "OPENTOFU_ONLY="+c.opentofu, "GO="+c.goResult, "SECURITY="+c.security)
 
-			if (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) {
-				t.Errorf("exit %d, output:\n%s\nwant passing=%v naming %q", exit, out, c.naming == "", c.naming)
-			}
+			wantVerdict(t, name, out, exit, c.naming)
 		})
 	}
 }
@@ -534,9 +532,7 @@ func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSi
 			out, exit := runNamed(t, "publish", name, t.TempDir(), "", "RUNNER_TEMP="+temp, "ECR_REPOSITORY=mitstack-postgres-db", "DIGESTS="+digests, "TAG=v1.2.0",
 				"WORKFLOW_REF="+c.workflowRef, "GITHUB_ENV="+env, "STUB_EXIT="+c.exit)
 
-			if wantFail := c.naming != ""; (exit != 0) != wantFail || !strings.Contains(out, c.naming) {
-				t.Errorf("exit %d, output:\n%s\nwant failing=%v naming %q", exit, out, wantFail, c.naming)
-			}
+			wantVerdict(t, name, out, exit, c.naming)
 			if got := readLog(t, calls); got != c.wantCall {
 				t.Errorf("tag-image.sh called with %q; want %q", got, c.wantCall)
 			}
@@ -640,9 +636,7 @@ func TestPublishBlockWorkflow_TheReleaseStepsCutOneTagThatNeverMoves(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			out, exit, github := runReleaseStep(t, tc.step, tag, tc.tags, tc.publisher, tc.refuse)
-			if (exit != 0) != (tc.wantFail != "") || !strings.Contains(out, tc.wantFail) {
-				t.Errorf("%q exit %d, output:\n%s\nwant failing=%v naming %q", tc.step, exit, out, tc.wantFail != "", tc.wantFail)
-			}
+			wantVerdict(t, tc.step, out, exit, tc.wantFail)
 			if !slices.Equal(github.calls, tc.wantCalls) {
 				t.Errorf("GitHub calls = %q, want %q", github.calls, tc.wantCalls)
 			}
@@ -687,6 +681,131 @@ func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publ
 	out, exit := runNamed(t, "publish", step, dir, "", "RUNNER_TEMP="+temp, "TAG="+tag, "GITHUB_SHA="+builtCommit, "GITHUB_API_URL="+github.url,
 		"GITHUB_REPOSITORY=acme/billing-db", "GITHUB_TOKEN="+jobToken, "PUBLISHER_WORKFLOW=release-publisher.yml")
 	return out, exit, github
+}
+
+// wantVerdict wants a passing step where naming is empty, and otherwise a failing one whose output holds all of naming.
+func wantVerdict(t *testing.T, step, out string, exit int, naming ...string) {
+	t.Helper()
+	wantNaming(t, step, out, min(exit, 1), min(len(strings.Join(naming, "")), 1), naming...)
+}
+
+// harborSteps are the steps that touch Harbor: publish's four in the order they run, then the no-registry job's refusal.
+var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest ECR holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no ECR repository"}
+
+// Only a caller naming a Harbor input runs any of these steps, and no other step or job, test-run included, touches Harbor, so a failed login or copy stops every later step but the logout.
+func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePublishJob(t *testing.T) {
+	const named, kitScript, loginInputs = "inputs.harbor-registry != ''", `bash "$RUNNER_TEMP/block-kit-template/scripts/` + loginScript + `" `, " openbao-jwt ${{ inputs.harbor-login-address }} ${{ inputs.harbor-registry }}"
+	all := templateFields(t, "publish-block.yml")
+	step := func(i int, key string) string { return all[stepOf(all, "publish", "name", harborSteps[i])+key] }
+	login := func(i int) string {
+		return strings.Join([]string{step(i, "run"), step(i, "env.REGISTRY_LOGIN_METHOD"), step(i, "env.REGISTRY_LOGIN_ADDRESS"), step(i, "env.REGISTRY_LOGIN_REGISTRY")}, " ")
+	}
+	granted := func(job string) string {
+		return fieldOf(all, "jobs."+job+".permissions.contents") + " " + fieldOf(all, "jobs."+job+".permissions.id-token") + " " + fieldOf(all, "jobs."+job+".permissions.actions")
+	}
+	cases := []struct{ name, got, want string }{
+		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
+		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
+		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
+		{"a call naming any Harbor input and no ECR repository is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
+		{"the login and the copy run for a caller naming Harbor, and the copy ends when the registry stalls", step(1, "if") + " | " + step(2, "if") + " | " + step(2, "timeout-minutes"), named + " | " + named + " | 10"},
+		{"the check reads each input under its own name", step(0, "env.HARBOR_REGISTRY") + step(0, "env.HARBOR_REPOSITORY") + step(0, "env.HARBOR_LOGIN_ADDRESS"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-login-address }}"},
+		{"the copy goes to the repository the caller names, at the version's tag", step(2, "env.HARBOR_REGISTRY") + step(2, "env.HARBOR_REPOSITORY") + step(2, "env.TAG"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ steps.existing.outputs.tag }}"},
+		{"the login runs the kit's own script from the checkout at this workflow's commit", login(1), kitScript + "login" + loginInputs},
+		{"the logout runs after a failed or cancelled step too, wherever the login ran", step(1, "id") + " | " + step(3, "if"), "harbor-login | always() && " + named + " && steps.harbor-login.outcome != 'skipped'"},
+		{"the logout ends the login this run opened", login(3), kitScript + "logout" + loginInputs},
+	}
+	for _, input := range []string{"harbor-registry", "harbor-repository", "harbor-login-address"} {
+		at := "on.workflow_call.inputs." + input
+		cases = append(cases, struct{ name, got, want string }{input + " is optional and empty unless a caller sets it", fieldOf(all, at+".required") + " " + fieldOf(all, at+".default"), "false ''"})
+	}
+	checkFields(t, "publish-block.yml", "", cases)
+
+	touches, outlivesAFailure := regexp.MustCompile(`(?i)harbor|registry-login`), regexp.MustCompile(`(always|failure|cancelled)\(\)`)
+	for _, job := range jobsOf(all) {
+		for _, fields := range jobSteps(all, job) {
+			for key, v := range fields {
+				if i := slices.Index(harborSteps, fields["name"]); touches.MatchString(v) && (i < 0 || job != "publish" && (i != 4 || job != "no-registry")) {
+					t.Errorf("jobs.%s step %q %s = %q touches Harbor outside the Harbor steps", job, fields["name"], key, v)
+				}
+			}
+			if job == "publish" && fields["name"] != harborSteps[3] && (outlivesAFailure.MatchString(fields["if"]) || fields["continue-on-error"] != "") {
+				t.Errorf("publish step %q runs after a failed step or hides its own failure", fields["name"])
+			}
+		}
+	}
+}
+
+func TestPublishBlockWorkflow_AHarborRegistryBesideNoECRRepositoryFailsTheRun(t *testing.T) {
+	out, exit := runNamed(t, "no-registry", harborSteps[4], t.TempDir(), "")
+
+	wantVerdict(t, harborSteps[4], out, exit, "::error::", "ecr-repository is empty")
+}
+
+func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t *testing.T) {
+	const registry, repository, address = "registry.example.test", "shop/billing-db", "https://openbao.example.test"
+	for _, c := range []struct{ name, registry, repository, address, naming string }{
+		{"all three inputs pass", registry, repository, address, ""},
+		{"a nested repository passes", registry, "shop/blocks/billing_db", address, ""},
+		{"a missing registry", "", repository, address, "harbor-registry is empty"},
+		{"a missing repository", registry, "", address, "harbor-repository is empty"},
+		{"a missing login address", registry, repository, "", "harbor-login-address is empty"},
+		{"a repository naming no project", registry, "billing-db", address, "harbor-repository 'billing-db' is not <project>/<name>"},
+		{"a repository holding a tag", registry, repository + ":v1", address, "harbor-repository 'shop/billing-db:v1' is not <project>/<name>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, exit := runNamed(t, "publish", harborSteps[0], t.TempDir(), "", "HARBOR_REGISTRY="+c.registry, "HARBOR_REPOSITORY="+c.repository, "HARBOR_LOGIN_ADDRESS="+c.address)
+
+			wantVerdict(t, harborSteps[0], out, exit, c.naming)
+		})
+	}
+}
+
+// The copy passes only where Harbor holds the digest ECR holds, and a Harbor tag naming another digest is never moved.
+func TestPublishBlockWorkflow_TheCopyPassesOnlyWhereHarborHoldsTheDigestECRHolds(t *testing.T) {
+	const from, to = "ecr.example.test/billing-db", "registry.example.test/shop/billing-db:v1.2.0"
+	ours, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	kit, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, digest, held, unread, copyExit, after string
+		copies                                      bool
+		naming                                      []string
+	}{
+		{name: "a version Harbor does not hold is copied by its digest", digest: ours, unread: "MANIFEST_UNKNOWN", after: ours, copies: true},
+		{name: "a repository Harbor does not hold yet is copied to", digest: ours, unread: "NOT_FOUND: repository shop/billing-db not found", after: ours, copies: true},
+		{name: "a rerun finds the digest in Harbor and copies nothing", digest: ours, held: ours},
+		{name: "a version Harbor holds at another digest is never moved", digest: ours, held: other, naming: []string{to, other, ours, "refused"}},
+		{name: "a read Harbor does not answer copies nothing", digest: ours, unread: "dial tcp 192.0.2.1:4040: timeout", naming: []string{to, "cannot be read", "timeout"}},
+		{name: "a copy that fails fails the run", digest: ours, unread: "MANIFEST_UNKNOWN", copyExit: "1", copies: true, naming: []string{to, "copying"}},
+		{name: "another digest in Harbor after the copy fails the run naming both", digest: ours, unread: "MANIFEST_UNKNOWN", after: other, copies: true, naming: []string{to, other, ours}},
+		{name: "no digest in Harbor after the copy fails the run", digest: ours, unread: "MANIFEST_UNKNOWN", copies: true, naming: []string{to, "cannot be read"}},
+		{name: "an image named by no digest is refused before any call", naming: []string{"names no digest"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", []string{"crane"})
+			g.stub("crane", `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+if [ "$1" = copy ]; then touch "$STUB_LOG/copied"; exit "${COPY_EXIT:-0}"; fi
+if [ -f "$STUB_LOG/copied" ]; then HELD=$AFTER; fi
+if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
+`)
+			temp := t.TempDir()
+			if err := os.Symlink(kit, filepath.Join(temp, "block-kit-template")); err != nil {
+				t.Fatal(err)
+			}
+
+			out, exit := runNamed(t, "publish", harborSteps[2], t.TempDir(), "", append(g.env, "RUNNER_TEMP="+temp, "REGISTRY=ecr.example.test", "ECR_REPOSITORY=billing-db", "IMAGE_DIGEST="+c.digest,
+				"HARBOR_REGISTRY=registry.example.test", "HARBOR_REPOSITORY=shop/billing-db", "TAG=v1.2.0", "HELD="+c.held, "UNREAD="+c.unread, "COPY_EXIT="+c.copyExit, "AFTER="+c.after)...)
+
+			wantVerdict(t, "copy-image.sh", out, exit, c.naming...)
+			if copied := strings.Contains(g.calls(), "copy "+from+"@"+ours+" "+to+"\n"); copied != c.copies || strings.Count(g.calls(), "copy ") > 1 {
+				t.Errorf("crane copied the digest to the version tag = %v; want %v, once at most\n%s", copied, c.copies, g.calls())
+			}
+		})
+	}
 }
 
 // The OpenTofu job, which builds the block's image itself, reads packages and logs in to ghcr.io with its own token before its build. The Go template's call is granted packages: write, which its push and sign jobs ask for and GitHub checks even where an ECR login skips them. No other job reads packages, publish included.
@@ -800,9 +919,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobStopsWhereTheBaseImageJobDidNotSucce
 
 	out, exit := runNamed(t, job, name, t.TempDir(), "", "RESULT=failure")
 
-	if exit == 0 || !strings.Contains(out, "::error::the base image job ended failure") {
-		t.Errorf("exit %d, output:\n%s\nwant the step to fail naming how the base image job ended", exit, out)
-	}
+	wantVerdict(t, name, out, exit, "::error::the base image job ended failure")
 }
 
 func TestPublishBlockWorkflow_TheOpenTofuJobBuildsOnTheBaseImagesItWasHanded(t *testing.T) {

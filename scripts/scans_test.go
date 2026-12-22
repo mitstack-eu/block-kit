@@ -135,14 +135,7 @@ func TestScanSecrets_FailsNamingTheCommitThatAddedAKey(t *testing.T) {
 
 	out, exit := runBash(t, nil, "scan-secrets.sh", repo)
 
-	if exit != 1 {
-		t.Errorf("scan-secrets.sh exit = %d; want 1\n%s", exit, out)
-	}
-	for _, want := range []string{shas[1], "aws-access-token", "config.env"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("scan-secrets.sh output does not name %q:\n%s", want, out)
-		}
-	}
+	wantNaming(t, "scan-secrets.sh", out, exit, 1, shas[1], "aws-access-token", "config.env")
 	if strings.Contains(out, fakeAWSKey) {
 		t.Errorf("scan-secrets.sh output carries the key unredacted:\n%s", out)
 	}
@@ -182,14 +175,7 @@ func TestLintScripts(t *testing.T) {
 
 			out, exit := runBash(t, nil, "lint-scripts.sh", repo)
 
-			if exit != c.exit {
-				t.Errorf("lint-scripts.sh exit = %d; want %d\n%s", exit, c.exit, out)
-			}
-			for _, want := range c.naming {
-				if !strings.Contains(out, want) {
-					t.Errorf("lint-scripts.sh output does not name %q:\n%s", want, out)
-				}
-			}
+			wantNaming(t, "lint-scripts.sh", out, exit, c.exit, c.naming...)
 		})
 	}
 }
@@ -268,14 +254,7 @@ func TestCheckRuntimeDownloads(t *testing.T) {
 
 			out, exit := runBash(t, nil, "check-runtime-downloads.sh", repo)
 
-			if exit != c.exit {
-				t.Errorf("check-runtime-downloads.sh exit = %d; want %d\n%s", exit, c.exit, out)
-			}
-			for _, want := range c.naming {
-				if !strings.Contains(out, want) {
-					t.Errorf("check-runtime-downloads.sh output does not name %q:\n%s", want, out)
-				}
-			}
+			wantNaming(t, "check-runtime-downloads.sh", out, exit, c.exit, c.naming...)
 		})
 	}
 }
