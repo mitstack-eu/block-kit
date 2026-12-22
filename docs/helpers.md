@@ -1998,10 +1998,11 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | Field | What it is |
 |---|---|
 | `Block` | The name of the container's files, service and volume, as a lowercase slug |
-| `Resource` | The declared resource that records the identity `Land` answers, so a removal still finds the host's repository once the host's binding names none |
+| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the host's binding names no repository or `appName` has changed since |
 | `Kind` | What a refusal calls it, such as `wiki` |
 | `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
-| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe |
+| `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
+| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, so declare that user by number, or it belongs to root |
 | `Reports` | `observe.NodeReportsClient{}`, or a fake in your tests |
 | `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
 
@@ -2012,10 +2013,19 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` are the two causes your catalogue type lists for a container that stopped or reads unhealthy |
 | `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. It leaves a directory another subscription holds as it is |
 
+`Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
+file names no subscription, since nobody can then tell whose container it is.
+Restore the file in the host's repository to go on.
+
 The `dockerhost.WebContainerAsk` holds what one subscription asks: its
-`Hostname`, `CPUMillis`, `MemoryBytes` and `Environment`. Set `BeforeCommit` to
-a last check of your own, such as reading that the hostname is free. It runs
-after every other check, and its error leaves the host as it was.
+`Hostname`, `CPUMillis`, `MemoryBytes` and `Environment`. The environment is
+committed to the host's repository as plain text, so put no secret in it.
+
+Set `LastCheck` to a check of your own that runs after every other one, and
+whose error leaves the host as it was. Use it to read that the hostname is
+free, since a route on the host does not claim the address. It runs on every
+`Land` and `Check`, so it writes nothing, and it accepts an address this
+subscription already holds.
 
 A `Land` for the name `notes` of a block `org-wiki` writes four files in the
 host's repository:
@@ -2045,6 +2055,8 @@ identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
 |---|---|
 | `app-taken` | The host already holds a directory of that name which this subscription did not write |
 | `one-per-host` | The host already runs a container of this block under another name |
+| `invalid-param` | `appName` or `Hostname` is not a name the host can use |
+| `hostname-taken` | Another app's route on the host already serves the hostname |
 | `host-full` | The container does not fit in what the host has free |
 | `host-takes-no-backups` | The host's report says its backups fail |
 | `host-release`, `host-probe` | The host holds no copy of the health probe, as `report.ProbeDir()` answers |

@@ -151,8 +151,10 @@ func (e Edge) site(r Route) string {
 	if r.SignIn != nil {
 		return e.signInSite(r)
 	}
-	return block(r.Hostname+" {", append(e.encoding(), proxy(r))...)
+	return block(siteOpening(r.Hostname), append(e.encoding(), proxy(r))...)
 }
+
+func siteOpening(hostname string) string { return hostname + " {" }
 
 func proxy(r Route) string {
 	if r.UpstreamCA == "" {

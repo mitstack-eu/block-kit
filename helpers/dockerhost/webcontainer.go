@@ -3,6 +3,7 @@ package dockerhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -110,6 +111,18 @@ func (w WebContainer) open(d contract.Desired) (*hostRepo, hosted, error) {
 	return repo, w.hosted(t), err
 }
 
+func (w WebContainer) recordedApp(d contract.Desired) string {
+	return d.RecordedResources[w.Resource].Identity["app"]
+}
+
+// openRecorded opens the directory the recorded identity names, since a name changed later would point past the container.
+func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error) {
+	if app := w.recordedApp(d); app != "" {
+		d.Params = map[string]string{paramApp: app}
+	}
+	return w.open(d)
+}
+
 // Land writes the container's files into its own directory on the host once every check passes, commits nothing when
 // main already holds them, and answers the identity its resource records.
 func (w WebContainer) Land(ctx context.Context, d contract.Desired, ask WebContainerAsk) (map[string]string, error) {
@@ -142,11 +155,17 @@ func (w WebContainer) Check(ctx context.Context, d contract.Desired, ask WebCont
 
 // plan runs every check against main's head and answers the files Land writes on it.
 func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRepo, h hosted, ask WebContainerAsk) (snapshot, map[string]string, error) {
+	if err := checkWebAsk(ask); err != nil {
+		return snapshot{}, nil, err
+	}
 	snap, err := repo.snapshot(ctx)
 	if err != nil {
 		return snapshot{}, nil, err
 	}
-	if err := w.refuseTaken(ctx, repo, snap, h.target); err != nil {
+	if err := w.refuseTaken(ctx, d, repo, snap, h); err != nil {
+		return snapshot{}, nil, err
+	}
+	if err := refuseServedElsewhere(ctx, repo, snap, h.app, ask.Hostname); err != nil {
 		return snapshot{}, nil, err
 	}
 	disk, err := h.heldDisk(ctx, repo, snap)
@@ -177,26 +196,69 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	return snap, files, nil
 }
 
-// refuseTaken refuses a directory holding anything this subscription did not write, and a host already running the block under another name.
-func (w WebContainer) refuseTaken(ctx context.Context, repo *hostRepo, snap snapshot, t target) error {
-	owner, err := w.owner(ctx, repo, snap, t.app)
+func checkWebAsk(ask WebContainerAsk) error {
+	if ask.CPUMillis <= 0 {
+		return fmt.Errorf("the container's CPUMillis is %d, and it needs more than none", ask.CPUMillis)
+	}
+	if ask.MemoryBytes <= 0 {
+		return fmt.Errorf("the container's MemoryBytes is %d, and it needs more than none", ask.MemoryBytes)
+	}
+	if !hostnameRe.MatchString(ask.Hostname) {
+		return handler.Refuse("invalid-param", "%q is not a lowercase hostname of two or more labels, so the host's edge cannot serve it", ask.Hostname)
+	}
+	return nil
+}
+
+// refuseServedElsewhere refuses a hostname another app's route serves, since the edge refuses a config that defines one site twice.
+func refuseServedElsewhere(ctx context.Context, repo *hostRepo, snap snapshot, app, hostname string) error {
+	for _, p := range slices.Sorted(maps.Keys(snap.paths)) {
+		other := path.Dir(p)
+		if other == app || p != appPath(other, routeFile) {
+			continue
+		}
+		route, err := repo.read(ctx, snap.head, p)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(strings.Split(route, "\n"), siteOpening(hostname)) {
+			return handler.Refuse("hostname-taken", "%q already serves %s on the host, which serves a hostname for one app only; give another hostname", other, hostname)
+		}
+	}
+	return nil
+}
+
+// refuseTaken refuses a directory this subscription does not hold that has any file in it, and a host already running the block under another name.
+func (w WebContainer) refuseTaken(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot, h hosted) error {
+	holds, err := w.holds(ctx, d, repo, snap, h)
 	if err != nil {
 		return err
 	}
 	for _, p := range slices.Sorted(maps.Keys(snap.paths)) {
 		dir, name := path.Split(p)
 		dir = strings.TrimSuffix(dir, "/")
-		if owner != t.subID && strings.HasPrefix(p, t.app+"/") {
-			return handler.Refuse("app-taken", "the host already runs something named %q, so %s cannot take that name; give another %s", t.app, w.Block, paramApp)
+		if !holds && strings.HasPrefix(p, h.app+"/") {
+			return handler.Refuse("app-taken", "the host already runs something named %q, so %s cannot take that name; give another %s", h.app, w.Block, paramApp)
 		}
-		if dir != t.app && name == w.fileCompose() {
+		if dir != h.app && name == w.fileCompose() {
 			return handler.Refuse("one-per-host", "the host already runs one %s, named %q, and takes no second; use that one, or remove it first", w.Kind, dir)
 		}
 	}
 	return nil
 }
 
-// owner is the subscription the container's compose file names, "" when the directory holds none.
+// holds says whether the directory is this subscription's: by its compose file, or, with that file lost, by the block's
+// other files under the name the platform recorded.
+func (w WebContainer) holds(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot, h hosted) (bool, error) {
+	owner, err := w.owner(ctx, repo, snap, h.app)
+	if err != nil || owner != "" {
+		return owner == h.subID, err
+	}
+	leftover := snap.paths[appPath(h.app, w.Block+backupSuffix)] || snap.paths[appPath(h.app, reservationFile(w.Block))]
+	return leftover && w.recordedApp(d) == h.app, nil
+}
+
+// owner is the subscription the container's compose file names, "" when the directory holds none, and an error for a
+// file that names nobody, since a removal that took it for another's would pass and leave the container running.
 func (w WebContainer) owner(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, error) {
 	p := appPath(app, w.fileCompose())
 	if !snap.paths[p] {
@@ -207,10 +269,12 @@ func (w WebContainer) owner(ctx context.Context, repo *hostRepo, snap snapshot, 
 		return "", err
 	}
 	var c webCompose
-	if err := json.Unmarshal([]byte(text), &c); err != nil || c.Services[w.Block].Labels[labelSub] == "" {
-		return foreignOwner, nil
+	parseErr := json.Unmarshal([]byte(text), &c)
+	owner := c.Services[w.Block].Labels[labelSub]
+	if parseErr != nil || owner == "" {
+		return "", errors.Join(fmt.Errorf("%s names no subscription, so whose container it runs cannot be told; restore the file in %s", p, repo.fullName), parseErr)
 	}
-	return c.Services[w.Block].Labels[labelSub], nil
+	return owner, nil
 }
 
 func (w WebContainer) renderFiles(h hosted, ask WebContainerAsk, size Reservation, probeDir string) (map[string]string, error) {
@@ -273,7 +337,7 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 // Observe reads the container absent while its directory holds nothing of this subscription, present once the host runs
 // its files, and unhealthy with one of causes when it stops serving after it once did.
 func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes ContainerCauses) (contract.Observation, error) {
-	repo, h, err := w.open(d)
+	repo, h, err := w.openRecorded(d)
 	if err != nil {
 		return contract.Observation{}, err
 	}
@@ -281,11 +345,11 @@ func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes Co
 	if err != nil {
 		return contract.Observation{}, err
 	}
-	owner, err := w.owner(ctx, repo, snap, h.app)
+	holds, err := w.holds(ctx, d, repo, snap, h)
 	if err != nil {
 		return contract.Observation{}, err
 	}
-	if owner != h.subID {
+	if !holds {
 		return contract.Observation{State: contract.Absent}, nil
 	}
 	return h.observe(ctx, d, repo, snap, causes, nil)
@@ -294,7 +358,7 @@ func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes Co
 // Remove waits for the host to upload a final backup of the kept folder, and only then takes the container's files, and
 // with them its volume, off the host. It deletes no backup, and leaves a directory this subscription does not hold.
 func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
-	repo, h, err := w.open(d)
+	repo, h, err := w.openRecorded(d)
 	if err != nil {
 		return err
 	}
@@ -303,10 +367,36 @@ func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
 		if err != nil {
 			return err
 		}
-		owner, err := w.owner(ctx, repo, snap, h.app)
-		if err != nil || owner != h.subID {
+		holds, err := w.holds(ctx, d, repo, snap, h)
+		if err != nil || !holds {
+			return err
+		}
+		if err := h.awaitVolume(ctx, d, repo, snap); err != nil {
 			return err
 		}
 		return h.remove(ctx, d, repo, snap, true)
 	})
+}
+
+// awaitVolume waits while the newest report lists no volume and predates the landed files, since the host may have made
+// the volume after it, and a removal would then drop its data with no backup.
+func (h hosted) awaitVolume(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot) error {
+	report, found, err := NewestReport(ctx, h.reports, d, h.hostSub)
+	if err != nil {
+		return err
+	}
+	if !found || report.absence != nil {
+		return nil // the final backup waits for a first report itself, and an absent host holds no data
+	}
+	var parts finalBackupParts
+	if err := report.Decode(&parts); err != nil {
+		return fmt.Errorf("decoding the host's newest node report: %w", err)
+	}
+	if h.finalBackup(repo, snap).holdsData(parts) {
+		return nil
+	}
+	if waits := h.behind(ctx, repo, report, snap.head); waits != "" {
+		return handler.Wait("%s, so %s is kept until a report shows whether it holds data", waits, h.what)
+	}
+	return nil
 }
