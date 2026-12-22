@@ -363,8 +363,7 @@ filters `since`, `until`, `contains`, `limit`, `node` and `service`, as
 [the handler guide](handler.md#reading-only-the-lines-a-person-asked-for)
 describes. Those are built in, and no manifest declares them. A block whose
 lines carry something more to narrow by, such as a container, declares it under
-`spec.lifecycle.logFilters`. So does a block that reads `namespace` and `pod`
-and declares any other filter:
+`spec.lifecycle.logFilters`:
 
 ```yaml
 lifecycle:
@@ -389,13 +388,15 @@ these rules:
 
 A manifest lists at most ten filters, and only a manifest that lists `logs`
 in `spec.lifecycle.operations` may list any. Without the key, the block's logs
-read takes the common filters, `namespace` and `pod`, and ignores any other.
+read takes the common filters, and also `namespace` and `pod`, and ignores a
+filter under any other name. With or without it, only a block that also lists
+`log-values` takes `node` and `service`.
 
 A block that declares any filter of its own must declare `namespace` and `pod`
-too if it reads them. Its handler then refuses each filter that is neither
-declared nor common, those two included. The common filters are unaffected.
-`namespace` and `pod` also keep the Kubernetes name rules the handler guide
-lists, whatever their `pattern` allows.
+too if it reads them, since its handler then refuses each filter that is
+neither declared nor common. The common filters are unaffected. `namespace`
+and `pod` also keep the Kubernetes name rules the handler guide lists, whatever
+their `pattern` allows.
 
 block-kit reads this key from v0.117.0 on, and an older release refuses the
 whole manifest, as it does for every key it does not know. So the platform must

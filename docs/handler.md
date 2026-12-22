@@ -1557,11 +1557,12 @@ through instead of refusing it.
 clock the handler checked the filters against. `d.LogsFilters.Lines()` returns
 the most lines to answer.
 
-Honour every filter you can. A block that cannot apply a common one, such as a
-store that cannot match text, may ignore it and answer the wider set, but it
-never answers more than `Lines()` lines. A filter your manifest declares is
-different: apply it, or refuse the request with `handler.Refuse`, since the
-person who set it takes the lines you answer as narrowed.
+Honour every filter you can. A block that cannot apply `since`, `until` or
+`contains`, such as a store that cannot match text, may ignore it and answer
+the wider set, but it never answers more than `Lines()` lines. A filter your
+manifest declares is different, and so are `node` and `service`: apply it, or
+refuse the request with `handler.Refuse`, since the person who set it takes the
+lines you answer as narrowed.
 
 The handler checks the shape of `contains`, not how your store reads it. So a
 block that builds a query from it writes `contains` as quoted text in the
@@ -1629,9 +1630,10 @@ if no filter were set.
 
 A block that lists `log-values` applies `node` and `service`, or returns a
 [`handler.Refuse` error](#errors-refusals-and-panics) naming the one it cannot
-apply. A block may ignore `namespace`, `pod` or `contains` when its store
-cannot apply them, but never `node` or `service`, since a wider answer would
-show other nodes' lines to a person who asked for one node's.
+apply. It never ignores one, since a wider answer would show other nodes' lines
+to a person who asked for one node's. A block may ignore `contains` when its
+store cannot apply it. The same goes for `namespace` and `pod`, but only in a
+block whose manifest declares no filter of its own.
 
 A `log-values` request is a signed `POST /logs` whose body holds, beside the
 fields every request carries, these three:

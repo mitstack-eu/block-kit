@@ -17,12 +17,13 @@ const (
 	maxLogFilterValueLength   = 256
 )
 
-// commonLogFilters are the filter names whose meaning and bounds the contract sets itself, so no manifest declares one.
+// commonLogFilters are the filter names whose meaning and bounds the contract sets itself, so no manifest declares one; namespace and pod have a field too, yet are a block's own to declare.
 var commonLogFilters = slices.DeleteFunc(logsFilterFields(), func(name string) bool { return name == "namespace" || name == "pod" })
 
 func logsFilterFields() []string {
 	var names []string
 	for _, f := range manifestFields(reflect.TypeFor[LogsFilters](), "json") {
+		// The unexported own has no JSON name.
 		if f.name != "" {
 			names = append(names, f.name)
 		}
@@ -187,7 +188,7 @@ func (f *LogsFilters) UnmarshalJSON(raw []byte) error {
 		}
 	}
 	maps.DeleteFunc(entries, func(name string, value json.RawMessage) bool {
-		return hasOwnField(name) || !sent(value) || string(value) == `""`
+		return hasNamedField(name) || !sent(value) || string(value) == `""`
 	})
 	f.own = ""
 	if len(entries) == 0 {
@@ -198,7 +199,7 @@ func (f *LogsFilters) UnmarshalJSON(raw []byte) error {
 	return err
 }
 
-// hasOwnField matches in any letter case, as encoding/json matches a key to its field.
-func hasOwnField(name string) bool {
+// hasNamedField matches in any letter case, as encoding/json matches a key to its field.
+func hasNamedField(name string) bool {
 	return slices.ContainsFunc(logsFilterFields(), func(field string) bool { return strings.EqualFold(field, name) })
 }
