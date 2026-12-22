@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -138,13 +137,13 @@ func (c Container) WaitHealthy() {
 	}
 	found, err := follow(func(line string) bool { return strings.TrimSpace(line) == "health_status: healthy" },
 		"events", "--since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()),
-		"--filter", "container="+c.Name, "--filter", "event=health_status", "--format", "{{.Status}}")
+		"--filter", "container="+c.Name, "--filter", "event=health_status", "--format", "{{.Action}}")
 	if !found {
 		c.t.Fatalf("%s never read healthy: %v", c.Name, err)
 	}
 }
 
-// follow runs a docker command that streams lines until one matches or the timeout ends it, and ends the command either way.
+// follow runs a docker command that streams lines until one matches or the timeout ends it, and ends the command either way. An output that ends before a match puts its last lines in the error.
 func follow(match func(line string) bool, args ...string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
 	defer cancel()
@@ -166,10 +165,13 @@ func follow(match func(line string) bool, args ...string) (bool, error) {
 	}()
 	lines := bufio.NewScanner(r)
 	lines.Buffer(nil, 1<<20)
+	var last []string
 	for lines.Scan() {
 		if match(lines.Text()) {
 			return true, nil
 		}
+		last = append(last, lines.Text())
+		last = last[max(0, len(last)-40):]
 	}
 	switch {
 	case lines.Err() != nil:
@@ -177,7 +179,7 @@ func follow(match func(line string) bool, args ...string) (bool, error) {
 	case ctx.Err() != nil:
 		return false, fmt.Errorf("no line matched within %s", dockerTimeout)
 	}
-	return false, errors.New("the output ended before a line matched")
+	return false, fmt.Errorf("the output ended before a line matched, and docker %s printed last:\n%s", args[0], strings.Join(last, "\n"))
 }
 
 // Exec runs line through a shell in the container, as the host runs a backup file's line, and fails the test on an error.
