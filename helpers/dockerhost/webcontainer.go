@@ -29,7 +29,9 @@ type WebContainer struct {
 	// Kind is what a refusal calls it, such as "wiki".
 	Kind  string
 	Image string
-	Port  int
+	// Command replaces the image's own when set, written with plain "$" signs, which the kit escapes for Compose.
+	Command []string
+	Port    int
 	// DataDir is the kept folder's path in the container, and DiskBytes the size its volume is made at once.
 	DataDir   string
 	DiskBytes int64
@@ -43,9 +45,10 @@ type WebContainer struct {
 type WebContainerAsk struct {
 	Hostname               string
 	CPUMillis, MemoryBytes int64
-	Environment            map[string]string
-	// BeforeCommit, when set, runs once every other check passed, and its error leaves the host as it was.
-	BeforeCommit func(context.Context) error
+	// Environment holds no secret, since it is committed to the host's repository as plain text.
+	Environment map[string]string
+	// LastCheck, when set, runs once every other check passed, on each Land and Check, so it writes nothing and accepts what an earlier Land already holds.
+	LastCheck func(context.Context) error
 }
 
 type webCompose struct {
@@ -56,6 +59,7 @@ type webCompose struct {
 
 type webService struct {
 	Image         string            `json:"image"`
+	Command       []string          `json:"command,omitempty"`
 	ContainerName string            `json:"container_name"`
 	Restart       string            `json:"restart"`
 	CPUs          json.Number       `json:"cpus"`
@@ -165,8 +169,8 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	if err != nil {
 		return snapshot{}, nil, err
 	}
-	if ask.BeforeCommit != nil {
-		if err := ask.BeforeCommit(ctx); err != nil {
+	if ask.LastCheck != nil {
+		if err := ask.LastCheck(ctx); err != nil {
 			return snapshot{}, nil, err
 		}
 	}
@@ -235,9 +239,14 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 	for name, value := range ask.Environment {
 		environment[name] = composeText(value)
 	}
+	var command []string
+	for _, word := range w.Command {
+		command = append(command, composeText(word))
+	}
 	return webCompose{
 		Services: map[string]webService{w.Block: {
 			Image:         w.Image,
+			Command:       command,
 			ContainerName: h.container,
 			Restart:       restartPolicy,
 			CPUs:          composeCPUs(size.CPUMillis),
