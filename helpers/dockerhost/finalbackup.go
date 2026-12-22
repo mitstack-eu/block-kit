@@ -17,7 +17,7 @@ const (
 	backupUploaded     = "uploaded"
 )
 
-// LongestBackup is how long a Docker host works on one backup at most, an hour to write it and an hour to upload it.
+// LongestBackup is the most time a backup is assumed to take, an hour to write it, which the host enforces, and an hour to upload it, which it does not.
 const LongestBackup = 2 * time.Hour
 
 // FinalBackup is a per-app block's wait, on an unsubscribe, for the host to upload a last backup of what the block keeps there.

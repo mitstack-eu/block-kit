@@ -172,6 +172,9 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	if held := w.recordedRepo(d); held != "" && !strings.EqualFold(held, repo.fullName) {
 		return snapshot{}, nil, handler.Refuse("host-fixed", "the kept folder of %s is on the host of %s and cannot move to the host of %s; keep that host, or remove the %s and add it again", h.app, held, repo.fullName, w.Kind)
 	}
+	if held := w.recordedApp(d); held != "" && held != h.app {
+		return snapshot{}, nil, handler.Refuse("name-fixed", "the kept folder of the %s is under the name %q and cannot move to %q; keep the name %q", w.Kind, held, h.app, held)
+	}
 	snap, err := repo.snapshot(ctx)
 	if err != nil {
 		return snapshot{}, nil, err

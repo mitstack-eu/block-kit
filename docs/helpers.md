@@ -1640,15 +1640,20 @@ nothing. While the host has not uploaded it, the error is a `handler.Wait`. A
 failed run, or a host that takes no backups, gives an error naming why and
 nothing may be removed.
 
-Set `MaxAge` so that a removal tried again later loses nothing. Say someone
+Set `MaxAge` to limit what a removal tried again later can lose. Say someone
 removes a block, the host uploads the backup, and the removal then stops
 before it takes the data. The block keeps running, and a second try days later
 would find that old backup and accept it. With
 `MaxAge: dockerhost.LongestBackup + time.Hour`, `Done` asks for a new backup
-when the uploaded one started longer ago than that, and waits for it.
-`LongestBackup` is two hours, the longest a host works on one backup. Give
-`MaxAge` more than that, since `Done` might otherwise never find a backup new
-enough. Left out, `Done` accepts an upload of any age.
+when the uploaded one started longer ago than that, and waits for it. A second
+try within those three hours still accepts the first backup, so what was
+written since that backup started is lost.
+
+`LongestBackup` is two hours: one to write the backup, where the host stops it,
+and one to upload it, which is an assumption the host does not enforce. Give
+`MaxAge` more than that. When a backup takes longer than `MaxAge`, `Done` finds
+it too old each time and asks for another, so the removal never finishes. Left
+out, `Done` accepts an upload of any age.
 
 A lost host can send no node report, so `Done` would wait on one until the
 delete budget ends. The wait ends sooner when the platform has seen the host
@@ -2036,9 +2041,12 @@ what one subscription asks:
 | `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
 | `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them |
 
-A route on the host does not claim the address. Read that nobody else holds the
-hostname before you call `Land` or `Check`, since both can answer a wait, and a
-taken address should be refused before that.
+A route on the host does not claim the address, so your block claims it where
+its DNS records live. For a hostname in mitstack's apps zone, call
+`apphostname.ReadClaim` before `Land` or `Check`, as [Pointing an app's hostname
+at its host](#pointing-an-apps-hostname-at-its-host) describes. It refuses a
+hostname another subscription holds, while `Land` and `Check` can first answer
+a wait for the host.
 
 Say your block is called `org-wiki`, and someone subscribes with the `appName`
 `notes`. `Land` then writes four files in the host's repository:
@@ -2066,9 +2074,14 @@ identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
 
 | Class | When |
 |---|---|
+| `invalid-subscription` | The subscription's id is not 1 to 64 letters, digits, underscores and hyphens |
+| `missing-github-access` | The request carries no GitHub token or no GitHub owner |
+| `host-binding` | The host's repository is outside the GitHub connection's account or has no usable name, or the binding names no host subscription |
+| `untrusted-api-base` | The GitHub connection's API address is not one the kit trusts |
 | `app-taken` | The host already holds a directory of that name which this subscription did not write, or the directory's `route.caddy` serves another container since |
 | `one-per-host` | The host already runs a container of this block under another name |
 | `host-fixed` | The `host` requirement names another host than the one that holds the kept folder |
+| `name-fixed` | `appName` differs from the name the kept folder is under |
 | `invalid-param` | `appName` or `Hostname` is not a name the host can use |
 | `hostname-taken` | Another app's route on the host already serves the hostname |
 | `host-full` | The container does not fit in what the host has free |
@@ -2076,6 +2089,9 @@ identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
 | `host-release`, `host-probe` | The host holds no copy of the health probe, as `report.ProbeDir()` answers |
 | `host-absent` | The platform reads the host absent |
 | `disk-fixed` | `DiskBytes` differs from the size the volume was made at |
+
+A request that names neither an app nor an `appName` is refused as
+`handler.NeedsAppName` answers it.
 
 When the host has not reported its capacity or copied its health probe yet,
 both write nothing and answer an error the kit reads as a wait. Return it as it
