@@ -101,8 +101,8 @@ func requestFromGolden(m map[string]any) contract.Request {
 		since, _ := time.Parse(time.RFC3339, strOf(f, "since"))
 		until, _ := time.Parse(time.RFC3339, strOf(f, "until"))
 		limit, _ := f["limit"].(float64)
-		r.LogsFilters = contract.LogsFilters{Namespace: strOf(f, "namespace"), Pod: strOf(f, "pod"), Since: since, Until: until,
-			Contains: strOf(f, "contains"), Limit: int(limit)}
+		common := contract.LogsFilters{Since: since, Until: until, Contains: strOf(f, "contains"), Limit: int(limit)}
+		r.LogsFilters, _ = common.WithOwn(declaredFilters(), map[string]string{"namespace": strOf(f, "namespace"), "pod": strOf(f, "pod")})
 	}
 	return r
 }
@@ -479,9 +479,9 @@ func TestRequest_IdentityCarriesWhatEachGoldenHoldsForItsResource(t *testing.T) 
 		{"a logs request carries the events callback", "logs",
 			func(r contract.Request) any { return r.EventsCallback.URL }, "https://api.mitstack.dev/v1/webhooks/operator-events"},
 		{"Desired carries a logs request's namespace filter", "logs",
-			func(r contract.Request) any { return r.Desired().LogsFilters.Namespace }, "app-shop"},
+			func(r contract.Request) any { return r.Desired().LogsFilters.Own()["namespace"] }, "app-shop"},
 		{"Desired carries a logs request's pod filter", "logs",
-			func(r contract.Request) any { return r.Desired().LogsFilters.Pod }, "web-7d9"},
+			func(r contract.Request) any { return r.Desired().LogsFilters.Own()["pod"] }, "web-7d9"},
 		{"Desired carries a logs request's window", "logs",
 			func(r contract.Request) any {
 				f := r.Desired().LogsFilters
@@ -559,8 +559,8 @@ func TestRequestMarshal_EncodesEachResourceFieldUnderItsWireNameOnlyWhenSet(t *t
 		{"no recorded resources when unset", contract.Request{}, "recordedResources", nil},
 		{"no requirement types when unset", contract.Request{}, "requirementTypes", nil},
 		{"no resource key at all for a validate naming no resource", contract.Request{Operation: "validate"}, "resource", nil},
-		{"the logs filters a request sets", contract.Request{Operation: "logs", LogsFilters: contract.LogsFilters{Pod: "web-7d9", Limit: 200}},
-			"filters", map[string]any{"pod": "web-7d9", "limit": float64(200)}},
+		{"the logs filters a request sets", contract.Request{Operation: "logs", LogsFilters: contract.LogsFilters{Node: "cp-1", Limit: 200}},
+			"filters", map[string]any{"node": "cp-1", "limit": float64(200)}},
 		{"no filters key on a logs request that sets none", contract.Request{Operation: "logs"}, "filters", nil},
 	}
 	for _, tc := range cases {
@@ -712,7 +712,7 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 			if !hasType(prop, "object") {
 				t.Fatalf("properties.filters type = %v, want object", schemaTypes(prop))
 			}
-			for field, want := range map[string]string{"namespace": "string", "pod": "string", "since": "string", "until": "string", "contains": "string", "limit": "integer"} {
+			for field, want := range map[string]string{"node": "string", "service": "string", "since": "string", "until": "string", "contains": "string", "limit": "integer"} {
 				if f := schemaAt(t, doc, prop, "properties", field); !hasType(f, want) {
 					t.Errorf("properties.filters.%s type = %v, want %s", field, schemaTypes(f), want)
 				}
