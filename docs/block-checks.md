@@ -560,7 +560,8 @@ after that check.
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
 | The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
 | The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version with no build record and no release tag. Re-run only the failed jobs, which find the version in ECR and copy it |
-| The logout failed | Both registries hold the version, with no build record and no release tag. Re-run only the failed jobs |
+| Only the logout failed | The release is complete, and the login lives until its lease ends |
+| The login's lease ended before the copy did | The copy fails as above. Ask whoever runs the registry for a lease that outlasts the push to ECR and the copy, then re-run only the failed jobs |
 | `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input and release a new version |
 | Harbor's tag already names another digest | The tag is not moved. Release a new version |
 

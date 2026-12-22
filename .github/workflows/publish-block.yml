@@ -1210,15 +1210,6 @@ jobs:
           TAG: ${{ steps.existing.outputs.tag }}
         run: bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$REGISTRY/$ECR_REPOSITORY@$IMAGE_DIGEST" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:$TAG"
 
-      - name: End the run's Harbor login
-        if: always() && inputs.harbor-registry != ''
-        uses: $/scripts/registry-login
-        with:
-          mode: logout
-          method: openbao-jwt
-          login-address: ${{ inputs.harbor-login-address }}
-          registry: ${{ inputs.harbor-registry }}
-
       # kit-ref names the kit that BUILT the tools above, not the one this
       # block compiles against, so the record's kitVersion comes from the
       # block-kit pin in the go.mod the conformance job handed over.
@@ -1352,6 +1343,17 @@ jobs:
             --record "$RUNNER_TEMP/published-record.json" \
             --platform "$RECORD_API_URL" \
             --summary "$GITHUB_STEP_SUMMARY"
+
+      # Last, so a revoke that fails turns the run red and skips no step of a
+      # release both registries already hold.
+      - name: End the run's Harbor login
+        if: always() && inputs.harbor-registry != ''
+        uses: $/scripts/registry-login
+        with:
+          mode: logout
+          method: openbao-jwt
+          login-address: ${{ inputs.harbor-login-address }}
+          registry: ${{ inputs.harbor-registry }}
 
   # Runs where publish would, for a caller naming no registry, so a push that
   # publishes nothing says so in the run's summary.
