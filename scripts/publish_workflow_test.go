@@ -686,11 +686,7 @@ func runReleaseStep(t *testing.T, step, tag string, tags map[string]string, publ
 // wantVerdict wants a passing step where naming is empty, and otherwise a failing one whose output holds all of naming.
 func wantVerdict(t *testing.T, step, out string, exit int, naming ...string) {
 	t.Helper()
-	wantFail := strings.Join(naming, "") != ""
-	missing := slices.ContainsFunc(naming, func(want string) bool { return !strings.Contains(out, want) })
-	if (exit != 0) != wantFail || missing {
-		t.Errorf("%s exit = %d; want failing=%v naming %q\n%s", step, exit, wantFail, naming, out)
-	}
+	wantNaming(t, step, out, min(exit, 1), min(len(strings.Join(naming, "")), 1), naming...)
 }
 
 // harborSteps are the steps that touch Harbor: publish's four in the order they run, then the no-registry job's refusal.
