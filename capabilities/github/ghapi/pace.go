@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 )
 
@@ -54,7 +55,7 @@ func (p *ContentPace) wait(ctx context.Context, base, token string) error {
 	// A wait the deadline would cut short spends the call's remaining time and sends nothing.
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(slot) {
 		p.unbook(key, slot)
-		return fmt.Errorf("GitHub's %d content-creating requests a minute allow the next in %v, after the call's deadline: %w", contentPerWindow, delay, context.DeadlineExceeded)
+		return &turnPastDeadline{delay: delay, slot: slot}
 	}
 	if err := p.sleep(ctx, delay); err != nil {
 		p.unbook(key, slot)
@@ -62,6 +63,22 @@ func (p *ContentPace) wait(ctx context.Context, base, token string) error {
 	}
 	return nil
 }
+
+// turnPastDeadline is a request whose turn falls after its call's deadline. It waits the block's step until that turn with a redrive, so a subscribe is sent again and its commit runs again, and it matches context.DeadlineExceeded.
+type turnPastDeadline struct {
+	delay time.Duration
+	slot  time.Time
+}
+
+func (e *turnPastDeadline) Error() string {
+	return fmt.Sprintf("GitHub's %d content-creating requests a minute allow the next in %v, after the call's deadline", contentPerWindow, e.delay)
+}
+
+func (e *turnPastDeadline) Unwrap() error {
+	return &handler.Waiting{Detail: e.Error(), Redrive: true, LookAgainAt: e.slot}
+}
+
+func (e *turnPastDeadline) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // book drops the key's bookings a whole window old and books the next request a whole window after the booking contentPerWindow places back, so no window holds more than contentPerWindow.
 func (p *ContentPace) book(key paceKey) (slot time.Time, delay time.Duration) {

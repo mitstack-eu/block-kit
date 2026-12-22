@@ -216,17 +216,20 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 	if err != nil {
 		return BuiltCommit{}, err
 	}
+	at := blobRepo{c.Base, repo}
 	if parent != "" && treeSHA == baseTree {
+		uploadedBlobs.forget(at)
 		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 	}
 	commitSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": parents})
 	if err != nil {
 		return BuiltCommit{}, err
 	}
+	uploadedBlobs.forget(at)
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
 }
 
-// changeEntries skips a file the parent already holds or GitHub was already sent, so neither spends any of GitHub's content-creating request limit.
+// changeEntries skips the upload of a file the parent already holds or GitHub was already sent, so neither spends any of GitHub's content-creating request limit.
 func (c *Client) changeEntries(ctx context.Context, repo string, changes map[string]*string, held map[string]string) ([]map[string]any, bool, error) {
 	paths := make([]string, 0, len(changes))
 	for p := range changes {
@@ -272,7 +275,7 @@ func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any,
 		}
 		sha, err = c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
 	}
-	if err == nil || errors.As(err, &refused) {
+	if errors.As(err, &refused) {
 		uploadedBlobs.forget(at)
 	}
 	return sha, err

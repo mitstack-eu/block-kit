@@ -3575,20 +3575,23 @@ way. Every client in a process shares one count by default, kept by
 client's `Pace` to `ghapi.NewContentPace(now, sleep)` with a clock of its
 own, so it never sleeps.
 
-A request whose turn falls after its context's deadline fails at once with
-`context.DeadlineExceeded` and gives its turn back. Its commit then runs again
-on the block's next call. The process keeps in memory each blob it uploaded
-to that repository, so the next run uploads only the rest. The memory lives
-until GitHub creates or refuses the tree. When GitHub refuses a tree naming a
+A request whose turn falls after its context's deadline gives its turn back
+and returns at once, sending nothing. Its error is a `handler.Waiting` that
+looks again at that turn and asks for a redrive, and it also matches
+`context.DeadlineExceeded`. So a subscribe that commits through these methods
+answers still pending, and mitstack sends it again, which runs the commit
+again. The process keeps in memory each blob it uploaded to that repository,
+so the next run uploads only the rest. The memory lives until GitHub creates
+the commit or refuses the tree. When GitHub refuses a tree naming a
 remembered blob, the method uploads the blobs once more and sends the tree
 again, since GitHub may no longer hold them, as after the repository was
 deleted and created again.
 
 GitHub can still refuse a request, for example once a token has made 500
-content-creating requests in an hour. The call then fails before the tree,
-the commit or any branch moves. A client whose `Holds` is set answers
-`ghapi.ErrRateLimited`, as the part on waiting out GitHub's rate limit below
-describes.
+content-creating requests in an hour. The call then fails before it creates
+the tree or the commit, and before any branch moves. A client whose `Holds`
+is set answers `ghapi.ErrRateLimited`, as the part on waiting out GitHub's
+rate limit below describes.
 
 A block that follows a repository's releases reads them through four more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
