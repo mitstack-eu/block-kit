@@ -713,6 +713,8 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
 		{"a call naming any Harbor input and no ECR repository is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
 		{"the login and the copy run for a caller naming Harbor, and the copy ends when the registry stalls", step(1, "if") + " | " + step(2, "if") + " | " + step(2, "timeout-minutes"), named + " | " + named + " | 10"},
+		{"the check reads each input under its own name", step(0, "env.HARBOR_REGISTRY") + step(0, "env.HARBOR_REPOSITORY") + step(0, "env.HARBOR_LOGIN_ADDRESS"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-login-address }}"},
+		{"the copy goes to the repository the caller names, at the version's tag", step(2, "env.HARBOR_REGISTRY") + step(2, "env.HARBOR_REPOSITORY") + step(2, "env.TAG"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ steps.existing.outputs.tag }}"},
 		{"the login runs the kit's own script from the checkout at this workflow's commit", login(1), kitScript + "login" + loginInputs},
 		{"the logout runs after a failed or cancelled step too, wherever the login ran", step(1, "id") + " | " + step(3, "if"), "harbor-login | always() && " + named + " && steps.harbor-login.outcome != 'skipped'"},
 		{"the logout ends the login this run opened", login(3), kitScript + "logout" + loginInputs},
