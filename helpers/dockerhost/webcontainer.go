@@ -151,7 +151,22 @@ func (w WebContainer) Land(ctx context.Context, d contract.Desired, ask WebConta
 		return nil, err
 	}
 	log.Printf("%s: subscription %s holds %s in %s", w.Block, h.subID, h.app, repo.fullName)
-	return hostedIdentity(repo, h.target), nil
+	return webIdentity(repo, h), nil
+}
+
+func webIdentity(repo *hostRepo, h hosted) map[string]string {
+	identity := hostedIdentity(repo, h.target)
+	identity["host"] = h.hostSub
+	return identity
+}
+
+// otherHost is the subscription of the host that holds the kept folder when the request binds another one, "" otherwise.
+func (w WebContainer) otherHost(d contract.Desired, h hosted) string {
+	held := d.RecordedResources[w.Resource].Identity["host"]
+	if held == h.hostSub {
+		return ""
+	}
+	return held
 }
 
 // Check answers what Land would refuse or wait on, and writes nothing.
@@ -171,6 +186,9 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 	}
 	if held := w.recordedRepo(d); held != "" && !strings.EqualFold(held, repo.fullName) {
 		return snapshot{}, nil, handler.Refuse("host-fixed", "the kept folder of %s is on the host of %s and cannot move to the host of %s; keep that host, or remove the %s and add it again", h.app, held, repo.fullName, w.Kind)
+	}
+	if held := w.otherHost(d, h); held != "" {
+		return snapshot{}, nil, handler.Refuse("host-fixed", "the kept folder of %s is on the host of subscription %s and cannot move to the host of subscription %s; keep that host, or remove the %s and add it again", h.app, held, h.hostSub, w.Kind)
 	}
 	if held := w.recordedApp(d); held != "" && held != h.app {
 		return snapshot{}, nil, handler.Refuse("name-fixed", "the kept folder of the %s is under the name %q and cannot move to %q; keep the name %q", w.Kind, held, h.app, held)
@@ -232,7 +250,7 @@ func refuseServedElsewhere(ctx context.Context, repo *hostRepo, snap snapshot, a
 		if err != nil {
 			return err
 		}
-		if slices.Contains(strings.Split(route, "\n"), siteOpening(hostname)) {
+		if slices.Contains(SiteNames(route), hostname) {
 			return handler.Refuse("hostname-taken", "%q already serves %s on the host, which serves a hostname for one app only; give another hostname", other, hostname)
 		}
 	}
@@ -375,7 +393,14 @@ func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes Co
 	if !holds {
 		return contract.Observation{State: contract.Absent}, nil
 	}
-	return h.observe(ctx, d, repo, snap, causes, nil)
+	if held := w.otherHost(d, h); held != "" {
+		return unknown("%s is on the host of subscription %s, and the reports at hand are of the host of subscription %s", h.app, held, h.hostSub), nil
+	}
+	obs, err := h.observe(ctx, d, repo, snap, causes, nil)
+	if obs.Identity != nil {
+		obs.Identity = webIdentity(repo, h)
+	}
+	return obs, err
 }
 
 // Remove takes this subscription's files, and with them the volume, off the host, after a final backup of any kept folder
@@ -393,6 +418,9 @@ func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
 		holds, err := w.holds(ctx, d, repo, snap, h)
 		if err != nil || !holds {
 			return err
+		}
+		if held := w.otherHost(d, h); held != "" {
+			return handler.Refuse("host-fixed", "%s is on the host of subscription %s, and the host of subscription %s cannot tell whether its kept folder holds data, so nothing is removed; give the %s its own host again and remove it then", h.app, held, h.hostSub, w.Kind)
 		}
 		if err := h.awaitVolume(ctx, d, repo, snap); err != nil {
 			return err

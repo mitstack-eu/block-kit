@@ -838,6 +838,7 @@ The package gives you these files and values, where `edge` is your block's
 | `edge.Setup()` | The same script, which also mounts the edge's `RouteDir` into the edge. Use it in place of `dockerhost.Setup()` whenever the edge sets `RouteDir` |
 | `edge.Caddyfile()` | The edge's config at `/opt/app/Caddyfile`, which the setup script mounts into the edge |
 | `edge.Site(route)` | The text of one route's site, with the edge's compression, to write as a `.caddy` file in `RouteDir` |
+| `dockerhost.SiteNames(file)` | The hostnames such a `.caddy` file serves, to find out whether a hostname is taken on the host |
 | `dockerhost.Package` | The one Ubuntu package to install, `docker.io` |
 | `dockerhost.EdgeRunning` | A shell test that passes only while the edge container runs, for a readiness check |
 
@@ -2007,18 +2008,26 @@ an internal wiki. The host backs the folder up every day. A host runs at most
 one container of the block, and a second subscription is refused.
 
 Your block fills in the fields below and calls four methods. Each method takes
-the request's `contract.Desired`, which must hold the `appName` param, the
-GitHub connection and a requirement named `host` met by a Docker host.
+the request's `contract.Desired`, which must hold three things:
+
+- the `appName` param, which names the container's directory on the host even
+  though no app is involved
+- the GitHub connection, since the host runs what its GitHub repository holds
+- a requirement named `host` met by a Docker host, declared in your manifest as
+  `requires: [{ name: host, type: [hetzner.docker-host] }]`
+
+Your manifest also declares a resource for the container, and `Resource` below
+repeats that resource's name.
 
 | Field | What it is |
 |---|---|
-| `Block` | The name of the container's files, service and volume, as a lowercase slug |
-| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the `host` requirement now gives another repository or none, or `appName` has changed since |
+| `Block` | The name of the container's files, service and volume, as a lowercase slug. Give your block's own id, since the host names the folder's backups by it |
+| `Resource` | The name your manifest gives the container's resource, under which the platform records the identity `Land` answers. A removal takes off the container that identity names, even when the same host now gives another repository or none, or `appName` has changed since |
 | `Kind` | What a refusal calls it, such as `wiki` |
 | `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
 | `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
-| `Reports` | `observe.NodeReportsClient{}`, or a fake in your tests |
+| `Reports` | `observe.NodeReportsClient{}`, or in your tests the fake host `dockerhosttest.Host` |
 | `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
 
 | Method | What it does |
@@ -2039,12 +2048,23 @@ what one subscription asks:
 |---|---|
 | `Hostname` | The address the host serves the container on, in lower case |
 | `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
-| `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them |
+| `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them. `WebContainer` has no way to hand the container a secret |
 
-`Observe` judges the host's newest report whatever its age, so a host that
-stopped reporting still reads as it last did. `Remove` ends once the files are
-out of the host's repository. The host stops the container and deletes the
-folder at its next sync, which `Remove` does not wait for.
+The kept folder stays on the host it was made on. When the `host` requirement
+names another host than the recorded one, `Remove` refuses with `host-fixed`
+and keeps every file, since the other host cannot tell whether the folder holds
+data. `Observe` reads unknown then. Give the block its own host again to go on.
+
+Three things pass without notice:
+
+- `Observe` judges the host's newest report whatever its age, so a host that
+  stopped reporting still reads as it last did.
+- `Observe` reads the container and not its route, so it still reads healthy
+  after another container took over `route.caddy` and the address with it. The
+  next `Land` or `Check` refuses that with `app-taken`.
+- `Remove` ends once the files are out of the host's repository. The host stops
+  the container and deletes the folder at its next sync, which `Remove` does not
+  wait for.
 
 A route on the host does not create the DNS record, so your block writes that
 itself. For a hostname in mitstack's apps zone, take these steps, which
@@ -2104,7 +2124,7 @@ A request that names neither an app nor an `appName` is refused as
 `handler.NeedsAppName` answers it.
 
 When the host has not reported its capacity or copied its health probe yet,
-both write nothing and answer an error the kit reads as a wait. Return it as it
+`Land` and `Check` write nothing and answer an error the kit reads as a wait. Return it as it
 is, and the platform asks again.
 
 ### Shipping a host's journal, logs and metrics

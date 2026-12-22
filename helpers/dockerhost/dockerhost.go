@@ -154,7 +154,20 @@ func (e Edge) site(r Route) string {
 	return block(siteOpening(r.Hostname), append(e.encoding(), proxy(r))...)
 }
 
-func siteOpening(hostname string) string { return hostname + " {" }
+const siteOpens = " {"
+
+func siteOpening(hostname string) string { return hostname + siteOpens }
+
+// SiteNames are the hostnames the sites in file serve, for a file whose sites Site wrote.
+func SiteNames(file string) []string {
+	var names []string
+	for _, line := range strings.Split(file, "\n") {
+		if name, opens := strings.CutSuffix(line, siteOpens); opens && !strings.HasPrefix(line, " ") {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 func proxy(r Route) string {
 	if r.UpstreamCA == "" {
