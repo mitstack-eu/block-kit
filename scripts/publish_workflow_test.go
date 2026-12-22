@@ -23,7 +23,7 @@ const (
 	offTestRuns = "!" + onTestRuns
 )
 
-// A dispatch on a test-run/ branch runs a block's Go test alone, so no job holding a credential starts for it, and a run of any other ref skips the test-run job and runs every other one as before.
+// A run of a test-run/ branch starts the test-run job alone, so no job holding a credential starts for it, and a run of any other ref skips that job.
 func TestPublishBlockWorkflow_ATestRunBranchStartsTheTestRunJobAlone(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	cases := []struct{ name, got, want string }{
@@ -52,6 +52,7 @@ func TestPublishBlockWorkflow_TheTestRunJobRunsTheCommitsGoTestArguments(t *test
 	for _, c := range []struct{ name, message, ran, naming string }{
 		{name: "one package and one test", message: "Go-Test-Args: ./internal/plan/ -run TestPlan -count=1", ran: "test ./internal/plan/ -run TestPlan -count=1"},
 		{name: "a pattern naming two tests reaches go as one unexpanded word", message: "Go-Test-Args: . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m", ran: "test . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m"},
+		{name: "a test that fails", message: "Go-Test-Args: . -run TestFails", ran: "test . -run TestFails", naming: "--- FAIL"},
 		{name: "a second command", message: "Go-Test-Args: . ; touch owned", naming: refused},
 		{name: "a command substitution", message: "Go-Test-Args: . -run $(touch owned)", naming: refused},
 		{name: "a backtick", message: "Go-Test-Args: . -run `touch owned`", naming: refused},
@@ -64,7 +65,7 @@ func TestPublishBlockWorkflow_TheTestRunJobRunsTheCommitsGoTestArguments(t *test
 			dir, _ := gitRepo(t)
 			git(t, dir, "commit", "-q", "--allow-empty", "-m", "Test the plan\n\n"+c.message)
 			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "words")
-			writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >'"+log+"'\n")
+			writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >'"+log+"'\ncase \"$*\" in *TestFails*) echo '--- FAIL'; exit 1 ;; esac\n")
 
 			out, exit := runNamed(t, "test-run", "Run the go test arguments of the commit's trailer", dir, "", "PATH="+bin+":"+os.Getenv("PATH"))
 
@@ -780,7 +781,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackag
 	}
 }
 
-// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job stays on runs-on.
+// Every job that reads a secret or is granted a write runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on, and needs the credential-runner gate; every other job but the gate stays on runs-on.
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
 	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
