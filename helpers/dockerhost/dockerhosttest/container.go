@@ -20,6 +20,9 @@ import (
 // dockerTimeout bounds one docker command and one wait, long enough for an image pull and a database's first setup.
 const dockerTimeout = 4 * time.Minute
 
+// quotedLines is how many of a command's or container's last lines a failure shows.
+const quotedLines = 40
+
 // Container is a service a Database rendered, run for real through the docker CLI, for a block's tests of its engine.
 type Container struct {
 	t    testing.TB
@@ -62,7 +65,7 @@ func Create(t testing.TB, s dockerhost.ComposeService, network string, env ...st
 	c.Must(createArgs(c.Name, s, network, env)...)
 	t.Cleanup(func() {
 		if t.Failed() {
-			logs, _ := Docker(nil, "logs", "--tail", "40", c.Name)
+			logs, _ := Docker(nil, "logs", "--tail", fmt.Sprint(quotedLines), c.Name)
 			t.Logf("%s's last lines:\n%s", c.Name, logs)
 		}
 	})
@@ -171,7 +174,7 @@ func follow(match func(line string) bool, args ...string) (bool, error) {
 			return true, nil
 		}
 		last = append(last, lines.Text())
-		last = last[max(0, len(last)-40):]
+		last = last[max(0, len(last)-quotedLines):]
 	}
 	switch {
 	case lines.Err() != nil:
