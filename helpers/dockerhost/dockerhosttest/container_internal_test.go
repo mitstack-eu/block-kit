@@ -104,14 +104,28 @@ func TestFollow_AMatchingLineOnEitherStreamEndsTheCommand(t *testing.T) {
 	}
 }
 
-func TestFollow_AnOutputThatEndsBeforeAMatchSaysSo(t *testing.T) {
-	stubDocker(t, "echo noise\n")
+func TestFollow_AnOutputThatEndsBeforeAMatchSaysSoWithTheLastLinesItPrinted(t *testing.T) {
+	stubDocker(t, "seq 1 41\necho 'unknown flag: --follow' >&2\nexit 125\n")
 
 	found, err := follow(func(string) bool { return false }, "logs", "--follow", "db")
 
-	if found || err == nil || !strings.Contains(err.Error(), "the output ended before a line matched") {
-		t.Errorf("follow = %v, %v; want no match and an error saying the output ended", found, err)
+	if found || err == nil || !strings.Contains(err.Error(), "the output ended before a line matched") || !strings.HasSuffix(err.Error(), "\n40\n41\nunknown flag: --follow") {
+		t.Errorf("follow = %v, %v; want no match and an error saying the output ended, with what docker printed last", found, err)
 	}
+	if err != nil && strings.Contains(err.Error(), "\n1\n2\n") {
+		t.Errorf("follow's error holds the first of 42 lines:\n%v\nwant the last 40", err)
+	}
+}
+
+func TestWaitHealthy_ReadsTheHealthEventFromAFieldDocker29StillHas(t *testing.T) {
+	stubDocker(t, `case "$*" in
+inspect*) echo starting ;;
+events*'{{.Status}}'*) echo "can't evaluate field Status in type *events.Message" >&2; exit 64 ;;
+events*'{{.Action}}'*) echo 'health_status: healthy' ;;
+esac
+`)
+
+	Container{t: t, Name: "scratch-db"}.WaitHealthy()
 }
 
 func TestFollow_ReadsALineLongerThanTheScannersDefaultBuffer(t *testing.T) {
