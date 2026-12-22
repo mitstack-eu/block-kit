@@ -18,6 +18,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
+	"github.com/mitstack-eu/block-kit/handler"
 )
 
 const (
@@ -706,7 +707,7 @@ func TestCommitChanges_ARerunSendsEveryBlobAgainWhereARefusedTreeMayNameOneGitHu
 	}
 }
 
-func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineFailsAtOnceAndGivesTheSlotBack(t *testing.T) {
+func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineWaitsUntilThatSlotAtOnceAndGivesTheSlotBack(t *testing.T) {
 	f := &fakeGitHub{routes: firstCommitRoutes()}
 	start := time.Now()
 	clock := &fakeClock{now: start}
@@ -729,11 +730,38 @@ func TestCommitChanges_ACommitWhoseNextSlotFallsPastItsDeadlineFailsAtOnceAndGiv
 	if first != nil {
 		t.Fatalf("a first commit of 78 files, which sends 80 content-creating requests = %v; want no error", first)
 	}
-	if !errors.Is(late, context.DeadlineExceeded) || waitedForSecond != 0 {
-		t.Errorf("a commit whose slot falls a minute out under a 30s deadline = %v after waiting %v; want context.DeadlineExceeded at once", late, waitedForSecond)
+	var wait *handler.Waiting
+	if !errors.As(late, &wait) || !wait.Redrive || !wait.LookAgainAt.Equal(start.Add(time.Minute)) || !errors.Is(late, context.DeadlineExceeded) || waitedForSecond != 0 {
+		t.Errorf("a commit whose slot falls a minute out under a 30s deadline = %v after waiting %v; want at once a handler.Waiting that redrives at that slot and matches context.DeadlineExceeded", late, waitedForSecond)
 	}
 	if third != nil || clock.Now().Sub(start) != time.Minute {
 		t.Errorf("a third commit of 80 requests = %v, ending %v after the first; want no error and a minute, so no slot stays booked for the request that never went out", third, clock.Now().Sub(start))
+	}
+}
+
+func TestCommitChanges_A159FileCommitWhoseCommitRequestFallsPastTheCallsDeadlineLandsOnTheNextRunUploadingNothingAgain(t *testing.T) {
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	start := time.Now()
+	clock := &fakeClock{now: start}
+	c := pacedOn(serve(t, f), clock)
+	files := map[string]string{}
+	for i := range 159 {
+		files[fmt.Sprintf("components/c-%03d.yaml", i)] = manifest(fmt.Sprintf("c-%03d", i), 256)
+	}
+	run := func() (string, error) {
+		ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(105*time.Second))
+		defer cancel()
+		return c.CommitChanges(ctx, revRepo, "", "cluster: first commit", changesOf(files))
+	}
+
+	_, ranOut := run()
+	sha, err := run()
+
+	if ranOut == nil || err != nil || sha != shaNewCommit {
+		t.Fatalf("a 159-file commit under a 105s deadline, run twice = %v, then %q, %v; want the first run out of time, then %q and no error", ranOut, sha, err, shaNewCommit)
+	}
+	if got := len(f.callsTo(post(gitops + "/git/blobs"))); got != len(files) {
+		t.Errorf("blob uploads over both runs = %d; want each of the %d files once, since the first run's tree was created", got, len(files))
 	}
 }
 
