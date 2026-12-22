@@ -58,15 +58,22 @@ func wikiAsk(app string) dockerhost.WebContainerAsk {
 func landWiki(t *testing.T, w dockerhost.WebContainer, app string) {
 	t.Helper()
 	identity, err := w.Land(context.Background(), wikiDesired(app), wikiAsk(app))
-	if want := map[string]string{"repo": dockerhosttest.Repo, "app": app}; err != nil || !maps.Equal(identity, want) {
-		t.Fatalf("Land(%s) = %v, %v; want it landed as %v", app, identity, err, want)
+	if err != nil {
+		t.Fatalf("Land(%s) = %v; want it landed", app, err)
 	}
+	if want := wikiIdentity(app); !maps.Equal(identity, want) {
+		t.Errorf("Land(%s) answers the identity %v; want %v", app, identity, want)
+	}
+}
+
+func wikiIdentity(app string) map[string]string {
+	return map[string]string{"repo": dockerhosttest.Repo, "app": app, "host": dockerhosttest.Sub}
 }
 
 // recordedWiki asks for app while the platform holds the identity an earlier Land answered for notes.
 func recordedWiki(app string) contract.Desired {
 	d := wikiDesired(app)
-	d.RecordedResources = map[string]contract.RecordedResource{"wiki": {Identity: map[string]string{"repo": dockerhosttest.Repo, "app": "notes"}}}
+	d.RecordedResources = map[string]contract.RecordedResource{"wiki": {Identity: wikiIdentity("notes")}}
 	return d
 }
 
@@ -237,14 +244,15 @@ func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t
 }
 
 func TestWebContainer_RefusesAnotherHostOrNameSinceItsKeptFolderWouldStayBehind(t *testing.T) {
-	for _, tc := range []struct{ app, heldBy, class, says string }{
-		{app: "notes", heldBy: dockerhosttest.Owner + "/first-host", class: "host-fixed", says: "/first-host"},
-		{app: "renamed", heldBy: dockerhosttest.Repo, class: "name-fixed", says: `keep the name "notes"`},
+	for _, tc := range []struct{ app, recorded, as, class, says string }{
+		{app: "notes", recorded: "repo", as: dockerhosttest.Owner + "/first-host", class: "host-fixed", says: "/first-host"},
+		{app: "notes", recorded: "host", as: "sub_first_host", class: "host-fixed", says: "sub_first_host"},
+		{app: "renamed", recorded: "app", as: "notes", class: "name-fixed", says: `keep the name "notes"`},
 	} {
 		h, w := newWiki(t)
 		h.Set(heldBySub("notes", wikiDesired("notes").SubscriptionID))
 		d := recordedWiki(tc.app)
-		d.RecordedResources["wiki"].Identity["repo"] = tc.heldBy
+		d.RecordedResources["wiki"].Identity[tc.recorded] = tc.as
 
 		checked := w.Check(context.Background(), d, wikiAsk(tc.app))
 		_, landed := w.Land(context.Background(), d, wikiAsk(tc.app))
@@ -372,8 +380,8 @@ func TestWebContainer_ObserveReadsItPresentOnlyOnceTheHostRunsItsFilesHealthy(t 
 			if got := obs.Unhealthy; (got != nil) != (tc.cause != "") || (got != nil && got.Cause != tc.cause) {
 				t.Errorf("Observe reads unhealthy as %+v; want the cause %q", got, tc.cause)
 			}
-			if obs.State == contract.Present && obs.Identity["app"] != "notes" {
-				t.Errorf("Observe answers the identity %v; want notes", obs.Identity)
+			if want := wikiIdentity("notes"); obs.State == contract.Present && !maps.Equal(obs.Identity, want) {
+				t.Errorf("Observe answers the identity %v; want %v, as Land did", obs.Identity, want)
 			}
 		})
 	}
@@ -451,6 +459,25 @@ func TestWebContainer_RemoveTakesOffWhatItRecordedAndNeverPassesWithTheContainer
 
 			if err := w.Remove(context.Background(), d); err != nil || len(h.Under("notes")) != 0 {
 				t.Errorf("Remove = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
+			}
+		})
+	}
+}
+
+func TestWebContainer_RemoveKeepsEveryFileWhileAnotherHostAnswersForTheFolder(t *testing.T) {
+	for name, absences := range map[string]map[string]contract.Absence{"reporting": nil, "absent": attestedAbsent("sub_other_host").Absences} {
+		t.Run(name, func(t *testing.T) {
+			h, w := newWiki(t)
+			landWiki(t, w, "notes")
+			h.Volumes["notes"] = true
+			d := recordedWiki("notes")
+			d.Bindings["host"] = map[string]string{"subscriptionId": "sub_other_host", "clusterRepoUrl": "https://github.com/" + dockerhosttest.Owner + "/another-host"}
+			d.Absences = absences
+
+			err := w.Remove(context.Background(), d)
+
+			if refused(err) != "host-fixed" || !strings.Contains(err.Error(), dockerhosttest.Sub) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+				t.Errorf("Remove = %v leaving %v; want a refusal naming the first host, and every file kept", err, paths(h.Under("notes")))
 			}
 		})
 	}
