@@ -16,6 +16,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost/dockerhosttest"
+	"github.com/mitstack-eu/block-kit/observe"
 )
 
 const (
@@ -383,6 +384,9 @@ func TestWebContainer_RemoveTakesOffWhatItRecordedAndNeverPassesWithTheContainer
 		{name: "the host names its repository no more", app: "notes", change: func(_ *dockerhosttest.Host, d contract.Desired) {
 			d.Bindings["host"] = map[string]string{"subscriptionId": dockerhosttest.Sub}
 		}},
+		{name: "the host names another repository now", app: "notes", change: func(_ *dockerhosttest.Host, d contract.Desired) {
+			d.Bindings["host"] = map[string]string{"subscriptionId": dockerhosttest.Sub, "clusterRepoUrl": "https://github.com/" + dockerhosttest.Owner + "/another-host"}
+		}},
 		{name: "its name changed after it landed", app: "renamed", change: func(*dockerhosttest.Host, contract.Desired) {}},
 		{name: "its compose file is gone", app: "notes", change: func(h *dockerhosttest.Host, _ contract.Desired) {
 			h.Remove("notes/org-wiki.compose.yaml")
@@ -401,6 +405,20 @@ func TestWebContainer_RemoveTakesOffWhatItRecordedAndNeverPassesWithTheContainer
 	}
 }
 
+// lateReports answers no report on its first read, and the host's own from then on.
+type lateReports struct {
+	host *dockerhosttest.Host
+	read bool
+}
+
+func (l *lateReports) NodeReports(ctx context.Context, d contract.Desired, subID string) ([]observe.NodeReport, error) {
+	if !l.read {
+		l.read = true
+		return nil, nil
+	}
+	return l.host.NodeReports(ctx, d, subID)
+}
+
 func TestWebContainer_RemoveWaitsForAReportThatSawTheFilesBeforeItTakesNoVolumeToMeanNoData(t *testing.T) {
 	ctx := context.Background()
 	h, w := newWiki(t)
@@ -408,9 +426,12 @@ func TestWebContainer_RemoveWaitsForAReportThatSawTheFilesBeforeItTakesNoVolumeT
 	landWiki(t, w, "notes")
 	h.Lagging = before
 
-	var waits *handler.Waiting
-	if err := w.Remove(ctx, wikiDesired("notes")); !errors.As(err, &waits) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
-		t.Fatalf("Remove on a report from before the container landed = %v leaving %v; want a wait and every file kept", err, paths(h.Under("notes")))
+	for name, reports := range map[string]observe.NodeReportsAPI{"on hand": h, "arriving during the removal": &lateReports{host: h}} {
+		w.Reports = reports
+		var waits *handler.Waiting
+		if err := w.Remove(ctx, wikiDesired("notes")); !errors.As(err, &waits) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+			t.Fatalf("Remove with a report from before the container landed %s = %v leaving %v; want a wait and every file kept", name, err, paths(h.Under("notes")))
+		}
 	}
 
 	gone := wikiDesired("notes")
