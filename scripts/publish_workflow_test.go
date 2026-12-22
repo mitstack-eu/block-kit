@@ -18,21 +18,81 @@ import (
 	"testing"
 )
 
+const (
+	onTestRuns  = "startsWith(github.ref, 'refs/heads/test-run/')"
+	offTestRuns = "!" + onTestRuns
+)
+
+// A dispatch on a test-run/ branch runs a block's Go test alone, so no job holding a credential starts for it, and a run of any other ref skips the test-run job and runs every other one as before.
+func TestPublishBlockWorkflow_ATestRunBranchStartsTheTestRunJobAlone(t *testing.T) {
+	all := templateFields(t, "publish-block.yml")
+	cases := []struct{ name, got, want string }{
+		{"the job runs on a test-run/ branch alone, so a push to main skips it", fieldOf(all, "jobs.test-run.if"), onTestRuns},
+		{"the job waits for no job a test run skips", fieldOf(all, "jobs.test-run.needs"), "<absent>"},
+		{"the job runs on the runner the call names", fieldOf(all, "jobs.test-run.runs-on"), "${{ fromJSON(inputs.runs-on) }}"},
+		{"the job is granted the read its checkout needs", fieldOf(all, "jobs.test-run.permissions.contents"), "read"},
+	}
+	for _, job := range jobsOf(all) {
+		if job == "test-run" {
+			continue
+		}
+		condition := strings.TrimSuffix(strings.TrimPrefix(fieldOf(all, "jobs."+job+".if"), "${{ "), " }}")
+		if (condition == offTestRuns || strings.HasSuffix(condition, " && "+offTestRuns)) && !strings.Contains(condition, "||") {
+			condition = "skipped"
+		}
+		cases = append(cases, struct{ name, got, want string }{job + " is skipped on a test-run/ branch, whatever else its condition asks", condition, "skipped"})
+	}
+
+	checkFields(t, "publish-block.yml", "", cases)
+}
+
+// The trailer comes from whoever pushed the branch, so go receives its words as they stand, and a trailer holding a character outside the fixed shape stops the job before go runs.
+func TestPublishBlockWorkflow_TheTestRunJobRunsTheCommitsGoTestArguments(t *testing.T) {
+	const missing, refused = "names no go test arguments in a Go-Test-Args: trailer", "holds a character outside"
+	for _, c := range []struct{ name, message, ran, naming string }{
+		{name: "one package and one test", message: "Go-Test-Args: ./internal/plan/ -run TestPlan -count=1", ran: "test ./internal/plan/ -run TestPlan -count=1"},
+		{name: "a pattern naming two tests reaches go as one unexpanded word", message: "Go-Test-Args: . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m", ran: "test . -run ^TestPlan$|TestApply/a_$HOME -timeout=5m"},
+		{name: "a second command", message: "Go-Test-Args: . ; touch owned", naming: refused},
+		{name: "a command substitution", message: "Go-Test-Args: . -run $(touch owned)", naming: refused},
+		{name: "a backtick", message: "Go-Test-Args: . -run `touch owned`", naming: refused},
+		{name: "a redirection", message: "Go-Test-Args: . > owned", naming: refused},
+		{name: "a background command", message: "Go-Test-Args: . & touch owned", naming: refused},
+		{name: "a second trailer", message: "Go-Test-Args: .\nGo-Test-Args: ./internal/plan/", naming: refused},
+		{name: "a commit with no trailer", message: "It changes the plan.", naming: missing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, _ := gitRepo(t)
+			git(t, dir, "commit", "-q", "--allow-empty", "-m", "Test the plan\n\n"+c.message)
+			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "words")
+			writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >'"+log+"'\n")
+
+			out, exit := runNamed(t, "test-run", "Run the go test arguments of the commit's trailer", dir, "", "PATH="+bin+":"+os.Getenv("PATH"))
+
+			if words := strings.Join(strings.Fields(readLog(t, log)), " "); words != c.ran || (exit == 0) != (c.naming == "") || !strings.Contains(out, c.naming) || !strings.Contains(out, c.ran) {
+				t.Errorf("go ran %q, exit %d, output:\n%s\nwant go to run %q and the log to show it, or a failure naming %q", words, exit, out, c.ran, c.naming)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "owned")); err == nil {
+				t.Error("the trailer ran a shell command in the job")
+			}
+		})
+	}
+}
+
 // The scans check every block's branch protection names stands for the template's scans, gitleaks over the run's commits among them, so it reads the result of the template's call rather than scanning on its own.
 func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	step := func(job, key, value string) string { return strconv.FormatBool(stepWith(all, job, key, value)) }
 	cases := []struct{ name, got, want string }{
 		{"the secrets job waits for the Go template's call and the OpenTofu block's scans and runs whatever they ended, so a failed or skipped call reads failed and never skipped, and is granted nothing, since it reads only the two results",
-			fieldOf(all, "jobs.secrets.needs") + " " + fieldOf(all, "jobs.secrets.if") + " " + fieldOf(all, "jobs.secrets.permissions"), "[go, security] ${{ !cancelled() }} {}"},
+			fieldOf(all, "jobs.secrets.needs") + " " + fieldOf(all, "jobs.secrets.if") + " " + fieldOf(all, "jobs.secrets.permissions"), "[go, security] ${{ !cancelled() && " + offTestRuns + " }} {}"},
 		{"the secrets job checks out nothing", step("secrets", "uses", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"), "false"},
-		{"the scripts job carries no if, so every event lints", fieldOf(all, "jobs.scripts.if"), "<absent>"},
+		{"every event but a test run lints", fieldOf(all, "jobs.scripts.if"), "${{ " + offTestRuns + " }}"},
 		{"the scripts job checks the block out beside the kit", step("scripts", "with.path", "block"), "true"},
 		{"the scripts job takes its lint from kit-ref", step("scripts", "with.ref", "${{ inputs.kit-ref }}"), "true"},
 		{"the scripts job lints the block with the kit's script", step("scripts", "run", "bash block-kit/scripts/lint-scripts.sh block"), "true"},
 		{"the scripts job fails a block whose shipped files fetch a tool from a release page", step("scripts", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
 		{"an OpenTofu block alone, since the Go template scans a Go block, runs the template's security workflow at this release, refusing an exception for a vulnerability a fixed version clears",
-			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only true"},
+			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only && " + offTestRuns + " true"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 }
@@ -71,7 +131,7 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		}
 	}
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
-		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' }}"},
+		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' && " + offTestRuns + " }}"},
 		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, credential-runner, conformance, scripts]"},
 		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
 		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.Join(with, " "), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on"},
@@ -81,7 +141,7 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		{"the template refuses an exception for a vulnerability a fixed version clears", fieldOf(all, "jobs.go.with.refuse-fixable-exceptions"), "true"},
 		{"the template pushes only on a push to main of a caller naming a registry, once the block-only checks passed", fieldOf(all, "jobs.go.with.push"),
 			"${{ inputs.ecr-repository != '' && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
-		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only }} {}"},
+		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only && " + offTestRuns + " }} {}"},
 		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.default"), "false string '[]'"},
 	})
 }
@@ -157,7 +217,7 @@ func TestPublishBlockWorkflow_EveryGoSetupReadsAGoMod(t *testing.T) {
 		t.Errorf("publish-block.yml holds %q; want no typed Go release and no call of the scan the template's image gates replace", typed)
 	}
 	const block, kit = "go.mod", "block-kit/go.mod"
-	want := map[string]string{"conformance": block, "opentofu-conformance": kit, "delivery": kit, "attest": block, "publish": kit}
+	want := map[string]string{"conformance": block, "opentofu-conformance": kit, "delivery": kit, "attest": block, "publish": kit, "test-run": block}
 	if got := goSetups(workflowFields(raw)); !maps.Equal(got, want) {
 		t.Errorf("publish-block.yml sets up Go from %q; want %q", got, want)
 	}
@@ -177,10 +237,10 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 	cases := []struct{ name, got, want string }{
 		{"ecr-repository is optional, so a block repository's ci.yml may name no registry", fieldOf(all, "on.workflow_call.inputs.ecr-repository.required"), "false"},
 		{"a caller naming no registry gets no publish on a push to main, and a caller naming one and holding its publish role publishes there as it does today",
-			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " }}"},
+			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
 		{"a caller naming a registry with no publish role fails at the credentials step, which carries no if", fieldOf(all, credentials+"if"), "<absent>"},
 		{"a caller naming no registry gets the no-registry summary on a push to main where publish would have run",
-			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " }}"},
+			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
 		{"the no-registry summary waits for every check, as publish does", fieldOf(all, "jobs.no-registry.needs"), everyCheck},
 		{"the no-registry summary job is granted nothing, since it only writes the summary", fieldOf(all, "jobs.no-registry.permissions"), "{}"},
 	}
@@ -329,9 +389,9 @@ func TestPublishBlockWorkflow_AsksThePlatformOnlyWhereAStarterTurnsItOn(t *testi
 		{"platform-verdict and post-attestation are off unless a starter sets them, and the sealed token is optional for a caller that turns neither on",
 			all["on.workflow_call.inputs.platform-verdict.default"] + " " + all["on.workflow_call.inputs.post-attestation.default"] + " " + all["on.workflow_call.secrets.MITSTACK_API_TOKEN.required"], "false false false"},
 		{"the platform's address defaults to production", all["on.workflow_call.inputs.api-url.default"], "https://api.mitstack.dev"},
-		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request'"},
+		{"the verdict runs on a pull request alone", all["jobs.platform-verdict.if"], "inputs.platform-verdict && github.event_name == 'pull_request' && " + offTestRuns},
 		{"the attestation runs on a push to the default branch alone, once every check passed", all["jobs.attest.if"] + " " + all["jobs.attest.needs"],
-			"inputs.post-attestation && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) [credential-runner, conformance, secrets, scripts]"},
+			"inputs.post-attestation && " + onAPushToMain + " && " + offTestRuns + " [credential-runner, conformance, secrets, scripts]"},
 	})
 }
 
@@ -343,7 +403,7 @@ func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.
 		return all[stepOf(all, "delivery", "name", "Judge the commit order and the board keys")+"env."+name]
 	}
 	cases := []struct{ name, got, want string }{
-		{"the job runs on a pull request from a caller defining TRACKER_BASE_URL", all["jobs.delivery.if"], "github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != ''"},
+		{"the job runs on a pull request from a caller defining TRACKER_BASE_URL", all["jobs.delivery.if"], "github.event_name == 'pull_request' && vars.TRACKER_BASE_URL != '' && " + offTestRuns},
 		{"the job reads contents alone", all["jobs.delivery.permissions.contents"], "read"},
 		{"the board token is optional for a caller with no board", all["on.workflow_call.secrets.TRACKER_API_TOKEN.required"], "false"},
 		{"the job checks out the full history the commit range needs", strconv.FormatBool(stepWith(all, "delivery", "with.fetch-depth", "0")), "true"},
@@ -353,7 +413,7 @@ func TestPublishBlockWorkflow_JudgesDeliveryOnlyForACallerWithABoard(t *testing.
 			"${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.title }}"},
 		{"the job reads the author's login from the pull request event", env("PR_AUTHOR"), "${{ github.event.pull_request.user.login }}"},
 		{"the job reads the board with the caller's address and token", env("TRACKER_BASE_URL") + " " + env("TRACKER_API_TOKEN"), "${{ vars.TRACKER_BASE_URL }} ${{ secrets.TRACKER_API_TOKEN }}"},
-		{"the Go conformance job still runs for every Go block", all["jobs.conformance.if"], "${{ !inputs.opentofu-only }}"},
+		{"the Go conformance job still runs for every Go block", all["jobs.conformance.if"], "${{ !inputs.opentofu-only && " + offTestRuns + " }}"},
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 }
@@ -733,8 +793,8 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
-		{"the gate runs on every event, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
-			"<absent> jobs.credential-runner.permissions.contents read"},
+		{"the gate runs on every event but a test run, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"${{ " + offTestRuns + " }} jobs.credential-runner.permissions.contents read"},
 		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not a JSON list fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
 			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
 		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},
