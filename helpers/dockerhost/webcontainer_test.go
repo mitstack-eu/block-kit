@@ -483,6 +483,19 @@ func TestWebContainer_RemoveKeepsEveryFileWhileAnotherHostAnswersForTheFolder(t 
 	}
 }
 
+func TestWebContainer_ObserveReadsNothingFromTheReportsOfAHostItDidNotLandOn(t *testing.T) {
+	_, w := newWiki(t)
+	landWiki(t, w, "notes")
+	d := recordedWiki("notes")
+	d.RecordedResources["wiki"].Identity["host"] = "sub_first_host"
+
+	obs, err := w.Observe(context.Background(), d, wikiCauses)
+
+	if err != nil || obs.State != contract.Unknown || !strings.Contains(obs.StatusDetail, "sub_first_host") {
+		t.Errorf("Observe = %+v, %v; want unknown naming the first host", obs, err)
+	}
+}
+
 // lateReports answers no report on its first read, and the host's own from then on.
 type lateReports struct {
 	host *dockerhosttest.Host
