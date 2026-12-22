@@ -57,7 +57,7 @@ func TestPublishBlockWorkflow_TheTestRunJobRunsTheCommitsGoTestArguments(t *test
 		{name: "a backtick", message: "Go-Test-Args: . -run `touch owned`", naming: refused},
 		{name: "a redirection", message: "Go-Test-Args: . > owned", naming: refused},
 		{name: "a background command", message: "Go-Test-Args: . & touch owned", naming: refused},
-		{name: "a second trailer", message: "Go-Test-Args: .\nGo-Test-Args: ./internal/plan/", naming: refused},
+		{name: "a second trailer and a carriage return, refused on one line of the log", message: "Go-Test-Args: .\r-v\nGo-Test-Args: ./internal/plan/", naming: "trailer . -v ./internal/plan/ " + refused},
 		{name: "a commit with no trailer", message: "It changes the plan.", naming: missing},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -286,8 +286,8 @@ func stepAt(all map[string]string, job, key, value string) int {
 	return n
 }
 
-// Both conformance jobs hand blockverify a pull request's base manifest and changed files through the kit's two scripts, so the version rule reads one implementation, and the platform's address, so the type snapshot is compared on every event.
-func TestPublishBlockWorkflow_HandsBlockverifyTheChangedFilesAndThePlatformsAddress(t *testing.T) {
+// Both conformance jobs hand blockverify a pull request's base manifest and changed files through the kit's two scripts, so the version rule reads one implementation, and the platform's address, so the type snapshot is compared on every event, and both run the block's alert rule tests, since either one is the block's required conformance check.
+func TestPublishBlockWorkflow_BothConformanceJobsHandBlockverifyItsInputsAndRunTheBlocksRuleTests(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	jobs := []struct{ job, judge string }{
 		{"conformance", kitScript + `run-blockverify.sh" ./blockverify blockverify-report.json "$EVENT_NAME" "$RUNNER_TEMP" --api-url "$API_URL"`},
