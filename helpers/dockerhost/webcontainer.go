@@ -102,7 +102,7 @@ func (w WebContainer) hosted(t target) hosted {
 	}
 	return hosted{
 		target: t, block: w.Block, container: t.app + "-" + w.Block, what: t.app, kind: w.Kind, reports: w.Reports, now: now,
-		landed: []string{w.fileCompose(), routeFile, w.Block + backupSuffix, reservationFile(w.Block)},
+		landed:       []string{w.fileCompose(), routeFile, w.Block + backupSuffix, reservationFile(w.Block)},
 		maxBackupAge: webBackupMaxAge,
 	}
 }
@@ -133,8 +133,7 @@ func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error
 	return w.open(d)
 }
 
-// Land writes the container's files into its own directory on the host once every check passes, drops any backup request
-// an earlier removal left, and answers the identity its resource records.
+// Land writes the container's files into its own directory on the host once every check passes, and answers the identity its resource records.
 func (w WebContainer) Land(ctx context.Context, d contract.Desired, ask WebContainerAsk) (map[string]string, error) {
 	repo, h, err := w.open(d)
 	if err != nil {
