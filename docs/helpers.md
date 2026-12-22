@@ -2013,7 +2013,7 @@ GitHub connection and a requirement named `host` met by a Docker host.
 | Field | What it is |
 |---|---|
 | `Block` | The name of the container's files, service and volume, as a lowercase slug |
-| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the host's binding names another repository or none, or `appName` has changed since |
+| `Resource` | The declared resource that records the identity `Land` answers. A removal takes off the container that identity names, even when the `host` requirement now gives another repository or none, or `appName` has changed since |
 | `Kind` | What a refusal calls it, such as `wiki` |
 | `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
@@ -2041,12 +2041,22 @@ what one subscription asks:
 | `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
 | `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them |
 
-A route on the host does not claim the address, so your block claims it where
-its DNS records live. For a hostname in mitstack's apps zone, call
-`apphostname.ReadClaim` before `Land` or `Check`, as [Pointing an app's hostname
-at its host](#pointing-an-apps-hostname-at-its-host) describes. It refuses a
-hostname another subscription holds, while `Land` and `Check` can first answer
-a wait for the host.
+`Observe` judges the host's newest report whatever its age, so a host that
+stopped reporting still reads as it last did. `Remove` ends once the files are
+out of the host's repository. The host stops the container and deletes the
+folder at its next sync, which `Remove` does not wait for.
+
+A route on the host does not create the DNS record, so your block writes that
+itself. For a hostname in mitstack's apps zone, take these steps, which
+[Pointing an app's hostname at its host](#pointing-an-apps-hostname-at-its-host)
+describes in full:
+
+1. Call `apphostname.ReadClaim` first. It writes nothing, and refuses a hostname
+   another subscription holds.
+2. Call `Land`, or `Check` in a dry run, which stops here. Either can answer a
+   wait for the host, so in this order a person hears at once that the address
+   is taken.
+3. Call `Apply` on the claim that step 1 returned, which writes the record.
 
 Say your block is called `org-wiki`, and someone subscribes with the `appName`
 `notes`. `Land` then writes four files in the host's repository:
