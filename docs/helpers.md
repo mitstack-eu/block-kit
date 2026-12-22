@@ -19,7 +19,7 @@ package has [a page of its own](gitops.md).
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
-| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
+| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database or an org's one web container on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
@@ -838,6 +838,7 @@ The package gives you these files and values, where `edge` is your block's
 | `edge.Setup()` | The same script, which also mounts the edge's `RouteDir` into the edge. Use it in place of `dockerhost.Setup()` whenever the edge sets `RouteDir` |
 | `edge.Caddyfile()` | The edge's config at `/opt/app/Caddyfile`, which the setup script mounts into the edge |
 | `edge.Site(route)` | The text of one route's site, with the edge's compression, to write as a `.caddy` file in `RouteDir` |
+| `dockerhost.SiteNames(file)` | The hostnames such a `.caddy` file serves, to find out whether a hostname is taken on the host |
 | `dockerhost.Package` | The one Ubuntu package to install, `docker.io` |
 | `dockerhost.EdgeRunning` | A shell test that passes only while the edge container runs, for a readiness check |
 
@@ -1258,7 +1259,7 @@ report's body, such as the platform, reads it with
 `dockerhost.ReadReport(body)` instead, which fails only on a body that is not
 JSON. Each method below decodes its own part of the report, so a capacity or
 an agent the kit cannot read never stops your block reading the report's logs
-or releases. The report gives you eight things:
+or releases. The report gives you nine things:
 
 | Method | What it gives |
 |---|---|
@@ -1269,6 +1270,7 @@ or releases. The report gives you eight things:
 | `report.ReleaseAgainst(app, subscription, asked)` | The same release command judged against the image the app's newest deploy asked for, described below |
 | `report.AppContainers(app)` | The containers the report lists under the app, each a `dockerhost.Container` that judges its own health, described below |
 | `report.AppHealth(app, subscription, causes)` | The health of the app's own containers as one answer, described below |
+| `report.ProbeDir()` | The directory on the host that holds its copy of the kit's health probe, a small program that checks whether an address answers. A container without a shell mounts it to check itself. The method answers a refusal of the class `host-release` when the host runs a version of its block too old to keep such a copy, and one of the class `host-probe` when the host failed to make it. Before the host's first try it answers a wait, so the platform asks again |
 | `report.Decode(&v)` | The report's whole body decoded into your own struct, for fields only your block reads, such as the host's volumes |
 
 `SyncedCommit` never reads the agent's log. The report carries only the log's
@@ -1639,6 +1641,21 @@ nothing. While the host has not uploaded it, the error is a `handler.Wait`. A
 failed run, or a host that takes no backups, gives an error naming why and
 nothing may be removed.
 
+Set `MaxAge` to limit what a removal tried again later can lose. Say someone
+removes a block, the host uploads the backup, and the removal then stops
+before it takes the data. The block keeps running, and a second try days later
+would find that old backup and accept it. With
+`MaxAge: dockerhost.LongestBackup + time.Hour`, `Done` asks for a new backup
+when the uploaded one started longer ago than that, and waits for it. A second
+try within those three hours still accepts the first backup, so what was
+written since that backup started is lost.
+
+`LongestBackup` is two hours: one to write the backup, where the host stops it,
+and one to upload it, which is an assumption the host does not enforce. Give
+`MaxAge` more than that. When a backup takes longer than `MaxAge`, `Done` finds
+it too old each time and asks for another, so the removal never finishes. Left
+out, `Done` accepts an upload of any age.
+
 A lost host can send no node report, so `Done` would wait on one until the
 delete budget ends. The wait ends sooner when the platform has seen the host
 gone itself: its own observer read the host's server absent, and the request
@@ -1982,6 +1999,133 @@ test after four minutes:
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
 | `Container.Recreate(service, network, env...)` | The container removed and made again from a newly rendered service on the same volume, as the host does when the service's settings change |
+
+### Running one web container for the whole org
+
+`dockerhost.WebContainer` runs one container on the org's Docker host with a
+web address and one kept folder, for a block that serves the whole org, such as
+an internal wiki. The host backs the folder up every day. A host runs at most
+one container of the block, and a second subscription is refused.
+
+Your block fills in the fields below and calls four methods. Each method takes
+the request's `contract.Desired`, which must hold three things:
+
+- the `appName` param, which names the container's directory on the host even
+  though no app is involved
+- the GitHub connection, since the host runs what its GitHub repository holds
+- a requirement named `host` met by a Docker host, declared in your manifest as
+  `requires: [{ name: host, type: [hetzner.docker-host] }]`
+
+Your manifest also declares a resource for the container, and `Resource` below
+repeats that resource's name.
+
+| Field | What it is |
+|---|---|
+| `Block` | The name of the container's files, service and volume, as a lowercase slug. Give your block's own id, since the host names the folder's backups by it |
+| `Resource` | The name your manifest gives the container's resource, under which the platform records the identity `Land` answers. A removal takes off the container that identity names, even when the same host now gives another repository or none, or `appName` has changed since |
+| `Kind` | What a refusal calls it, such as `wiki` |
+| `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
+| `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
+| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
+| `Reports` | `observe.NodeReportsClient{}`, or in your tests the fake host `dockerhosttest.Host` |
+| `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
+
+| Method | What it does |
+|---|---|
+| `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
+| `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
+| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
+| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than three hours after that backup started asks for a new one. It leaves a directory another subscription holds as it is, and a `route.caddy` that serves another container now |
+
+`Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
+file names no subscription, since nobody can then tell whose container it is.
+Restore the file in the host's repository to go on.
+
+`Land` and `Check` take a `dockerhost.WebContainerAsk` as `ask`, which holds
+what one subscription asks:
+
+| Field | What it is |
+|---|---|
+| `Hostname` | The address the host serves the container on, in lower case |
+| `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
+| `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them. `WebContainer` has no way to hand the container a secret |
+
+The kept folder stays on the host it was made on. When the `host` requirement
+names another host than the recorded one, `Remove` refuses with `host-fixed`
+and keeps every file, since the other host cannot tell whether the folder holds
+data. `Observe` reads unknown then. Give the block its own host again to go on.
+
+Three things pass without notice:
+
+- `Observe` judges the host's newest report whatever its age, so a host that
+  stopped reporting still reads as it last did.
+- `Observe` reads the container and not its route, so it still reads healthy
+  after another container took over `route.caddy` and the address with it. The
+  next `Land` or `Check` refuses that with `app-taken`.
+- `Remove` ends once the files are out of the host's repository. The host stops
+  the container and deletes the folder at its next sync, which `Remove` does not
+  wait for.
+
+A route on the host does not create the DNS record, so your block writes that
+itself. For a hostname in mitstack's apps zone, take these steps, which
+[Pointing an app's hostname at its host](#pointing-an-apps-hostname-at-its-host)
+describes in full:
+
+1. Call `apphostname.ReadClaim` first. It writes nothing, and refuses a hostname
+   another subscription holds.
+2. Call `Land`, or `Check` in a dry run, which stops here. Either can answer a
+   wait for the host, so in this order a person hears at once that the address
+   is taken.
+3. Call `Apply` on the claim that step 1 returned, which writes the record.
+
+Say your block is called `org-wiki`, and someone subscribes with the `appName`
+`notes`. `Land` then writes four files in the host's repository:
+
+| File | What it holds |
+|---|---|
+| `notes/org-wiki.compose.yaml` | The container, its limits, its health check and its volume |
+| `notes/route.caddy` | The edge's route from the hostname to the container |
+| `notes/org-wiki.backup` | The volume the host backs up every 24 hours |
+| `notes/reservations/org-wiki.json` | The CPU, memory and disk the container reserves |
+
+```go
+wiki := dockerhost.WebContainer{
+	Block: "org-wiki", Resource: "wiki", Kind: "wiki",
+	Image: image, Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 << 30,
+	Reports: observe.NodeReportsClient{},
+}
+identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
+	Hostname: "notes.apps.example.org", CPUMillis: 500, MemoryBytes: 512 << 20,
+	Environment: map[string]string{"WIKI_CLIENT": client},
+})
+```
+
+`Land` and `Check` refuse with one of these classes:
+
+| Class | When |
+|---|---|
+| `invalid-subscription` | The subscription's id is not 1 to 64 letters, digits, underscores and hyphens |
+| `missing-github-access` | The request carries no GitHub token or no GitHub owner |
+| `host-binding` | The host's repository is outside the GitHub connection's account or has no usable name, or the binding names no host subscription |
+| `untrusted-api-base` | The GitHub connection's API address is not one the kit trusts |
+| `app-taken` | The host already holds a directory of that name which this subscription did not write, or the directory's `route.caddy` serves another container since |
+| `one-per-host` | The host already runs a container of this block under another name |
+| `host-fixed` | The `host` requirement names another host than the one that holds the kept folder |
+| `name-fixed` | `appName` differs from the name the kept folder is under |
+| `invalid-param` | `appName` or `Hostname` is not a name the host can use |
+| `hostname-taken` | Another app's route on the host already serves the hostname |
+| `host-full` | The container does not fit in what the host has free |
+| `host-takes-no-backups` | The host's report says its backups fail |
+| `host-release`, `host-probe` | The host holds no copy of the health probe, as `report.ProbeDir()` answers |
+| `host-absent` | The platform reads the host absent |
+| `disk-fixed` | `DiskBytes` differs from the size the volume was made at |
+
+A request that names neither an app nor an `appName` is refused as
+`handler.NeedsAppName` answers it.
+
+When the host has not reported its capacity or copied its health probe yet,
+`Land` and `Check` write nothing and answer an error the kit reads as a wait. Return it as it
+is, and the platform asks again.
 
 ### Shipping a host's journal, logs and metrics
 

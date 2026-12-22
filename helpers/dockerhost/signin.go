@@ -34,7 +34,7 @@ func (e Edge) signInSite(r Route) string {
 		nest("handle /.mitstack/* {", nest("reverse_proxy "+signin.Upstream+" {", told...)),
 		nest("handle {", nest("forward_auth "+signin.Upstream+" {", ask...), proxy(r)),
 	)
-	return block(r.Hostname+" {", directives...)
+	return block(siteOpening(r.Hostname), directives...)
 }
 
 func nest(opening string, directives ...string) string {

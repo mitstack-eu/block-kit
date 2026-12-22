@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -246,6 +247,39 @@ func (r Report) SyncedCommit() (string, error) {
 		return "", errors.New("the host's agent has not synced since it took its current release, so the commit it runs cannot be read until its next sync")
 	}
 	return *commit, nil
+}
+
+// ProbeDir is the directory the host keeps its copy of the health probe in, which a container without a shell mounts to
+// check itself: it refuses a host release that copies none or a copy that failed, and waits for one not made yet.
+func (r Report) ProbeDir() (string, error) {
+	var parts struct {
+		Host struct {
+			Probe json.RawMessage `json:"probe"`
+		} `json:"host"`
+	}
+	if err := r.Decode(&parts); err != nil {
+		return "", fmt.Errorf("reading the health probe from the host's newest node report: %w", err)
+	}
+	if parts.Host.Probe == nil {
+		return "", handler.Refuse("host-release",
+			"the host's newest node report names no copy of the health probe that checks whether a container serves; update the host to its newest release, and retry once its report names the probe")
+	}
+	var held struct {
+		Dir   *string `json:"dir"`
+		Error *string `json:"error"`
+	}
+	if err := json.Unmarshal(parts.Host.Probe, &held); err != nil {
+		return "", fmt.Errorf("reading the health probe from the host's newest node report: %w", err)
+	}
+	switch {
+	case held.Error != nil && *held.Error != "":
+		return "", handler.Refuse("host-probe", "the host could not copy its health probe: %s", *held.Error)
+	case held.Dir == nil:
+		return "", handler.WaitForSignal("the host has not copied its health probe yet, which its next update does")
+	case !path.IsAbs(*held.Dir):
+		return "", handler.Refuse("host-probe", "the host names %q as its health probe's directory, which is not an absolute path", *held.Dir)
+	}
+	return *held.Dir, nil
 }
 
 const (

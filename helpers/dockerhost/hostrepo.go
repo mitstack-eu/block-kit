@@ -41,7 +41,7 @@ func dialHostRepo(d contract.Desired, recorded string, newClient func(base, toke
 	full, ok := strings.CutPrefix(repoURL, githubWeb)
 	if !ok || !strings.EqualFold(strings.Split(full, "/")[0], owner) {
 		return nil, handler.Refuse("host-binding",
-			"the host's repository %q is not a repository of the GitHub connection's account %s; subscribe the database to a host of this org", repoURL, owner)
+			"the host's repository %q is not a repository of the GitHub connection's account %s; subscribe to a host of this org", repoURL, owner)
 	}
 	if _, err := ghapi.SafeRepo(full); err != nil {
 		return nil, handler.Refuse("host-binding", "the host's repository %q is not usable: %v", repoURL, err)

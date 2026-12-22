@@ -225,6 +225,22 @@ func TestSite_RendersOneRouteAsAFileTheRouteDirectoryHolds(t *testing.T) {
 	}
 }
 
+func TestSiteNames_ReadsEachHostnameARouteFileServesAndNoNestedBlock(t *testing.T) {
+	overTLS := dockerhost.Route{Hostname: "tls.example.com", Upstream: "shop-app:8443", UpstreamCA: "/etc/caddy/shop.crt"}
+	var file string
+	for _, route := range []dockerhost.Route{shop, overTLS} {
+		site, err := dockerhost.Edge{PublicIP: publicIP, RouteDir: routeDir}.Site(route)
+		if err != nil {
+			t.Fatalf("Site(%+v): %v", route, err)
+		}
+		file += site
+	}
+
+	if got, want := dockerhost.SiteNames(file), []string{shop.Hostname, overTLS.Hostname}; !slices.Equal(got, want) {
+		t.Errorf("SiteNames(%q) = %q; want %q", file, got, want)
+	}
+}
+
 func TestSite_RefusesARouteThatCouldBreakOutOfItsFile(t *testing.T) {
 	edge := dockerhost.Edge{PublicIP: publicIP, RouteDir: routeDir}
 	for _, route := range []dockerhost.Route{

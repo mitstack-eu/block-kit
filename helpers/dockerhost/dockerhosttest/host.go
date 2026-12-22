@@ -18,11 +18,11 @@ import (
 
 const Uploaded = "uploaded"
 
-// Host is the fake host. Its fields say what its next node report holds, and each zero value reports a healthy host.
+// Host is the fake host, whose fields say what its next node report holds, and New sets them for a healthy one.
 type Host struct {
 	*landingtest.Fake
 	Sub string
-	// Block and Service name the compose file the host runs, <app>/<Block>.compose.yaml, as <app>-<Service>.
+	// Block names the compose file the host runs, <app>/<Block>.compose.yaml, and Service its container <app>-<Service> and volume <Service>-data.
 	Block, Service   string
 	Allocatable      dockerhost.Reservation
 	Silent, Unsynced bool
@@ -31,7 +31,11 @@ type Host struct {
 	BackupError  string
 	Volumes      map[string]bool
 	BackupResult string
-	// Containers replaces an app's running container with the fields it holds, such as state, health and logs.
+	// BackedUpAt is when the reported backup started, the time of the report when zero.
+	BackedUpAt time.Time
+	// Probe is what the report says of the host's copy of the health probe, nil for a host release that copies none.
+	Probe any
+	// Containers overrides, per app, fields of its running container, such as state, health and logs.
 	Containers map[string]map[string]any
 }
 
@@ -43,6 +47,7 @@ func New(t testing.TB, repo, sub, block, service string) *Host {
 		Allocatable:  dockerhost.Reservation{CPUMillis: 3500, MemoryBytes: 7 << 30, DiskBytes: 70 << 30},
 		Volumes:      map[string]bool{},
 		BackupResult: Uploaded,
+		Probe:        map[string]any{"dir": "/usr/local/lib/host-probe"},
 		Containers:   map[string]map[string]any{},
 	}
 	h.Seed(map[string]string{readme: "The host's repository.\n"})
@@ -85,6 +90,10 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 	if subID != h.Sub || h.Silent {
 		return nil, nil
 	}
+	backedUpAt := h.BackedUpAt
+	if backedUpAt.IsZero() {
+		backedUpAt = time.Now()
+	}
 	main := h.Main()
 	apps, volumes, runs := map[string]any{}, []any{}, []any{}
 	for path := range main {
@@ -101,7 +110,7 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 		volumes = append(volumes, map[string]any{"app": app, "block": h.Block, "volume": h.Service + "-data", "mounted": true})
 		request := strings.TrimSpace(main[app+"/"+h.Block+".backup-request"])
 		if request != "" && h.BackupResult != "" {
-			runs = append(runs, map[string]any{"app": app, "block": h.Block, "object": app + "/20261102T120000Z-5f1c.age", "result": h.BackupResult, "request": request})
+			runs = append(runs, map[string]any{"app": app, "block": h.Block, "object": app + "/20261102T120000Z-5f1c.age", "result": h.BackupResult, "request": request, "at": backedUpAt.UTC().Format(time.RFC3339)})
 		}
 	}
 	var backupErr any
@@ -116,11 +125,15 @@ func (h *Host) NodeReports(_ context.Context, _ contract.Desired, subID string) 
 	if h.Unsynced {
 		delete(agent, "syncedCommit")
 	}
-	body, err := json.Marshal(map[string]any{"host": map[string]any{
+	host := map[string]any{
 		"capacity": map[string]any{"allocatable": h.Allocatable},
 		"agent":    agent,
 		"apps":     apps, "volumes": volumes,
 		"backups": map[string]any{"runs": runs, "error": backupErr},
-	}})
+	}
+	if h.Probe != nil {
+		host["probe"] = h.Probe
+	}
+	body, err := json.Marshal(map[string]any{"host": host})
 	return []observe.NodeReport{{ReceivedAt: time.Now(), Body: body}}, err
 }
