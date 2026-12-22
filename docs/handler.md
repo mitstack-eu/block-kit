@@ -1544,7 +1544,7 @@ the request as `d`, a `contract.Desired`, and reads the filters from
 | `service` | A name of at most 63 lowercase letters, digits and hyphens, such as `etcd` or `kernel`, which a node runs outside any pod, read only by a block whose manifest lists `log-values` | Pod lines and the lines of every service a node runs |
 | `since` | An RFC 3339 time before `until`, at most 24 hours before it, or 24 hours and the five-minute drift when `until` is left out, since the sender read its own clock | 15 minutes before `until` |
 | `until` | An RFC 3339 time no later than the block's clock, give or take the five minutes a signed request may drift | Now |
-| `contains` | Text of at most 256 characters holding no control character, line break, or zero-width or direction-changing character, such as a newline | No text match |
+| `contains` | Text of at most 256 characters holding no line break or other control character, and no zero-width or direction-changing character | No text match |
 | `limit` | A whole number from 1 to 1,000 | 1,000 |
 
 A block may declare filters of its own in its manifest, as
@@ -1632,7 +1632,9 @@ wherever the block keeps its lines, such as a Loki or Cockpit instance.
 Such a block sets two functions, each of the type
 `func(ctx context.Context, d contract.Desired) ([]string, error)`.
 `Config.SubscriptionLogs` answers a `logs` request with lines, as in the
-section above, and also applies `node` and `service`.
+section above, and also applies `node` and `service`. It reads them as
+`d.LogsFilters.Node` and `d.LogsFilters.Service`, each empty when the request
+sets none, and `Own()` never holds them.
 `Config.SubscriptionLogValues` answers a `log-values` request with the values
 one filter takes.
 
