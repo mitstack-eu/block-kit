@@ -52,12 +52,7 @@ tests:
 `
 
 func TestRunRuleTests(t *testing.T) {
-	cases := []struct {
-		name   string
-		repo   []change
-		exit   int
-		naming []string
-	}{
+	judgeRepos(t, "run-rule-tests.sh", []repoCase{
 		{name: "a rule test whose alert fires on its fixture passes", exit: 0,
 			repo:   []change{writes("rules/metrics/disk.yaml", diskGroup), writes("testdata/rules/disk.yaml", diskTest("0.9"))},
 			naming: []string{"SUCCESS", "passed 1 rule test file"}},
@@ -77,19 +72,7 @@ func TestRunRuleTests(t *testing.T) {
 			repo: []change{writes("rules/metrics/disk.yaml", diskGroup), writes("testdata/rules/disk.yaml", diskTest("0.9")),
 				writes("testdata/rules/quiet.yml", diskTest("0.7")), writes("testdata/rules/nested/quiet.yaml", diskTest("0.7"))},
 			naming: []string{"testdata/rules/quiet.yml is no *.yaml test file", "testdata/rules/nested/quiet.yaml is no *.yaml test file"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, c.repo...)
-
-			out, exit := runBash(t, nil, "run-rule-tests.sh", repo)
-
-			wantNaming(t, "run-rule-tests.sh", out, exit, c.exit, c.naming...)
-			if changed := git(t, repo, "status", "--porcelain"); changed != "" {
-				t.Errorf("run-rule-tests.sh left the block's tree changed, which blockverify and the image build read next:\n%s", changed)
-			}
-		})
-	}
+	})
 }
 
 func TestRunRuleTests_ABlockHoldingNoRuleTestPassesWithoutFetchingPromtool(t *testing.T) {
@@ -98,9 +81,7 @@ func TestRunRuleTests_ABlockHoldingNoRuleTestPassesWithoutFetchingPromtool(t *te
 
 	out, exit := runBash(t, []string{"XDG_CACHE_HOME=" + cache}, "run-rule-tests.sh", repo)
 
-	if exit != 0 || !strings.Contains(out, "holds no rule test") {
-		t.Errorf("run-rule-tests.sh exit = %d, output %q; want 0, saying the block holds no rule test", exit, out)
-	}
+	wantNaming(t, "run-rule-tests.sh", out, exit, 0, "holds no rule test")
 	if fetched, _ := filepath.Glob(filepath.Join(cache, "block-kit", "promtool-*")); len(fetched) > 0 {
 		t.Errorf("run-rule-tests.sh fetched %v for a block holding no rule test", fetched)
 	}

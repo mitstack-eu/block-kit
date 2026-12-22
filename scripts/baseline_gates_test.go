@@ -36,6 +36,14 @@ fi
 cp "$report" "$out"
 `
 
+func (g *gateRun) answerTrivy(head, base string) {
+	g.t.Helper()
+	g.stub("trivy", stubTrivyByTarget)
+	g.answer("trivy", head, "0")
+	writeFile(g.t, filepath.Join(g.log, "trivy-base.report"), base)
+	writeFile(g.t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+}
+
 func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBaseCommit(t *testing.T) {
 	t.Parallel()
 	kubectl := func(ids ...string) string { return gobinary("usr/local/bin/kubectl", "k8s.io/kubernetes", ids...) }
@@ -92,10 +100,7 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 			}
 			repo, shas := gitRepo(t, writes(modPath, mod), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
 			g := newGateRun(t, repo, []string{"trivy"}, "docker")
-			g.stub("trivy", stubTrivyByTarget)
-			g.answer("trivy", c.head, "0")
-			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
-			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			g.answerTrivy(c.head, c.base)
 			env := []string{"STUB_BASE=*:base", "GITHUB_REPOSITORY_OWNER=Acme"}
 			if !c.noRange {
 				env = append(env, "SCAN_RANGE="+shas[1]+".."+shas[2])
@@ -189,11 +194,8 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", from), writes("Dockerfile", from+"LABEL raised=true\n"))
 			g := newGateRun(t, repo, []string{"trivy"})
 			writeFile(t, filepath.Join(g.bin, "docker"), layerDocker)
-			g.stub("trivy", stubTrivyByTarget)
-			g.answer("trivy", npm(c.layer), "0")
+			g.answerTrivy(npm(c.layer), npm(c.layer))
 			writeFile(t, filepath.Join(g.log, "image.json"), `[{"Os":"linux","Architecture":"arm64","RootFS":{"Layers":["sha256:a1","sha256:b2"]}}]`)
-			writeFile(t, filepath.Join(g.log, "trivy-base.report"), npm(c.layer))
-			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
 			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata(c.from, c.tagOnly))
 			writeFile(t, filepath.Join(g.log, "inspect.json"), `[{"RepoDigests":["`+c.from+`@`+digest+`"],"RootFS":{"Layers":`+c.layers+`}}]`)
 			if c.absent {
@@ -321,10 +323,7 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 			g := newGateRun(t, repo, []string{"trivy"})
 			writeFile(t, filepath.Join(g.bin, "docker"), downloadDocker)
 			writeFile(t, filepath.Join(g.bin, "sha256sum"), hashingSha256sum(t))
-			g.stub("trivy", stubTrivyByTarget)
-			g.answer("trivy", c.head, "0")
-			writeFile(t, filepath.Join(g.log, "trivy-base.report"), c.base)
-			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
+			g.answerTrivy(c.head, c.base)
 			metadata := provenance(url)
 			if c.metadata != "" {
 				metadata = c.metadata
@@ -374,9 +373,7 @@ func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *
 			t.Parallel()
 			repo, shas := gitRepo(t, writes(c.file, "kind: Pod\n"), writes(c.file, "kind: Pod\nmetadata: {}\n"))
 			g := newGateRun(t, repo, []string{"trivy"})
-			g.stub("trivy", stubTrivyByTarget)
-			g.answer("trivy", config(c.file), "0")
-			writeFile(t, filepath.Join(g.log, "trivy-base.report"), config(c.file))
+			g.answerTrivy(config(c.file), config(c.file))
 			env := []string{"SCAN_RANGE=" + shas[0] + ".." + shas[1], "STUB_BASE=" + "!(" + repo + ")", "THIRD_PARTY_FILES=" + c.thirdParty}
 			check := g.watchJudge()
 

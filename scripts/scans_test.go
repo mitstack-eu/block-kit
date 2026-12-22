@@ -149,35 +149,42 @@ func TestScanSecrets_PassesTheSameHistoryWithoutTheKey(t *testing.T) {
 
 	out, exit := runBash(t, nil, "scan-secrets.sh", repo)
 
-	if exit != 0 {
-		t.Errorf("scan-secrets.sh exit = %d; want 0\n%s", exit, out)
+	wantNaming(t, "scan-secrets.sh", out, exit, 0)
+}
+
+type repoCase struct {
+	name   string
+	repo   []change
+	exit   int
+	naming []string
+}
+
+func judgeRepos(t *testing.T, script string, cases []repoCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := gitRepo(t, c.repo...)
+
+			out, exit := runBash(t, nil, script, repo)
+
+			wantNaming(t, script, out, exit, c.exit, c.naming...)
+			if changed := git(t, repo, "status", "--porcelain"); changed != "" {
+				t.Errorf("%s left the block's tree changed, which blockverify and the image build read next:\n%s", script, changed)
+			}
+		})
 	}
 }
 
 func TestLintScripts(t *testing.T) {
 	const unquoted, quoted = "#!/usr/bin/env bash\necho $1\n", "#!/usr/bin/env bash\necho \"$1\"\n"
-	cases := []struct {
-		name   string
-		repo   []change
-		exit   int
-		naming []string
-	}{
+	judgeRepos(t, "lint-scripts.sh", []repoCase{
 		{name: "a script with an unquoted variable fails with SC2086, naming it", repo: []change{writes("scripts/run.sh", unquoted)}, exit: 1,
 			naming: []string{"SC2086", "scripts/run.sh"}},
 		{name: "the same script with the variable quoted passes", repo: []change{writes("scripts/run.sh", quoted)}},
 		{name: "a tracked script with a bash shebang and no extension is linted", repo: []change{writes("bin/deploy", unquoted)}, exit: 1,
 			naming: []string{"SC2086", "bin/deploy"}},
 		{name: "a repository with no shell script passes", repo: []change{writes("README.md", "# block\n")}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, c.repo...)
-
-			out, exit := runBash(t, nil, "lint-scripts.sh", repo)
-
-			wantNaming(t, "lint-scripts.sh", out, exit, c.exit, c.naming...)
-		})
-	}
+	})
 }
 
 func TestPinnedTool(t *testing.T) {
@@ -230,12 +237,7 @@ func TestCheckRuntimeDownloads(t *testing.T) {
 	const fetch = "curl -fsSL -o age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz\n"
 	const copied = "bash copy-tool.sh ghcr.io/mitstack-eu/block-kit-tools:v1.0.0@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /age/age " +
 		"eb7dd1b518f0a307c99cd97782623c5321da049154b04acd2d98d21aa7bc9b2c /usr/local/bin/age\n"
-	cases := []struct {
-		name   string
-		repo   []change
-		exit   int
-		naming []string
-	}{
+	judgeRepos(t, "check-runtime-downloads.sh", []repoCase{
 		{name: "a script that fetches its tool from a release page fails, naming the file and line", repo: []change{writes("scripts/host.sh", "#!/bin/sh\nset -eu\n"+fetch)},
 			exit: 1, naming: []string{"scripts/host.sh:3:"}},
 		{name: "Go source that renders a release-page URL fails, naming the file and line",
@@ -247,14 +249,5 @@ func TestCheckRuntimeDownloads(t *testing.T) {
 		{name: "a release-page URL in test files, testdata and the repository's own workflows passes", repo: []change{
 			writes("render_test.go", "package block\n\n// "+fetch), writes("scripts/host_test.sh", fetch), writes("scripts/test_host.py", "# "+fetch),
 			writes("tests/main.tftest.hcl", "# "+fetch), writes("cluster/testdata/userdata.yaml", fetch), writes(".github/workflows/ci.yml", "steps:\n  - run: "+fetch)}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, c.repo...)
-
-			out, exit := runBash(t, nil, "check-runtime-downloads.sh", repo)
-
-			wantNaming(t, "check-runtime-downloads.sh", out, exit, c.exit, c.naming...)
-		})
-	}
+	})
 }
