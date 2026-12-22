@@ -16,8 +16,8 @@
 # logout logs Docker out and revokes the OpenBao token, which revokes the
 # robot's lease. Both mask every secret before using it.
 #
-# Why this exists. The registry-login action runs it, so every workflow that
-# pushes to a registry by this method runs one tested login.
+# Why this exists. The registry-login action and publish-block.yml run it, so
+# every workflow that pushes to a registry by this method runs one tested login.
 set -euo pipefail
 
 readonly METHOD=openbao-jwt

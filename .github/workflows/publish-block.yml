@@ -1125,16 +1125,17 @@ jobs:
         run: bash "$RUNNER_TEMP/block-kit/scripts/release-tag.sh" check "$TAG"
 
       # The login comes before the version tag, so a run Harbor's OpenBao does
-      # not admit tags no new version in ECR. $/ names the action in this
-      # repository at this workflow's own commit, never a file of the block's.
+      # not admit tags no new version in ECR. It runs the registry-login
+      # action's script and not the action, since a runner resolves a job's
+      # actions for every caller, also one that names no Harbor registry.
       - name: Log in to Harbor for this run alone
+        id: harbor-login
         if: inputs.harbor-registry != ''
-        uses: $/scripts/registry-login
-        with:
-          mode: login
-          method: openbao-jwt
-          login-address: ${{ inputs.harbor-login-address }}
-          registry: ${{ inputs.harbor-registry }}
+        env:
+          REGISTRY_LOGIN_METHOD: openbao-jwt
+          REGISTRY_LOGIN_ADDRESS: ${{ inputs.harbor-login-address }}
+          REGISTRY_LOGIN_REGISTRY: ${{ inputs.harbor-registry }}
+        run: bash "$RUNNER_TEMP/block-kit-template/scripts/registry-login/registry-login.sh" login
 
       # The template pushed the image under this commit's sha tag only once
       # every gate passed, and signed it. The version tag goes on that digest
@@ -1347,13 +1348,12 @@ jobs:
       # Last, so a revoke that fails turns the run red and skips no step of a
       # release both registries already hold.
       - name: End the run's Harbor login
-        if: always() && inputs.harbor-registry != ''
-        uses: $/scripts/registry-login
-        with:
-          mode: logout
-          method: openbao-jwt
-          login-address: ${{ inputs.harbor-login-address }}
-          registry: ${{ inputs.harbor-registry }}
+        if: always() && inputs.harbor-registry != '' && steps.harbor-login.outcome != 'skipped'
+        env:
+          REGISTRY_LOGIN_METHOD: openbao-jwt
+          REGISTRY_LOGIN_ADDRESS: ${{ inputs.harbor-login-address }}
+          REGISTRY_LOGIN_REGISTRY: ${{ inputs.harbor-registry }}
+        run: bash "$RUNNER_TEMP/block-kit-template/scripts/registry-login/registry-login.sh" logout
 
   # Runs where publish would, for a caller naming no registry, so a push that
   # publishes nothing says so in the run's summary.
