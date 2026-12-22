@@ -1,0 +1,34 @@
+name: proof, a caller with no CREDENTIAL_RUNS_ON
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hosted:
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@fd63b9428edf557db955c5168f149742872cb507
+    with:
+      block-id: proof-block
+      kit-ref: fd63b9428edf557db955c5168f149742872cb507
+      runs-on: '["ubuntu-latest"]'
+      credential-runs-on: '["ubuntu-latest"]'
+
+  not-hosted:
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      packages: write
+    uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@fd63b9428edf557db955c5168f149742872cb507
+    with:
+      block-id: proof-block
+      kit-ref: fd63b9428edf557db955c5168f149742872cb507
+      runs-on: '["ubuntu-latest"]'
+      credential-runs-on: '["self-hosted"]'
