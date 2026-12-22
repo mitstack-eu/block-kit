@@ -179,6 +179,81 @@ func writePin(t *testing.T, line string) string {
 	return path
 }
 
+// watchJudge gives the run a temporary folder holding a file that is not the run's to delete, and returns a check that only this file is left and securitygate was built wantBuilds times.
+func (g *gateRun) watchJudge() (check func(wantBuilds int)) {
+	g.t.Helper()
+	real, err := exec.LookPath("go")
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	writeFile(g.t, filepath.Join(g.bin, "go"), "#!/usr/bin/env bash\ncase \"$*\" in *' build '*/securitygate) echo build >> \"$STUB_LOG/builds\" ;; esac\nexec "+real+" \"$@\"\n")
+	temp := g.t.TempDir()
+	kept := filepath.Join(temp, "another-run")
+	writeFile(g.t, kept, "")
+	g.env = append(g.env, "TMPDIR="+temp)
+	return func(wantBuilds int) {
+		g.t.Helper()
+		if builds := strings.Count(readLog(g.t, filepath.Join(g.log, "builds")), "build"); builds != wantBuilds {
+			g.t.Errorf("the run built securitygate %d times; want %d", builds, wantBuilds)
+		}
+		if left, err := filepath.Glob(filepath.Join(temp, "*")); err != nil || !slices.Equal(left, []string{kept}) {
+			g.t.Errorf("the run's temporary folder holds %q (%v); want %q alone", left, err, kept)
+		}
+	}
+}
+
+func TestSecuritygate_IsBuiltOnceAndLeavesNoFolderHoweverTheScriptEnds(t *testing.T) {
+	const call, answer = "securitygate exceptions -file exceptions.yaml\n", "ok: exceptions.yaml holds 0 valid exception(s)\n"
+	const cleanup = "trap 'echo the caller cleaned up' EXIT\n"
+	for _, c := range []struct {
+		name, script string
+		exit, builds int
+		want         string
+	}{
+		{"a script that succeeds after a call", call, 0, 1, answer},
+		{"a script that fails after a call keeps its exit code", call + "exit 1", 1, 1, answer},
+		{"a script that calls it twice, then in a command substitution", call + call + "echo \"$(" + call + ")\"", 0, 1, answer + answer + answer},
+		{"a caller that set its own exit cleanup before the call", cleanup + call, 0, 1, answer + "the caller cleaned up\n"},
+		{"a caller that sets its own exit cleanup after the call", call + cleanup, 0, 1, answer + "the caller cleaned up\n"},
+		{"a script that never calls it builds and deletes nothing", "echo done", 0, 0, "done\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", nil)
+			check := g.watchJudge()
+			writeFile(t, filepath.Join(g.log, "exceptions.yaml"), "exceptions:\n")
+
+			text, exit := g.run(nil, "-c", ". ./template-lib.sh && cd \"$STUB_LOG\"\n"+c.script)
+
+			if exit != c.exit || text != c.want {
+				t.Errorf("the script exited %d printing %q; want %d printing %q", exit, text, c.exit, c.want)
+			}
+			check(c.builds)
+		})
+	}
+}
+
+func TestSecuritygate_ThatDoesNotBuildExitsTwoAndDeletesOnlyItsOwnFolder(t *testing.T) {
+	kit, here := t.TempDir(), t.TempDir()
+	for _, script := range []string{"template-lib.sh", "pinned-tool.sh"} {
+		writeFile(t, filepath.Join(kit, "scripts", script), readFile(t, script))
+	}
+	writeFile(t, filepath.Join(kit, "go.mod"), "module example.com/kit\n\ngo 1.26\n")
+	writeFile(t, filepath.Join(kit, "security/securitygate/main.go"), "package main\n\nfunc main() { undefinedJudge() }\n")
+	writeFile(t, filepath.Join(here, "kept"), "")
+	g := newGateRun(t, "", nil)
+	check := g.watchJudge()
+
+	text, exit := g.run(nil, "-c", `cd "$1" && . "$2/scripts/template-lib.sh" && securitygate exceptions`, "script", here, kit)
+
+	wantNaming(t, "securitygate", text, exit, 2, "undefined: undefinedJudge", "securitygate could not be built from "+kit)
+	check(1)
+	for _, path := range []string{filepath.Join(here, "kept"), filepath.Join(kit, "scripts/template-lib.sh"), filepath.Join(kit, "security/securitygate/main.go")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the failed build deleted a file outside the temporary folder: %v", err)
+		}
+	}
+}
+
 // The directive is split so the kit's own source holds none for its silencer check to refuse.
 const nolint = "/" + "/nolint"
 
@@ -322,10 +397,12 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
 			g, log := scannerStub(t, repo, c.stub, c.report, "0")
+			check := g.watchJudge()
 
 			text, exit := g.run(nil, "scan-source.sh", c.tool, repo, t.TempDir())
 
 			wantNaming(t, "scan-source.sh "+c.tool, text, exit, 0)
+			check(1)
 			args := g.args(log)
 			for _, want := range c.want {
 				if !slices.Contains(args, want) {

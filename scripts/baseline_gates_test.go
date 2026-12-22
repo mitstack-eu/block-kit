@@ -378,10 +378,12 @@ func TestScanSource_TrivyConfigJudgesOnlyAThirdPartyFileAgainstTheBaseCommit(t *
 			g.answer("trivy", config(c.file), "0")
 			writeFile(t, filepath.Join(g.log, "trivy-base.report"), config(c.file))
 			env := []string{"SCAN_RANGE=" + shas[0] + ".." + shas[1], "STUB_BASE=" + "!(" + repo + ")", "THIRD_PARTY_FILES=" + c.thirdParty}
+			check := g.watchJudge()
 
 			text, exit := g.run(env, "scan-source.sh", "trivy-config", repo, t.TempDir())
 
 			wantNaming(t, "scan-source.sh trivy-config", text, exit, c.exit, c.naming...)
+			check(1)
 			if c.exit == 1 && !strings.Contains(text, "KSV-0041 on "+c.file) {
 				t.Errorf("scan-source.sh does not name the stopping finding:\n%s", text)
 			}
