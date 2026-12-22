@@ -408,7 +408,8 @@ func TestWebContainer_RemoveWaitsForAReportThatSawTheFilesBeforeItTakesNoVolumeT
 	landWiki(t, w, "notes")
 	h.Lagging = before
 
-	if err := w.Remove(ctx, wikiDesired("notes")); !waitsForSignal(err) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
+	var waits *handler.Waiting
+	if err := w.Remove(ctx, wikiDesired("notes")); !errors.As(err, &waits) || !slices.Equal(paths(h.Under("notes")), wikiFiles) {
 		t.Fatalf("Remove on a report from before the container landed = %v leaving %v; want a wait and every file kept", err, paths(h.Under("notes")))
 	}
 
