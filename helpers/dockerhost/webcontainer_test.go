@@ -75,6 +75,9 @@ func heldBySub(app, sub string) map[string]string {
 	return map[string]string{app + "/org-wiki.compose.yaml": `{"services":{"org-wiki":{"labels":{"mitstack.dev/subscription":"` + sub + `"}}}}`}
 }
 
+// appRoute is the route an app of the same name writes over the wiki's.
+var appRoute = map[string]string{"notes/route.caddy": "notes.apps.example.org {\n  reverse_proxy notes-web:8080\n}\n"}
+
 func paths(files map[string]string) []string { return slices.Sorted(maps.Keys(files)) }
 
 func canonical(t *testing.T, text string) string {
@@ -187,12 +190,8 @@ func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t
 		{name: "a probe at a relative path", class: "host-probe", says: `"probes" as its health probe's directory`,
 			host: func(h *dockerhosttest.Host) { h.Probe = map[string]any{"dir": "probes"} }},
 		{name: "a kept folder made at another size", class: "disk-fixed", says: "made at 10GiB, and the host cannot resize it to 5GiB", landedAt: 10 * gib},
-		{name: "a last check that refuses", class: "address-taken", says: "another system answers there",
-			ask: func(a *dockerhost.WebContainerAsk) {
-				a.LastCheck = func(context.Context) error {
-					return handler.Refuse("address-taken", "another system answers there")
-				}
-			}},
+		{name: "a route another container has taken over since", class: "app-taken", says: "notes/route.caddy serves another container", landedAt: 5 * gib,
+			host: func(h *dockerhosttest.Host) { h.Set(appRoute) }},
 		{name: "a hostname the edge cannot serve", class: "invalid-param", says: `"notes" is not a lowercase hostname`,
 			ask: func(a *dockerhost.WebContainerAsk) { a.Hostname = "notes" }},
 		{name: "a hostname another app's route serves", class: "hostname-taken", says: `"shop" already serves notes.apps.example.org`,
@@ -234,6 +233,24 @@ func TestWebContainer_RefusesWhatItCannotLandAndACheckBeforehandAnswersTheSame(t
 				t.Errorf("a refused subscribe left the host holding %v; want it as it was, %v", paths(got), paths(held))
 			}
 		})
+	}
+}
+
+func TestWebContainer_RefusesToMoveToAnotherHostSinceItsKeptFolderWouldStayBehind(t *testing.T) {
+	h, w := newWiki(t)
+	d := recordedWiki("notes")
+	d.RecordedResources["wiki"].Identity["repo"] = dockerhosttest.Owner + "/first-host"
+
+	checked := w.Check(context.Background(), d, wikiAsk("notes"))
+	_, landed := w.Land(context.Background(), d, wikiAsk("notes"))
+
+	for verb, err := range map[string]error{"Check": checked, "Land": landed} {
+		if refused(err) != "host-fixed" || !strings.Contains(err.Error(), "/first-host") {
+			t.Errorf("%s = %v; want a host-fixed refusal naming the host that keeps the folder", verb, err)
+		}
+	}
+	if len(h.Writes()) != 0 {
+		t.Errorf("the refused move wrote %v; want nothing", h.Writes())
 	}
 }
 
@@ -381,16 +398,26 @@ func TestWebContainer_RemoveTriedAgainLaterTakesANewFinalBackupOfWhatWasWrittenS
 	h, w := newWiki(t)
 	landWiki(t, w, "notes")
 	h.Set(map[string]string{"notes/org-wiki.backup-request": "final-1793613000\n"})
-	h.Volumes["notes"], h.BackedUpAt = true, w.Now().Add(-2*time.Hour)
+	h.Volumes["notes"], h.BackedUpAt = true, w.Now().Add(-2*dockerhost.LongestBackup)
 
 	again := w.Remove(ctx, wikiDesired("notes"))
 	var waits *handler.Waiting
 	if !errors.As(again, &waits) || h.Main()["notes/org-wiki.backup-request"] != "final-1793620800\n" || h.Main()["notes/org-wiki.compose.yaml"] == "" {
-		t.Fatalf("Remove over a final backup two hours old = %v leaving %v; want a wait on a new one, the container kept", again, h.Under("notes"))
+		t.Fatalf("Remove over a final backup twice as old as one can take = %v leaving %v; want a wait on a new one, the container kept", again, h.Under("notes"))
 	}
-	h.BackedUpAt = w.Now()
+	h.BackedUpAt = w.Now().Add(-dockerhost.LongestBackup - 10*time.Minute)
 	if err := w.Remove(ctx, wikiDesired("notes")); err != nil || len(h.Under("notes")) != 0 {
-		t.Errorf("Remove once the new backup is uploaded = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
+		t.Errorf("Remove once a backup that took as long as one can is reported = %v leaving %v; want nothing left", err, paths(h.Under("notes")))
+	}
+}
+
+func TestWebContainer_RemoveLeavesARouteAnotherContainerHasTakenOver(t *testing.T) {
+	h, w := newWiki(t)
+	landWiki(t, w, "notes")
+	h.Set(appRoute)
+
+	if err := w.Remove(context.Background(), wikiDesired("notes")); err != nil || !maps.Equal(h.Under("notes"), appRoute) {
+		t.Errorf("Remove = %v leaving %v; want the other container's route alone", err, h.Under("notes"))
 	}
 }
 
