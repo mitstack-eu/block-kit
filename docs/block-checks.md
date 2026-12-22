@@ -308,9 +308,13 @@ runner.
 
 `credential-runs-on` is optional and names, in the same form, a runner for
 those jobs in place of the variable. The workflow's first job,
-`credential-runner`, runs the kit's `scripts/credential-runner.sh` on GitHub's
-hosted runner, holding no secret and no write, and every job holding a
-credential waits for it. The `credential-runner` job takes the input where you
+`credential-runner`, runs the kit's `scripts/credential-runner.sh`, holding no
+secret and no write, and every job holding a credential waits for it. That job
+runs on the runner the variable names, or on `ubuntu-latest` where the variable
+is unset. It never runs on a runner an input names, because a call could
+otherwise have the runner it asks for judge itself.
+
+The `credential-runner` job takes the input where you
 pass one, and else the variable, and fails the run before any job holding a
 credential starts in four cases:
 

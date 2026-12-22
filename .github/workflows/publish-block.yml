@@ -71,7 +71,8 @@
 # it. Each waits for `credential-runner`, which passes only a label GitHub
 # hosts or the variable's own value, so a call naming another runner, or one
 # naming no runner where the variable is unset, fails before any credential is
-# handed out.
+# handed out. That job runs on the variable's own runner, or on ubuntu-latest
+# where it is unset, and never on one an input names.
 #
 # Two more jobs call the platform with the MITSTACK_API_TOKEN secret, each
 # only when the caller sets its input. `platform-verdict` asks for a dry-run
@@ -207,10 +208,11 @@ env:
   PUBLISHES: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
-  # Runs on a runner GitHub hosts, since the runner it judges may be the one a
-  # caller should not have named, and holds no secret and no write.
+  # Runs on the runner the organisation accepted in its variable and never on
+  # one an input names, since a call naming one unaccepted runner in both
+  # inputs would then have the gate judged on the machine it should refuse.
   credential-runner:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}
     permissions:
       contents: read
     steps:
