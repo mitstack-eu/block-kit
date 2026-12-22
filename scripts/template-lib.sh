@@ -5,6 +5,7 @@
 # Usage: source this file from a script in the kit's scripts/ directory, then
 #   bin=$(template_tool <name>)
 #   securitygate judge -tool <scanner> -report <file> -out <findings.json> ...
+# It runs on Linux alone, since securitygate runs from /proc.
 #
 # Why this exists. Each gate reads its config and pins from the kit it runs from, never from the scanned
 # repository, and judges its report by the one stop rule securitygate holds.
@@ -19,8 +20,8 @@ template_tool() {
   pinned_tool_from "$TEMPLATE_KIT/security/tools.pin" "$1"
 }
 
-# securitygate builds the judge once per script run, since its source is the kit's and no released binary exists.
-# A first call inside a command substitution builds it for that subshell alone.
+# securitygate builds the judge once per script run, since its source is the kit's and no released binary exists,
+# and again in each subshell that calls it before the script itself has.
 securitygate() {
   [ -n "${TEMPLATE_SECURITYGATE:-}" ] || build_securitygate || return 2
   "$TEMPLATE_SECURITYGATE" "$@"
