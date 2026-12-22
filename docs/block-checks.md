@@ -317,8 +317,10 @@ otherwise have the runner it asks for judge itself.
 When the variable holds `null` or a value that is not JSON, GitHub cannot place
 the `credential-runner` job. The run then fails and no job holding a credential
 starts, though a check that does not wait for that job still runs. When the
-variable names a label no runner has, `credential-runner` waits for one and
-those jobs wait with it, whatever runner your call names.
+variable holds the empty list `[]`, GitHub may place `credential-runner` on any
+self-hosted runner open to your repository. When the variable names a label no
+runner has, `credential-runner` waits for one and those jobs wait with it,
+whatever runner your call names.
 
 The `credential-runner` job judges the input where you pass one, and else the
 variable, and fails the run before any job holding a credential starts in four
@@ -526,7 +528,8 @@ give it the condition `${{ !startsWith(github.ref, 'refs/heads/test-run/') }}`.
 
 The job runs on `runs-on` and takes Go from your `go.mod`. It reads the
 arguments of `go test` from the last commit's `Go-Test-Args:` trailer, a line in
-the last paragraph of the commit message.
+the last paragraph of the commit message. Keep prose out of that paragraph,
+since git may then read no trailer in it.
 
 1. Let a dispatch of your CI workflow name the runner:
 
