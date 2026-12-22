@@ -559,7 +559,8 @@ Both registries hold a version under one digest, the hash that names an image's
 exact content. The job copies the image ECR holds to the tag `v<version>` in
 Harbor, reads back the digest Harbor reports, and fails when the two differ.
 The signed build record, the release tag and the post to the platform all come
-after that check.
+after that check. A version you released before you named the Harbor registry
+is copied too, when a push to `main` still carries that version.
 
 Two OpenBao words recur below. A role is the named set of rules that admits
 your repository, and its name ends in the repository's numeric id. A lease is
@@ -571,7 +572,7 @@ push and the copy together.
 |---|---|
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
 | The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
-| The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version with no build record and no release tag. Re-run only the failed jobs, which find the version in ECR and copy it |
+| The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds a new version with no build record and no release tag. A version released earlier keeps both. Re-run only the failed jobs, which find the version in ECR and copy it |
 | Only the logout failed | The release is complete, and the login lives until its lease ends |
 | The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and skips the push to ECR, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |
 | `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input and release a new version |
