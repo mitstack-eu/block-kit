@@ -37,13 +37,18 @@ spec:
   receivesAppSecrets: true
   lifecycle:
     endpoint: https://operators.acme.example/shop-api/hook
-    operations: [subscribe, unsubscribe, upgrade, validate]
+    operations: [subscribe, unsubscribe, upgrade, validate, logs]
     contract: kit/v1
     needsCredentialRefresh: true
     settleBudget: 20m
     verbConnections:
       validate: [github]
       unsubscribe: [github, hetzner]
+    logFilters:
+      - name: container
+        description: The container whose lines to read.
+        pattern: "[a-z0-9][a-z0-9-]*"
+        maxLength: 63
 ```
 
 ## What each key means
@@ -75,6 +80,7 @@ without it, naming the key's path.
 | `spec.lifecycle.needsCredentialRefresh` | No | `true` asks the platform for a periodic `validate`, as [The lifecycle keys](#the-lifecycle-keys) explains |
 | `spec.lifecycle.settleBudget` | No | How long the platform waits for the block's resources to settle (reach the state a call asked for) |
 | `spec.lifecycle.verbConnections` | No | The connections whose secrets a `validate` and an `unsubscribe` need |
+| `spec.lifecycle.logFilters` | No | The block's own filters a person may narrow a logs read by, each with a `name`, a `description`, a `pattern` and a `maxLength`, as [The block's own log filters](#the-blocks-own-log-filters) explains |
 
 The platform refuses more than the parser does when you publish a block, and
 `contract.CheckManifest` holds those rules once, for the platform and for
@@ -88,7 +94,8 @@ the manifest names one, that is not HTTPS, an operation outside `subscribe`,
 `unsubscribe`, `upgrade`, `validate`, `rotate`, `logs`, `log-values`,
 `verify-connection`, `lease`, `snapshot` and `restore`, an operation listed twice, `subscribe` without
 `unsubscribe`, `log-values` without `logs`, any `spec.observability`, and a
-type the platform does not serve. blockverify judges the types against the
+type the platform does not serve. It also refuses a log filter outside the
+rules in [The block's own log filters](#the-blocks-own-log-filters). blockverify judges the types against the
 block's `type-snapshot.json`, and compares that copy with the snapshot the
 platform serves, as [the type snapshot](#the-type-snapshot) explains. The platform alone runs the
 checks that need its records, such as whether the version is already
@@ -348,6 +355,54 @@ a `validate` and an `unsubscribe` carry the same secrets as a `subscribe`. The
 parser refuses a
 verb other than `validate` or `unsubscribe`, and a value that is not a list of
 names.
+
+## The block's own log filters
+
+A person who reads a subscription's lines can narrow them by the common
+filters `since`, `until`, `contains`, `limit`, `node` and `service`, as
+[the handler guide](handler.md#reading-only-the-lines-a-person-asked-for)
+describes. Those are built in, and no manifest declares them. A block whose
+lines carry something more to narrow by, such as a container, declares it under
+`spec.lifecycle.logFilters`. So does a block that reads `namespace` and `pod`
+and declares any other filter:
+
+```yaml
+lifecycle:
+  operations: [subscribe, unsubscribe, upgrade, validate, logs]
+  contract: kit/v1
+  logFilters:
+    - name: namespace
+      description: The Kubernetes namespace whose lines to read.
+      pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?"
+      maxLength: 63
+```
+
+Each entry needs all four keys, and `contract.CheckManifest` holds them to
+these rules:
+
+| Key | What it says | What it may hold |
+|---|---|---|
+| `name` | The name the filter travels under in a request | At most 40 lowercase letters, digits and single hyphens, unique in the list and not one of the common filters |
+| `description` | What a person who reads the block's logs is told the filter does | 10 to 240 characters |
+| `pattern` | A Go regular expression a value must match from its first character to its last | At most 256 characters, which must compile |
+| `maxLength` | The most characters a value may hold | 1 to 256 |
+
+A manifest lists at most ten filters, and only a manifest that lists `logs`
+in `spec.lifecycle.operations` may list any. Without the key, the block's logs
+read takes the common filters, `namespace` and `pod`, and ignores any other.
+
+A block that declares any filter of its own must declare `namespace` and `pod`
+too if it reads them. Its handler then refuses each filter that is neither
+declared nor common, those two included. The common filters are unaffected.
+`namespace` and `pod` also keep the Kubernetes name rules the handler guide
+lists, whatever their `pattern` allows.
+
+block-kit reads this key from v0.117.0 on, and an older release refuses the
+whole manifest, as it does for every key it does not know. So the platform must
+run v0.117.0 or later before a block declares a filter. In the change that adds
+the key, raise block-kit in the block's `go.mod`, and in the `uses:` line and
+the `kit-ref` input of its workflow, which
+[the block checks guide](block-checks.md) describes.
 
 ## The state a block keeps
 

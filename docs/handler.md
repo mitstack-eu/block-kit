@@ -1531,14 +1531,37 @@ own namespaces and pods and answers no lines for a name outside them. Never
 read a namespace or pod just because a filter names it, or one subscription
 reads another's lines.
 
+A block may declare filters of its own in its manifest, as
+[the manifest guide](manifest.md#the-blocks-own-log-filters) describes. Each
+arrives under its name in the same `filters` object, as text, and your
+function reads it from `d.LogsFilters.Own()`, a map from the filter's name to
+its value that also holds `namespace` and `pod` when they are set. Here `query`
+is the log store query your function builds, as in the example further down:
+
+```go
+if container := d.LogsFilters.Own()["container"]; container != "" {
+	query += " | container = " + strconv.Quote(container)
+}
+```
+
+For such a block the handler also runs `contract.LogsFilters.CheckOwn` before
+your function. It refuses a value outside the declaration's `pattern` or
+`maxLength`. It also refuses a filter that is neither declared nor common, and
+the common ones are `node`, `service`, `since`, `until`, `contains` and
+`limit`. Each refusal is a 400 that names the filter and never repeats its
+value. For a block that declares none, the handler passes an unknown filter
+through instead of refusing it.
+
 `d.LogsFilters.Window(now)` returns the window to read, `since` and then
 `until`, with the defaults filled in. `now` is your block's clock, the same
 clock the handler checked the filters against. `d.LogsFilters.Lines()` returns
 the most lines to answer.
 
-Honour every filter you can. A block that cannot apply one, such as a store
-that cannot match text, may ignore it and answer the wider set, but it never
-answers more than `Lines()` lines.
+Honour every filter you can. A block that cannot apply a common one, such as a
+store that cannot match text, may ignore it and answer the wider set, but it
+never answers more than `Lines()` lines. A filter your manifest declares is
+different: apply it, or refuse the request with `handler.Refuse`, since the
+person who set it takes the lines you answer as narrowed.
 
 The handler checks the shape of `contains`, not how your store reads it. So a
 block that builds a query from it writes `contains` as quoted text in the

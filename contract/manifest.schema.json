@@ -266,6 +266,37 @@
             "endpoint": {
               "type": "string"
             },
+            "logFilters": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxLength": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description",
+                  "pattern",
+                  "maxLength"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "needsCredentialRefresh": {
               "type": "boolean"
             },

@@ -125,7 +125,7 @@ func checkLifecycle(l ManifestLifecycle, opts CheckOptions) error {
 	if slices.Contains(l.Operations, OperationLogValues) && !slices.Contains(l.Operations, OperationLogs) {
 		return fmt.Errorf("spec.lifecycle.operations: declaring %q requires declaring %q, since the values it lists are those of the lines a logs request reads", OperationLogValues, OperationLogs)
 	}
-	return nil
+	return checkLogFilterDeclarations(l)
 }
 
 // checkSnapshotOperations holds snapshot and restore to the state the manifest declares: a snapshot handover needs both operations, and either operation needs a snapshot handover.

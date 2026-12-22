@@ -97,10 +97,15 @@ func (h *Handler) logsFunctionFor(w http.ResponseWriter, operation string) (read
 	return nil, "", false
 }
 
-// refusedFilter holds the filters to their bounds, and refuses node and service for a block that does not list log-values, since such a block would answer every node's lines unfiltered.
+// refusedFilter holds the filters to their bounds and declarations, and refuses node and service for a block that does not list log-values, which would answer them unfiltered, while a block that declares no filter ignores an unknown one.
 func (h *Handler) refusedFilter(f contract.LogsFilters) string {
 	if err := f.Check(h.now(), webhook.ReplaySkew); err != nil {
 		return err.Error()
+	}
+	if len(h.logFilters) > 0 {
+		if err := f.CheckOwn(h.logFilters); err != nil {
+			return err.Error()
+		}
 	}
 	if h.logValues != nil {
 		return ""

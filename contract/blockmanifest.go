@@ -225,6 +225,15 @@ type ManifestLifecycle struct {
 	SettleBudget           time.Duration `json:"settleBudget,omitempty"`
 	// VerbConnections is nil when the manifest declares none.
 	VerbConnections *ManifestVerbConnections `json:"verbConnections,omitempty"`
+	LogFilters      []ManifestLogFilter      `json:"logFilters,omitempty"`
+}
+
+// ManifestLogFilter is a filter of the block's own a logs request may carry beside the common ones, its Description telling a person what it narrows, and Pattern, a Go regular expression, matching a value whole.
+type ManifestLogFilter struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Pattern     string `json:"pattern"`
+	MaxLength   int    `json:"maxLength"`
 }
 
 // ManifestVerbConnections names, per verb, the connections whose secrets a request of that verb carries, by the names Secrets groups them under.
