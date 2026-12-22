@@ -263,7 +263,7 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 	return entries, remembered, nil
 }
 
-// postTree uploads remembered blobs again once when GitHub refuses a tree naming them, since GitHub may no longer hold one, as when the repository was deleted and created again.
+// postTree uploads remembered blobs again when GitHub refuses a tree naming them, once until a commit is created or a refusal reported, since GitHub may no longer hold one, as when the repository was deleted and created again.
 func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
 	at := blobRepo{c.Base, repo}
 	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)

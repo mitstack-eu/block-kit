@@ -3591,10 +3591,10 @@ lives until GitHub creates the commit, refuses the tree, or answers with the
 parent's own tree. When GitHub refuses a tree naming a remembered blob, the
 method uploads the blobs once more and sends the tree again, since GitHub
 may no longer hold them, as after the repository was deleted and created
-again. When those uploads run past the deadline, the tree goes again on a
-later run. It does so once: a second refusal of the tree is the call's
-answer, so a tree GitHub refuses for good is reported rather than rebuilt on
-every run.
+again. The blobs go up again only once before GitHub next creates a commit
+or the call reports a refusal. When those uploads run past the deadline, a later run sends the tree, and if
+GitHub refuses that tree as well, the call answers with the refusal. So a
+tree GitHub refuses for good is reported rather than rebuilt on every run.
 
 GitHub can still refuse a request, for example once a token has made 500
 content-creating requests in an hour. The call then fails, and no branch
