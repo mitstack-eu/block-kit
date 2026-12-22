@@ -5,6 +5,7 @@
 # Usage: source this file from a script in the kit's scripts/ directory, then
 #   bin=$(template_tool <name>)
 #   securitygate judge -tool <scanner> -report <file> -out <findings.json> ...
+# It runs on Linux alone, since securitygate runs from /proc.
 #
 # Why this exists. Each gate reads its config and pins from the kit it runs from, never from the scanned
 # repository, and judges its report by the one stop rule securitygate holds.
@@ -19,18 +20,26 @@ template_tool() {
   pinned_tool_from "$TEMPLATE_KIT/security/tools.pin" "$1"
 }
 
-# securitygate builds the judge once per script run, since its source is the kit's and no released binary exists.
+# securitygate builds the judge once per script run, since its source is the kit's and no released binary exists,
+# and again in each subshell that calls it before the script itself has.
 securitygate() {
-  if [ -z "${TEMPLATE_SECURITYGATE:-}" ]; then
-    local built
-    built="$(mktemp -d)/securitygate" || return 2
-    if ! go -C "$TEMPLATE_KIT" build -o "$built" ./security/securitygate; then
-      echo "ERROR: securitygate could not be built from $TEMPLATE_KIT" >&2
-      return 2
-    fi
-    TEMPLATE_SECURITYGATE=$built
-  fi
+  [ -n "${TEMPLATE_SECURITYGATE:-}" ] || build_securitygate || return 2
   "$TEMPLATE_SECURITYGATE" "$@"
+}
+
+# build_securitygate keeps the program open and deletes its folder at once, since an EXIT trap doing so later
+# would replace the caller's own or be replaced by it.
+build_securitygate() {
+  local folder program status=0
+  folder=$(mktemp -d) || return 1
+  if go -C "$TEMPLATE_KIT" build -o "$folder/securitygate" ./security/securitygate && exec {program}< "$folder/securitygate"; then
+    TEMPLATE_SECURITYGATE=/proc/self/fd/$program
+  else
+    echo "ERROR: securitygate could not be built from $TEMPLATE_KIT" >&2
+    status=1
+  fi
+  rm -rf "$folder"
+  return "$status"
 }
 
 # A scanner that wrote no report did not run to the end, so it is never read as clean.
@@ -71,7 +80,9 @@ judge_base() {
   local tool="$1" report="$2" findings="$3" status=0 said="Trivy wrote no report"
   rm -f "$findings"
   if [ -s "$report" ]; then
-    said=$(securitygate judge -tool "$tool" -report "$report" -out "$findings" 2>&1) || status=$?
+    # A command substitution would build securitygate in a subshell, and the head's judgement would build it again.
+    securitygate judge -tool "$tool" -report "$report" -out "$findings" > "$findings.log" 2>&1 || status=$?
+    said=$(< "$findings.log")
   fi
   # The judge exits 1 on the base's own findings; any other failure leaves its findings file unproven.
   if [ "$status" -gt 1 ] || [ ! -s "$findings" ]; then

@@ -179,16 +179,86 @@ func writePin(t *testing.T, line string) string {
 	return path
 }
 
+// watchJudge gives the run a temporary folder holding a file that is not the run's to delete, and returns a check that only this file is left and securitygate was built wantBuilds times.
+func (g *gateRun) watchJudge() (check func(wantBuilds int)) {
+	g.t.Helper()
+	real, err := exec.LookPath("go")
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	writeFile(g.t, filepath.Join(g.bin, "go"), "#!/usr/bin/env bash\ncase \"$*\" in *' build '*/securitygate) echo build >> \"$STUB_LOG/builds\" ;; esac\nexec "+real+" \"$@\"\n")
+	temp := g.t.TempDir()
+	kept := filepath.Join(temp, "another-run")
+	writeFile(g.t, kept, "")
+	g.env = append(g.env, "TMPDIR="+temp)
+	return func(wantBuilds int) {
+		g.t.Helper()
+		if builds := strings.Count(readLog(g.t, filepath.Join(g.log, "builds")), "build"); builds != wantBuilds {
+			g.t.Errorf("the run built securitygate %d times; want %d", builds, wantBuilds)
+		}
+		if left, err := filepath.Glob(filepath.Join(temp, "*")); err != nil || !slices.Equal(left, []string{kept}) {
+			g.t.Errorf("the run's temporary folder holds %q (%v); want %q alone", left, err, kept)
+		}
+	}
+}
+
+func TestSecuritygate_IsBuiltOnceAndLeavesNoFolderHoweverTheScriptEnds(t *testing.T) {
+	const call, answer = "securitygate exceptions -file exceptions.yaml\n", "ok: exceptions.yaml holds 0 valid exception(s)\n"
+	const cleanup = "trap 'echo the caller cleaned up' EXIT\n"
+	for _, c := range []struct {
+		name, script string
+		exit, builds int
+		want         string
+	}{
+		{"a script that succeeds after a call", call, 0, 1, answer},
+		{"a script that fails after a call keeps its exit code", call + "exit 1", 1, 1, answer},
+		{"a script that calls it twice, then in a command substitution", call + call + "echo \"$(" + call + ")\"", 0, 1, answer + answer + answer},
+		{"a caller that set its own exit cleanup before the call", cleanup + call, 0, 1, answer + "the caller cleaned up\n"},
+		{"a caller that sets its own exit cleanup after the call", call + cleanup, 0, 1, answer + "the caller cleaned up\n"},
+		{"a script that never calls it builds and deletes nothing", "echo done", 0, 0, "done\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", nil)
+			check := g.watchJudge()
+			writeFile(t, filepath.Join(g.log, "exceptions.yaml"), "exceptions:\n")
+
+			text, exit := g.run(nil, "-c", ". ./template-lib.sh && cd \"$STUB_LOG\"\n"+c.script)
+
+			if exit != c.exit || text != c.want {
+				t.Errorf("the script exited %d printing %q; want %d printing %q", exit, text, c.exit, c.want)
+			}
+			check(c.builds)
+		})
+	}
+}
+
+func TestSecuritygate_ThatDoesNotBuildExitsTwoAndDeletesOnlyItsOwnFolder(t *testing.T) {
+	kit, here := t.TempDir(), t.TempDir()
+	for _, script := range []string{"template-lib.sh", "pinned-tool.sh"} {
+		writeFile(t, filepath.Join(kit, "scripts", script), readFile(t, script))
+	}
+	writeFile(t, filepath.Join(kit, "go.mod"), "module example.com/kit\n\ngo 1.26\n")
+	writeFile(t, filepath.Join(kit, "security/securitygate/main.go"), "package main\n\nfunc main() { undefinedJudge() }\n")
+	writeFile(t, filepath.Join(here, "kept"), "")
+	g := newGateRun(t, "", nil)
+	check := g.watchJudge()
+
+	text, exit := g.run(nil, "-c", `cd "$1" && . "$2/scripts/template-lib.sh" && securitygate exceptions`, "script", here, kit)
+
+	wantNaming(t, "securitygate", text, exit, 2, "undefined: undefinedJudge", "securitygate could not be built from "+kit)
+	check(1)
+	for _, path := range []string{filepath.Join(here, "kept"), filepath.Join(kit, "scripts/template-lib.sh"), filepath.Join(kit, "security/securitygate/main.go")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the failed build deleted a file outside the temporary folder: %v", err)
+		}
+	}
+}
+
 // The directive is split so the kit's own source holds none for its silencer check to refuse.
 const nolint = "/" + "/nolint"
 
 func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t *testing.T) {
-	cases := []struct {
-		name   string
-		repo   []change
-		exit   int
-		naming []string
-	}{
+	judgeRepos(t, "refuse-silencers.sh", []repoCase{
 		{name: "a clean repository passes", repo: []change{writes("main.go", "package main\n")}},
 		{name: "a committed .gitleaksignore fails, naming it", repo: []change{writes(".gitleaksignore", "abc:config.env:aws:1\n")}, exit: 1, naming: []string{".gitleaksignore"}},
 		{name: "a nested .trivyignore fails", repo: []change{writes("deploy/.trivyignore", "CVE-2026-1\n")}, exit: 1, naming: []string{"deploy/.trivyignore"}},
@@ -209,16 +279,7 @@ func TestRefuseSilencers_FailsAFileThatWouldSilenceAScanAndAnInvalidException(t 
 		{name: "an expired exception fails, naming it", repo: []change{writes("security/exceptions.yaml",
 			"exceptions:\n  - rule: trivy:CVE-2026-1\n    object: stdlib@v1.26.0\n    reason: r\n    proof: https://example.com/1\n    expires: 2026-01-01\n")},
 			exit: 1, naming: []string{"trivy:CVE-2026-1", "expired"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			repo, _ := gitRepo(t, c.repo...)
-
-			out, exit := runBash(t, nil, "refuse-silencers.sh", repo)
-
-			wantNaming(t, "refuse-silencers.sh", out, exit, c.exit, c.naming...)
-		})
-	}
+	})
 }
 
 func TestScanSource_RunsGitleaksWithTheKitsConfigOverTheRangeAndRefusesALeak(t *testing.T) {
@@ -322,10 +383,12 @@ func TestScanSource_RunsEachSourceScannerWithFlagsNoCallerFileLoosens(t *testing
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
 			g, log := scannerStub(t, repo, c.stub, c.report, "0")
+			check := g.watchJudge()
 
 			text, exit := g.run(nil, "scan-source.sh", c.tool, repo, t.TempDir())
 
 			wantNaming(t, "scan-source.sh "+c.tool, text, exit, 0)
+			check(1)
 			args := g.args(log)
 			for _, want := range c.want {
 				if !slices.Contains(args, want) {
@@ -364,12 +427,7 @@ func TestScanSource_ZizmorJudgesEachFileItReadsAndPassesARepositoryHoldingNone(t
 		return "exceptions:\n  - rule: zizmor:unpinned-uses\n    object: " + object +
 			"\n    reason: a test exception\n    proof: https://example.com/proof\n    expires: 2099-01-01\n"
 	}
-	for _, c := range []struct {
-		name   string
-		repo   []change
-		exit   int
-		naming []string
-	}{
+	for _, c := range []repoCase{
 		{"only Go code", []change{writes("main.go", "package main\n")}, 0, []string{"0 finding(s)"}},
 		{"a workflow template in a folder", []change{writes("new/.github/workflows/ci.yml", unpinned)}, 0, []string{"0 finding(s)"}},
 		{"a nested action", []change{writes("setup/action.yml", action)}, 1, []string{"unpinned-uses", "setup/action.yml"}},
@@ -500,6 +558,14 @@ func goModule(dir, module string) []change {
 		writes(dir+"m.go", "package m\n\nfunc Half(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 0\n}\n"),
 		writes(dir+"m_test.go", "package m\n\nimport \"testing\"\n\nfunc TestHalf(t *testing.T) {\n\tif Half(true) != 1 {\n\t\tt.Fatal(\"Half(true) != 1\")\n\t}\n}\n"),
 	}
+}
+
+func newBuildRun(t *testing.T, extra ...change) *gateRun {
+	t.Helper()
+	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), extra...)...)
+	g := newGateRun(t, repo, []string{"golangci-lint"})
+	g.answer("golangci-lint", "", "0")
+	return g
 }
 
 func TestBuildGo_BuildsVetsLintsAndTestsEveryModuleAgainstTheFloor(t *testing.T) {
@@ -907,11 +973,9 @@ func TestFetchSource_ExchangesTheRunsIdentityForAReadOnlyTokenAndChecksOutTheNam
 var toolsModule = writes("tools/go.mod", "module example.com/tools\n\ngo 1.26\n\ntool golang.org/x/text/cmd/gotext\n\nrequire golang.org/x/text v0.3.7 // indirect\n")
 
 func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.T) {
-	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), toolsModule)...)
-	g := newGateRun(t, repo, []string{"golangci-lint"})
-	g.answer("golangci-lint", "", "0")
+	g := newBuildRun(t, toolsModule)
 
-	text, exit := g.run(nil, "build-go.sh", repo, "50", t.TempDir())
+	text, exit := g.run(nil, "build-go.sh", g.repo, "50", t.TempDir())
 
 	wantNaming(t, "build-go.sh", text, exit, 0, "example.com/tools holds no package")
 }
@@ -919,11 +983,9 @@ func TestBuildGo_PassesAModuleHoldingNoPackageAndLogsThatItHoldsNone(t *testing.
 func TestBuildGo_RunsTheTestsUnderTheRaceDetectorOnlyWhenAsked(t *testing.T) {
 	raceOnly := writes("race_test.go", "//go:build race\n\npackage m\n\nimport \"testing\"\n\nfunc TestUnderTheRaceDetector(t *testing.T) { t.Fatal(\"built with the race detector\") }\n")
 	for race, naming := range map[string][]string{"true": {"built with the race detector"}, "false": nil} {
-		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), raceOnly)...)
-		g := newGateRun(t, repo, []string{"golangci-lint"})
-		g.answer("golangci-lint", "", "0")
+		g := newBuildRun(t, raceOnly)
 
-		text, exit := g.run([]string{"RACE=" + race}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"RACE=" + race}, "build-go.sh", g.repo, "0", t.TempDir())
 
 		wantNaming(t, "build-go.sh with race "+race, text, exit, min(len(naming), 1), naming...)
 	}
@@ -934,13 +996,11 @@ var coverageOutput = regexp.MustCompile(`(?m)^coverage=\d+\.\d$`)
 func TestBuildGo_WritesTheJoinedCoverageAsAnOutputWhetherOrNotItMeetsTheFloor(t *testing.T) {
 	var figures [2]string
 	for i, floor := range []string{"0", "99"} {
-		repo, _ := gitRepo(t, goModule("", "example.com/m")...)
-		g := newGateRun(t, repo, []string{"golangci-lint"})
-		g.answer("golangci-lint", "", "0")
+		g := newBuildRun(t)
 		output := filepath.Join(t.TempDir(), "github-output")
 		writeFile(t, output, "")
 
-		text, exit := g.run([]string{"GITHUB_OUTPUT=" + output}, "build-go.sh", repo, floor, t.TempDir())
+		text, exit := g.run([]string{"GITHUB_OUTPUT=" + output}, "build-go.sh", g.repo, floor, t.TempDir())
 
 		wantNaming(t, "build-go.sh -floor "+floor, text, exit, i)
 		figures[i] = coverageOutput.FindString(readLog(t, output))
@@ -958,11 +1018,9 @@ var splitTests = writes("m_test.go", "package m\n\nimport \"testing\"\n\nfunc Te
 
 func TestBuildGo_RunsOnlyItsShareOfEachModulesSortedTests(t *testing.T) {
 	for shard, share := range map[string]string{"1": "AC", "2": "B"} {
-		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), namedFailures)...)
-		g := newGateRun(t, repo, []string{"golangci-lint"})
-		g.answer("golangci-lint", "", "0")
+		g := newBuildRun(t, namedFailures)
 
-		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", g.repo, "0", t.TempDir())
 
 		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, 1)
 		for _, test := range "ABC" {
@@ -978,11 +1036,9 @@ var unreachable = writes("u.go", "package m\n\nfunc Unreachable() int {\n\tretur
 
 func TestBuildGo_BuildsVetsAndLintsOnTheFirstShardAlone(t *testing.T) {
 	for shard, first := range map[string]bool{"1": true, "2": false} {
-		repo, _ := gitRepo(t, append(goModule("", "example.com/m"), unreachable)...)
-		g := newGateRun(t, repo, []string{"golangci-lint"})
-		g.answer("golangci-lint", "", "0")
+		g := newBuildRun(t, unreachable)
 
-		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", g.repo, "0", t.TempDir())
 
 		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, map[bool]int{true: 1}[first])
 		if vets := strings.Contains(text, "go vet failed"); vets != first {
@@ -996,12 +1052,9 @@ func TestBuildGo_BuildsVetsAndLintsOnTheFirstShardAlone(t *testing.T) {
 
 func TestBuildGo_WritesAProfileOfEveryStatementAndLeavesTheFloorToTheJoinWhenTheTestsAreSplit(t *testing.T) {
 	for _, shard := range []string{"1", "2"} {
-		repo, _ := gitRepo(t, goModule("", "example.com/m")...)
-		g := newGateRun(t, repo, []string{"golangci-lint"})
-		g.answer("golangci-lint", "", "0")
-		out := t.TempDir()
+		g, out := newBuildRun(t), t.TempDir()
 
-		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "100", out)
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", g.repo, "100", out)
 
 		wantNaming(t, "build-go.sh shard "+shard+" of 2 under a floor of 100 its one test misses", text, exit, 0)
 		if profile := readLog(t, filepath.Join(out, "coverage-1.out")); strings.Count(profile, "/m.go:") != 3 {
@@ -1011,23 +1064,18 @@ func TestBuildGo_WritesAProfileOfEveryStatementAndLeavesTheFloorToTheJoinWhenThe
 }
 
 func TestBuildGo_RefusesAShardOutsideTheShardCount(t *testing.T) {
-	repo, _ := gitRepo(t, goModule("", "example.com/m")...)
-	g := newGateRun(t, repo, []string{"golangci-lint"})
-	g.answer("golangci-lint", "", "0")
+	g := newBuildRun(t)
 	for _, env := range [][]string{{"SHARDS=2", "SHARD=0"}, {"SHARDS=2", "SHARD=3"}, {"SHARDS=2", "SHARD=x"}, {"SHARDS=0", "SHARD=1"}, {"SHARDS=2"}} {
-		text, exit := g.run(env, "build-go.sh", repo, "0", t.TempDir())
+		text, exit := g.run(env, "build-go.sh", g.repo, "0", t.TempDir())
 
 		wantNaming(t, "build-go.sh with "+strings.Join(env, " "), text, exit, 2, "SHARD")
 	}
 }
 
 func TestJoinCoverage_JudgesTheFloorOnEveryShardsProfilesJoined(t *testing.T) {
-	repo, _ := gitRepo(t, append(goModule("", "example.com/m"), splitTests)...)
-	g := newGateRun(t, repo, []string{"golangci-lint"})
-	g.answer("golangci-lint", "", "0")
-	shards := t.TempDir()
+	g, shards := newBuildRun(t, splitTests), t.TempDir()
 	for _, shard := range []string{"1", "2"} {
-		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", repo, "100", filepath.Join(shards, "ci-go-coverage-"+shard))
+		text, exit := g.run([]string{"SHARDS=2", "SHARD=" + shard}, "build-go.sh", g.repo, "100", filepath.Join(shards, "ci-go-coverage-"+shard))
 		wantNaming(t, "build-go.sh shard "+shard+" of 2", text, exit, 0)
 	}
 	output := filepath.Join(t.TempDir(), "github-output")
