@@ -729,8 +729,8 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 		{"publish", "write", []string{
 			"Refuse a Harbor registry named by only some of its inputs", "Configure AWS credentials", "Checkout block-kit", "actions/setup-go", "Build blockprov", "Check out the template at this release", "Move the kit out of the working directory", "Move the template out of the working directory", "Log in to ECR",
 			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Log in to Harbor for this run alone", "Tag the template's image with the release version", "Push the image", completesOnlyTheHandedImage,
-			"Copy the image to Harbor under the digest ECR holds", "End the run's Harbor login", "Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
-			"blockprov build", "Fetch ECR password", "blockprov push", "Tag the release at the commit it built", "Start the block's publisher at the release tag", postStep,
+			"Copy the image to Harbor under the digest ECR holds", "Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
+			"blockprov build", "Fetch ECR password", "blockprov push", "Tag the release at the commit it built", "Start the block's publisher at the release tag", postStep, "End the run's Harbor login",
 		}},
 	} {
 		t.Run(tc.job, func(t *testing.T) {
