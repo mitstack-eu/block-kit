@@ -32,12 +32,12 @@
 # version the operator binary was built with.
 #
 # The block type's conformance job, `secrets` and `scripts` run on every
-# event. `secrets` passes exactly where the template's scans passed, gitleaks
-# over the run's commits among them, so the check every block's main requires
-# stands for all of them. A run of a test-run/ branch is the one exception,
-# described below. `publish` runs only on a push to the caller's
-# default branch, so a pull-request run of a caller gets the three checks
-# with the publish job skipped. A caller whose calling job is named `block` reports them as
+# event, except on a test-run/ branch as set out below. `secrets` passes
+# exactly where the template's scans passed, gitleaks over the run's commits
+# among them, so the check every block's main requires stands for all of them.
+# `publish` runs only on a push to the caller's default branch, so a
+# pull-request run of a caller gets the three checks with the publish job
+# skipped. A caller whose calling job is named `block` reports them as
 # `block / conformance`, `block / secrets` and `block / scripts`, the contexts
 # its main requires.
 #
@@ -63,17 +63,18 @@
 # template's push and sign jobs, which ask for packages: write, even where the
 # ECR login skips them.
 #
-# Every job runs on the caller's `runs-on`, except those that read a secret
-# or are granted a write: base-image, delivery, platform-verdict, attest,
-# publish and the template's jobs that hold its identity. Those run on
-# `credential-runs-on` where the caller passes it, and else on the caller's
-# CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a caller can send its
-# checks to a shared runner pool while the jobs holding a credential stay off
-# it. Each waits for `credential-runner`, which passes only a label GitHub
-# hosts or the variable's own value, so a call naming another runner, or one
-# naming no runner where the variable is unset, fails before any credential is
-# handed out. That job runs on the variable's own runner, or on ubuntu-latest
-# where it is unset, and never on one an input names.
+# Every job but `credential-runner` runs on the caller's `runs-on`, except
+# those that read a secret or are granted a write: base-image, delivery,
+# platform-verdict, attest, publish and the template's jobs that hold its
+# identity. Those run on `credential-runs-on` where the caller passes it, and
+# else on the caller's CREDENTIAL_RUNS_ON variable, never on `runs-on`, so a
+# caller can send its checks to a shared runner pool while the jobs holding a
+# credential stay off it. Each waits for `credential-runner`, which passes only
+# `ubuntu-latest`, an ubuntu version label such as `ubuntu-24.04` or the
+# variable's own value, so a call naming another runner, or one naming no
+# runner where the variable is unset, fails before any credential is handed
+# out. That job runs on the variable's own runner, or on ubuntu-latest where it
+# is unset, and never on one an input names.
 #
 # A run whose ref is a test-run/ branch runs the `test-run` job alone and
 # skips every other job, so no job holding a credential starts for it. That
@@ -215,9 +216,8 @@ env:
   PUBLISHES: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
-  # Runs on the runner the organisation accepted in its variable and never on
-  # one an input names, since a call naming one unaccepted runner in both
-  # inputs would then have the gate judged on the machine it should refuse.
+  # Never runs on a runner an input names, since a call naming one unaccepted
+  # runner in both inputs would then be judged on the machine it should refuse.
   credential-runner:
     if: ${{ !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}

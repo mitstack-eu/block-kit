@@ -314,12 +314,18 @@ runs on the runner the variable names, or on `ubuntu-latest` where the variable
 is unset. It never runs on a runner an input names, because a call could
 otherwise have the runner it asks for judge itself.
 
-The `credential-runner` job takes the input where you
-pass one, and else the variable, and fails the run before any job holding a
-credential starts in four cases:
+When the variable holds a value that is not JSON, GitHub cannot place the
+`credential-runner` job. The run then fails and no job holding a credential
+starts, though a check that does not wait for that job still runs. When the
+variable names a label no runner has, `credential-runner` waits for one and
+those jobs wait with it.
+
+The `credential-runner` job judges the input where you pass one, and else the
+variable, and fails the run before any job holding a credential starts in four
+cases:
 
 - Neither the input nor the variable is set.
-- The value it takes is not JSON.
+- The value it judges is not JSON.
 - The value names no runner, such as `null`, `[]` or a label holding a space,
   as in `["a b"]`.
 - The value is neither a hosted label nor equal to the variable's value.
@@ -514,7 +520,9 @@ each push to `main` that workflow does three things with the token:
 You can run chosen Go tests of your block on your CI's runner without starting
 any other check. Dispatch your CI workflow on a branch whose name starts with
 `test-run/`. The shared workflow then runs one job, `test-run`, and skips every
-other one, so no job that holds a credential starts and nothing is published.
+other one, so none of its jobs that holds a credential starts and it publishes
+nothing. A job your own CI workflow holds beside the call is yours to skip:
+give it the condition `${{ !startsWith(github.ref, 'refs/heads/test-run/') }}`.
 
 The job runs on `runs-on` and takes Go from your `go.mod`. It reads the
 arguments of `go test` from the last commit's `Go-Test-Args:` trailer, a line in
