@@ -96,7 +96,7 @@ Those gates stop on every secret, whatever the base commit's image held.
 
 With `FINDINGS_FILE` set to a path, the script also writes there each secret and
 each vulnerability that has a fixed version. It marks those a predecessor
-carried and those the exception accepts.
+carried and those the GO-2026-5932 exception accepts.
 [Adding your own image scans to the report](ci-template.md#adding-your-own-image-scans-to-the-report)
 shows how a run's security report then lists them.
 

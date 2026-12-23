@@ -592,12 +592,13 @@ one report covers the whole run.
 1. Scan each image with the kit's `scripts/scan-image.sh`, setting
    `FINDINGS_FILE` to a path that ends in `.findings.json`. Give each image a
    file name of its own.
-2. After the image, name the image it replaces, the one your base commit
-   installed. A finding both hold is then marked `carried` and does not stop the
-   run. Name the same image twice when your change leaves it alone. With no
-   second image, every finding stops the run, save one: the script accepts
-   GO-2026-5932 in an OpenTofu provider binary that holds none of the affected
-   code, and marks it `excepted`.
+2. Give the script a second argument, the image your base commit installed in
+   this one's place. A finding both images hold is then marked `carried` and does
+   not stop the run. Give the same image twice when your change leaves it alone.
+   Without a second argument, every finding stops the run. Your
+   `security/exceptions.yaml` does not apply to this scan. The script itself
+   accepts one advisory, GO-2026-5932, in an OpenTofu provider binary that holds
+   none of the vulnerable code, and marks it `excepted`.
 3. Upload the files as an artifact, even when the scan refused an image. Its
    name starts with `findings-` and differs from the template's own, which are
    `findings-govulncheck`, `findings-trivy-image` and one per source scanner,
@@ -652,11 +653,11 @@ jobs:
 The report then lists each image under `scanned_images`. The images the template
 builds are listed there too, each by its `name`.
 
-The two kinds of list hold different things. The list of an image you scan with
-`scripts/scan-image.sh` holds the vulnerabilities that have a fixed version, and
-the secrets. An empty one can therefore belong to an image with a vulnerability
-nobody has fixed yet. The list of an image the template builds holds the
-vulnerabilities without a fixed version and the licences as well.
+What a list holds depends on who scanned the image. The list of an image you
+scan with `scripts/scan-image.sh` holds the vulnerabilities that have a fixed
+version, and the secrets. An empty one can therefore belong to an image with a
+vulnerability nobody has fixed yet. The list of an image the template builds
+holds the vulnerabilities without a fixed version and the licences as well.
 
 ```json
 "scanned_images": [
@@ -680,14 +681,18 @@ vulnerabilities without a fixed version and the licences as well.
 ]
 ```
 
-A finding with `stops` set fails the report unless it is also `carried` or
-`excepted`. So an image your job refuses over a finding fails the report as well,
-on a line that names the image and the advisory.
+A finding with `stops` set fails the report job unless it is also `carried` or
+`excepted`. So an image your job refuses over a finding fails the report job as
+well, and that job's log names the image and the finding.
 
 The `if` on the `go` job lets the template start after your job refused an image,
-and its report job always runs. GitHub may skip the template's other jobs then,
-and the report lists each one it skipped, so judge those gates once your job
-passes.
+so the report is still written. When the template also pushes images of your own,
+make the push depend on your scan job, so a refused image stops the push too:
+
+```yaml
+    with:
+      push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.installed-images.result == 'success' }}
+```
 
 An image Trivy did not finish scanning has no file, and the report cannot tell
 that one is missing. Your job fails in that case, so make it a required check
