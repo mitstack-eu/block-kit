@@ -184,10 +184,11 @@ you can file what you make under its `ID`. The request carries it like this:
 "holder": {"id": "app_webapp01", "name": "myapp", "purpose": "app"}
 ```
 
-`Purpose` is the platform's own word for what the holder is for. You can put it
-in a label or a log line. The kit hands it on as sent and keeps no list of such
-words, so accept one you do not know. A holder lacking any of the three is
-refused as `malformed-request`.
+`Purpose` is the platform's own word for what the holder is for. The kit checks
+only that it is not empty, hands it on as sent and keeps no list of such words,
+so accept one you do not know. Before you put it in a label, clean it to what
+your provider's labels allow, and strip its line breaks before you log it. A
+holder lacking any of the three is refused as `malformed-request`.
 
 The platform may send no holder, and an older platform never does. Check
 `d.Holder` for nil before you read it.
@@ -864,18 +865,23 @@ short, as the next section sets out. That `redrive` comes from the handler,
 never from your code.
 
 A resource the kit observer reads has no observer of yours to report this. Give
-your `Resource` a method `Converging(ctx, d)` instead, which makes it a
-`handler.Converger`. The handler asks it at the start of every validate. While
-your work runs, return a detail such as `converging: the apply is running`, and
-the validate answers every resource unknown with that detail and reads no
-provider. Once the work has finished and no subscribe has reported what it
-made, return `finished`, and the validate answers `redrive` beside `pending`.
-The subscribe that follows reports the identities the work produced, which the
-kit observer needs before it can read a resource. Return an error once the work
-failed, and the validate answers it as the block's error, with no resource
-outcomes. While nothing is in flight, return an empty detail, false and no error,
-and the validate observes as usual. An OpenTofu module's apply is
-such work, since the bucket it makes is named only once the apply has run.
+your `Resource` this method instead, which makes it a `handler.Converger`:
+
+```go
+Converging(ctx context.Context, d contract.Desired) (detail string, finished bool, err error)
+```
+
+The handler asks it at the start of every validate. While your work runs, return
+a detail such as `converging: the apply is running`, and the validate answers
+every resource unknown with that detail and reads no provider. Once the work has
+finished and no subscribe has reported what it made, return `finished` as true,
+and the validate answers `redrive` beside `pending`. The subscribe that follows
+reports the identities the work produced, which the kit observer needs before it
+can read a resource. Return an error once the work failed, and the validate
+answers it as the block's error, with no resource outcomes. While nothing is in
+flight, return an empty detail, false and no error, and the validate observes as
+usual. An OpenTofu module's apply is such work, since the bucket it makes is
+named only once the apply has run.
 
 ### When a call's time runs out
 
