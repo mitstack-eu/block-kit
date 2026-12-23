@@ -16,7 +16,9 @@
 #               from another project, since its own binaries would carry too.
 #
 #   FINDINGS_FILE  when set, the path the scan's findings are written to, with
-#                  the image's name, as securitygate judge writes them. Each
+#                  the image's name, as securitygate judge writes them. They
+#                  are its secrets and the vulnerabilities with a fixed
+#                  version, so an empty list can hide an unfixed one. Each
 #                  finding a base image carried is marked carried, and each the
 #                  exception accepts is marked excepted. A scan Trivy did
 #                  not finish leaves no file. The Go template's security
