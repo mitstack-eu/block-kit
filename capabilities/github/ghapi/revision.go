@@ -310,15 +310,17 @@ func (c *Client) heldBlobs(ctx context.Context, repo, tree string) (map[string]s
 	return held, nil
 }
 
-type treeEntry struct {
+// TreeEntry is one file, directory or submodule of a tree as GitHub lists it, whose Type is blob, tree or commit and whose Size only a blob has.
+type TreeEntry struct {
 	Path string `json:"path"`
 	Mode string `json:"mode"`
 	Type string `json:"type"`
 	SHA  string `json:"sha"`
+	Size int64  `json:"size"`
 }
 
 // listTree reads every entry of tree and its subtrees in one request, with whether GitHub truncated the listing.
-func (c *Client) listTree(ctx context.Context, repo, tree string) ([]treeEntry, bool, error) {
+func (c *Client) listTree(ctx context.Context, repo, tree string) ([]TreeEntry, bool, error) {
 	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
 	if err != nil {
 		return nil, false, err
@@ -328,7 +330,7 @@ func (c *Client) listTree(ctx context.Context, repo, tree string) ([]treeEntry, 
 	}
 	var listed struct {
 		Truncated bool        `json:"truncated"`
-		Tree      []treeEntry `json:"tree"`
+		Tree      []TreeEntry `json:"tree"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
 		return nil, false, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
@@ -418,8 +420,8 @@ func (c *Client) CommitParentAndPaths(ctx context.Context, repoFullName, revisio
 	return parent, paths, nil
 }
 
-// TreePaths returns the sorted path of every file in tree and its subtrees, refusing a listing GitHub truncated.
-func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]string, error) {
+// TreeEntries returns every entry of tree and its subtrees in GitHub's order, refusing a listing GitHub truncated.
+func (c *Client) TreeEntries(ctx context.Context, repoFullName, tree string) ([]TreeEntry, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
 		return nil, err
@@ -433,6 +435,15 @@ func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]st
 	}
 	if truncated {
 		return nil, fmt.Errorf("ghapi: github truncated the listing of tree %s of %s, so its files cannot all be named", tree, repo)
+	}
+	return listed, nil
+}
+
+// TreePaths returns the sorted path of every file in tree and its subtrees, refusing a listing GitHub truncated.
+func (c *Client) TreePaths(ctx context.Context, repoFullName, tree string) ([]string, error) {
+	listed, err := c.TreeEntries(ctx, repoFullName, tree)
+	if err != nil {
+		return nil, err
 	}
 	var paths []string
 	for _, e := range listed {

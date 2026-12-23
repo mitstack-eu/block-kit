@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"net/http"
 	"regexp"
@@ -23,7 +24,7 @@ type Proposal struct {
 	// Name is the proposal's branch segment under the subscription's prefix, and the purpose every wait names its pull request by.
 	Name  string
 	Title string
-	// Files maps each path to the content main carries once the pull request merges.
+	// Files maps each path to the content main carries once the pull request merges, and may be empty only while Removes is not.
 	Files map[string]string
 	// Removes names each path main no longer holds once the pull request merges, deleted by the commit that writes Files.
 	Removes []string
@@ -217,8 +218,8 @@ func checkProposal(p Proposal) error {
 	if !proposalName.MatchString(p.Name) || p.Name == "remove" || p.Name == withdrawalName {
 		return fmt.Errorf("landing: proposal name %q is not a lowercase branch segment other than remove and %s", p.Name, withdrawalName)
 	}
-	if len(p.Files) == 0 {
-		return fmt.Errorf("landing: proposal %s holds no file", p.Name)
+	if len(p.Files) == 0 && len(p.Removes) == 0 {
+		return fmt.Errorf("landing: proposal %s holds no file to write and none to remove", p.Name)
 	}
 	for _, path := range p.Removes {
 		if _, written := p.Files[path]; written || path == "" {
@@ -278,16 +279,23 @@ func (a api) proposalCommit(ctx context.Context, s standing, message string, p P
 }
 
 func proposalBody(files map[string]string, removed []string) string {
+	removes := "\nIt removes these files from main:\n\n"
 	var b strings.Builder
-	b.WriteString("This pull request brings these files, which a mitstack subscription keeps, onto main:\n\n")
-	for _, path := range slices.Sorted(maps.Keys(files)) {
-		fmt.Fprintf(&b, "- `%s`\n", path)
+	if len(files) == 0 {
+		removes = "This pull request removes these files, which a mitstack subscription no longer keeps, from main:\n\n"
+	} else {
+		b.WriteString("This pull request brings these files, which a mitstack subscription keeps, onto main:\n\n")
+		listPaths(&b, maps.Keys(files))
 	}
 	if len(removed) > 0 {
-		b.WriteString("\nIt removes these files from main:\n\n")
-		for _, path := range slices.Sorted(slices.Values(removed)) {
-			fmt.Fprintf(&b, "- `%s`\n", path)
-		}
+		b.WriteString(removes)
+		listPaths(&b, slices.Values(removed))
 	}
 	return b.String()
+}
+
+func listPaths(b *strings.Builder, paths iter.Seq[string]) {
+	for _, path := range slices.Sorted(paths) {
+		fmt.Fprintf(b, "- `%s`\n", path)
+	}
 }

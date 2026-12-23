@@ -44,7 +44,7 @@ func (db Database) ObserveResource(ctx context.Context, r contract.ResourceRef) 
 	if err != nil {
 		return contract.Observation{}, err
 	}
-	repo, err := db.dial(r.Desired)
+	repo, err := db.dial(ctx, r.Desired)
 	if err != nil {
 		return contract.Observation{}, err
 	}

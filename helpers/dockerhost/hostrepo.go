@@ -4,10 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -15,11 +12,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
 
-const (
-	defaultGitHubAPI = "https://" + ghapi.APIGitHubHost
-	githubWeb        = "https://github.com/"
-	githubTimeout    = 30 * time.Second
-)
+const githubWeb = "https://github.com/"
 
 // hostRepo is the host's repository, whose main the host's pull agent applies, one top-level directory per app.
 type hostRepo struct {
@@ -28,9 +21,9 @@ type hostRepo struct {
 }
 
 // dialHostRepo refuses, before any request, a host repository outside the GitHub connection's account.
-func dialHostRepo(d contract.Desired, recorded string, newClient func(base, token string) *ghapi.Client) (*hostRepo, error) {
-	token, owner := d.Secrets["github"]["token"], ghapi.Owner(d)
-	if token == "" || owner == "" {
+func dialHostRepo(ctx context.Context, d contract.Desired, recorded string, newClient func(base, token string) *ghapi.Client) (*hostRepo, error) {
+	owner := ghapi.Owner(d)
+	if d.Secrets["github"]["token"] == "" || owner == "" {
 		return nil, handler.Refuse("missing-github-access",
 			"the GitHub connection is missing: the request carries no GitHub token or no GitHub owner, so the host's repository cannot be read or written; reconnect GitHub and retry")
 	}
@@ -46,22 +39,11 @@ func dialHostRepo(d contract.Desired, recorded string, newClient func(base, toke
 	if _, err := ghapi.SafeRepo(full); err != nil {
 		return nil, handler.Refuse("host-binding", "the host's repository %q is not usable: %v", repoURL, err)
 	}
-	endpoint := d.Instances["github"].Endpoint
-	if endpoint == "" {
-		endpoint = defaultGitHubAPI
-	}
-	base, err := ghapi.Base(endpoint, strings.Split(os.Getenv(ghapi.HostsEnv), ",")...)
+	client, err := ghapi.Connector{NewClient: newClient}.Client(ctx, d)
 	if err != nil {
-		return nil, handler.Refuse("untrusted-api-base", "github api base rejected: %v", err)
+		return nil, err
 	}
-	if newClient == nil {
-		newClient = defaultGitHubClient
-	}
-	return &hostRepo{client: newClient(base.String(), token), fullName: full}, nil
-}
-
-func defaultGitHubClient(base, token string) *ghapi.Client {
-	return ghapi.NewClient(base, token, &http.Client{Timeout: githubTimeout})
+	return &hostRepo{client: client, fullName: full}, nil
 }
 
 // snapshot is main's head and every file path it holds, read in one listing of its tree.
