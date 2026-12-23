@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -17,7 +16,7 @@ func RequiredApprovals(ctx context.Context, c *ghapi.Client, repo, branch string
 	return api{c: c, repo: repo}.requiredApprovals(ctx, branch)
 }
 
-// StandingReviews counts the approvals on a pull request and says whether an owner, member or collaborator requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
+// StandingReviews counts the approvals on a pull request and says whether an App or a person with write access requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
 func StandingReviews(ctx context.Context, c *ghapi.Client, repo string, number int) (approvals int, changesRequested bool, err error) {
 	return api{c: c, repo: repo}.standingReviews(ctx, number)
 }
@@ -79,39 +78,53 @@ func (a api) unprotected(ctx context.Context, name string, unread error) error {
 	return nil
 }
 
-// insiders are the author associations whose request for changes counts, since anyone may review a public repository and GitHub lets only write access block a merge.
-var insiders = []string{"OWNER", "MEMBER", "COLLABORATOR"}
+type reviewer struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
 
 func (a api) standingReviews(ctx context.Context, number int) (approvals int, changesRequested bool, err error) {
 	var reviews []struct {
-		State       string `json:"state"`
-		Association string `json:"author_association"`
-		User        struct {
-			Login string `json:"login"`
-		} `json:"user"`
+		State string   `json:"state"`
+		User  reviewer `json:"user"`
 	}
 	if err := a.repos(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/reviews?per_page=100", number), nil, &reviews); err != nil {
 		return 0, false, err
 	}
-	latest := map[string]string{}
+	latest := map[reviewer]string{}
 	for _, review := range reviews {
-		switch {
-		case review.State == "COMMENTED" || review.State == "PENDING":
-		case review.State == "CHANGES_REQUESTED" && !slices.Contains(insiders, review.Association):
-			latest[review.User.Login] = ""
-		default:
-			latest[review.User.Login] = review.State
+		if review.State != "COMMENTED" && review.State != "PENDING" {
+			latest[review.User] = review.State
 		}
 	}
-	for _, state := range latest {
+	for by, state := range latest {
 		switch state {
 		case "APPROVED":
 			approvals++
 		case "CHANGES_REQUESTED":
-			changesRequested = true
+			blocks, err := a.blocksMerge(ctx, by)
+			if err != nil {
+				return 0, false, err
+			}
+			changesRequested = changesRequested || blocks
 		}
 	}
 	return approvals, changesRequested, nil
+}
+
+// blocksMerge reports whether a request for changes by this reviewer counts, which for a person takes write access, since anyone may review a public repository; the review's own author_association cannot decide, as it hides a private membership from a token that may not read members.
+func (a api) blocksMerge(ctx context.Context, by reviewer) (bool, error) {
+	// GitHub answers the permission none for an App, whatever the App may do.
+	if by.Type != "User" {
+		return true, nil
+	}
+	var access struct {
+		Permission string `json:"permission"`
+	}
+	if err := a.repos(ctx, http.MethodGet, "/collaborators/"+url.PathEscape(by.Login)+"/permission", nil, &access); err != nil {
+		return false, err
+	}
+	return access.Permission == "admin" || access.Permission == "write", nil
 }
 
 // reviewWait is what an open pull request waits on while main requires approving reviews and it holds too few or a reviewer requested changes, and empty otherwise.

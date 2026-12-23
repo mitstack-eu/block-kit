@@ -33,7 +33,10 @@ type Pull struct {
 	MergedRevision      string
 }
 
-type review struct{ user, state, association string }
+type review struct {
+	user, state string
+	outside     bool
+}
 
 type commit struct {
 	tree   map[string]string
@@ -253,14 +256,14 @@ func (f *Fake) RequireReviewsByRuleset(n int) {
 	f.ruledApprovals = n
 }
 
-// Review records the review of pull request number by user, a member of the repository's organisation, in state, such as APPROVED, CHANGES_REQUESTED or COMMENTED.
+// Review records the review of pull request number by user, a person with write access or an App whose name ends in [bot], in state, such as APPROVED, CHANGES_REQUESTED or COMMENTED.
 func (f *Fake) Review(number int, user, state string) {
-	f.review(number, review{user, state, "MEMBER"})
+	f.review(number, review{user: user, state: state})
 }
 
 // ReviewFromOutside records the review of a user without write access, which GitHub shows and which neither allows nor blocks a merge.
 func (f *Fake) ReviewFromOutside(number int, user, state string) {
-	f.review(number, review{user, state, "NONE"})
+	f.review(number, review{user: user, state: state, outside: true})
 }
 
 func (f *Fake) review(number int, r review) {
@@ -573,6 +576,8 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 		return f.readProtection()
 	case method == http.MethodGet && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
 		return f.readReviews(strings.TrimSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews"))
+	case method == http.MethodGet && strings.HasPrefix(rest, "/collaborators/") && strings.HasSuffix(rest, "/permission"):
+		return f.readPermission(strings.TrimSuffix(strings.TrimPrefix(rest, "/collaborators/"), "/permission"))
 	case method == http.MethodGet && rest == "/rules/branches/main":
 		return f.readRules()
 	case method == http.MethodGet && strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
@@ -921,16 +926,34 @@ func (f *Fake) readReviews(number string) (int, any) {
 	n, _ := strconv.Atoi(number)
 	out := []any{}
 	for _, r := range f.reviews[n] {
-		out = append(out, map[string]any{"state": r.state, "author_association": r.association, "user": map[string]any{"login": r.user}})
+		kind := "User"
+		if isApp(r.user) {
+			kind = "Bot"
+		}
+		out = append(out, map[string]any{"state": r.state, "user": map[string]any{"login": r.user, "type": kind}})
 	}
 	return http.StatusOK, out
 }
 
-// reviewed reports whether pull request n holds the approvals main requires and no member's latest review asks for changes.
+func isApp(user string) bool { return strings.HasSuffix(user, "[bot]") }
+
+// readPermission answers write for a reviewer unless the review came from outside or from an App, for which GitHub answers none.
+func (f *Fake) readPermission(user string) (int, any) {
+	for _, reviews := range f.reviews {
+		for _, r := range reviews {
+			if r.user == user && !r.outside && !isApp(user) {
+				return http.StatusOK, map[string]any{"permission": "write"}
+			}
+		}
+	}
+	return http.StatusOK, map[string]any{"permission": "none"}
+}
+
+// reviewed reports whether pull request n holds the approvals main requires and no latest review by a person with write access or an App asks for changes.
 func (f *Fake) reviewed(n int) bool {
 	latest := map[string]string{}
 	for _, r := range f.reviews[n] {
-		if r.state != "COMMENTED" && r.association != "NONE" {
+		if r.state != "COMMENTED" && !r.outside {
 			latest[r.user] = r.state
 		}
 	}

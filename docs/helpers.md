@@ -4047,10 +4047,12 @@ answer to mean that no review is needed. When GitHub says main has no branch
 protection, only a ruleset can require a review, and reading the rulesets
 needs no such permission.
 
-`Propose` and `ReadProposal` count each reviewer's latest decision. A request
-for changes counts only from an owner, member or collaborator of the
-repository, since anyone can review a public one. Three things they do not
-read, and the kit has no fix for these limits yet:
+`Propose` and `ReadProposal` count each reviewer's latest decision. A person's
+request for changes counts only while GitHub answers that the person has write
+access, since anyone can review a public repository. That read needs
+`metadata:read`, and a refused one is named in the wait. An App's request for
+changes always counts, because GitHub does not answer an App's access there.
+Three things they do not read, and the kit has no fix for these limits yet:
 
 - Whether main asks for a code owner's review or for a review of the newest
   commit. While only such a rule holds the pull request, `ReadProposal`
@@ -4180,8 +4182,8 @@ the host that serves the repository.
 Each wait also says what ends it. A wait on a required check ends once that
 check passes. While no required check is queued, running or failed on the
 pull request, a review main requires holds it when an approving review is
-missing or a reviewer requested changes. The observer's answer carries
-`Removing` then as well, and that wait ends once an approving review is given
+missing or a reviewer requested changes, which counts as it does for
+`Propose`. The observer's answer carries `Removing` then as well, and that wait ends once an approving review is given
 and no reviewer requests changes. Every wait ends once the pull request is
 merged or closed.
 
