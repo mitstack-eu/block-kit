@@ -309,6 +309,15 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 				f.Review(1, "bo", "CHANGES_REQUESTED")
 			},
 			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
+		{"an open proposal waits while another App requests changes, whose permission GitHub answers as none",
+			func(t *testing.T, f *landingtest.Fake) {
+				opened(t, f, "COMMIT=1\n")
+				f.ReportCheck("managed-ci", "success")
+				f.RequireReviews(1)
+				f.Review(1, "ana", "APPROVED")
+				f.Review(1, "reviewer[bot]", "CHANGES_REQUESTED")
+			},
+			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
 		{"an approved proposal changes while only someone from outside the repository requests changes, since GitHub merges it",
 			func(t *testing.T, f *landingtest.Fake) {
 				opened(t, f, "COMMIT=1\n")
@@ -428,11 +437,13 @@ func TestProposeAndReadProposal_AReviewThatCannotBeReadIsNamedRatherThanTakenAsG
 		{"the protection is hidden", "/repos/" + repo + "/branches/main/protection", http.StatusNotFound},
 		{"the protection fails", "/repos/" + repo + "/branches/main/protection", http.StatusBadGateway},
 		{"the reviews are refused", "/repos/" + repo + "/pulls/1/reviews", http.StatusForbidden},
+		{"the permission of a reviewer who requested changes is refused", "/repos/" + repo + "/collaborators/bo/permission", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := landingtest.New(t, repo)
 			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 			f.RequireReviews(1)
+			f.Review(1, "bo", "CHANGES_REQUESTED")
 			f.Answer(http.MethodGet, tc.path, tc.status)
 
 			proposeErr := propose(f, "COMMIT=1\n")
