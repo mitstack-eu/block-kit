@@ -5,6 +5,7 @@ package landingtest_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,5 +58,84 @@ func TestCommits_ATreeRefusedForABlobGitHubTookWaitsAMinuteAndTheNextRunCommitsU
 				t.Errorf("the commit run again = %v, both runs sending %v; want one commit on the one upload", again, sent)
 			}
 		})
+	}
+}
+
+// host is a fake repository whose trees are refused over the content of refused, when set.
+type host struct {
+	*landingtest.Fake
+	client  *ghapi.Client
+	refused string
+}
+
+func newHost(t *testing.T) *host {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	h := &host{Fake: f, client: client(f)}
+	f.BeforeWrite(func(_, route string) error {
+		if h.refused == "" || route != "/repos/"+repo+"/git/trees" {
+			return nil
+		}
+		return errors.New("tree.sha " + ghapi.BlobSHA([]byte(h.refused)) + " is not a valid blob")
+	})
+	return h
+}
+
+func (h *host) commit(t *testing.T, path, content string) error {
+	_, err := (&gitops.GitHubRepository{Client: h.client, Repo: repo}).Commit(t.Context(), h.Head(), map[string][]byte{path: []byte(content)}, "update")
+	return err
+}
+
+func TestCommits_ACommitRefusedOnEveryRunIsReportedRefusedAfterTwoWaitsThoughOthersLandBetween(t *testing.T) {
+	h := newHost(t)
+	var waits int
+	var err error
+	for wait := new(handler.Waiting); waits < 6; waits++ {
+		h.refused = "mine\n"
+		if err = h.commit(t, "mine.yaml", h.refused); !errors.As(err, &wait) {
+			break
+		}
+		h.refused = ""
+		if other := h.commit(t, "other.yaml", strings.Repeat("other\n", waits+1)); other != nil {
+			t.Fatalf("the other commit = %v; want it to land", other)
+		}
+	}
+	if refused := new(handler.Refused); !errors.As(err, &refused) || waits != 2 {
+		t.Errorf("a commit GitHub refuses on every run = %v after %d waits; want GitHub's refusal after 2", err, waits)
+	}
+}
+
+func TestCommits_ATreeRefusedAfterAnotherCommitLandedSinceItsUploadStillWaits(t *testing.T) {
+	h, landed := newHost(t), false
+	h.BeforeWrite(func(_, route string) error {
+		if landed || route != "/repos/"+repo+"/git/trees" {
+			return nil
+		}
+		landed = true
+		if err := h.commit(t, "other.yaml", "other\n"); err != nil {
+			t.Errorf("the other commit = %v; want it to land", err)
+		}
+		return errors.New("tree.sha " + ghapi.BlobSHA([]byte("mine\n")) + " is not a valid blob")
+	})
+
+	err := h.commit(t, "mine.yaml", "mine\n")
+
+	if wait := new(handler.Waiting); !errors.As(err, &wait) {
+		t.Errorf("a commit whose tree GitHub refused once another commit landed = %v; want a handler.Waiting", err)
+	}
+}
+
+func TestCommits_ACommitWaitsThoughAnotherSpentItsWaitsAndNeverRanAgain(t *testing.T) {
+	h := newHost(t)
+	for range 2 {
+		h.refused = "abandoned\n"
+		_ = h.commit(t, "abandoned.yaml", h.refused)
+	}
+	h.refused = "later\n"
+
+	err := h.commit(t, "later.yaml", h.refused)
+
+	if wait := new(handler.Waiting); !errors.As(err, &wait) {
+		t.Errorf("the first run of a commit after another left its two waits spent = %v; want a handler.Waiting", err)
 	}
 }
