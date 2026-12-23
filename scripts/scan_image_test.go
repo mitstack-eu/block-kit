@@ -176,12 +176,15 @@ func TestScanImage_WritesEachFindingToTheFindingsFileAsTheScanJudgedItAndPrintsT
 	const keyFile = "/etc/ssl/private/ssl-cert-snakeoil.key"
 	kept := []finding{{"vuln", "usr/bin/app", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}, {"vuln", "app/node_modules", "CVE-2026-3", "@acme/lib", "1.0.0", "1.0.1"},
 		{"secret", keyFile, "private-key", "", "", ""}}
+	osIn := func(release string) finding {
+		return finding{"os", release, "CVE-2026-4", "busybox", "1.38.0-r9", "1.38.0-r12"}
+	}
 	head := append(slices.Clone(kept), finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"}, finding{"secret", keyFile, "aws-access-key-id", "", "", ""},
-		advisoryIn(fixtureTarget), advisoryIn(operatorTarget))
+		osIn("app (alpine 3.23)"), advisoryIn(fixtureTarget), advisoryIn(operatorTarget))
 	image := imageRoot(t, map[string]string{fixtureTarget: fixtureBinary(t, fixtureModule, "")})
 	env, _ := scanStubs(t, stubTrivyByImage)
 	env = slices.Concat(env, readsFrom(t, serve(t, fixtureNewest("1.0.0", "v0.58.0"))),
-		[]string{"STUB_REPORT=" + trivyReport(t, head...), "STUB_BASE_REPORT=" + trivyReport(t, kept...), "STUB_IMAGE=" + image})
+		[]string{"STUB_REPORT=" + trivyReport(t, head...), "STUB_BASE_REPORT=" + trivyReport(t, append(kept, osIn("app (alpine 3.22)"))...), "STUB_IMAGE=" + image})
 	dir := t.TempDir()
 
 	plain, plainExit := runBash(t, env, "scan-image.sh", scanned, "block:old")
@@ -196,6 +199,7 @@ func TestScanImage_WritesEachFindingToTheFindingsFileAsTheScanJudgedItAndPrintsT
 		"trivy:CVE-2026-3 @acme/lib@1.0.0 stops=true excepted=false carried=true",
 		"trivy:private-key " + keyFile + " stops=true excepted=false carried=true",
 		"trivy:aws-access-key-id " + keyFile + " stops=true excepted=false carried=false",
+		"trivy:CVE-2026-4 busybox@1.38.0-r9 stops=true excepted=false carried=true",
 		"trivy:GO-2026-5932 golang.org/x/crypto@v0.58.0 stops=true excepted=true carried=false",
 		"trivy:GO-2026-5932 golang.org/x/crypto@v0.58.0 stops=true excepted=false carried=false",
 	}}
