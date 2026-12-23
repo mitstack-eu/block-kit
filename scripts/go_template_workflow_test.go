@@ -188,6 +188,7 @@ func TestGoTemplate_ReportStoresAnSBOMAgainOnlyWithTheDigestTheImageJobReported(
 		{name: "a changed SBOM is left out even when the image list cannot be read, so no report is written", images: `[{"name":"app"},"x"]`, reported: reported, sbom: "changed", at: image, naming: missing[:2]},
 		{name: "an image that failed a gate has its findings in the report and its SBOM stored again, and the verdict is fail", images: oneImage, reported: reported, sbom: sbom, findings: vulnerable, at: image,
 			kept: true, verdict: "fail", naming: []string{"trivy:CVE-2026-1", "the image gate ended failure"}},
+		{name: "a caller's own SBOM is kept when the image job failed and stored nothing", images: oneImage, findings: vulnerable, at: own, verdict: "fail", naming: []string{"the image gate ended failure"}},
 		{name: "a caller's own findings and SBOM need no digest, and an empty image list passes", images: "[]", reported: "{}", at: image, verdict: "pass"},
 	}
 	for _, c := range cases {
