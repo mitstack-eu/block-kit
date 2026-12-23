@@ -636,7 +636,7 @@ jobs:
           while IFS= read -r name; do
             [ ! -f "$RUNNER_TEMP/findings/$name.cdx.json" ] || mv "$RUNNER_TEMP/findings/$name.cdx.json" "$stored/" || matched=false
           done < <(jq -r '.[].name? // empty' <<<"$IMAGES")
-          # Compared before any line that can end this step, since the upload below takes every SBOM left here.
+          # Compared before the report is built, since the upload below takes every SBOM left here even when this step fails.
           compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || matched=false
           [ -n "$DIGESTS" ] || DIGESTS='{}'
           gates=$(jq -c 'map_values(.result)' <<<"$NEEDS")
