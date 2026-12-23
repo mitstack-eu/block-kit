@@ -365,6 +365,14 @@ func TestRequestBody_CarriesTheDesiredSoTheHarnessSendsTheEnginesRequest(t *test
 	}
 }
 
+func TestRequestBody_CarriesTheHolderSoABlockCanProveWhatItDoesWithIt(t *testing.T) {
+	body := kittest.RequestBody(t, "subscribe", contract.Desired{Holder: &contract.Holder{ID: "hld_0001", Name: "price-list", Purpose: "workshop"}})
+
+	if got := fmt.Sprint(body["holder"]); got != "map[id:hld_0001 name:price-list purpose:workshop]" {
+		t.Errorf("the request's holder = %s, want the Desired's id, name and purpose", got)
+	}
+}
+
 func TestRequestBody_CarriesTheAppsDeleteMarkSoABlockCanProveWhatItsUnsubscribeLeaves(t *testing.T) {
 	body := kittest.RequestBody(t, "unsubscribe", contract.Desired{Identity: contract.Identity{SubscriptionID: "sub-1"}, AppDeleting: true})
 
