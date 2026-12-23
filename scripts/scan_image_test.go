@@ -1,8 +1,11 @@
 package scripts_test
 
-// scan-image.sh runs Trivy from an empty directory with no TRIVY_ variable and its fixed flags, passes a clean image, refuses one Trivy fails on, and hands Trivy's findings and the image's providers to the exception.
+// scan-image.sh runs Trivy from an empty directory with no TRIVY_ variable and its fixed flags, passes a clean image, refuses one Trivy fails on, hands Trivy's findings and the image's providers to the exception, and writes what it judged to the findings file it is given.
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,23 +36,61 @@ for arg; do [ "${flag:-}" != --iidfile ] || echo sha256:feed > "$arg"; flag=$arg
 	scanned = "block:test"
 )
 
-// scanImage runs scan-image.sh on scanned with stubs on PATH, a stub Trivy in the pinned tool's cache, and a sha256sum that accepts it.
-func scanImage(t *testing.T, trivyExit, report, image, url string, env ...string) (out string, exit int, log string) {
+// scanStubs puts the stub trivy in the pinned tool's cache and, on PATH, a stub Docker and a sha256sum that accepts that Trivy.
+func scanStubs(t *testing.T, trivy string) (env []string, log string) {
 	t.Helper()
 	cache, bin, log := t.TempDir(), t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(cache, "block-kit", "trivy-0.76.0", "trivy"), stubTrivy)
+	writeFile(t, filepath.Join(cache, "block-kit", "trivy-0.76.0", "trivy"), trivy)
 	writeFile(t, filepath.Join(bin, "docker"), stubDocker)
 	writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\ncat >/dev/null\n")
 	writeFile(t, filepath.Join(bin, "uname"), "#!/usr/bin/env bash\necho Linux x86_64\n")
-	env = append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "STUB_LOG=" + log,
-		"STUB_TRIVY_EXIT=" + trivyExit, "STUB_REPORT=" + report, "STUB_IMAGE=" + image}, env...)
+	return []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "STUB_LOG=" + log}, log
+}
+
+// readsFrom answers the exception's registry and go.mod reads from url, and govulncheck's from the test database.
+func readsFrom(t *testing.T, url string) []string {
+	t.Helper()
 	db, err := filepath.Abs(filepath.Join("testdata", "vulndb"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	env = append(env, "PROVIDER_REGISTRY_URL="+url, "PROVIDER_SOURCE_URL="+url, "GOVULNCHECK_DB_URL=file://"+db)
+	return []string{"PROVIDER_REGISTRY_URL=" + url, "PROVIDER_SOURCE_URL=" + url, "GOVULNCHECK_DB_URL=file://" + db}
+}
+
+// scanImage runs scan-image.sh on scanned with a Trivy that writes report and exits trivyExit.
+func scanImage(t *testing.T, trivyExit, report, image, url string, env ...string) (out string, exit int, log string) {
+	t.Helper()
+	stubs, log := scanStubs(t, stubTrivy)
+	env = slices.Concat(stubs, []string{"STUB_TRIVY_EXIT=" + trivyExit, "STUB_REPORT=" + report, "STUB_IMAGE=" + image}, readsFrom(t, url), env)
 	out, exit = runBash(t, env, "scan-image.sh", scanned)
 	return out, exit, log
+}
+
+// scannedImages joins the findings files under dir as the template's report job does, and returns each finding the security report lists per image.
+func scannedImages(t *testing.T, dir string) map[string][]string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "security-report.json")
+	text, exit := runBash(t, nil, "-c", `. ./template-lib.sh && securitygate report -findings "$1" -tools ../security/tools.pin -out "$2"`, "report", dir, out)
+	var report struct {
+		Images []struct {
+			Image    string
+			Findings []struct {
+				Rule, Object             string
+				Stops, Excepted, Carried bool
+			}
+		} `json:"scanned_images"`
+	}
+	if err := json.Unmarshal([]byte(readLog(t, out)), &report); err != nil {
+		t.Fatalf("securitygate report = %d, %v:\n%s", exit, err, text)
+	}
+	images := map[string][]string{}
+	for _, i := range report.Images {
+		images[i.Image] = []string{}
+		for _, f := range i.Findings {
+			images[i.Image] = append(images[i.Image], fmt.Sprintf("%s %s stops=%t excepted=%t carried=%t", f.Rule, f.Object, f.Stops, f.Excepted, f.Carried))
+		}
+	}
+	return images
 }
 
 func stubbedDocker(t *testing.T) (env []string, log string) {
@@ -126,6 +167,75 @@ func TestScanImage_HandsTrivysFindingsAndTheImagesProvidersToTheException(t *tes
 			wantOutput(t, out, exit, c.exit, []string{c.want}, "")
 			if docker := readLog(t, filepath.Join(log, "docker")); docker != "docker create\ndocker cp\ndocker rm\n" {
 				t.Errorf("docker calls = %q; want create, cp and rm", docker)
+			}
+		})
+	}
+}
+
+func TestScanImage_WritesEachFindingToTheFindingsFileAsTheScanJudgedItAndPrintsTheSame(t *testing.T) {
+	const keyFile = "/etc/ssl/private/ssl-cert-snakeoil.key"
+	kept := []finding{{"vuln", "usr/bin/app", "CVE-2026-1", "stdlib", "v1.26.0", "1.26.1"}, {"vuln", "app/node_modules", "CVE-2026-3", "@acme/lib", "1.0.0", "1.0.1"},
+		{"secret", keyFile, "private-key", "", "", ""}}
+	head := append(slices.Clone(kept), finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"}, finding{"secret", keyFile, "aws-access-key-id", "", "", ""},
+		advisoryIn(fixtureTarget), advisoryIn(operatorTarget))
+	image := imageRoot(t, map[string]string{fixtureTarget: fixtureBinary(t, fixtureModule, "")})
+	env, _ := scanStubs(t, stubTrivyByImage)
+	env = slices.Concat(env, readsFrom(t, serve(t, fixtureNewest("1.0.0", "v0.58.0"))),
+		[]string{"STUB_REPORT=" + trivyReport(t, head...), "STUB_BASE_REPORT=" + trivyReport(t, kept...), "STUB_IMAGE=" + image})
+	dir := t.TempDir()
+
+	plain, plainExit := runBash(t, env, "scan-image.sh", scanned, "block:old")
+	out, exit := runBash(t, append(env, "FINDINGS_FILE="+filepath.Join(dir, "new", "image-1.findings.json")), "scan-image.sh", scanned, "block:old")
+
+	if out != plain || exit != 1 || plainExit != 1 {
+		t.Errorf("scan with a findings file = %d:\n%s\nwant 1 and the output of the scan without one, which gave %d:\n%s", exit, out, plainExit, plain)
+	}
+	want := map[string][]string{scanned: {
+		"trivy:CVE-2026-1 stdlib@v1.26.0 stops=true excepted=false carried=true",
+		"trivy:CVE-2026-2 stdlib@v1.26.0 stops=true excepted=false carried=false",
+		"trivy:CVE-2026-3 @acme/lib@1.0.0 stops=true excepted=false carried=true",
+		"trivy:private-key " + keyFile + " stops=true excepted=false carried=true",
+		"trivy:aws-access-key-id " + keyFile + " stops=true excepted=false carried=false",
+		"trivy:GO-2026-5932 golang.org/x/crypto@v0.58.0 stops=true excepted=true carried=false",
+		"trivy:GO-2026-5932 golang.org/x/crypto@v0.58.0 stops=true excepted=false carried=false",
+	}}
+	if got := scannedImages(t, dir); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("the security report lists %q; want %q", got, want)
+	}
+}
+
+func TestScanImage_LeavesAFindingsFileOnlyForAScanThatRanToTheEnd(t *testing.T) {
+	const unwritten = "scan-image: the findings of " + scanned + " could not be written to "
+	clean, found := trivyReport(t), trivyReport(t, finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"})
+	occupied := filepath.Join(t.TempDir(), "occupied")
+	writeFile(t, occupied, "")
+	cases := []struct {
+		name, trivyExit, report, env string
+		exit                         int
+		want                         string
+		images                       map[string][]string
+	}{
+		{"a clean image is listed with no finding", "0", clean, "", 0, "Trivy found nothing with a fixed version in " + scanned, map[string][]string{scanned: {}}},
+		{"a finding no exception judged, as when Docker fails, stands as stopping", "3", found, "STUB_FAIL=create", 1, "",
+			map[string][]string{scanned: {"trivy:CVE-2026-2 stdlib@v1.26.0 stops=true excepted=false carried=false"}}},
+		{"a failed scan leaves none, an earlier one included", "1", clean, "", 1, "Trivy exited 1 scanning " + scanned, nil},
+		{"a scan that wrote no report fails", "0", "", "", 1, unwritten, nil},
+		{"a judge that cannot be built fails the scan", "0", clean, "GOFLAGS=-mod=none", 1, unwritten, nil},
+		{"a path that cannot be written fails the scan", "0", clean, "FINDINGS_FILE=" + occupied + "/image.findings.json", 1, unwritten + occupied, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "image.findings.json")
+			if !strings.HasPrefix(c.env, "FINDINGS_FILE=") {
+				writeFile(t, file, `{"tool":"trivy-image","image":"earlier"}`)
+			}
+
+			out, exit, _ := scanImage(t, c.trivyExit, c.report, t.TempDir(), "", "FINDINGS_FILE="+file, c.env)
+
+			wantOutput(t, out, exit, c.exit, []string{c.want}, "")
+			if got := scannedImages(t, dir); !maps.EqualFunc(got, c.images, slices.Equal) {
+				t.Errorf("the security report lists %q; want %q", got, c.images)
 			}
 		})
 	}

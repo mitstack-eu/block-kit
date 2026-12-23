@@ -659,6 +659,9 @@ func TestImageGates_FailsAnImageWhoseScanExitedWithAnErrorAndReadsNoTrivyFileWhe
 			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != (c.wantExit == 0) {
 				t.Errorf("image tarball saved = %v; want it saved only when the scan ended cleanly", err == nil)
 			}
+			if findings := readLog(t, filepath.Join(out, "app.trivy-image.findings.json")); strings.Contains(findings, `"image": "app"`) != (c.wantExit == 0) {
+				t.Errorf("findings file =\n%s\nwant one naming the image app only when the scan ended cleanly", findings)
+			}
 			for _, line := range strings.Split(g.calls(), "\n") {
 				if !strings.HasPrefix(line, "image ") {
 					continue

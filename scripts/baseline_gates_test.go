@@ -5,7 +5,6 @@ package scripts_test
 import (
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -428,13 +427,8 @@ func TestScanImage_RefusesOnlyAFindingIDNoBaseImageCarried(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			cache, bin, log := t.TempDir(), t.TempDir(), t.TempDir()
-			writeFile(t, filepath.Join(cache, "block-kit", "trivy-0.76.0", "trivy"), stubTrivyByImage)
-			writeFile(t, filepath.Join(bin, "docker"), stubDocker)
-			writeFile(t, filepath.Join(bin, "sha256sum"), "#!/usr/bin/env bash\ncat >/dev/null\n")
-			writeFile(t, filepath.Join(bin, "uname"), "#!/usr/bin/env bash\necho Linux x86_64\n")
-			env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + cache, "STUB_LOG=" + log,
-				"STUB_REPORT=" + trivyReport(t, c.head...), "STUB_BASE_REPORT=" + trivyReport(t, carried, stock), "STUB_IMAGE=" + t.TempDir()}
+			env, log := scanStubs(t, stubTrivyByImage)
+			env = append(env, "STUB_REPORT="+trivyReport(t, c.head...), "STUB_BASE_REPORT="+trivyReport(t, carried, stock), "STUB_IMAGE="+t.TempDir())
 
 			out, exit := runBash(t, env, append([]string{"scan-image.sh", scanned}, c.bases...)...)
 
