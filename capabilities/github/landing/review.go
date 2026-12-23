@@ -98,15 +98,13 @@ func (a api) standingReviews(ctx context.Context, number int) (approvals int, ch
 		}
 	}
 	for by, state := range latest {
-		switch state {
-		case "APPROVED":
+		if state == "APPROVED" {
 			approvals++
-		case "CHANGES_REQUESTED":
-			blocks, err := a.blocksMerge(ctx, by)
-			if err != nil {
+		}
+		if state == "CHANGES_REQUESTED" && !changesRequested {
+			if changesRequested, err = a.blocksMerge(ctx, by); err != nil {
 				return 0, false, err
 			}
-			changesRequested = changesRequested || blocks
 		}
 	}
 	return approvals, changesRequested, nil

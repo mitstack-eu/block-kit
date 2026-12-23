@@ -937,8 +937,11 @@ func (f *Fake) readReviews(number string) (int, any) {
 
 func isApp(user string) bool { return strings.HasSuffix(user, "[bot]") }
 
-// readPermission answers write for a reviewer unless the review came from outside or from an App, for which GitHub answers none.
+// readPermission answers admin for the repository's owner and write for any other reviewer, unless the review came from outside or from an App, for which GitHub answers none.
 func (f *Fake) readPermission(user string) (int, any) {
+	if owner, _, _ := strings.Cut(f.Repo, "/"); user == owner {
+		return http.StatusOK, map[string]any{"permission": "admin"}
+	}
 	for _, reviews := range f.reviews {
 		for _, r := range reviews {
 			if r.user == user && !r.outside && !isApp(user) {
