@@ -51,8 +51,9 @@ same verdict the merged commit gets.
    signature to the run's identity instead of a stored key, then verifies it.
    It runs only the kit's own scripts, so nothing from your repository runs
    beside the signing token.
-8. The report job writes `security-report.json` with every finding and every
-   job's result, and shows it as the run's summary.
+8. The report job writes `security-report.json` with the number of findings per
+   scanner, the findings in each scanned image and every job's result, and shows
+   it as the run's summary.
 
 The build and image jobs log in to ghcr.io, GitHub's container registry,
 before any of your code runs, the `setup` command from the inputs below
@@ -581,6 +582,74 @@ jobs:
     uses: mitstack-eu/block-kit/.github/workflows/security.yml@v1.2.3
     permissions: {contents: read}
 ```
+
+## Adding your own image scans to the report
+
+A repository that installs another project's images scans them in a job of its
+own. That job can add its findings to the template's `security-report.json`, so
+one report covers the whole run.
+
+1. Scan each image with the kit's `scripts/scan-image.sh`, setting
+   `FINDINGS_FILE` to a path that ends in `.findings.json`. Give each image a
+   file name of its own.
+2. Upload the files as an artifact, even when the scan refused an image. Its
+   name starts with `findings-` and differs from the template's own, which are
+   `findings-govulncheck`, `findings-trivy-image` and one per source scanner,
+   such as `findings-semgrep`.
+3. Make the job that calls the template wait for yours with `needs`. The report
+   job reads the artifacts the run holds when it starts, and it waits only for
+   the template's own jobs.
+
+```yaml
+jobs:
+  installed-images:
+    runs-on: ubuntu-latest
+    permissions: {contents: read}
+    steps:
+      # Check out the repository and block-kit, install Go and pull the image first.
+      - run: bash "$KIT"/scripts/scan-image.sh registry.example.com/proxy:1.2.3
+        env:
+          FINDINGS_FILE: ${{ runner.temp }}/findings/proxy.findings.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: findings-installed-images
+          path: ${{ runner.temp }}/findings/*.findings.json
+          if-no-files-found: error
+  go:
+    needs: installed-images
+    if: ${{ !cancelled() }}
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+```
+
+The report then lists each image under `scanned_images`, a clean one with an
+empty list. The images the template builds are listed there too, each by its
+`name`.
+
+```json
+"scanned_images": [
+  {
+    "image": "registry.example.com/proxy:1.2.3",
+    "findings": [
+      {
+        "tool": "trivy-image",
+        "rule": "trivy:CVE-2026-1234",
+        "object": "stdlib@v1.26.0",
+        "severity": "high",
+        "stops": true,
+        "excepted": false,
+        "fixed": "1.26.1",
+        "artifact": "usr/local/bin/proxy",
+        "carried": true
+      }
+    ]
+  }
+]
+```
+
+A finding with `stops` set fails the report unless it is also `carried` or
+`excepted`. So an image your job refuses fails the report as well, on a line
+that names the image and the advisory.
 
 ## Rescanning a stored SBOM
 

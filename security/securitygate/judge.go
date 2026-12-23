@@ -27,6 +27,20 @@ type Finding struct {
 	Carried  bool   `json:"carried,omitempty"`
 	Layer    string `json:"layer,omitempty"`
 	module   string
+	image    string
+}
+
+// state says what became of the finding under its stop rule: excepted, carried, stopping or recorded.
+func (f Finding) state() string {
+	switch {
+	case f.Excepted:
+		return "excepted"
+	case f.Carried:
+		return "carried"
+	case f.Stops:
+		return "stopping"
+	}
+	return "recorded"
 }
 
 // Result is what judge read from one report; Counted says the scanner reports how many files it read.
@@ -36,9 +50,10 @@ type Result struct {
 	Counted  bool
 }
 
-// findingsFile is what judge writes for the report command to join.
+// findingsFile is what judge writes for the report command to join; Image is the image scanned, where the scan read one.
 type findingsFile struct {
 	Tool       string      `json:"tool"`
+	Image      string      `json:"image,omitempty"`
 	Scanned    *int        `json:"scanned"`
 	Findings   []Finding   `json:"findings"`
 	Exceptions []Exception `json:"exceptions"`
@@ -431,6 +446,7 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	tool := fs.String("tool", "", "the scanner whose report is judged")
 	reportPath := fs.String("report", "", "the scanner's report")
 	out := fs.String("out", "", "where the findings file is written")
+	image := fs.String("image", "", "the image the scanner read, which the report then lists with its findings")
 	exceptionsPath := fs.String("exceptions", "", "security/exceptions.yaml, when the repository holds one")
 	expectFiles := fs.Int("expect-files", -1, "how many files the scanner should have read, failing a scan that read none")
 	todayFlag := fs.String("today", "", "the date expiries are judged against, by default today in UTC")
@@ -537,7 +553,7 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 	if base != nil {
 		carried = base.carry(findings, refusedFindings, stdout)
 	}
-	file := findingsFile{Tool: *tool, Findings: findings, Exceptions: applied}
+	file := findingsFile{Tool: *tool, Image: *image, Findings: findings, Exceptions: applied}
 	if res.Counted {
 		file.Scanned = &res.Scanned
 	}

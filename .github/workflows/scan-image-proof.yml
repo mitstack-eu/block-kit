@@ -13,6 +13,7 @@ on:
       - scripts/scan-image.sh
       - scripts/go-2026-5932-exception.sh
       - scripts/pinned-tool.sh
+      - scripts/template-lib.sh
       - cmd/gofuncnames/**
       - .github/workflows/scan-image-proof.yml
   workflow_dispatch:

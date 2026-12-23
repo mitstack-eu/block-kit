@@ -94,6 +94,11 @@ finding then stops. The repository's own images pass the Go template's image
 gates instead, since their own binaries would be recorded the same way here.
 Those gates stop on every secret, whatever the base commit's image held.
 
+With `FINDINGS_FILE` set to a path, the script also writes each finding there,
+marking those a predecessor carried and those the exception accepts.
+[Adding your own image scans to the report](ci-template.md#adding-your-own-image-scans-to-the-report)
+shows how a run's security report then lists them.
+
 No block's workflow runs the script,
 since a block's image passes the Go template's image gates, as
 [How the image gates judge the image](block-checks.md#how-the-image-gates-judge-the-image)

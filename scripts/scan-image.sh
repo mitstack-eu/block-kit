@@ -15,16 +15,25 @@
 #               scan carries nothing. Name base images only for an image
 #               from another project, since its own binaries would carry too.
 #
+#   FINDINGS_FILE  when set, the path the scan's findings are written to, with
+#                  the image's name, as securitygate judge writes them. Each
+#                  finding a base image carried is marked carried, and each the
+#                  exception accepts is marked excepted. A scan that did not
+#                  run to the end leaves no file. The Go template's security
+#                  report reads the file when its name ends in .findings.json
+#                  and the run holds it in an artifact named findings-<name>.
+#
 #   exit 0  Trivy found nothing with a fixed version, or only findings the
 #           exception accepts or a base image carried
-#   exit 1  a finding is refused, naming it, or Trivy or Docker failed
+#   exit 1  a finding is refused, naming it, Trivy or Docker failed, or the
+#           findings file could not be written
 #
 # Why this exists. publish-block.yml's publish job runs it on the image it
 # was handed before any push, and a pull-request job can run the same scan.
 # A repository installing another project's image cannot fix that image, so
-# a change stops only on a finding its base images did not carry. This keeps
-# its own carry rule rather than call securitygate, which a caller of this
-# script alone has not built.
+# a change stops only on a finding its base images did not carry. The carry
+# rule is this script's own, since securitygate's needs the head and the base
+# to be built from the caller's own commits.
 set -euo pipefail
 
 # No name here starts with TRIVY_, since every TRIVY_ variable is unset before
@@ -36,8 +45,8 @@ readonly SCANNER_URL="https://github.com/aquasecurity/trivy/releases/download/v$
 readonly FOUND=3
 readonly PROVIDERS=/var/cache/tofu-plugins
 
-# shellcheck source=scripts/pinned-tool.sh
-. "$(dirname "${BASH_SOURCE[0]}")/pinned-tool.sh"
+# shellcheck source=scripts/template-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
 
 work=""
 
@@ -86,9 +95,37 @@ carried_ids() {
     | unique" "${reports[@]}"
 }
 
+# write_findings writes every finding of the scan to the findings file, none carried or excepted yet.
+write_findings() {
+  local image="$1" status=0
+  # The judge exits 1 on a finding that stops, which this script refuses itself.
+  securitygate judge -tool trivy-image -image "$image" -report "$work/report.json" -out "$FINDINGS_FILE" > "$work/judge.log" 2>&1 || status=$?
+  if [ "$status" -gt 1 ]; then
+    cat "$work/judge.log" >&2
+    echo "scan-image: the findings of $image could not be written to $FINDINGS_FILE" >&2
+    return 1
+  fi
+}
+
+# mark_findings sets <field> on each finding <keys>, a list as carried_ids prints it, names.
+mark_findings() {
+  jq --arg field "$1" --argjson keys "$2" '.findings |= map(
+      (.rule | ltrimstr("trivy:")) as $id
+      | (if .artifact then [.artifact, $id, (.object | sub("@[^@]*$"; ""))] else [.object, $id] end) as $key
+      | if any($keys[]; . == $key) then .[$field] = true else . end)' "$FINDINGS_FILE" > "$work/marked.json"
+  mv "$work/marked.json" "$FINDINGS_FILE"
+}
+
+# accepted_ids prints each finding the exception accepted as carried_ids would, the exception accepting one package alone.
+accepted_ids() {
+  jq -cRn '[inputs | capture("^accepted (?<id>[^ ]+) in (?<target>.*?): its Go function table names ") | [.target, .id, "golang.org/x/crypto"]]' "$1"
+}
+
 main() {
   local image="${1:?usage: scan-image.sh <image> [<base image>...]}" here trivy container status=0 ids carried
+  local findings="${FINDINGS_FILE:-}"
   shift
+  [ -z "$findings" ] || rm -f "$findings"
   here=$(dirname "${BASH_SOURCE[0]}")
   trivy=$(pinned_tool trivy "$SCANNER_VERSION" "$SCANNER_URL" trivy "$SCANNER_SHA256")
   work=$(mktemp -d)
@@ -99,19 +136,18 @@ main() {
   if [ -s "$work/report.json" ]; then
     (cd "$work/empty" && "$trivy" convert --format table "$work/report.json")
   fi
-  case "$status" in
-    0)
-      echo "scan-image: Trivy found nothing with a fixed version in $image"
-      return 0
-      ;;
-    "$FOUND") ;;
-    *)
-      echo "scan-image: Trivy exited $status scanning $image, so the image is refused" >&2
-      return 1
-      ;;
-  esac
+  if [ "$status" -ne 0 ] && [ "$status" -ne "$FOUND" ]; then
+    echo "scan-image: Trivy exited $status scanning $image, so the image is refused" >&2
+    return 1
+  fi
+  [ -z "$findings" ] || write_findings "$image"
+  if [ "$status" -eq 0 ]; then
+    echo "scan-image: Trivy found nothing with a fixed version in $image"
+    return 0
+  fi
   if [ "$#" -gt 0 ]; then
     ids=$(carried_ids "$trivy" "$image" "$@")
+    [ -z "$findings" ] || mark_findings carried "$ids"
     carried=$(jq -r --argjson ids "$ids" ".Results[]? | $ARTIFACT as \$a
       | (.Vulnerabilities[]? | select([\$a, .VulnerabilityID, .PkgName] as \$k | any(\$ids[]; . == \$k))
           | \"scan-image: carried \(.VulnerabilityID) on \(.PkgName) in \(\$a)\"),
@@ -136,7 +172,10 @@ main() {
   docker cp "$container:$PROVIDERS" "$work/root$PROVIDERS" ||
     echo "scan-image: $image holds no $PROVIDERS, so no provider binary is copied"
   docker rm "$container" >/dev/null
-  bash "$here/go-2026-5932-exception.sh" "$work/report.json" "$work/root"
+  status=0
+  bash "$here/go-2026-5932-exception.sh" "$work/report.json" "$work/root" | tee "$work/judged.log" || status=$?
+  [ -z "$findings" ] || mark_findings excepted "$(accepted_ids "$work/judged.log")"
+  return "$status"
 }
 
 main "$@"
