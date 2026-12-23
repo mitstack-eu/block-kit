@@ -183,7 +183,7 @@ func TestGoTemplate_ReportStoresAnSBOMAgainOnlyWithTheDigestTheImageJobReported(
 		{name: "an SBOM with no reported digest is left out, and the verdict is fail", images: oneImage, reported: `{"app":{}}`, sbom: sbom, at: image, verdict: "fail", naming: missing},
 		{name: "an SBOM beside an empty output is left out, and the verdict is fail", images: oneImage, sbom: sbom, at: image, verdict: "fail", naming: missing},
 		{name: "a reported digest whose SBOM is gone makes the verdict fail", images: oneImage, reported: reported, at: image, verdict: "fail", naming: missing},
-		{name: "a changed SBOM in the only findings artifact, unpacked with no folder of its own, is left out", images: oneImage, reported: reported, sbom: "changed", alone: true, verdict: "fail",
+		{name: "a changed SBOM unpacked with no folder of its own is left out, and one of no listed image is kept", images: oneImage, reported: reported, sbom: "changed", alone: true, verdict: "fail",
 			naming: []string{"FAIL: app", digestOf("changed"), ended}},
 		{name: "a changed SBOM is left out even when the image list cannot be read, so no report is written", images: `[{"name":"app"},"x"]`, reported: reported, sbom: "changed", at: image, naming: missing[:2]},
 		{name: "an image that failed a gate has its findings in the report and its SBOM stored again, and the verdict is fail", images: oneImage, reported: reported, sbom: sbom, findings: vulnerable, at: image,
@@ -195,13 +195,14 @@ func TestGoTemplate_ReportStoresAnSBOMAgainOnlyWithTheDigestTheImageJobReported(
 		t.Run(c.name, func(t *testing.T) {
 			temp, result := t.TempDir(), map[bool]string{true: "success", false: "failure"}[c.findings == ""]
 			found := func(path string) string { return filepath.Join(temp, "findings", path) }
+			proxy := found(map[bool]string{false: own}[c.alone] + "proxy")
 			if !c.alone {
 				for _, tool := range []string{"govulncheck", "gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"} {
 					writeFile(t, found("findings-"+tool+"/"+tool+".findings.json"), `{"tool":"`+tool+`"}`)
 				}
-				writeFile(t, found(own+"proxy.findings.json"), `{"tool":"trivy-image","image":"proxy"}`)
-				writeFile(t, found(own+"proxy.cdx.json"), "the caller's own SBOM")
 			}
+			writeFile(t, proxy+".findings.json", `{"tool":"trivy-image","image":"proxy"}`)
+			writeFile(t, proxy+".cdx.json", "the caller's own SBOM")
 			if c.images != "[]" {
 				writeFile(t, found(c.at+"app.trivy-image.findings.json"), `{"tool":"trivy-image","image":"app","findings":`+cmp.Or(c.findings, "[]")+`}`)
 			}
@@ -219,10 +220,10 @@ func TestGoTemplate_ReportStoresAnSBOMAgainOnlyWithTheDigestTheImageJobReported(
 			if got := readLog(t, temp+"/output"); (c.verdict != "" || got != "") && !strings.Contains(got, `"verdict":"`+c.verdict+`"`) {
 				t.Errorf("gates output = %q; want the verdict %s\n%s", got, c.verdict, handed)
 			}
-			if kept := readLog(t, found(c.at+"app.cdx.json")) != ""; kept != c.kept {
+			if kept := readLog(t, found("app.cdx.json"))+readLog(t, found(image+"app.cdx.json")) != ""; kept != c.kept {
 				t.Errorf("the image's SBOM is left for security-report = %v; want %v", kept, c.kept)
 			}
-			if !c.alone && readLog(t, found(own+"proxy.cdx.json")) == "" {
+			if readLog(t, proxy+".cdx.json") == "" {
 				t.Error("the caller's own SBOM was removed; want it stored with no digest asked")
 			}
 		})
