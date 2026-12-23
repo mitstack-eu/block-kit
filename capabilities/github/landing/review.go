@@ -2,9 +2,11 @@ package landing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
@@ -14,7 +16,7 @@ func RequiredApprovals(ctx context.Context, c *ghapi.Client, repo, branch string
 	return api{c: c, repo: repo}.requiredApprovals(ctx, branch)
 }
 
-// StandingReviews counts the approvals on a pull request and says whether a reviewer requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
+// StandingReviews counts the approvals on a pull request and says whether an App or a person with write access requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
 func StandingReviews(ctx context.Context, c *ghapi.Client, repo string, number int) (approvals int, changesRequested bool, err error) {
 	return api{c: c, repo: repo}.standingReviews(ctx, number)
 }
@@ -26,13 +28,13 @@ func (a api) requiredApprovals(ctx context.Context, branch string) (int, error) 
 			Count int `json:"required_approving_review_count"`
 		} `json:"required_pull_request_reviews"`
 	}
+	if err := a.repos(ctx, http.MethodGet, "/branches/"+name+"/protection", nil, &protection); err != nil {
+		if err := a.unprotected(ctx, name, err); err != nil {
+			return 0, err
+		}
+	}
 	required := 0
-	err := a.repos(ctx, http.MethodGet, "/branches/"+name+"/protection", nil, &protection)
-	switch {
-	case statusOf(err) == http.StatusNotFound: // an unprotected branch, which a ruleset can still hold
-	case err != nil:
-		return 0, err
-	case protection.Reviews != nil:
+	if protection.Reviews != nil {
 		required = protection.Reviews.Count
 	}
 	var rules []struct {
@@ -52,34 +54,78 @@ func (a api) requiredApprovals(ctx context.Context, branch string) (int, error) 
 	return required, nil
 }
 
+// unprotected returns nil once GitHub says the branch has no protection of its own, and otherwise the error that leaves it unknown, since GitHub answers a token that may not read a protection 403 or a plain 404.
+func (a api) unprotected(ctx context.Context, name string, unread error) error {
+	var s *statusError
+	if !errors.As(unread, &s) || s.status != http.StatusForbidden && s.status != http.StatusNotFound {
+		return unread
+	}
+	if strings.Contains(s.body, "Branch not protected") {
+		return nil
+	}
+	// The branch's own protected field is also true under a ruleset alone, so it cannot decide.
+	var branch struct {
+		Protection struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"protection"`
+	}
+	if err := a.repos(ctx, http.MethodGet, "/branches/"+name, nil, &branch); err != nil {
+		return err
+	}
+	if enabled := branch.Protection.Enabled; enabled == nil || *enabled {
+		return unread
+	}
+	return nil
+}
+
+type reviewer struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
 func (a api) standingReviews(ctx context.Context, number int) (approvals int, changesRequested bool, err error) {
 	var reviews []struct {
-		State string `json:"state"`
-		User  struct {
-			Login string `json:"login"`
-		} `json:"user"`
+		State string   `json:"state"`
+		User  reviewer `json:"user"`
 	}
 	if err := a.repos(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/reviews?per_page=100", number), nil, &reviews); err != nil {
 		return 0, false, err
 	}
-	latest := map[string]string{}
+	latest := map[reviewer]string{}
 	for _, review := range reviews {
 		if review.State != "COMMENTED" && review.State != "PENDING" {
-			latest[review.User.Login] = review.State
+			latest[review.User] = review.State
 		}
 	}
-	for _, state := range latest {
-		switch state {
-		case "APPROVED":
+	for by, state := range latest {
+		if state == "APPROVED" {
 			approvals++
-		case "CHANGES_REQUESTED":
-			changesRequested = true
+		}
+		if state == "CHANGES_REQUESTED" && !changesRequested {
+			if changesRequested, err = a.blocksMerge(ctx, by); err != nil {
+				return 0, false, err
+			}
 		}
 	}
 	return approvals, changesRequested, nil
 }
 
-// reviewWait is what an open removal pull request waits on while main requires more approving reviews than it holds or a reviewer requested changes, and empty otherwise.
+// blocksMerge reports whether a request for changes by this reviewer counts, which for a person takes write access, since anyone may review a public repository; the review's own author_association cannot decide, as it hides a private membership from a token that may not read members.
+func (a api) blocksMerge(ctx context.Context, by reviewer) (bool, error) {
+	// GitHub answers the permission none for an App, whatever the App may do.
+	if by.Type != "User" {
+		return true, nil
+	}
+	var access struct {
+		Permission string `json:"permission"`
+	}
+	if err := a.repos(ctx, http.MethodGet, "/collaborators/"+url.PathEscape(by.Login)+"/permission", nil, &access); err != nil {
+		return false, err
+	}
+	return access.Permission == "admin" || access.Permission == "write", nil
+}
+
+// reviewWait is what an open pull request waits on while main requires approving reviews and it holds too few or a reviewer requested changes, and empty otherwise.
 func (a api) reviewWait(ctx context.Context, pr openPull) (string, error) {
 	required, err := a.requiredApprovals(ctx, "main")
 	if err != nil || required == 0 {

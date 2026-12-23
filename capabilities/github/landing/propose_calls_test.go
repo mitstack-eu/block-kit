@@ -34,6 +34,7 @@ func TestPropose_MakesTheSameRequestsInTheSameOrderThroughAProposalsLife(t *test
 		standing  = []string{"GET " + r + "/git/ref/heads/main", readFile, "GET " + r + "/git/ref/heads/" + branch, "GET " + r + "/git/commits/{sha}"}
 		checks    = []string{"GET " + r + "/branches/main", "GET " + r + "/rules/branches/main", "GET " + r + "/commits/{sha}/check-runs?per_page=100"}
 		running   = slices.Concat(checks, []string{"GET " + r + "/commits/{sha}/status"})
+		review    = []string{"GET " + r + "/branches/main/protection", "GET " + r + "/rules/branches/main"}
 		upload    = []string{"GET " + r + "/git/trees/{sha}?recursive=1", "POST " + r + "/git/blobs"}
 		rebuild   = slices.Concat([]string{"GET " + r + "/git/commits/{sha}"}, upload, []string{"POST " + r + "/git/trees", "POST " + r + "/git/commits", "PATCH " + r + "/git/refs/heads/" + branch, openPulls})
 	)
@@ -53,7 +54,7 @@ func TestPropose_MakesTheSameRequestsInTheSameOrderThroughAProposalsLife(t *test
 		{"a second call while the check runs only reads", runs, "COMMIT=1\n",
 			slices.Concat(standing, []string{readFile, openPulls}, running)},
 		{"the check passed, so the call merges", func() { f.ReportCheck("managed-ci", "success") }, "COMMIT=1\n",
-			slices.Concat(standing, []string{readFile, openPulls}, checks, []string{"PUT " + r + "/pulls/1/merge"})},
+			slices.Concat(standing, []string{readFile, openPulls}, checks, review, []string{"PUT " + r + "/pulls/1/merge"})},
 		{"newer files after the merge open a pull request with its description, which no call writes again", runs, "COMMIT=2\n",
 			slices.Concat(standing, rebuild, []string{"POST " + r + "/pulls"}, running)},
 		{"newer files while that pull request is open write its description again", runs, "COMMIT=3\n",
