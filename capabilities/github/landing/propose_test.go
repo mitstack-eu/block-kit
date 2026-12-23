@@ -309,6 +309,15 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 				f.Review(1, "bo", "CHANGES_REQUESTED")
 			},
 			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
+		{"an approved proposal changes while only someone from outside the repository requests changes, since GitHub merges it",
+			func(t *testing.T, f *landingtest.Fake) {
+				opened(t, f, "COMMIT=1\n")
+				f.ReportCheck("managed-ci", "success")
+				f.RequireReviews(1)
+				f.Review(1, "ana", "APPROVED")
+				f.ReviewFromOutside(1, "eve", "CHANGES_REQUESTED")
+			},
+			false, true, nil},
 		{"a proposal whose pull request was closed changes, since Propose opens another",
 			func(t *testing.T, f *landingtest.Fake) {
 				opened(t, f, "COMMIT=1\n")
