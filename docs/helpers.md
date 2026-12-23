@@ -4047,9 +4047,9 @@ only a ruleset can require a review, and reading the rulesets needs no such
 permission.
 
 `Propose` and `ReadProposal` count each reviewer's latest decision and look at
-nothing else. They do not read whether main asks for a code owner's review, or
-whether the reviewer has write access, without which GitHub counts no review.
-While only such a rule holds the pull request, `ReadProposal` reports a change
+nothing else. They do not read whether main asks for a code owner's review or
+for a review of the newest commit. Nor do they read whether the reviewer has
+write access, without which GitHub counts no review. While only such a rule holds the pull request, `ReadProposal` reports a change
 and `Propose` waits on GitHub's refusal to merge. The engine then sends
 `subscribe` again every few seconds until the pull request can merge. This is
 a known limit, and the kit has no fix for it yet.
