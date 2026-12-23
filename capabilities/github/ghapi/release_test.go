@@ -3,12 +3,11 @@ package ghapi_test
 // The client lists a repository's newest releases, downloads one of a release's files, and reads and sets who may call the repository's workflows.
 
 import (
+	"bufio"
 	"context"
 	"errors"
-	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -117,36 +116,43 @@ func TestReadReleaseAsset_NoErrorNamesTheSignedAddressGitHubRedirectsTo(t *testi
 	refusing := serve(t, &fakeGitHub{fallback: &reply{http.StatusForbidden, "no match for /signed-files?sig=made-up"}})
 	for host, want := range map[string]string{
 		"http://127.0.0.1:0":            "github GET " + asset + " unreachable: dial tcp",
-		"https://downloads.example/%zz": "github GET " + asset + " unreachable: GitHub redirected to an address that does not parse",
+		"https://downloads.example/%zz": "github GET " + asset + " unreachable: failed to parse Location header",
 		refusing.Base:                   "refused:github-refused: github GET " + asset + " returned 403",
 	} {
-		location := map[string]http.Header{get(asset): {"Location": {host + "/signed-files?sig=made-up"}}}
-		c := serve(t, &fakeGitHub{routes: map[string][]reply{get(asset): {{status: http.StatusFound}}}, headers: location})
+		c := serve(t, &fakeGitHub{routes: map[string][]reply{get(asset): {{status: http.StatusFound}}}, headers: map[string]http.Header{get(asset): {"Location": {host + "/signed-files?sig=made-up"}}}})
 		if _, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "signed-files") || strings.Contains(err.Error(), "made-up") {
 			t.Errorf("a download redirected to %s = %v; want %q, and neither the path nor the query of that address", host, err, want)
 		}
 	}
 }
 
-type refusedAs struct{ sent *http.Request }
-
-func (r refusedAs) RoundTrip(*http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"message":"no access"}`)), Request: r.sent}, nil
+// wire answers every request with the raw text answer, naming sent as the request it carried.
+type wire struct {
+	answer string
+	sent   *http.Request
 }
 
-func TestReadReleaseAsset_ARefusalNoRedirectLedToKeepsItsMessageWhateverRequestTheTransportNames(t *testing.T) {
-	for _, sent := range []*http.Request{nil, httptest.NewRequest(http.MethodGet, "https://rewritten.example/", nil)} {
-		c := ghapi.NewClient("https://github.example", token, &http.Client{Transport: refusedAs{sent}})
-		if _, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.Contains(err.Error(), "returned 403: no access") {
-			t.Errorf("a refusal without a redirect = %v; want GitHub's own message", err)
+func (w wire) RoundTrip(*http.Request) (*http.Response, error) {
+	return http.ReadResponse(bufio.NewReader(strings.NewReader(w.answer)), w.sent)
+}
+
+func TestReadReleaseAsset_KeepsAnAnswersMessageAndNoTextGoQuotesFromAMalformedOne(t *testing.T) {
+	const refusal = "HTTP/1.1 403 Forbidden\r\n\r\n" + `{"message":"no access"}`
+	for answered, want := range map[wire]string{
+		{refusal, nil}: "returned 403: no access",
+		{refusal, &http.Request{URL: &url.URL{Host: "rewritten.example"}}}:                       "returned 403: no access",
+		{"HTTP/1.1 200 OK\r\n/signed-files\r\n\r\n", nil}:                                        `unreachable: malformed MIME header: missing colon: "..."`,
+		{"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n/signed-files\r\n\r\n", nil}: `reading the answer: malformed MIME header: missing colon: "..."`,
+	} {
+		if _, err := ghapi.NewClient("https://github.example", token, &http.Client{Transport: answered}).ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("the answer %q = %v; want an error ending on %s", answered.answer, err, want)
 		}
 	}
 }
 
 func TestSendError_KeepsTheCauseACallerMatchesWithoutTheAddress(t *testing.T) {
 	for _, cause := range []error{&ghapi.RateLimited{}, context.DeadlineExceeded, context.Canceled, &net.OpError{Op: "dial", Err: errors.New("connection refused")}} {
-		err := ghapi.SendError(http.MethodGet, widget, &url.Error{Op: "Get", URL: "https://downloads.example/signed-files?sig=made-up", Err: cause})
-		if !errors.Is(err, cause) || !strings.HasSuffix(err.Error(), ": "+cause.Error()) || strings.Contains(err.Error(), "downloads.example") {
+		if err := ghapi.SendError(http.MethodGet, widget, &url.Error{Op: "Get", URL: "https://downloads.example/signed-files?sig=made-up", Err: cause}); !errors.Is(err, cause) || !strings.HasSuffix(err.Error(), ": "+cause.Error()) || strings.Contains(err.Error(), "downloads.example") {
 			t.Errorf("SendError = %v; want it to wrap and end on %q, without the address", err, cause)
 		}
 	}
