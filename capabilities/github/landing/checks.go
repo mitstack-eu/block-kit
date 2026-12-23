@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
 // checkState is what one required check last reported on a commit, ordered so the furthest along of two reports wins; the zero value has not reported.
@@ -43,15 +46,22 @@ func furthest(kept, next checkReport) checkReport {
 	return kept
 }
 
-// checkWait is what a removal pull request's required checks hold it on, empty once each has passed; underWay is set only when the held check has reported, queued, running or failed, since a new result for it moves the removal on.
+// RequiredChecks names each check branch's protection or an active ruleset requires, once and sorted, and is empty when a pull request may merge into branch untested.
+func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) ([]string, error) {
+	required, err := api{c: c, repo: repo}.requiredChecks(ctx, branch)
+	slices.Sort(required)
+	return slices.Compact(required), err
+}
+
+// checkWait is what a pull request's required checks hold it on, empty once each has passed; underWay is set only when the held check has reported, queued, running or failed, since a new result for it moves a removal on.
 type checkWait struct {
-	waitsOn  string
-	underWay bool
+	waitsOn          string
+	underWay, failed bool
 }
 
 // requiredCheckWait is the one judgement of the checks main requires, by branch protection or by a ruleset, on pr's head, which the unsubscribe and the observer both read.
 func (a api) requiredCheckWait(ctx context.Context, pr openPull) (checkWait, error) {
-	required, err := a.requiredChecks(ctx)
+	required, err := a.requiredChecks(ctx, "main")
 	if err != nil {
 		return checkWait{}, fmt.Errorf("main's required checks cannot be read: %w", err)
 	}
@@ -72,7 +82,7 @@ func (a api) requiredCheckWait(ctx context.Context, pr openPull) (checkWait, err
 		waitsOn += fmt.Sprintf(" (run %s)", report.run)
 	}
 	waitsOn += ". " + waitEndsOnce(fmt.Sprintf("%q passes", check))
-	return checkWait{waitsOn: waitsOn, underWay: report.state != checkMissing}, nil
+	return checkWait{waitsOn: waitsOn, underWay: report.state != checkMissing, failed: report.state == checkFailed}, nil
 }
 
 // holdRank orders the states that hold a removal back, a higher rank named first in its wait.
@@ -121,8 +131,9 @@ func (a api) removalUnderWay(ctx context.Context, subscription string) (string, 
 	return a.reviewWait(ctx, pr)
 }
 
-func (a api) requiredChecks(ctx context.Context) ([]string, error) {
-	var branch struct {
+func (a api) requiredChecks(ctx context.Context, branch string) ([]string, error) {
+	name := url.PathEscape(branch)
+	var guarded struct {
 		Protection struct {
 			RequiredStatusChecks struct {
 				Contexts []string `json:"contexts"`
@@ -132,7 +143,7 @@ func (a api) requiredChecks(ctx context.Context) ([]string, error) {
 			} `json:"required_status_checks"`
 		} `json:"protection"`
 	}
-	if err := a.repos(ctx, http.MethodGet, "/branches/main", nil, &branch); err != nil {
+	if err := a.repos(ctx, http.MethodGet, "/branches/"+name, nil, &guarded); err != nil {
 		return nil, err
 	}
 	var rules []struct {
@@ -143,11 +154,11 @@ func (a api) requiredChecks(ctx context.Context) ([]string, error) {
 			} `json:"required_status_checks"`
 		} `json:"parameters"`
 	}
-	if err := a.repos(ctx, http.MethodGet, "/rules/branches/main", nil, &rules); err != nil {
+	if err := a.repos(ctx, http.MethodGet, "/rules/branches/"+name, nil, &rules); err != nil {
 		return nil, err
 	}
-	required := branch.Protection.RequiredStatusChecks.Contexts
-	for _, c := range branch.Protection.RequiredStatusChecks.Checks {
+	required := guarded.Protection.RequiredStatusChecks.Contexts
+	for _, c := range guarded.Protection.RequiredStatusChecks.Checks {
 		required = append(required, c.Context)
 	}
 	for _, r := range rules {

@@ -896,8 +896,9 @@ func (f *Fake) readBranch() (int, any) {
 	for _, c := range f.required {
 		checks = append(checks, map[string]any{"context": c, "app_id": nil})
 	}
-	protection := map[string]any{"enabled": len(f.required) > 0, "required_status_checks": map[string]any{"enforcement_level": "everyone", "contexts": slices.Clone(f.required), "checks": checks}}
-	return http.StatusOK, map[string]any{"name": "main", "protected": len(f.required) > 0, "protection": protection}
+	enabled := len(f.required) > 0 || f.approvals > 0
+	protection := map[string]any{"enabled": enabled, "required_status_checks": map[string]any{"enforcement_level": "everyone", "contexts": slices.Clone(f.required), "checks": checks}}
+	return http.StatusOK, map[string]any{"name": "main", "protected": enabled || len(f.ruled) > 0 || f.ruledApprovals > 0, "protection": protection}
 }
 
 func (f *Fake) readProtection() (int, any) {

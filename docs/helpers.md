@@ -3927,7 +3927,7 @@ again.
 repository. Its `Propose` keeps a file set on the app's main through one pull
 request from the branch `mitstack/<subscription>/<name>`. It returns `nil`
 once main carries the files, which is the first call when main requires no
-check. Until then it returns a `*handler.Waiting` naming what the pull request
+check and no review. Until then it returns a `*handler.Waiting` naming what the pull request
 waits on, so the platform calls again. In this example `client` is the block's
 `*ghapi.Client`, and `commit` is the one `NewestPassing` returned:
 
@@ -3961,13 +3961,13 @@ moves the proposal's branch onto the new file set, reusing the open pull
 request rather than opening another. A pull request someone closed unmerged
 is not reopened, and the next call opens a new one. `Propose` merges the pull
 request itself, on the first call that finds main's required checks passed on
-it.
+it and the approving reviews main requires given.
 
 The merge's commit message ends with the line
 `Mitstack-Subscription: <subscription>`, as the commit of a removal pull
 request does. The app's build skips a commit carrying that line only while
 that subscription is being removed, so a proposal's merge builds and deploys
-the app like any other. While a required check holds the
+the app like any other. While a required check or review holds the
 pull request, or the repository cannot be read, `Propose` returns a
 `*handler.Waiting`. The block's `subscribe` then answers `pending:true`, and
 the engine asks again as it does for any pending answer, which
@@ -3995,13 +3995,19 @@ explains.
 |---|---|
 | `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, so `Propose` writes nothing |
 | `WaitsOn string` | The text of the wait `Propose` would return, and empty when it would not wait |
+| `CheckFailed bool` | True while `WaitsOn` names a required check that failed, so a block can tell that wait from one on a check still running |
 | `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild or merge the pull request |
 
-`WaitsOn` is set in two cases only. In the first, the proposal's pull request
-is open on main's head and waits on a required check that is queued,
-running, failed or not yet reported. On main's head means the pull request's
-commit has main's newest commit as its parent. In the second, the repository
-has no main branch yet.
+`WaitsOn` is set in three cases only. The first two need the proposal's pull
+request open on main's head, which means its commit has main's newest commit
+as its parent.
+
+1. The pull request waits on a required check that is queued, running, failed
+   or not yet reported.
+2. Every required check passed, and the pull request waits on a review. Main
+   requires approving reviews, and the pull request has too few of them or a
+   reviewer requested changes.
+3. The repository has no main branch yet.
 
 A read that fails returns an error with `WaitsOn` empty. Where `Propose`
 would wait on that same failure, such as a rate limit, the error is a
@@ -4032,11 +4038,32 @@ every check while its pull request waits. The engine then sends `subscribe`
 again every few seconds, and each `subscribe` only finds the same pull request
 still waiting.
 
-On a repository that requires an approving review, `ReadProposal` does not
-read the review. Once the checks pass, it reports a change while `Propose`
-waits on GitHub's refusal to merge. The validate then sets `Redrive`, so the
-engine sends `subscribe` again every few seconds until a person approves the
-pull request. This is a known limit, and the kit has no fix for it yet.
+Reading how many reviews main requires takes the GitHub permission
+`administration:read`. When GitHub refuses or hides that read on a main with
+branch protection, `Propose` and `ReadProposal` both return a
+`handler.Waiting` that names the request. They never take such an answer to
+mean that no review is needed. When GitHub says main has no branch protection,
+only a ruleset can require a review, and reading the rulesets needs no such
+permission.
+
+`Propose` and `ReadProposal` count each reviewer's latest decision and look at
+nothing else. They do not read whether main asks for a code owner's review, or
+whether the reviewer has write access, without which GitHub counts no review.
+While only such a rule holds the pull request, `ReadProposal` reports a change
+and `Propose` waits on GitHub's refusal to merge. The engine then sends
+`subscribe` again every few seconds until the pull request can merge. This is
+a known limit, and the kit has no fix for it yet.
+
+`Propose` merges at once when main requires no check and no review. A block that must not
+merge an untested pull request asks first which checks main requires:
+
+```go
+func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) ([]string, error)
+```
+
+`RequiredChecks` returns the name of every check that the branch's protection
+or a ruleset requires, sorted and without repeats. An empty list means a pull
+request can merge into the branch untested.
 
 ## Removing the files a block landed
 
@@ -4258,8 +4285,9 @@ call opened. When the block starts landing one of the files again while the
 pull request waits, the next call rebuilds the pull request without that file.
 
 `Withdraw` merges the pull request on the first call that finds main's required
-checks passed on it, and then deletes that one branch. Until then it returns a
-`*handler.Waiting` naming the pull request and the check, as `Propose` does.
+checks passed on it and its required reviews given, and then deletes that one
+branch. Until then it returns a `*handler.Waiting` naming the pull request and
+the check or review, as `Propose` does.
 It never returns the wait `handler.WaitOnRemoval` builds, because the platform
 reads that one as an unsubscribe under way. The merge builds and deploys the
 app like any other. When the app edits the file while the pull request waits,
@@ -4287,10 +4315,10 @@ a `ProposalState`:
 - `Carried` is true once the withdrawal is done: main holds no file left to
   delete, and no pull request or branch of the withdrawal is left to clear.
 - `Changes()` is true when a `Withdraw` would write now, such as to merge the
-  pull request once its checks passed. Returned as `Redrive`, it makes the
+  pull request once nothing holds it. Returned as `Redrive`, it makes the
   engine send `subscribe` again, which calls `Withdraw`.
 - `WaitsOn` names what holds the withdrawal, such as the check that has not
-  passed.
+  passed or the review that is missing.
 
 An observer that skips this read answers the resource present, and the upgrade
 then ends with the pull request still open. While no file is dropped, the read
