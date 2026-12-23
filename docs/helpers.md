@@ -336,7 +336,8 @@ The kit cannot tell you when that platform release ships, so test for it on a
 scratch block, your block published under an id of its own that no app uses
 yet. A subscribe takes a block's current release, so a scratch version of your
 own block would reach every app that upgrades. The steps below use the tools of
-mitstack's MCP server, which the next section explains how to reach:
+mitstack's MCP server, and [Starting the sender](#starting-the-sender) explains
+how to reach it:
 
 1. Create the scratch block with the tool `create_block`, giving it an `id` of
    its own, and push your block's code into the repository it answers, with a
@@ -2466,8 +2467,9 @@ block lists each host it calls in full.
 
 ### What the block does
 
-Your operator calls `egressforward.Start` once, at the top of `main`, before
-it makes any call out:
+An operator that starts through `operator.Main` makes no call of its own here,
+since `operator.Main` starts the forwarder. Any other operator calls
+`egressforward.Start` once, at the top of `main`, before it makes any call out:
 
 ```go
 if _, err := egressforward.Start(ctx, log.Default()); err != nil {
