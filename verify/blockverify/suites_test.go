@@ -124,10 +124,12 @@ func TestTrustPlumbingSuite(t *testing.T) {
 			dir: githubBlock("github.go", "github-through-ghapi-base.go"), status: "pass", detail: []string{"ghapi"}},
 		{name: "a GitHub-consuming module that resolves its base through ghapi.BaseFromEnv passes",
 			dir: githubBlock("github.go", "github-through-ghapi-base-from-env.go"), status: "pass", detail: []string{"ghapi"}},
+		{name: "a GitHub-consuming module that takes its client from ghapi.Connector passes",
+			dir: githubBlock("github.go", "github-through-ghapi-connector.go"), status: "pass", detail: []string{"ghapi in github.go"}},
 		{name: "a urlguard.go module that returns the allowlist entry passes",
 			dir: githubBlock("urlguard.go", "urlguard-allowlist.go"), status: "pass", detail: []string{"urlguard.go"}},
 		{name: "a module that reads the GitHub token, and the owner through the kit's helper, with neither urlguard.go nor ghapi.Base fails",
-			dir: githubBlock("github.go", "github-token-unguarded.go"), status: "fail", detail: []string{"ghapi.Base"}},
+			dir: githubBlock("github.go", "github-token-unguarded.go"), status: "fail", detail: []string{"ghapi.Base", "ghapi.Connector"}},
 		{name: "a module that reads the GitHub instance with neither urlguard.go nor ghapi fails",
 			dir: githubBlock("github.go", "github-instance-unguarded.go"), status: "fail", detail: []string{"ghapi.Base"}},
 		{name: "a module that names the GitHub API host with neither urlguard.go nor ghapi fails",
@@ -162,6 +164,13 @@ func TestTrustPlumbingSuite(t *testing.T) {
 			dir:    then(fullBlock(importingKit("kit-dial-base-from-the-request.go")), inAGoWorkspace),
 			status: "fail", detail: []string{fixtureKitPackage + "/repository.go:6", "clusterrepo.Dial", "ghapi.Base"}},
 	})
+}
+
+func TestTheKitsDockerHostHelperPassesTheRuleItsImportersAreHeldTo(t *testing.T) {
+	detail, ok := checkGitHubBaseAllowlist("../../helpers/dockerhost")
+	if !ok || !strings.Contains(detail, "ghapi") {
+		t.Errorf("every block that imports the helper fails trust-plumbing: %q", detail)
+	}
 }
 
 // handlerImportCases reads the shared set in ../internal/kitbinding/testdata/handler-import, whose comment opens with the verdict.
