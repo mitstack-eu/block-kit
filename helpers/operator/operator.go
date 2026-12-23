@@ -16,7 +16,6 @@ import (
 
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/egressforward"
-	"github.com/mitstack-eu/block-kit/helpers/healthz"
 	"github.com/mitstack-eu/block-kit/helpers/sender"
 	"github.com/mitstack-eu/block-kit/webhook"
 )
@@ -98,6 +97,7 @@ func routes(h *handler.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hook", h.Serve)
 	mux.HandleFunc("/logs", h.Serve)
-	mux.Handle(healthz.Path, healthz.Handler())
+	// The kit's module requires none nested in it, so this answers as helpers/healthz does without importing it.
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return mux
 }

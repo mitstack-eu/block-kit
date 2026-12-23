@@ -8,24 +8,17 @@ too.
 
 ## Testing the kit
 
-The kit's `go.mod` requires three modules beside the standard library:
-
-- `golang.org/x/crypto`, the Go team's own, whose ChaCha20-Poly1305
-  `helpers/age` seals a snapshot with, because hand-written cryptography is a
-  security risk. It builds on `golang.org/x/sys`, which `go.mod` lists as an
-  indirect requirement.
-- `golang.org/x/net`, the Go team's own, for its copy of the Public Suffix
-  List.
-- `github.com/mitstack-eu/block-kit/helpers/healthz`, the kit's own health
-  handler, which brings in nothing else. `helpers/operator` serves the release
-  of it that `go.mod` pins, so after a change to the health handler raise that
-  pin once its new tag is out.
-
-No other dependency is ever added to it. The Robot rescue system's SSH session sits in a Go module of its own,
+The kit's module is stdlib-only, with one exception. Its `go.mod` requires
+`golang.org/x/crypto`, whose ChaCha20-Poly1305 `helpers/age` seals a snapshot
+with, because hand-written cryptography is a security risk and this library is
+the Go team's own. That module builds on `golang.org/x/sys`, which `go.mod`
+lists as an indirect requirement. No other third-party dependency is ever
+added to it. The Robot
+rescue system's SSH session sits in a Go module of its own,
 `capabilities/hetzner/robot/rescuessh`, with its own `golang.org/x/crypto`
 requirement. The read-only S3 lister sits in another, `capabilities/s3store`,
-with its own requirement on the AWS SDK for Go's S3 client. That SDK is
-another dependency exception, which `CLAUDE.md` names, and
+with its own requirement on the AWS SDK for Go's S3 client. That SDK is the
+kit's second dependency exception, which `CLAUDE.md` names, and
 [helpers.md](helpers.md#listing-what-an-s3-compatible-bucket-holds) describes
 what it does. From the repository's root:
 
@@ -349,7 +342,9 @@ cannot pass with no check run on it.
 The names a copy, its cluster and the guard share sit in `helpers/egressnames`,
 a package of the kit's main module. Every kit tag carries them, so they need
 no release of their own and no kit tag waits on one. A test in `scripts/`
-fails when the kit's `go.mod` requires a module nested in the kit.
+fails when the kit's `go.mod` requires a module nested in the kit. That is why
+`helpers/operator` answers `/healthz` itself, with the same status and body as
+the healthz module, so a change to that answer belongs in both.
 
 The rescuessh module is released by its own tags, such as
 `capabilities/hetzner/robot/rescuessh/v0.1.0`, the form Go resolves for a

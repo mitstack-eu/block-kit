@@ -34,7 +34,7 @@ func Read(packed []byte, each func(header *tar.Header, content io.Reader) error)
 	return err
 }
 
-// readEntries counts each entry's own size too, since the tar reader fills a sparse entry's holes itself and they never pass through the unzipped stream.
+// readEntries counts each entry's own size too, since the tar reader fills a sparse entry's holes itself and they never pass through the unzipped stream, and refuses a size below zero, which that reader lets through on a folder or a link and which would give room back.
 func readEntries(entries *tar.Reader, each func(header *tar.Header, content io.Reader) error) error {
 	room := int64(MaxUnpacked)
 	for {
@@ -44,6 +44,8 @@ func readEntries(entries *tar.Reader, each func(header *tar.Header, content io.R
 			return nil
 		case err != nil:
 			return fmt.Errorf("archive: %w", err)
+		case header.Size < 0:
+			return fmt.Errorf("archive: %w", tar.ErrHeader)
 		case header.Size > room:
 			return ErrTooLarge
 		}
