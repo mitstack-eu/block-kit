@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +344,9 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			if wrote != tc.changes {
 				t.Errorf("the Propose after the read wrote %v; want %v, as the read said", wrote, tc.changes)
 			}
+			if failed := strings.Contains(state.WaitsOn, " failed"); state.CheckFailed != failed {
+				t.Errorf("ReadProposal = %+v; want CheckFailed %v, as its wait says", state, failed)
+			}
 			if tc.waitsOn == nil && state.WaitsOn != "" {
 				t.Errorf("ReadProposal waits on %q; want no wait, since a Propose would not only wait", state.WaitsOn)
 			}
@@ -354,6 +358,29 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestRequiredChecks_NamesEachCheckTheProtectionAndTheRulesetsRequireOnce(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+	none, noneErr := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+	f.RequireCheck("managed-ci")
+	f.RequireCheckByRuleset("lint")
+	f.RequireCheckByRuleset("managed-ci")
+
+	got, err := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+	f.Answer(http.MethodGet, "/repos/"+repo+"/rules/branches/main", http.StatusForbidden)
+	_, refused := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+
+	if noneErr != nil || len(none) != 0 {
+		t.Errorf("RequiredChecks of a main that requires none = %q, %v; want none", none, noneErr)
+	}
+	if want := []string{"lint", "managed-ci"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("RequiredChecks = %q, %v; want %q", got, err, want)
+	}
+	if refused == nil || !strings.Contains(refused.Error(), "/rules/branches/main") {
+		t.Errorf("RequiredChecks with the rulesets refused = %v; want an error naming that read, since a check may be missing from the list", refused)
 	}
 }
 
