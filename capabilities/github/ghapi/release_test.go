@@ -5,6 +5,7 @@ package ghapi_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +71,8 @@ func TestReadReleaseAsset(t *testing.T) {
 			call:   read(64), want: "", err: errAny, errHas: "longer than 64 bytes", requests: []string{asset}},
 		{name: "ReadReleaseAsset names an asset GitHub does not show as a missing asset, which a missing repository is not",
 			call: read(1 << 20), want: "", err: ghapi.ErrAssetNotFound, requests: []string{asset}},
+		{name: "ReadReleaseAsset keeps GitHub's message after a redirect on its own host, as a renamed repository's is", headers: redirect, routes: map[string][]reply{asset: {{status: http.StatusMovedPermanently}}, download: {{http.StatusForbidden, `{"message":"no access"}`}}},
+			call: read(1 << 20), want: "", err: errAny, errHas: "returned 403: no access", refused: true, requests: []string{asset, download}},
 		{name: "ReadReleaseAsset leaves a server error retryable", routes: map[string][]reply{asset: {{http.StatusServiceUnavailable, `{"message":"unavailable for {auth}"}`}}},
 			call: read(1 << 20), want: "", err: errAny, errHas: "returned 503", retryable: true, requests: []string{asset}},
 	})
@@ -111,20 +114,31 @@ func TestActionsAccess(t *testing.T) {
 
 func TestReadReleaseAsset_NoErrorNamesTheSignedAddressGitHubRedirectsTo(t *testing.T) {
 	asset := widget + "/releases/assets/7"
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, r.URL.String(), http.StatusForbidden) }))
-	t.Cleanup(refusing.Close)
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
+	refusing := serve(t, &fakeGitHub{fallback: &reply{http.StatusForbidden, "no match for /signed-files?sig=made-up"}})
 	for host, want := range map[string]string{
-		gone.URL:                        "github GET " + asset + " unreachable: dial tcp",
+		"http://127.0.0.1:0":            "github GET " + asset + " unreachable: dial tcp",
 		"https://downloads.example/%zz": "github GET " + asset + " unreachable: GitHub redirected to an address that does not parse",
-		refusing.URL:                    "refused:github-refused: github GET " + asset + " returned 403",
+		refusing.Base:                   "refused:github-refused: github GET " + asset + " returned 403",
 	} {
 		location := map[string]http.Header{get(asset): {"Location": {host + "/signed-files?sig=made-up"}}}
 		c := serve(t, &fakeGitHub{routes: map[string][]reply{get(asset): {{status: http.StatusFound}}}, headers: location})
-		_, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20)
-		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "signed-files") || strings.Contains(err.Error(), "made-up") {
+		if _, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "signed-files") || strings.Contains(err.Error(), "made-up") {
 			t.Errorf("a download redirected to %s = %v; want %q, and neither the path nor the query of that address", host, err, want)
+		}
+	}
+}
+
+type refusedAs struct{ sent *http.Request }
+
+func (r refusedAs) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"message":"no access"}`)), Request: r.sent}, nil
+}
+
+func TestReadReleaseAsset_ARefusalNoRedirectLedToKeepsItsMessageWhateverRequestTheTransportNames(t *testing.T) {
+	for _, sent := range []*http.Request{nil, httptest.NewRequest(http.MethodGet, "https://rewritten.example/", nil)} {
+		c := ghapi.NewClient("https://github.example", token, &http.Client{Transport: refusedAs{sent}})
+		if _, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.Contains(err.Error(), "returned 403: no access") {
+			t.Errorf("a refusal without a redirect = %v; want GitHub's own message", err)
 		}
 	}
 }
