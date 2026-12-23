@@ -222,6 +222,17 @@
       "type": "string",
       "description": "The consuming app that owns the subscription (m-7). Additive: operators that predate app-ownership simply ignore it."
     },
+    "holder": {
+      "type": "object",
+      "description": "Whom the subscription's stack belongs to. Omitted when the platform names none.",
+      "additionalProperties": true,
+      "required": ["id", "name", "purpose"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "description": "The id an operator files what it makes under."},
+        "name": {"type": "string", "minLength": 1, "description": "The name people know the holder by."},
+        "purpose": {"type": "string", "minLength": 1, "description": "The platform's word for what the holder is for. The contract lists no values, so an operator accepts a word it does not know."}
+      }
+    },
     "params": {
       "type": "object",
       "description": "Manifest-declared, non-secret param values, resolved server-side.",

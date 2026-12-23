@@ -135,6 +135,7 @@ and `d.Instances` read the same on every call.
 | Field | What it holds |
 |---|---|
 | `SubscriptionID`, `BlockID`, `BlockVersion`, `OrgID`, `AppID` | Which subscription, block version, org and app the call is for |
+| `Holder` | Whom the subscription's stack belongs to, as a `contract.Holder` with an `ID`, a `Name` and a `Purpose`, nil when the platform sent none. [The holder of a stack](#the-holder-of-a-stack) explains it |
 | `Instances` | Each connection's settings and endpoint, keyed by the connection's name, such as the AWS region a block works in |
 | `Secrets` | Each connection's secrets, keyed by the connection's name, as in `d.Secrets["hetzner"]["api_token"]` |
 | `SecretInputs`, `AppSecrets` | The values of the secret inputs the block's types declare, and every secret the app holds when the manifest sets `receivesAppSecrets` |
@@ -172,6 +173,24 @@ The platform does that when it moves an app to another stack and restores a
 snapshot into the new subscription. A block may replace a stateful resource,
 one that holds data, only when `NeverActive` is `true`, and anything else,
 including a request without the field, reads as `false`.
+
+### The holder of a stack
+
+A subscription can sit in a stack, a set of blocks subscribed to together, and
+a stack belongs to a holder, such as an app. `d.Holder` names that holder, so
+you can file what you make under its `ID`. The request carries it like this:
+
+```json
+"holder": {"id": "app_webapp01", "name": "myapp", "purpose": "app"}
+```
+
+`Purpose` is the platform's own word for what the holder is for. You can put it
+in a label or a log line. The kit hands it on as sent and keeps no list of such
+words, so accept one you do not know. A holder lacking any of the three is
+refused as `malformed-request`.
+
+The platform may send no holder, and an older platform never does. Check
+`d.Holder` for nil before you read it.
 
 ### A validate that must write nothing
 

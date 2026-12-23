@@ -32,6 +32,13 @@ type CloudIdentity struct {
 	AccountRef       string `json:"accountRef,omitempty"`
 }
 
+// Holder is whom the subscription's stack belongs to, and its Purpose has no fixed list of values, so accept a word you do not know.
+type Holder struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Purpose string `json:"purpose"`
+}
+
 type EventsCallback struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
@@ -46,6 +53,7 @@ type Request struct {
 	BlockVersion     string                         `json:"blockVersion"`
 	OrgID            string                         `json:"orgId"`
 	AppID            string                         `json:"appId"`
+	Holder           *Holder                        `json:"holder,omitempty"`
 	Params           map[string]string              `json:"params"`
 	Instances        map[string]InstanceConfig      `json:"instances,omitempty"`
 	Secrets          map[string]map[string]string   `json:"secrets,omitempty"`
@@ -342,6 +350,7 @@ type Identity struct {
 // Desired's Instances reach a block through the embedded Identity, so d.Instances in Ensure is the same map Delete and each observer's ResourceRef are handed. VerbAt is the request's settlesAt when set, else its createdAt. ReadOnly is true on a validate that settles no verb, which must write nothing.
 type Desired struct {
 	Identity
+	Holder *Holder
 
 	Params       map[string]string
 	SecretInputs map[string]string
@@ -443,6 +452,14 @@ func requiredRequestFields(r Request) []requiredField {
 			requiredField{"cloudIdentity.provider", ci.Provider != ""},
 			requiredField{"cloudIdentity.roleArn", ci.RoleARN != ""},
 			requiredField{"cloudIdentity.webIdentityToken", ci.WebIdentityToken != ""},
+		)
+	}
+
+	if h := r.Holder; h != nil {
+		fields = append(fields,
+			requiredField{"holder.id", h.ID != ""},
+			requiredField{"holder.name", h.Name != ""},
+			requiredField{"holder.purpose", h.Purpose != ""},
 		)
 	}
 
@@ -652,6 +669,7 @@ func (r Request) Identity() Identity {
 func (r Request) Desired() Desired {
 	return Desired{
 		Identity:              r.Identity(),
+		Holder:                r.Holder,
 		Params:                r.Params,
 		SecretInputs:          r.SecretInputs,
 		AppSecrets:            r.AppSecrets,
