@@ -127,6 +127,9 @@ on:
       base-images:
         description: 'The base images each image built on, as {"<name>": [{"reference", "digest"}]}'
         value: ${{ jobs.image.outputs.base-images }}
+      stored-digests:
+        description: 'The sha256 of each file the image job stored, as {"<name>": {"image": "sha256:...", "sbom": "sha256:..."}}, with no image for one whose tarball is not saved'
+        value: ${{ jobs.image.outputs.stored-digests }}
       gates:
         description: 'Each gate''s result and the report''s verdict, as {"gates": {..}, "verdict": "pass"|"fail"}'
         value: ${{ jobs.report.outputs.gates }}
@@ -387,6 +390,7 @@ jobs:
       packages: read # an image may build on a private package the caller publishes
     outputs:
       base-images: ${{ steps.images.outputs.base-images }}
+      stored-digests: ${{ steps.images.outputs.stored-digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.repository == ''
@@ -458,10 +462,21 @@ jobs:
             echo "FAIL: the images input names a prebuilt image for ${prebuilt}; the template builds each image from the commit and takes no image key"
             exit 1
           fi
-          status=0
+          status=0 stored='{}'
           while IFS= read -r spec; do
-            [ -z "$spec" ] || bash "$RUNNER_TEMP/block-kit/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/images" || status=1
+            [ -n "$spec" ] || continue
+            bash "$RUNNER_TEMP/block-kit/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/images" || status=1
+            # Read before the next image's extra check runs, since that is caller code that could change the file.
+            record="$RUNNER_TEMP/images/$(jq -r '.name? // ""' <<<"$spec").stored-digests.json"
+            [ -f "$record" ] || continue
+            if merged=$(jq -c --slurpfile r "$record" '. + $r[0]' <<<"$stored"); then
+              stored=$merged
+            else
+              echo "FAIL: the stored digests in $record could not be read"
+              status=1
+            fi
           done <<<"$specs"
+          echo "stored-digests=$stored" >> "$GITHUB_OUTPUT"
           base='{}'
           for file in "$RUNNER_TEMP"/images/*.base-images.json; do
             [ -f "$file" ] || continue
@@ -540,6 +555,7 @@ jobs:
           IDENTITY: ${{ github.server_url }}/${{ job.workflow_ref }}
           COMMIT: ${{ needs.source.outputs.commit }}
           PRIVATE_IMAGES: ${{ inputs.private-images }}
+          STORED_DIGESTS: ${{ needs.image.outputs.stored-digests }}
         run: bash scripts/push-images.sh "$RUNNER_TEMP/images" "$REGISTRY" "$LOGIN" "$COMMIT" "$IDENTITY"
 
   # The signing token sits in a job that checks out only the kit and downloads nothing, so no caller code
@@ -605,6 +621,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           IMAGES: ${{ inputs.images }}
           DIGESTS: ${{ needs.push.outputs.digests }}
+          STORED_DIGESTS: ${{ needs.image.outputs.stored-digests }}
           REPOSITORY: ${{ needs.source.outputs.repository || github.repository }}
           COMMIT: ${{ needs.source.outputs.commit || (inputs.repository == '' && inputs.ref == '' && github.sha || '') }}
         run: |
@@ -616,6 +633,12 @@ jobs:
             '[.[] | {name, digest: ($d[.name] // "" | sub("^[^@]*@"; "")), sbom: (.name + ".cdx.json")}]' <<<"$IMAGES")
           expect=govulncheck,gitleaks,osv-scanner,trivy-config,semgrep,zizmor
           [ "$images" = "[]" ] || expect="$expect,trivy-image"
+          # download-artifact gives each artifact its own folder, but unpacks one that is the run's only match at the root.
+          stored="$RUNNER_TEMP/findings/findings-trivy-image"
+          [ -d "$stored" ] || [ "$images" = "[]" ] || stored="$RUNNER_TEMP/findings"
+          . scripts/template-lib.sh
+          # A failing gate, since the report must still be written with every finding.
+          compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || gates=$(jq -c '. + {"stored-sboms": "failure"}' <<<"$gates")
           go run ./security/securitygate report -findings "$RUNNER_TEMP/findings" -tools security/tools.pin \
             -gates "$gates" -images "$images" -expect "$expect" -repository "$REPOSITORY" -commit "$COMMIT" \
             -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # template-lib.sh holds what every gate script of the Go CI template shares: the kit's own root, the pinned
-# tools it lists in security/tools.pin, and securitygate, which judges each report.
+# tools it lists in security/tools.pin, securitygate, which judges each report, and the comparison of a stored
+# file with the digest the image job reported for it.
 #
 # Usage: source this file from a script in the kit's scripts/ directory, then
 #   bin=$(template_tool <name>)
 #   securitygate judge -tool <scanner> -report <file> -out <findings.json> ...
+#   compare_stored <stored-digests output> <image|sbom> <folder> <suffix>
 # It runs on Linux alone, since securitygate runs from /proc.
 #
 # Why this exists. Each gate reads its config and pins from the kit it runs from, never from the scanned
-# repository, and judges its report by the one stop rule securitygate holds.
+# repository, and judges its report by the one stop rule securitygate holds. A job that reads a file another
+# job stored proves it is the same file by one comparison.
 
 TEMPLATE_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly TEMPLATE_KIT
@@ -131,6 +134,54 @@ go_modules() {
         ;;
     esac
   done
+}
+
+# file_digest prints a file's sha256 as sha256:<hex>, and fails when the file cannot be read.
+file_digest() {
+  local sum
+  sum=$(sha256sum < "$1") || return 1
+  sum=${sum%% *}
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] && printf 'sha256:%s' "$sum"
+}
+
+# compare_stored compares each file under <folder> ending in <suffix> with the digest the image job's
+# stored-digests output reports for it, naming both. A digest that differs, a file with no digest and a digest
+# with no file each fail it, and it deletes the file it refuses, so no later step stores or pushes that file.
+compare_stored() {
+  local reported="$1" key="$2" folder="${3%/}" suffix="$4" lines name path file digest expected status=0 files=()
+  local -A want=() found=()
+  [ -n "$reported" ] || reported='{}'
+  if ! lines=$(jq -r --arg key "$key" 'to_entries[] | select(.value[$key]) | "\(.key) \(.value[$key])"' <<<"$reported"); then
+    echo "FAIL: the digests the image job reported cannot be read, so every stored $key is refused"
+    lines=""
+    status=1
+  fi
+  while read -r name digest; do
+    [ -z "$name" ] || want[$name$suffix]=$digest
+  done <<<"$lines"
+  if [ -d "$folder" ] && ! { mapfile -d '' files < <(find "$folder" ! -type d -name "*$suffix" -print0) && wait "$!"; }; then
+    echo "FAIL: the files stored in $folder cannot be listed"
+    status=1
+  fi
+  for file in "${files[@]}"; do
+    path=${file#"$folder"/}
+    found[$path]=1
+    expected=${want[$path]:-none}
+    digest=$(file_digest "$file") || digest=unreadable
+    if [ "$digest" = "$expected" ]; then
+      echo "ok: ${path%"$suffix"}: the stored $key is $digest, as the image job reported"
+    else
+      echo "FAIL: ${path%"$suffix"}: the stored $key is $digest and the image job reported $expected, so it is refused"
+      rm -f "$file"
+      status=1
+    fi
+  done
+  for path in "${!want[@]}"; do
+    [ -z "${found[$path]:-}" ] || continue
+    echo "FAIL: ${path%"$suffix"}: no $key is stored, and the image job reported ${want[$path]}"
+    status=1
+  done
+  return "$status"
 }
 
 # known_login refuses a login method the template does not list, since each listed one uses a short-lived
