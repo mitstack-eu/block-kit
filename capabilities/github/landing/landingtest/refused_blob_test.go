@@ -127,15 +127,18 @@ func TestCommits_ATreeRefusedAfterAnotherCommitLandedSinceItsUploadStillWaits(t 
 
 func TestCommits_ACommitWaitsThoughAnotherSpentItsWaitsAndNeverRanAgain(t *testing.T) {
 	h := newHost(t)
+	wait := new(handler.Waiting)
 	for range 2 {
 		h.refused = "abandoned\n"
-		_ = h.commit(t, "abandoned.yaml", h.refused)
+		if err := h.commit(t, "abandoned.yaml", h.refused); !errors.As(err, &wait) {
+			t.Fatalf("the abandoned commit = %v; want a handler.Waiting", err)
+		}
 	}
 	h.refused = "later\n"
 
 	err := h.commit(t, "later.yaml", h.refused)
 
-	if wait := new(handler.Waiting); !errors.As(err, &wait) {
+	if !errors.As(err, &wait) {
 		t.Errorf("the first run of a commit after another left its two waits spent = %v; want a handler.Waiting", err)
 	}
 }
