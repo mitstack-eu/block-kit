@@ -5,7 +5,10 @@ package ghapi_test
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -104,6 +107,35 @@ func TestActionsAccess(t *testing.T) {
 		{name: "SetActionsAccess refuses enterprise, which GitHub's reference does not list, before any request",
 			call: set("enterprise"), want: nil, err: errAny, errHas: `"enterprise"`},
 	})
+}
+
+func TestReadReleaseAsset_NoErrorNamesTheSignedAddressGitHubRedirectsTo(t *testing.T) {
+	asset := widget + "/releases/assets/7"
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, r.URL.String(), http.StatusForbidden) }))
+	t.Cleanup(refusing.Close)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	for host, want := range map[string]string{
+		gone.URL:                        "github GET " + asset + " unreachable: dial tcp",
+		"https://downloads.example/%zz": "github GET " + asset + " unreachable: GitHub redirected to an address that does not parse",
+		refusing.URL:                    "refused:github-refused: github GET " + asset + " returned 403",
+	} {
+		location := map[string]http.Header{get(asset): {"Location": {host + "/signed-files?sig=made-up"}}}
+		c := serve(t, &fakeGitHub{routes: map[string][]reply{get(asset): {{status: http.StatusFound}}}, headers: location})
+		_, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "signed-files") || strings.Contains(err.Error(), "made-up") {
+			t.Errorf("a download redirected to %s = %v; want %q, and neither the path nor the query of that address", host, err, want)
+		}
+	}
+}
+
+func TestSendError_KeepsTheCauseACallerMatchesWithoutTheAddress(t *testing.T) {
+	for _, cause := range []error{&ghapi.RateLimited{}, context.DeadlineExceeded, context.Canceled, &net.OpError{Op: "dial", Err: errors.New("connection refused")}} {
+		err := ghapi.SendError(http.MethodGet, widget, &url.Error{Op: "Get", URL: "https://downloads.example/signed-files?sig=made-up", Err: cause})
+		if !errors.Is(err, cause) || !strings.HasSuffix(err.Error(), ": "+cause.Error()) || strings.Contains(err.Error(), "downloads.example") {
+			t.Errorf("SendError = %v; want it to wrap and end on %q, without the address", err, cause)
+		}
+	}
 }
 
 func TestReadReleaseAsset_AMissingAssetIsNoMissingRepository(t *testing.T) {

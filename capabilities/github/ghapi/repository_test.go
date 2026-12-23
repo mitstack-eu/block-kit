@@ -3,6 +3,7 @@ package ghapi_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -40,6 +41,10 @@ func TestReadRepository_AnswersTheNameVisibilityAndDefaultBranchGitHubGives(t *t
 			err:      ghapi.ErrRepoNotFound,
 			requests: []string{get(widget)},
 		},
+		{name: "a refusal after a renamed repository's redirect keeps GitHub's message", headers: map[string]http.Header{get(widget): {"Location": {"/repositories/1"}}},
+			routes: map[string][]reply{get(widget): {{status: http.StatusMovedPermanently}}, get("/repositories/1"): {{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`}}},
+			call:   func(c *ghapi.Client) (any, error) { return c.ReadRepository(context.Background(), "acme/widget") }, want: ghapi.Repository{},
+			err: errAny, errHas: "returned 403: Resource not accessible by integration", refused: true, requests: []string{get(widget), get("/repositories/1")}},
 		{
 			name:     "a name that is no owner/name is refused before any request",
 			call:     func(c *ghapi.Client) (any, error) { return c.ReadRepository(context.Background(), "../widget") },
