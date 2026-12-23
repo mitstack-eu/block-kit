@@ -53,8 +53,25 @@ func (c *Client) HTTPClient() *http.Client {
 	return &held
 }
 
-// SendError wraps the error of a call on method and path that got no answer, naming a rate-limit hold as one rather than as GitHub unreachable.
+var errUnparsableRedirect = errors.New("GitHub redirected to an address that does not parse")
+
+// unparsableRedirect opens net/http's untyped error for a Location header it cannot parse, which quotes that address whole.
+const unparsableRedirect = "failed to parse Location header"
+
+// withoutAddress returns the cause beneath net/http's error, whose text names the address a redirect ended on, since GitHub signs a download's address and anyone holding it can read the file.
+func withoutAddress(err error) error {
+	for named := new(url.Error); errors.As(err, &named); {
+		err = named.Err
+	}
+	if strings.HasPrefix(err.Error(), unparsableRedirect) {
+		return errUnparsableRedirect
+	}
+	return err
+}
+
+// SendError wraps the cause of a call on method and path that got no answer, naming a rate-limit hold as one rather than as GitHub unreachable, and never the path or query of the address a redirect ended on.
 func SendError(method, path string, err error) error {
+	err = withoutAddress(err)
 	if errors.Is(err, ErrRateLimited) {
 		return fmt.Errorf("ghapi: %s %s: %w", method, path, err)
 	}
