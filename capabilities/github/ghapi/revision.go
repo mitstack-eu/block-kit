@@ -546,16 +546,20 @@ func (c *Client) getAccepting(ctx context.Context, path, accept string, limit in
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("ghapi: %w", err)
 	}
-	if host := answeringHost(resp, req); resp.StatusCode != http.StatusOK && host != req.URL.Host {
+	if host := redirectedHost(resp); resp.StatusCode != http.StatusOK && host != "" {
 		raw = []byte("the text " + host + " answered is left out, since it can repeat the signed address of the download")
 	}
 	return resp.StatusCode, raw, resp.Header, nil
 }
 
-// answeringHost is the host a redirect of req ended on, or req's own when resp carries no request, as from a transport a test supplies.
-func answeringHost(resp *http.Response, req *http.Request) string {
-	if resp.Request == nil {
-		return req.URL.Host
+// redirectedHost is the host resp came from when a redirect led there from another host, else empty, and it compares the hosts that answered because a transport may rewrite the one the client named or name no request at all.
+func redirectedHost(resp *http.Response) string {
+	first := resp.Request
+	for first != nil && first.Response != nil {
+		first = first.Response.Request
+	}
+	if first == nil || first.URL.Host == resp.Request.URL.Host {
+		return ""
 	}
 	return resp.Request.URL.Host
 }
