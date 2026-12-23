@@ -2445,10 +2445,11 @@ err := archive.Read(packed, func(header *tar.Header, content io.Reader) error {
 `Read` writes nothing to disk, so a hostile path in an archive reaches no file
 unless your block writes it. Check each name yourself before you use it as a
 path. A small archive can unpack to a huge one, so `Read` stops with
-`archive.ErrTooLarge` once the content passes `archive.MaxUnpacked`, 64 MiB.
-Skipped entries count, and so do the holes of a sparse entry, a file whose empty
-stretches the archive only describes. `Read` puts no limit on `packed`, so give
-the download itself the limit `archive.MaxPacked`, 32 MiB.
+`archive.ErrTooLarge` once the unpacked archive passes `archive.MaxUnpacked`,
+64 MiB. Skipped entries and the tar's own headers count, and so do the holes of
+a sparse entry, a file whose empty stretches the archive only describes. `Read`
+puts no limit on `packed`, so give the download itself the limit
+`archive.MaxPacked`, 32 MiB.
 
 An archive cut short or damaged on the way fails too, and its checksum is only
 read at the very end. So use nothing you collected when `Read` returns an
@@ -3674,8 +3675,8 @@ does not trust with the class `untrusted-api-base`. It sends nothing itself.
 Keep one `Connector` for the whole process, so every request shares its
 `Holds`, the record of the tokens GitHub has rate-limited. An observer built
 with `landing.Observer` can use the same connector, because `github.Client`
-fits its `Client` field. A test sets `NewClient` to reach its fake in place of
-GitHub.
+fits its `Client` field. A test sets the connector's `NewClient` field to reach
+its fake in place of GitHub.
 
 `SetActionsSecrets(ctx, repo, secrets)` writes each secret in the map to the
 repository's GitHub Actions, where `repo` is `owner/name`. The token needs

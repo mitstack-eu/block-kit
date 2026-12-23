@@ -23,7 +23,6 @@ import (
 const (
 	listenSetting     = "LISTEN_ADDR"
 	defaultListen     = ":8080"
-	logBufferLines    = 500
 	readHeaderTimeout = 10 * time.Second
 	// stopLimit stays under the 30 seconds Kubernetes waits after SIGTERM before it kills the pod.
 	stopLimit = 25 * time.Second
@@ -35,7 +34,7 @@ type NewConfig func(jwksURL string, logs *webhook.LogBuffer) (handler.Config, er
 // Main serves the operator newConfig configures until SIGTERM or an interrupt, lets the calls under way finish, and exits 1 naming whatever keeps it from serving.
 func Main(newConfig NewConfig) {
 	// GET /logs answers only what passes through the standard logger.
-	logs := webhook.NewLogBuffer(logBufferLines)
+	logs := webhook.NewLogBuffer(webhook.MaxRecentLogLines)
 	log.SetOutput(io.MultiWriter(os.Stderr, logs.Writer()))
 	if err := run(newConfig, logs); err != nil {
 		log.Fatal(err)
