@@ -185,7 +185,7 @@ func TestCommitChanges(t *testing.T) {
 		{name: "a server error echoing the token never carries it", routes: onParent(map[string][]reply{update: {{http.StatusInternalServerError, `{"message":"boom {auth}"}`}}}),
 			call: onto(shaParent, one), want: shaNewCommit, err: errAny, errHas: "returned 500", requests: []string{parentCommit, listing, blobs, trees, commits, update}},
 		{name: "a tree refusal echoing the token never carries it", routes: onParent(map[string][]reply{trees: {{http.StatusUnprocessableEntity, `{"message":"failure for {auth}"}`}}}),
-			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, listing, blobs, trees}},
+			call: onto(shaParent, one), want: "", err: errAny, refused: true, errHas: "returned 422", requests: []string{parentCommit, listing, blobs, trees}},
 		{name: "a blob refusal echoing the token never carries it, and nothing is committed", routes: onParent(map[string][]reply{blobs: {{http.StatusUnprocessableEntity, `{"message":"failure for {auth}"}`}}}),
 			call: onto(shaParent, one), want: "", err: errAny, errHas: "returned 422", requests: []string{parentCommit, listing, blobs}},
 		{name: "a parent with an empty change set returns the parent and posts no tree, no commit and no ref move", routes: onParent(nil),
@@ -752,22 +752,54 @@ func TestCommitChanges_A159FileCommitWhoseCommitRequestFallsPastTheCallsDeadline
 func TestCommitChanges_ATreeGitHubRefusesForGoodIsReportedRefusedOnceItsBlobsWereSentAgain(t *testing.T) {
 	twins := manifestsOf(159)
 	twins["components/twin-a.yaml"], twins["components/twin-b.yaml"] = manifest("twin", 256), manifest("twin", 256)
-	for name, files := range map[string]map[string]string{"200 files": manifestsOf(200), "159 files and two holding the same content": twins} {
-		t.Run(name, func(t *testing.T) {
-			routes := firstCommitRoutes()
-			routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"tree.path contains a malformed path component"}`}}
-			clock := &fakeClock{now: time.Now()}
-			c := pacedOn(serve(t, &fakeGitHub{routes: routes}), clock)
+	for name, files := range map[string]map[string]string{"2 files": manifestsOf(2), "200 files": manifestsOf(200), "159 files and two holding the same content": twins} {
+		for _, refusal := range []string{"tree.path contains a malformed path component", "tree.sha " + blobSHA(files[slices.Max(slices.Collect(maps.Keys(files)))]) + " is not a valid blob"} {
+			t.Run(name+" "+refusal, func(t *testing.T) {
+				f := &fakeGitHub{routes: firstCommitRoutes()}
+				f.routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"` + refusal + `"}`}}
+				clock := &fakeClock{now: time.Now()}
+				c := pacedOn(serve(t, f), clock)
 
-			_, err := commitWithinACall(c, clock, files)
-			for run, wait := 1, new(handler.Waiting); run < 8 && errors.As(err, &wait); run++ {
-				_, err = commitWithinACall(c, clock, files)
-			}
+				_, err := commitWithinACall(c, clock, files)
+				for run, wait := 1, new(handler.Waiting); run < 8 && errors.As(err, &wait); run++ {
+					_, err = commitWithinACall(c, clock, files)
+				}
 
-			if refused := new(handler.Refused); !errors.As(err, &refused) {
-				t.Errorf("a commit whose every tree GitHub refuses, run again while it waits, 8 times at most = %v; want GitHub's refusal", err)
-			}
-		})
+				if refused, uploads := new(handler.Refused), len(f.callsTo(post(gitops+"/git/blobs"))); !errors.As(err, &refused) || uploads > 2*len(files) {
+					t.Errorf("a commit whose every tree GitHub refuses, run again while it waits, 8 times at most = %v after %d uploads of %d files; want GitHub's refusal, each file sent twice at most", err, uploads, len(files))
+				}
+			})
+		}
+	}
+}
+
+func TestCommitChanges_ATreeRefusedTwiceForABlobAnEarlierCallUploadedWaitsThenLandsUploadingNothingAgain(t *testing.T) {
+	files := manifestsOf(200)
+	refused := reply{http.StatusUnprocessableEntity, `{"message":"tree.sha ` + blobSHA(files["components/c-000.yaml"]) + ` is not a valid blob"}`}
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	f.routes[post(gitops+"/git/trees")] = []reply{refused, refused, {http.StatusCreated, `{"sha":"` + shaNewTree + `"}`}}
+	clock := &fakeClock{now: time.Now()}
+	c := pacedOn(serve(t, f), clock)
+
+	sha, err := commitWithinACall(c, clock, files)
+	for run, wait := 1, new(handler.Waiting); run < 8 && errors.As(err, &wait); run++ {
+		sha, err = commitWithinACall(c, clock, files)
+	}
+
+	if uploads := len(f.callsTo(post(gitops + "/git/blobs"))); err != nil || sha != shaNewCommit || uploads != len(files) {
+		t.Errorf("a 200-file commit whose uploads span two calls, run again while it waits = %q, %v after %d uploads; want %q after one upload of each file", sha, err, uploads, shaNewCommit)
+	}
+}
+
+func TestCommitChanges_NewContentOnEveryRunWaitsTwiceIsThenReportedRefusedAndMayWaitAgain(t *testing.T) {
+	f := &fakeGitHub{routes: firstCommitRoutes()}
+	c := pacedOn(serve(t, f), &fakeClock{now: paceStart})
+	for _, request := range []string{"backup-1", "backup-2", "backup-3", "backup-4"} {
+		f.routes[post(gitops+"/git/trees")] = []reply{{http.StatusUnprocessableEntity, `{"message":"tree.sha ` + blobSHA(request) + ` is not a valid blob"}`}}
+		_, err := c.CommitChanges(context.Background(), revRepo, "", "ask", changesOf(map[string]string{"request": request}))
+		if refused := new(handler.Refused); errors.As(err, &refused) != (request == "backup-3") {
+			t.Errorf("the commit of %s, its tree refused as each one is = %v; want GitHub's refusal of backup-3 alone and a wait for the others", request, err)
+		}
 	}
 }
 
