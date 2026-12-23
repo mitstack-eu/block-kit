@@ -629,11 +629,13 @@ jobs:
           COMMIT: ${{ needs.source.outputs.commit || (inputs.repository == '' && inputs.ref == '' && github.sha || '') }}
         run: |
           set -uo pipefail
-          mkdir -p "$RUNNER_TEMP/findings"
-          . scripts/template-lib.sh
-          # download-artifact gives each artifact its own folder, but unpacks one that is the run's only match at the root.
           stored="$RUNNER_TEMP/findings/findings-trivy-image" matched=true
-          compgen -G "$RUNNER_TEMP/findings/findings-*/" > /dev/null || [ "$(jq -c . <<<"$IMAGES")" = "[]" ] || stored="$RUNNER_TEMP/findings"
+          mkdir -p "$stored"
+          . scripts/template-lib.sh
+          # download-artifact unpacks an artifact that is the run's only match at the root, not in its own folder.
+          while IFS= read -r name; do
+            [ ! -f "$RUNNER_TEMP/findings/$name.cdx.json" ] || mv "$RUNNER_TEMP/findings/$name.cdx.json" "$stored/" || matched=false
+          done < <(jq -r '.[].name? // empty' <<<"$IMAGES")
           # Compared before any line that can end this step, since the upload below takes every SBOM left here.
           compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || matched=false
           [ -n "$DIGESTS" ] || DIGESTS='{}'
