@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,9 +20,12 @@ import (
 )
 
 // stubTool logs its arguments, answers with the canned report the test left for it, and exits with the code the test chose.
+// As docker it answers for an image's id without logging the call: the id in $STUB_LOG/image.id, which docker tag moves, or sha256:built.
 const stubTool = `#!/usr/bin/env bash
 name=$(basename "$0")
 [ "$name" != docker ] || name=docker-$1
+if [ "$name $2 $3" = "docker-image inspect --format" ]; then cat "$STUB_LOG/image.id" 2>/dev/null || echo sha256:built; exit 0; fi
+[ "$name" != docker-tag ] || echo sha256:moved > "$STUB_LOG/image.id"
 printf '%s\n' "$@" > "$STUB_LOG/$name.args"
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 out="" prev=""
@@ -64,7 +68,7 @@ type gateRun struct {
 	env                   []string
 }
 
-// newGateRun puts a stub of each named tool where the pinned-tool cache or PATH holds it, with a sha256sum that accepts the stubs.
+// newGateRun puts a stub of each named tool where the pinned-tool cache or PATH holds it, with a sha256sum that accepts the stubs and hashes any other file.
 func newGateRun(t *testing.T, repo string, pinned []string, onPath ...string) *gateRun {
 	t.Helper()
 	g := &gateRun{t: t, cache: t.TempDir(), bin: t.TempDir(), log: t.TempDir(), repo: repo}
@@ -79,7 +83,7 @@ func newGateRun(t *testing.T, repo string, pinned []string, onPath ...string) *g
 	for _, name := range onPath {
 		writeFile(t, filepath.Join(g.bin, name), stubTool)
 	}
-	writeFile(t, filepath.Join(g.bin, "sha256sum"), "#!/usr/bin/env bash\ncat >/dev/null\n")
+	writeFile(t, filepath.Join(g.bin, "sha256sum"), hashingSha256sum(t))
 	g.env = []string{"PATH=" + g.bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + g.cache, "STUB_LOG=" + g.log}
 	return g
 }
@@ -116,6 +120,30 @@ func (g *gateRun) calls() string { return readLog(g.t, filepath.Join(g.log, "cal
 func (g *gateRun) run(env []string, args ...string) (string, int) {
 	g.t.Helper()
 	return runBash(g.t, append(slices.Clone(g.env), env...), args...)
+}
+
+func digestOf(content string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content)))
+}
+
+// storedDigests holds, per image name, the digest of each stored file, keyed image and sbom.
+type storedDigests map[string]map[string]string
+
+func (d storedDigests) json() string {
+	raw, _ := json.Marshal(d)
+	return string(raw)
+}
+
+// readDigests returns the digests raw holds, or none when raw is empty.
+func readDigests(t *testing.T, raw string) storedDigests {
+	t.Helper()
+	var d storedDigests
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			t.Fatalf("reading the stored digests %q: %v", raw, err)
+		}
+	}
+	return d
 }
 
 func valueAfter(args []string, flag string) string {
@@ -686,6 +714,9 @@ func TestSignImages_FailsADigestListHoldingAnImageNotNamedByDigest(t *testing.T)
 	wantNaming(t, "sign-images.sh", text, exit, 1, "worker", "ghcr.io/example/worker:latest")
 }
 
+// savedImage is what each docker stub writes as an image's tarball.
+const savedImage = "image\n"
+
 const fixableImage = `{"Results":[{"Target":"app","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"}]}]}`
 
 func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnlyAPassingImageToPush(t *testing.T) {
@@ -694,17 +725,23 @@ func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnl
 		name, spec, report, sbom, check, scanned string
 		exit                                     int
 		naming                                   []string
-		saved                                    bool
+		saved, noID                              bool
 	}{
 		{name: "a clean image with a passing extra check is saved with its SBOM", spec: app, report: clean, sbom: sbom,
-			check: "#!/bin/sh\necho checked \"$1\"\n", naming: []string{"checked block-kit-ci/app:"}, saved: true, scanned: "block-kit-ci/app:"},
+			check: "#!/bin/sh\necho checked \"$1\"\n", naming: []string{"checked block-kit-ci/app:", digestOf(savedImage)}, saved: true, scanned: "block-kit-ci/app:"},
+		{name: "an extra check that points the image's name at another image fails the gate, and nothing is saved", spec: app, report: clean, sbom: sbom,
+			check: "#!/bin/sh\ndocker tag other:latest \"$1\"\n", exit: 1, naming: []string{"sha256:built", "sha256:moved", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
+		{name: "an image whose id cannot be read fails the gate, and nothing is saved", spec: app, report: clean, sbom: sbom, noID: true, exit: 1,
+			naming: []string{"FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
+		{name: "an extra check that changes the SBOM leaves the digest of the one the scan wrote", spec: app, report: clean, sbom: sbom,
+			check: "#!/bin/sh\necho changed > \"$OUT/app.cdx.json\"\n", saved: true, scanned: "block-kit-ci/app:"},
 		{name: "a fixable vulnerability fails the image gate, naming the image", spec: app, report: fixableImage, sbom: `{"bomFormat":"CycloneDX"}`, exit: 1,
 			naming: []string{"CVE-2026-1", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
 		{name: "an extra check exiting non-zero fails the gate", spec: app, report: clean, sbom: `{"bomFormat":"CycloneDX"}`,
 			check: "#!/bin/sh\necho pods refuse it\nexit 4\n", exit: 1, naming: []string{"extra check", "pods refuse it", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
 		{name: "an empty SBOM fails the gate", spec: app, report: clean, exit: 1, naming: []string{"SBOM", "FAIL: app failed the image gates"}, scanned: "block-kit-ci/app:"},
 		{name: "a prebuilt clean image is scanned where it stands and saved", spec: prebuilt, report: clean, sbom: sbom, naming: []string{"ok: app passed every image gate"}, saved: true, scanned: "app:c0ffee"},
-		{name: "a clean image marked push false passes its gates and is not saved", spec: strings.Replace(app, "}", `,"push":false}`, 1), report: clean, sbom: sbom,
+		{name: "a clean image marked push false passes its gates, is not saved and records its SBOM's digest alone", spec: strings.Replace(app, "}", `,"push":false}`, 1), report: clean, sbom: sbom,
 			naming: []string{"ok: app passed every image gate"}, scanned: "block-kit-ci/app:"},
 		{name: "a push key that is no boolean is refused before any build", spec: `{"name":"app","image":"app:c0ffee","push":"no"}`, exit: 2, naming: []string{"push"}},
 		{name: "a prebuilt image reference starting with a dash is refused before any scan", spec: `{"name":"app","image":"-v"}`, exit: 2, naming: []string{"-v"}},
@@ -720,7 +757,10 @@ func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnl
 			g.answer("trivy", c.report, "0")
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), c.sbom)
 			out := t.TempDir()
-			env := []string{}
+			env := []string{"OUT=" + out}
+			if c.noID {
+				writeFile(t, filepath.Join(g.log, "image.id"), "")
+			}
 			if c.check != "" {
 				env = append(env, "EXTRA_CHECK=ci/check.sh")
 			}
@@ -741,6 +781,16 @@ func TestImageGates_BuildsOrTakesTheImageScansOncePassesTheExtraCheckAndSavesOnl
 			}
 			if _, err := os.Stat(filepath.Join(out, "app.tar")); (err == nil) != c.saved {
 				t.Errorf("image tarball saved = %v; want %v", err == nil, c.saved)
+			}
+			var want storedDigests
+			if c.scanned != "" {
+				want = storedDigests{"app": {"sbom": digestOf(c.sbom)}}
+			}
+			if c.saved {
+				want["app"]["image"] = digestOf(savedImage)
+			}
+			if got := readDigests(t, readLog(t, filepath.Join(out, "app.stored-digests.json"))); !reflect.DeepEqual(got, want) {
+				t.Errorf("app.stored-digests.json = %v; want %v, the digest of each file the gate stored", got, want)
 			}
 		})
 	}
@@ -780,7 +830,7 @@ case "$1" in
 esac
 `)
 
-			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app": {"image": digestOf("image")}}.json()},
 				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
@@ -793,6 +843,51 @@ esac
 			}
 			if c.pushed && !strings.Contains(g.calls(), "ghcr.io/example/app:"+commit) {
 				t.Errorf("crane calls do not push ghcr.io/example/app tagged with the full commit:\n%s", g.calls())
+			}
+		})
+	}
+}
+
+func TestPushImages_PushesNothingUnlessEveryTarballHasTheDigestTheImageJobReported(t *testing.T) {
+	const app, worker = "the app image", "the worker image"
+	appImage, workerImage := map[string]string{"image": digestOf(app)}, map[string]string{"image": digestOf(worker)}
+	cases := []struct {
+		name, reported string
+		exit, pushes   int
+		naming         []string
+	}{
+		{"two images stored as the image job reported are both pushed", storedDigests{"app": appImage, "worker": workerImage}.json(), 0, 2, []string{digestOf(app), digestOf(worker)}},
+		{"an image marked push false reports its SBOM's digest alone, and the others are pushed",
+			storedDigests{"app": appImage, "worker": workerImage, "tool": {"sbom": digestOf("sbom")}}.json(), 0, 2, nil},
+		{"one of two stored tarballs changed after the image job, so neither is pushed",
+			storedDigests{"app": appImage, "worker": {"image": digestOf("the scanned image")}}.json(), 1, 0, []string{"FAIL: worker", digestOf(worker), digestOf("the scanned image")}},
+		{"a stored tarball with no reported digest pushes nothing", storedDigests{"app": appImage}.json(), 1, 0, []string{"FAIL: worker", digestOf(worker)}},
+		{"a reported digest with no stored tarball pushes nothing",
+			storedDigests{"app": appImage, "worker": workerImage, "gone": {"image": digestOf("gone")}}.json(), 1, 0, []string{"FAIL: gone", digestOf("gone")}},
+		{"an empty output pushes nothing", "", 1, 0, []string{"FAIL: app", "FAIL: worker"}},
+		{"an output that is no JSON object pushes nothing", `"app"`, 1, 0, []string{"FAIL: app", "FAIL: worker"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			images := t.TempDir()
+			writeFile(t, filepath.Join(images, "app.tar"), app)
+			writeFile(t, filepath.Join(images, "worker.tar"), worker)
+			g := newGateRun(t, "", []string{"crane", "cosign"})
+			g.stub("crane", `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+case "$1" in
+  auth) cat >/dev/null ;;
+  digest) if [ "$2" = --tarball ]; then echo sha256:aaaa; else echo MANIFEST_UNKNOWN >&2; exit 1; fi ;;
+  push) echo "$3@sha256:aaaa" ;;
+esac
+`)
+
+			text, exit := g.run([]string{"STORED_DIGESTS=" + c.reported, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+				"push-images.sh", images, "ghcr.io/example", "github-packages", "c0ffee", "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main")
+
+			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
+			if pushes := strings.Count("\n"+g.calls(), "\npush "); pushes != c.pushes {
+				t.Errorf("crane pushed %d image(s); want %d\n%s", pushes, c.pushes, g.calls())
 			}
 		})
 	}
@@ -1216,9 +1311,10 @@ func TestImageGates_BuildsTheCommitsOwnFilesWithoutTheGitFolderAndStopsWhenItHas
 	}
 }
 
-// dockerStub is a docker that writes the build metadata the test left in $STUB_LOG/metadata.json where docker build is told to, saves an image, and answers the rest by cases.
+// dockerStub is a docker that writes the build metadata the test left in $STUB_LOG/metadata.json where docker build is told to, saves an image, answers for an image's id, and answers the rest by cases.
 func dockerStub(cases string) string {
 	return `#!/usr/bin/env bash
+if [ "$1 $2 $3" = "image inspect --format" ]; then echo sha256:built; exit 0; fi
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 prev=""
 case "$1" in
@@ -1302,7 +1398,7 @@ case "$1" in
 esac
 `)
 
-			text, exit := g.run([]string{"PRIVATE_IMAGES=" + c.private, "BEFORE=" + c.before, "AFTER=" + c.after, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"PRIVATE_IMAGES=" + c.private, "BEFORE=" + c.before, "AFTER=" + c.after, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app-404": {"image": digestOf("image")}}.json()},
 				"push-images.sh", images, "ghcr.io/example", "github-packages", commit, "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main")
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
