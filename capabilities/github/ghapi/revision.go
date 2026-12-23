@@ -263,19 +263,34 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 	return entries, remembered, nil
 }
 
-// postTree uploads remembered blobs again when GitHub refuses a tree naming them, once until a commit is created or a tree refused, since GitHub may no longer hold one, as when the repository was deleted and created again.
+// postTree uploads remembered blobs again when a tree naming them is refused and no wait answers it, once until uploadedBlobs next forgets the repository, since GitHub may no longer hold one, as when the repository was deleted and created again.
 func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
 	at := blobRepo{c.Base, repo}
-	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	sha, err := c.postEntries(ctx, repo, tree)
 	refused := new(handler.Refused)
 	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(at) {
 		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
 			return "", err
 		}
-		sha, err = c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+		sha, err = c.postEntries(ctx, repo, tree)
 	}
 	if errors.As(err, &refused) {
 		uploadedBlobs.forget(at)
+	}
+	return sha, err
+}
+
+// postEntries answers a tree refused over a blob GitHub was sent with a wait while uploadedBlobs allows one, since GitHub can refuse a blob it accepted moments before.
+func (c *Client) postEntries(ctx context.Context, repo string, tree map[string]any) (string, error) {
+	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	refused := new(handler.Refused)
+	if errors.As(err, &refused) && uploadedBlobs.mayWait(blobRepo{c.Base, repo}, refused.Detail) {
+		return "", &handler.Waiting{
+			Detail:  "GitHub refused a blob it had accepted, so the commit runs again in a minute: " + refused.Detail,
+			Redrive: true,
+			// A whole window on, the pace no longer counts any request this run sent.
+			LookAgainAt: c.pace().now().Add(contentWindow),
+		}
 	}
 	return sha, err
 }

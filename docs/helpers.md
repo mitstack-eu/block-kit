@@ -3731,15 +3731,23 @@ the commit again.
 
 The process keeps in memory each blob it uploaded to a repository for a
 commit not yet created, so the next run uploads only the rest. The memory
-lives until GitHub creates the commit, refuses the tree, or answers with the
-parent's own tree. When GitHub refuses a tree naming a remembered blob, the
-method uploads the blobs once more and sends the tree again, since GitHub
-may no longer hold them, as after the repository was deleted and created
-again. The blobs go up again only once before GitHub next creates a commit
-or refuses a tree. When those uploads run past the deadline, a later run
-sends the tree. If GitHub refuses that tree as well, the call answers with
-the refusal. So a tree GitHub refuses for good is reported rather than
-rebuilt on every run.
+lives until GitHub creates the commit, answers with the parent's own tree,
+or refuses a tree and the call answers with that refusal.
+
+GitHub can accept a blob and moments later refuse the tree that names it, as
+`tree.sha 80f2011dfc21e56f5de507151b89fb55c1928936 is not a valid blob`.
+When the process remembers that blob, the call answers a `handler.Waiting`
+that asks for a redrive a minute later. The next run of the same commit then
+sends the tree without uploading anything again. A repository gets two such
+waits for as long as the memory lives.
+
+After those two waits, or when GitHub refuses the tree for another reason,
+the method uploads the remembered blobs once more and sends the tree again.
+GitHub may no longer hold them, as after the repository was deleted and
+created again. When those uploads run past the deadline, a later run sends
+the tree. If GitHub refuses that tree as well, the call answers with the
+refusal. So a tree GitHub refuses for good is reported rather than rebuilt
+on every run.
 
 GitHub can still refuse a request, for example once a token has made 500
 content-creating requests in an hour. The call then fails, and no branch
