@@ -366,9 +366,9 @@ func TestRequiredChecks_NamesEachCheckTheProtectionAndTheRulesetsRequireOnce(t *
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	none, noneErr := landing.RequiredChecks(context.Background(), client(f), repo, "main")
-	f.RequireCheck("managed-ci")
+	f.RequireCheck("unit")
 	f.RequireCheckByRuleset("lint")
-	f.RequireCheckByRuleset("managed-ci")
+	f.RequireCheckByRuleset("unit")
 
 	got, err := landing.RequiredChecks(context.Background(), client(f), repo, "main")
 	f.Answer(http.MethodGet, "/repos/"+repo+"/rules/branches/main", http.StatusForbidden)
@@ -377,7 +377,7 @@ func TestRequiredChecks_NamesEachCheckTheProtectionAndTheRulesetsRequireOnce(t *
 	if noneErr != nil || len(none) != 0 {
 		t.Errorf("RequiredChecks of a main that requires none = %q, %v; want none", none, noneErr)
 	}
-	if want := []string{"lint", "managed-ci"}; err != nil || !slices.Equal(got, want) {
+	if want := []string{"lint", "unit"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("RequiredChecks = %q, %v; want %q", got, err, want)
 	}
 	if refused == nil || !strings.Contains(refused.Error(), "/rules/branches/main") {
@@ -440,9 +440,9 @@ func TestPropose_AMainHeldByARulesetAloneTakesTheFilesWithItsProtectionRefused(t
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/branches/main/protection", http.StatusForbidden)
-	f.RequireCheckByRuleset("managed-ci")
+	f.RequireCheckByRuleset("unit")
 	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1")
-	f.ReportCheck("managed-ci", "success")
+	f.ReportCheck("unit", "success")
 
 	err := propose(f, "COMMIT=1\n")
 
