@@ -117,7 +117,7 @@ func TestRun_NamesWhatKeepsItFromStarting(t *testing.T) {
 	for want, env := range map[string]map[string]string{
 		"MITSTACK_JWKS_URL or MITSTACK_API_ORIGIN is required":  {"MITSTACK_JWKS_URL": ""},
 		"reading where the platform publishes its signing keys": {"MITSTACK_JWKS_URL": "", "MITSTACK_API_ORIGIN": "ftp://platform.example"},
-		"starting the egress forwarder":                         {egressnames.GuardAddressSetting: "guard.example:3128"},
+		"starting the egress forwarder":                         {egressnames.GuardAddressSetting: "guard.example:3128", "ONE_LINE_MAIN_FAILS": "configured before the forwarder"},
 		"the block's own failure":                               {"ONE_LINE_MAIN_FAILS": "the block's own failure"},
 		"building the lifecycle handler":                        {"ONE_LINE_MAIN_MANIFEST": "none"},
 		"listening on 256.0.0.1:1":                              {"LISTEN_ADDR": "256.0.0.1:1"},
