@@ -18,8 +18,8 @@
 #   FINDINGS_FILE  when set, the path the scan's findings are written to, with
 #                  the image's name, as securitygate judge writes them. Each
 #                  finding a base image carried is marked carried, and each the
-#                  exception accepts is marked excepted. A scan that did not
-#                  run to the end leaves no file. The Go template's security
+#                  exception accepts is marked excepted. A scan Trivy did
+#                  not finish leaves no file. The Go template's security
 #                  report reads the file when its name ends in .findings.json
 #                  and the run holds it in an artifact named findings-<name>.
 #
@@ -32,8 +32,8 @@
 # was handed before any push, and a pull-request job can run the same scan.
 # A repository installing another project's image cannot fix that image, so
 # a change stops only on a finding its base images did not carry. The carry
-# rule is this script's own, since securitygate's needs the head and the base
-# to be built from the caller's own commits.
+# rule is this script's own, since securitygate's never carries a secret and
+# needs the Go modules the repository builds.
 set -euo pipefail
 
 # No name here starts with TRIVY_, since every TRIVY_ variable is unset before
@@ -100,7 +100,8 @@ write_findings() {
   local image="$1" status=0
   # The judge exits 1 on a finding that stops, which this script refuses itself.
   securitygate judge -tool trivy-image -image "$image" -report "$work/report.json" -out "$FINDINGS_FILE" > "$work/judge.log" 2>&1 || status=$?
-  if [ "$status" -gt 1 ]; then
+  if [ "$status" -gt 1 ] || [ ! -s "$FINDINGS_FILE" ]; then
+    rm -f "$FINDINGS_FILE" || true
     cat "$work/judge.log" >&2
     echo "scan-image: the findings of $image could not be written to $FINDINGS_FILE" >&2
     return 1
@@ -172,9 +173,14 @@ main() {
   docker cp "$container:$PROVIDERS" "$work/root$PROVIDERS" ||
     echo "scan-image: $image holds no $PROVIDERS, so no provider binary is copied"
   docker rm "$container" >/dev/null
+  local judge=(bash "$here/go-2026-5932-exception.sh" "$work/report.json" "$work/root")
+  if [ -z "$findings" ]; then
+    "${judge[@]}"
+    return
+  fi
   status=0
-  bash "$here/go-2026-5932-exception.sh" "$work/report.json" "$work/root" | tee "$work/judged.log" || status=$?
-  [ -z "$findings" ] || mark_findings excepted "$(accepted_ids "$work/judged.log")"
+  "${judge[@]}" | tee "$work/judged.log" || status=$?
+  mark_findings excepted "$(accepted_ids "$work/judged.log")"
   return "$status"
 }
 

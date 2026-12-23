@@ -620,6 +620,9 @@ jobs:
     needs: installed-images
     if: ${{ !cancelled() }}
     uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v1.2.3
+    permissions: {contents: read, packages: write, id-token: write}
+    with:
+      images: '[]'
 ```
 
 The report then lists each image under `scanned_images`, a clean one with an
@@ -648,8 +651,12 @@ empty list. The images the template builds are listed there too, each by its
 ```
 
 A finding with `stops` set fails the report unless it is also `carried` or
-`excepted`. So an image your job refuses fails the report as well, on a line
-that names the image and the advisory.
+`excepted`. So an image your job refuses over a finding fails the report as well,
+on a line that names the image and the advisory.
+
+An image whose scan did not finish has no file, and the report cannot tell that
+one is missing. Your job fails in that case, so make it a required check beside
+the template's.
 
 ## Rescanning a stored SBOM
 

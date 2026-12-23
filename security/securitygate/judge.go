@@ -30,7 +30,7 @@ type Finding struct {
 	image    string
 }
 
-// state says what became of the finding under its stop rule: excepted, carried, stopping or recorded.
+// state puts excepted before carried before stopping, so an accepted or carried finding never counts as stopping the run.
 func (f Finding) state() string {
 	switch {
 	case f.Excepted:
