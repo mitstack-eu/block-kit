@@ -46,8 +46,11 @@ func trivyReport(t *testing.T, findings ...finding) string {
 			results = append(results, r)
 		}
 		key, entry := "Vulnerabilities", map[string]string{"VulnerabilityID": f.id, "PkgName": f.pkg, "InstalledVersion": f.installed, "FixedVersion": f.fixed}
-		if f.kind == "secret" {
+		switch f.kind {
+		case "secret":
 			key, entry, r["Class"] = "Secrets", map[string]string{"RuleID": f.id}, "secret"
+		case "os":
+			r["Class"] = "os-pkgs"
 		}
 		list, _ := r[key].([]any)
 		r[key] = append(list, entry)
@@ -129,12 +132,7 @@ func fixtureNewest(newest, crypto string) map[string]string {
 // runException answers the registry and go.mod reads from url, and govulncheck's from a database holding GO-2026-5932 alone.
 func runException(t *testing.T, report, root, url string, env ...string) (string, int) {
 	t.Helper()
-	db, err := filepath.Abs(filepath.Join("testdata", "vulndb"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	env = append([]string{"PROVIDER_REGISTRY_URL=" + url, "PROVIDER_SOURCE_URL=" + url, "GOVULNCHECK_DB_URL=file://" + db}, env...)
-	return runBash(t, env, "go-2026-5932-exception.sh", report, root)
+	return runBash(t, append(readsFrom(t, url), env...), "go-2026-5932-exception.sh", report, root)
 }
 
 func wantOutput(t *testing.T, out string, exit, wantExit int, want []string, notWant string) {

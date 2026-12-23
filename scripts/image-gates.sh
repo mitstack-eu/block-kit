@@ -442,7 +442,7 @@ main() {
   rm -f "$report" "$sbom"
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
     --format json --output "$report" "$ref" || rc=$?
-  judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" "${BASELINE[@]}" || status=1
+  judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" -image "$name" "${BASELINE[@]}" || status=1
   [ ! -f "$out/trivy-image.findings.json" ] || mv "$out/trivy-image.findings.json" "$out/$name.trivy-image.findings.json"
   "$trivy" convert --config "" --ignorefile "" --format cyclonedx --output "$sbom" "$report"
   if ! jq -e '.bomFormat == "CycloneDX"' "$sbom" >/dev/null 2>&1; then

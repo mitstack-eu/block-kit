@@ -34,18 +34,25 @@ type reportImage struct {
 	SBOM   string  `json:"sbom"`
 }
 
+// scannedImage is one image a scan read, a clean one included.
+type scannedImage struct {
+	Image    string    `json:"image"`
+	Findings []Finding `json:"findings"`
+}
+
 type securityReport struct {
-	Schema     string            `json:"schema"`
-	Repository string            `json:"repository"`
-	Commit     string            `json:"commit"`
-	Run        string            `json:"run"`
-	Tools      []reportTool      `json:"tools"`
-	Findings   []reportFindings  `json:"findings"`
-	Exceptions []Exception       `json:"exceptions"`
-	Gates      map[string]string `json:"gates"`
-	Images     []reportImage     `json:"images"`
-	Failures   []string          `json:"failures"`
-	Verdict    string            `json:"verdict"`
+	Schema        string            `json:"schema"`
+	Repository    string            `json:"repository"`
+	Commit        string            `json:"commit"`
+	Run           string            `json:"run"`
+	Tools         []reportTool      `json:"tools"`
+	Findings      []reportFindings  `json:"findings"`
+	Exceptions    []Exception       `json:"exceptions"`
+	Gates         map[string]string `json:"gates"`
+	Images        []reportImage     `json:"images"`
+	ScannedImages []scannedImage    `json:"scanned_images,omitempty"`
+	Failures      []string          `json:"failures"`
+	Verdict       string            `json:"verdict"`
 }
 
 func readPins(path string) ([]reportTool, error) {
@@ -68,9 +75,10 @@ func readPins(path string) ([]reportTool, error) {
 	return tools, sc.Err()
 }
 
-// readFindings joins every findings file under dir by scanner, so each image's own image scan counts.
-func readFindings(dir string) (map[string]findingsFile, error) {
+// readFindings joins every findings file under dir by scanner, so each image's own image scan counts, and lists each image a file names.
+func readFindings(dir string) (map[string]findingsFile, []scannedImage, error) {
 	files := map[string]findingsFile{}
+	var images []scannedImage
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".findings.json") {
 			return err
@@ -83,6 +91,12 @@ func readFindings(dir string) (map[string]findingsFile, error) {
 		if err := strictJSON(raw, &f); err != nil || f.Tool == "" {
 			return fmt.Errorf("%s is no findings file: %v", path, err)
 		}
+		if f.Image != "" {
+			for i := range f.Findings {
+				f.Findings[i].image = f.Image
+			}
+			images = append(images, scannedImage{Image: f.Image, Findings: append([]Finding{}, f.Findings...)})
+		}
 		if prev, ok := files[f.Tool]; ok {
 			prev.Findings = append(prev.Findings, f.Findings...)
 			prev.Exceptions = append(prev.Exceptions, f.Exceptions...)
@@ -91,7 +105,7 @@ func readFindings(dir string) (map[string]findingsFile, error) {
 		files[f.Tool] = f
 		return nil
 	})
-	return files, err
+	return files, images, err
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {
@@ -124,11 +138,12 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ERROR: -images is no JSON list: %v\n", err)
 		return 2
 	}
-	files, err := readFindings(*findingsDir)
+	files, scanned, err := readFindings(*findingsDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "ERROR: reading the findings: %v\n", err)
 		return 2
 	}
+	rep.ScannedImages = scanned
 
 	for _, img := range images {
 		entry := reportImage{Name: img.Name, SBOM: img.SBOM}
@@ -173,14 +188,18 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 				order = append(order, finding.Severity)
 			}
 			s.Count++
-			switch {
-			case finding.Excepted:
+			switch finding.state() {
+			case "excepted":
 				s.Excepted++
-			case finding.Carried:
+			case "carried":
 				s.Carried++
-			case finding.Stops:
+			case "stopping":
 				s.Stopping = true
-				rep.Failures = append(rep.Failures, fmt.Sprintf("%s: %s on %s (%s) stops the run", t, finding.Rule, finding.Object, finding.Severity))
+				object := finding.Object
+				if finding.image != "" {
+					object += " in " + finding.image
+				}
+				rep.Failures = append(rep.Failures, fmt.Sprintf("%s: %s on %s (%s) stops the run", t, finding.Rule, object, finding.Severity))
 			}
 		}
 		for _, sev := range order {
@@ -203,6 +222,13 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, f := range rep.Findings {
 		fmt.Fprintf(stdout, "  %s: %d %s finding(s), %d excepted, %d carried from the base commit, stopping %v\n", f.Tool, f.Count, f.Severity, f.Excepted, f.Carried, f.Stopping)
+	}
+	for _, i := range rep.ScannedImages {
+		states := map[string]int{}
+		for _, f := range i.Findings {
+			states[f.state()]++
+		}
+		fmt.Fprintf(stdout, "  image %s: %d finding(s), %d excepted, %d carried, %d stopping\n", i.Image, len(i.Findings), states["excepted"], states["carried"], states["stopping"])
 	}
 	for _, e := range rep.Exceptions {
 		fmt.Fprintf(stdout, "  exception %s on %s until %s: %s\n", e.Rule, e.Object, e.Expires, e.Proof)
