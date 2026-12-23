@@ -44,19 +44,20 @@ func TestValidGoldens_PortableOutsideMonorepo(t *testing.T) {
 
 	got := kittest.ValidGoldens(t)
 
-	want := []string{"subscribe", "unsubscribe", "upgrade", "validate", "logs", "snapshot", "restore"}
+	want := map[string]string{"subscribe": "subscribe", "subscribe-with-holder": "subscribe", "unsubscribe": "unsubscribe",
+		"upgrade": "upgrade", "validate": "validate", "logs": "logs", "snapshot": "snapshot", "restore": "restore"}
 	if len(got) != len(want) {
 		t.Fatalf("ValidGoldens() from outside the monorepo returned %d golden(s), want %d: %v",
 			len(got), len(want), got)
 	}
-	for _, name := range want {
+	for name, operation := range want {
 		raw, ok := got[name]
 		if !ok {
 			t.Errorf("ValidGoldens() from outside the monorepo is missing %q", name)
 			continue
 		}
-		if op := decodeOperation(t, raw); op != name {
-			t.Errorf("golden %q has operation %q, want %q", name, op, name)
+		if op := decodeOperation(t, raw); op != operation {
+			t.Errorf("golden %q has operation %q, want %q", name, op, operation)
 		}
 	}
 }

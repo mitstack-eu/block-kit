@@ -3,6 +3,7 @@ package contract_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -64,6 +65,9 @@ func requestFromGolden(m map[string]any) contract.Request {
 		Unit: strOf(m, "unit"), Replacing: m["replacing"] == true,
 		Params: strMap(m["params"]), SecretInputs: strMap(m["secretInputs"]), AppSecrets: strMap(m["appSecrets"]),
 		PriorOutputs: strMap(m["priorOutputs"]), Secrets: strMaps(m["secrets"]), Bindings: strMaps(m["bindings"]),
+	}
+	if h, ok := m["holder"].(map[string]any); ok {
+		r.Holder = &contract.Holder{ID: strOf(h, "id"), Name: strOf(h, "name"), Purpose: strOf(h, "purpose")}
 	}
 	if instances, ok := m["instances"].(map[string]any); ok {
 		r.Instances = map[string]contract.InstanceConfig{}
@@ -203,11 +207,23 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 	without := func(key string) func(m map[string]any) {
 		return func(m map[string]any) { delete(m["cloudIdentity"].(map[string]any), key) }
 	}
+	holderWith := func(key string, value any) func(m map[string]any) {
+		return func(m map[string]any) {
+			holder := map[string]any{"id": "hld_0001", "name": "price-list", "purpose": "workshop"}
+			holder[key] = value
+			m["holder"] = holder
+		}
+	}
 	cases := []struct {
 		label  string
 		mutate func(m map[string]any)
 		wants  []string
 	}{
+		{"a holder without an id", holderWith("id", nil), []string{`"holder.id"`}},
+		{"a holder with an empty name", holderWith("name", ""), []string{`"holder.name"`}},
+		{"a holder with an empty purpose", holderWith("purpose", ""), []string{`"holder.purpose"`}},
+		{"a holder whose id is a number", holderWith("id", 7), []string{`"holder.id"`}},
+		{"an empty holder, which is no missing one", func(m map[string]any) { m["holder"] = map[string]any{} }, []string{`"holder.id"`}},
 		{"createdAt a number", func(m map[string]any) { m["createdAt"] = 12345 }, []string{"createdAt"}},
 		{"createdAt a bool", func(m map[string]any) { m["createdAt"] = true }, []string{"createdAt"}},
 		{"createdAt an object", func(m map[string]any) { m["createdAt"] = map[string]any{"x": 1} }, []string{"createdAt"}},
@@ -402,6 +418,11 @@ var requestGoldenBehaviours = []struct {
 		wantField(t, "Resource, Desired().Resource", []string{req.Resource, req.Desired().Resource}, []string{"", ""})
 	}},
 	{"names no check", func(t *testing.T, req contract.Request) { wantField(t, "CheckID", req.CheckID, "") }},
+	{"names no holder, so an operator can tell that none was sent", func(t *testing.T, req contract.Request) {
+		if req.Holder != nil || req.Desired().Holder != nil {
+			t.Errorf("Holder, Desired().Holder = %+v, %+v; want nil", req.Holder, req.Desired().Holder)
+		}
+	}},
 	{"decodes no resource identity", func(t *testing.T, req contract.Request) {
 		if req.ResourceIdentity != nil || req.Desired().ResourceIdentity != nil {
 			t.Errorf("ResourceIdentity, Desired().ResourceIdentity = %v, %v; want nil", req.ResourceIdentity, req.Desired().ResourceIdentity)
@@ -505,6 +526,42 @@ func TestRequest_IdentityCarriesWhatEachGoldenHoldsForItsResource(t *testing.T) 
 	}
 }
 
+func TestDecodeRequest_HandsAnOperatorTheHolderInEveryOperationWithAPurposeItDoesNotKnowAsSent(t *testing.T) {
+	want := contract.Holder{ID: "hld_0001", Name: "price-list", Purpose: "workshop"}
+	cases := []struct {
+		operation, golden string
+		needs             map[string]any
+	}{
+		{"subscribe", "subscribe", nil},
+		{"unsubscribe", "unsubscribe", nil},
+		{"upgrade", "upgrade", nil},
+		{"validate", "validate", nil},
+		{"logs", "logs", nil},
+		{"log-values", "logs", map[string]any{"logValues": "node"}},
+		{"issue", "subscribe", map[string]any{"issueAppId": "app_webapp02"}},
+		{"lease", "subscribe", map[string]any{"resource": "bucket", "leaseId": "lease_0001", "caller": map[string]any{"subscriptionId": "sub_host"}}},
+		{"snapshot", "snapshot", nil},
+		{"restore", "restore", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.operation, func(t *testing.T) {
+			raw := mutateGolden(t, tc.golden, func(m map[string]any) {
+				maps.Copy(m, tc.needs)
+				m["operation"], m["holder"] = tc.operation, map[string]any{"id": want.ID, "name": want.Name, "purpose": want.Purpose}
+			})
+
+			req, err := contract.DecodeRequest(raw)
+
+			if err != nil {
+				t.Fatalf("DecodeRequest(%s with a holder): %v", tc.operation, err)
+			}
+			if got := req.Desired().Holder; got == nil || *got != want {
+				t.Errorf("%s: Desired().Holder = %+v, want %+v", tc.operation, got, want)
+			}
+		})
+	}
+}
+
 func TestRequest_NoInstancesLeavesTheMapNil(t *testing.T) {
 	req := contract.Request{Operation: "unsubscribe", SubscriptionID: "sub-1", BlockID: "block-1", OrgID: "org-1"}
 
@@ -543,6 +600,9 @@ func TestRequestMarshal_EncodesEachResourceFieldUnderItsWireNameOnlyWhenSet(t *t
 		{"never active, when the engine proved it", contract.Request{NeverActive: true}, "neverActive", true},
 		{"own secrets", contract.Request{OwnSecrets: map[string]string{"gatewayCaKey": "own-secret-not-a-real-key"}},
 			"ownSecrets", map[string]any{"gatewayCaKey": "own-secret-not-a-real-key"}},
+		{"a holder", contract.Request{Holder: &contract.Holder{ID: "hld_0001", Name: "price-list", Purpose: "workshop"}},
+			"holder", map[string]any{"id": "hld_0001", "name": "price-list", "purpose": "workshop"}},
+		{"no holder key when none is sent", contract.Request{}, "holder", nil},
 		{"no own secrets key when the subscription keeps none", contract.Request{}, "ownSecrets", nil},
 		{"a resource's unsubscribing marker", contract.Request{Resource: "firewall", ResourceUnsubscribing: true}, "resourceUnsubscribing", true},
 		{"a check id", contract.Request{Operation: "validate", CheckID: "chk-1"}, "checkId", "chk-1"},
@@ -667,6 +727,16 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 		}},
 		{"ownSecrets", func(t *testing.T, prop map[string]any) {
 			objectOfStrings(t, doc, prop, "properties.ownSecrets")
+		}},
+		{"holder", func(t *testing.T, prop map[string]any) {
+			if !hasType(prop, "object") || !reflect.DeepEqual(sortedStrings(prop["required"]), []string{"id", "name", "purpose"}) {
+				t.Errorf("properties.holder = %v, want an object requiring id, name and purpose", prop)
+			}
+			for _, field := range []string{"id", "name", "purpose"} {
+				if f := schemaAt(t, doc, prop, "properties", field); !hasType(f, "string") || f["minLength"] != float64(1) || f["enum"] != nil {
+					t.Errorf("properties.holder.%s = %v, want a non-empty string free of any list of values", field, f)
+				}
+			}
 		}},
 		{"checkId", func(t *testing.T, prop map[string]any) {
 			if !hasType(prop, "string") {
