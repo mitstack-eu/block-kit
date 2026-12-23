@@ -207,8 +207,9 @@ func TestScanImage_WritesEachFindingToTheFindingsFileAsTheScanJudgedItAndPrintsT
 func TestScanImage_LeavesAFindingsFileOnlyForAScanThatRanToTheEnd(t *testing.T) {
 	const unwritten = "scan-image: the findings of " + scanned + " could not be written to "
 	clean, found := trivyReport(t), trivyReport(t, finding{"vuln", "usr/bin/app", "CVE-2026-2", "stdlib", "v1.26.0", "1.26.1"})
-	occupied := filepath.Join(t.TempDir(), "occupied")
+	occupied, workspace := filepath.Join(t.TempDir(), "occupied"), filepath.Join(t.TempDir(), "go.work")
 	writeFile(t, occupied, "")
+	writeFile(t, workspace, "go 1.26\n")
 	cases := []struct {
 		name, trivyExit, report, env string
 		exit                         int
@@ -216,11 +217,13 @@ func TestScanImage_LeavesAFindingsFileOnlyForAScanThatRanToTheEnd(t *testing.T) 
 		images                       map[string][]string
 	}{
 		{"a clean image is listed with no finding", "0", clean, "", 0, "Trivy found nothing with a fixed version in " + scanned, map[string][]string{scanned: {}}},
+		{"a caller's Go workspace that leaves the kit out changes nothing", "0", clean, "GOWORK=" + workspace, 0, "", map[string][]string{scanned: {}}},
 		{"a finding no exception judged, as when Docker fails, stands as stopping", "3", found, "STUB_FAIL=create", 1, "",
 			map[string][]string{scanned: {"trivy:CVE-2026-2 stdlib@v1.26.0 stops=true excepted=false carried=false"}}},
 		{"a failed scan leaves none, an earlier one included", "1", clean, "", 1, "Trivy exited 1 scanning " + scanned, nil},
 		{"a scan that wrote no report fails", "0", "", "", 1, unwritten, nil},
 		{"a judge that cannot be built fails the scan", "0", clean, "GOFLAGS=-mod=none", 1, unwritten, nil},
+		{"a judge that wrote nothing fails the scan", "0", clean, "TEMPLATE_SECURITYGATE=/bin/false", 1, unwritten, nil},
 		{"a path that cannot be written fails the scan", "0", clean, "FINDINGS_FILE=" + occupied + "/image.findings.json", 1, unwritten + occupied, nil},
 	}
 	for _, c := range cases {
