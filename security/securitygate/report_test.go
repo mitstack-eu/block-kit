@@ -35,10 +35,11 @@ gitleaks 8.30.1 tar https://example.com/gitleaks.tar.gz gitleaks 88f91962aa2f93a
 semgrep 1.188.0 image docker.io/semgrep/semgrep:1.188.0 - 6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
 `
 
-func judgedInto(t *testing.T, dir, tool, report string) {
+func judgedInto(t *testing.T, dir, tool, report string, flags ...string) {
 	t.Helper()
 	in := writeTemp(t, t.TempDir(), "report.json", report)
-	if code, out := run(t, "judge", "-tool", tool, "-report", in, "-today", "2026-12-07", "-out", filepath.Join(dir, tool, tool+".findings.json")); code == 2 {
+	args := []string{"judge", "-tool", tool, "-report", in, "-today", "2026-12-07", "-out", filepath.Join(dir, tool, tool+".findings.json")}
+	if code, out := run(t, append(args, flags...)...); code == 2 {
 		t.Fatalf("judge %s: %s", tool, out)
 	}
 }
@@ -62,7 +63,12 @@ type reportFile struct {
 		Digest *string
 		SBOM   string
 	} `json:"images"`
-	Verdict string `json:"verdict"`
+	ScannedImages []struct {
+		Image    string
+		Findings []Finding
+	} `json:"scanned_images"`
+	Failures []string `json:"failures"`
+	Verdict  string   `json:"verdict"`
 }
 
 func report(t *testing.T, findings, gates, images string, expect string) (int, string, reportFile) {
@@ -143,6 +149,36 @@ func TestRun_ReportFailsOnAFailedGateAStoppingFindingOrAMissingScan(t *testing.T
 				t.Errorf("report images = %+v; want app with no digest, since nothing was pushed", rep.Images)
 			}
 		})
+	}
+}
+
+func TestRun_ReportListsEachScannedImageWithItsFindingsAndNamesTheImageAFindingStops(t *testing.T) {
+	const clean, stopped = "registry.example.com/clean:1.0.0", "registry.example.com/app:1.2.3"
+	findings := t.TempDir()
+	judgedInto(t, findings, "gitleaks", `[]`)
+	judgedInto(t, filepath.Join(findings, "1"), "trivy-image", `{"Results":[]}`, "-image", clean)
+	judgedInto(t, filepath.Join(findings, "2"), "trivy-image", `{"Results":[{"Target":"usr/bin/app","Vulnerabilities":[
+	  {"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","FixedVersion":"1.26.1","Severity":"HIGH"},
+	  {"VulnerabilityID":"CVE-2026-2","PkgName":"stdlib","InstalledVersion":"v1.26.0","Severity":"LOW"}]}]}`, "-image", stopped)
+
+	code, text, rep := report(t, findings, `{}`, `[]`, "gitleaks,trivy-image")
+
+	if code != 1 || len(rep.ScannedImages) != 2 || rep.ScannedImages[0].Image != clean || rep.ScannedImages[1].Image != stopped {
+		t.Fatalf("report = %d, scanned images %+v; want 1 and both images, and none for a scan of no image\n%s", code, rep.ScannedImages, text)
+	}
+	if none := rep.ScannedImages[0].Findings; none == nil || len(none) != 0 {
+		t.Errorf("the clean image's findings = %#v; want an empty list", none)
+	}
+	if got := rep.ScannedImages[1].Findings; len(got) != 2 || got[0].Rule != "trivy:CVE-2026-1" || !got[0].Stops || got[1].Rule != "trivy:CVE-2026-2" || got[1].Stops {
+		t.Errorf("the other image's findings = %+v; want CVE-2026-1, which stops, and CVE-2026-2, which does not", got)
+	}
+	if want := "trivy-image: trivy:CVE-2026-1 on stdlib@v1.26.0 in " + stopped + " (high) stops the run"; len(rep.Failures) != 1 || rep.Failures[0] != want {
+		t.Errorf("failures = %q; want %q alone", rep.Failures, want)
+	}
+	for _, want := range []string{"image " + clean + ": 0 finding(s)", "image " + stopped + ": 2 finding(s), 0 excepted, 0 carried, 1 stopping"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("report summary does not name %q:\n%s", want, text)
+		}
 	}
 }
 

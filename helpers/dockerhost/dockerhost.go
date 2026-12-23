@@ -1,5 +1,5 @@
 // Package dockerhost renders the setup of a host that runs apps as containers behind a caddy edge on the appnet network,
-// with sshd locked to key login, sizes and observes each app on such a host, and runs an app's own database on one.
+// with sshd locked to key login, sizes and observes each app on it, and runs an app's database or a block's web container.
 package dockerhost
 
 import (
@@ -150,7 +150,22 @@ func (e Edge) site(r Route) string {
 	if r.SignIn != nil {
 		return e.signInSite(r)
 	}
-	return block(r.Hostname+" {", append(e.encoding(), proxy(r))...)
+	return block(siteOpening(r.Hostname), append(e.encoding(), proxy(r))...)
+}
+
+const siteOpens = " {"
+
+func siteOpening(hostname string) string { return hostname + siteOpens }
+
+// SiteNames are the hostnames the sites in file serve, for a file whose sites Site wrote.
+func SiteNames(file string) []string {
+	var names []string
+	for _, line := range strings.Split(file, "\n") {
+		if name, opens := strings.CutSuffix(line, siteOpens); opens && !strings.HasPrefix(line, " ") {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func proxy(r Route) string {

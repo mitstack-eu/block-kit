@@ -212,8 +212,12 @@ func readParam(params map[string]string, name, fallback string, parse func(strin
 
 func (db Database) container(t target) string { return t.app + "-" + db.Engine.Service }
 
-func (db Database) identity(repo *hostRepo, t target) map[string]string {
-	return map[string]string{"repo": repo.fullName, "app": t.app}
+func (db Database) hosted(t target) hosted {
+	return hosted{
+		target: t, block: db.Block, container: db.container(t), what: t.app + "'s database", kind: "database",
+		landed:  []string{db.fileCompose(), db.fileEnvNames(), db.fileBackup(), reservationFile(db.Block)},
+		reports: db.Reports, now: db.now(),
+	}
 }
 
 func (db Database) dial(d contract.Desired) (*hostRepo, error) {

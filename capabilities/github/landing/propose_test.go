@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -131,18 +132,19 @@ func TestPropose_OnAMainRequiringNoCheckMergesOnePullRequestCarryingTheFilesUnde
 	}
 }
 
-func TestPropose_WritesNothingWhileMainAlreadyCarriesTheFiles(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-	writes := len(f.Writes())
+func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
+	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
+		t.Run(name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{pointer: "COMMIT=1\n"})
+			writes := len(f.Writes())
 
-	err := propose(f, "COMMIT=1\n")
+			err := call(f, "COMMIT=1\n")
 
-	if err != nil {
-		t.Fatalf("Propose of what main carries = %v; want nil", err)
-	}
-	if got := f.Writes()[writes:]; len(got) != 0 {
-		t.Errorf("writes = %+v; want none, since main already carries the files", got)
+			if got := f.Writes()[writes:]; err != nil || len(got) != 0 {
+				t.Errorf("Propose of what main carries = %v, writing %+v; want nil and no write", err, got)
+			}
+		})
 	}
 }
 
@@ -274,10 +276,11 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			false, false, func(f *landingtest.Fake) []string {
 				return []string{"pull request #1", `"managed-ci" is running`, f.RunURL("managed-ci")}
 			}},
-		{"an open proposal on main's head whose required check failed waits and changes nothing",
+		{"an open proposal on main's head whose required check failed waits on it, before a missing review, and changes nothing",
 			func(t *testing.T, f *landingtest.Fake) {
 				opened(t, f, "COMMIT=1\n")
 				f.ReportCheck("managed-ci", "failure")
+				f.RequireReviews(1)
 			},
 			false, false, func(f *landingtest.Fake) []string {
 				return []string{"pull request #1", `"managed-ci" failed`, f.RunURL("managed-ci")}
@@ -296,6 +299,32 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			func(t *testing.T, f *landingtest.Fake) {
 				opened(t, f, "COMMIT=1\n")
 				f.ReportCheck("managed-ci", "success")
+			},
+			false, true, nil},
+		{"an open proposal waits while the repository's owner, who administers it, requests changes",
+			func(t *testing.T, f *landingtest.Fake) {
+				opened(t, f, "COMMIT=1\n")
+				f.ReportCheck("managed-ci", "success")
+				f.RequireReviewsByRuleset(1)
+				f.Review(1, "acme", "CHANGES_REQUESTED")
+			},
+			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
+		{"an open proposal waits while another App requests changes, whose permission GitHub answers as none",
+			func(t *testing.T, f *landingtest.Fake) {
+				opened(t, f, "COMMIT=1\n")
+				f.ReportCheck("managed-ci", "success")
+				f.RequireReviews(1)
+				f.Review(1, "ana", "APPROVED")
+				f.Review(1, "reviewer[bot]", "CHANGES_REQUESTED")
+			},
+			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
+		{"an approved proposal changes while only someone from outside the repository requests changes, since GitHub merges it",
+			func(t *testing.T, f *landingtest.Fake) {
+				opened(t, f, "COMMIT=1\n")
+				f.ReportCheck("managed-ci", "success")
+				f.RequireReviews(1)
+				f.Review(1, "ana", "APPROVED")
+				f.ReviewFromOutside(1, "eve", "CHANGES_REQUESTED")
 			},
 			false, true, nil},
 		{"a proposal whose pull request was closed changes, since Propose opens another",
@@ -334,6 +363,9 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			if wrote != tc.changes {
 				t.Errorf("the Propose after the read wrote %v; want %v, as the read said", wrote, tc.changes)
 			}
+			if failed := strings.Contains(state.WaitsOn, " failed"); state.CheckFailed != failed {
+				t.Errorf("ReadProposal = %+v; want CheckFailed %v, as its wait says", state, failed)
+			}
 			if tc.waitsOn == nil && state.WaitsOn != "" {
 				t.Errorf("ReadProposal waits on %q; want no wait, since a Propose would not only wait", state.WaitsOn)
 			}
@@ -345,6 +377,97 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestRequiredChecks_NamesEachCheckTheProtectionAndTheRulesetsRequireOnce(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+	none, noneErr := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+	f.RequireCheck("unit")
+	f.RequireCheckByRuleset("lint")
+	f.RequireCheckByRuleset("unit")
+
+	got, err := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+	f.Answer(http.MethodGet, "/repos/"+repo+"/rules/branches/main", http.StatusForbidden)
+	_, refused := landing.RequiredChecks(context.Background(), client(f), repo, "main")
+
+	if noneErr != nil || len(none) != 0 {
+		t.Errorf("RequiredChecks of a main that requires none = %q, %v; want none", none, noneErr)
+	}
+	if want := []string{"lint", "unit"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("RequiredChecks = %q, %v; want %q", got, err, want)
+	}
+	if refused == nil || !strings.Contains(refused.Error(), "/rules/branches/main") {
+		t.Errorf("RequiredChecks with the rulesets refused = %v; want an error naming that read, since a check may be missing from the list", refused)
+	}
+}
+
+func TestProposeAndReadProposal_NewerFilesOnAMainThatRequiresAReviewWaitOnItAndMergeOnceItIsGiven(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
+	f.RequireReviews(1)
+	opened(t, f, "COMMIT=2\n")
+	f.ReportCheck("managed-ci", "success")
+
+	held, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=2\n"))
+	proposeErr := propose(f, "COMMIT=2\n")
+	f.Review(1, "ana", "APPROVED")
+	approved, approvedErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=2\n"))
+	mergeErr := propose(f, "COMMIT=2\n")
+
+	if err != nil || held.Changes() || held.WaitsOn == "" {
+		t.Errorf("ReadProposal while the review is missing = %+v, %v; want it waiting on the review and changing nothing", held, err)
+	}
+	proposalWaits(t, proposeErr, held.WaitsOn, "The wait ends once an approving review is given")
+	if approvedErr != nil || !approved.Changes() {
+		t.Errorf("ReadProposal once the review is given = %+v, %v; want a change, since Propose merges", approved, approvedErr)
+	}
+	if mergeErr != nil || f.Main()[pointer] != "COMMIT=2\n" {
+		t.Errorf("Propose once the review is given = %v and main's %s = %q; want the newer files merged", mergeErr, pointer, f.Main()[pointer])
+	}
+}
+
+func TestProposeAndReadProposal_AReviewThatCannotBeReadIsNamedRatherThanTakenAsGiven(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		status     int
+	}{
+		{"the protection is refused", "/repos/" + repo + "/branches/main/protection", http.StatusForbidden},
+		{"the protection is hidden", "/repos/" + repo + "/branches/main/protection", http.StatusNotFound},
+		{"the protection fails", "/repos/" + repo + "/branches/main/protection", http.StatusBadGateway},
+		{"the reviews are refused", "/repos/" + repo + "/pulls/1/reviews", http.StatusForbidden},
+		{"the permission of a reviewer who requested changes is refused", "/repos/" + repo + "/collaborators/bo/permission", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+			f.RequireReviews(1)
+			f.Review(1, "bo", "CHANGES_REQUESTED")
+			f.Answer(http.MethodGet, tc.path, tc.status)
+
+			proposeErr := propose(f, "COMMIT=1\n")
+			_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
+
+			for _, err := range []error{proposeErr, readErr} {
+				proposalWaits(t, err, "pull request #1", tc.path, fmt.Sprint(tc.status))
+			}
+		})
+	}
+}
+
+func TestPropose_AMainHeldByARulesetAloneTakesTheFilesWithItsProtectionRefused(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+	f.Answer(http.MethodGet, "/repos/"+repo+"/branches/main/protection", http.StatusForbidden)
+	f.RequireCheckByRuleset("unit")
+	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1")
+	f.ReportCheck("unit", "success")
+
+	err := propose(f, "COMMIT=1\n")
+
+	if err != nil || f.Main()[pointer] != "COMMIT=1\n" {
+		t.Errorf("Propose = %v and main's %s = %q; want the files merged, since no ruleset requires a review", err, pointer, f.Main()[pointer])
 	}
 }
 
@@ -389,41 +512,19 @@ func TestReadProposal_ARepositoryWithNoMainBranchYetWaitsOnItsFirstPushAsPropose
 	proposalWaits(t, propose(f, "COMMIT=1\n"), "has no main branch yet")
 }
 
-func TestReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAState(t *testing.T) {
+func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAndTakesNoWrite(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
+	writes := len(f.Writes())
 
-	_, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
+	_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
+	proposeErr := propose(f, "COMMIT=1\n")
 
-	var w *handler.Waiting
-	if !errors.As(err, &w) || !strings.Contains(w.Detail, repo) {
-		t.Errorf("ReadProposal = %v; want a handler.Waiting naming %s, since a failed read proves no state", err, repo)
-	}
-}
-
-func TestReadProposal_MakesNoWriteWhileItsProposalWaitsOnAFakeRefusingEveryWrite(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-	opened(t, f, "COMMIT=1\n")
-	var mu sync.Mutex
-	var refused []string
-	f.BeforeWrite(func(method, path string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		refused = append(refused, method+" "+path)
-		return errors.New("this repository takes no write")
-	})
-
-	state, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(refused) != 0 {
-		t.Errorf("ReadProposal tried the writes %v; want none", refused)
-	}
-	if err != nil || state.WaitsOn == "" {
-		t.Errorf("ReadProposal = %+v, %v; want the wait on pull request #1, read with no write", state, err)
+	proposalWaits(t, readErr, repo)
+	proposalWaits(t, proposeErr, repo)
+	if got := len(f.Writes()); got != writes {
+		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}
 }
 
@@ -453,19 +554,6 @@ func TestPropose_ARepositoryGoneOrHiddenIsAnErrorRatherThanAWait(t *testing.T) {
 	var w *handler.Waiting
 	if errors.As(err, &w) || !errors.Is(err, ghapi.ErrRepoNotFound) {
 		t.Errorf("Propose = %v; want an error wrapping ghapi.ErrRepoNotFound, since no re-drive brings the repository back", err)
-	}
-}
-
-func TestPropose_AnUnreadableRepositoryWaitsAndWritesNothing(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
-	writes := len(f.Writes())
-
-	proposalWaits(t, propose(f, "COMMIT=1\n"), repo)
-
-	if got := len(f.Writes()); got != writes {
-		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}
 }
 
@@ -525,21 +613,6 @@ func TestPropose_APathToRemoveThatMainDoesNotHoldLeavesACommitWritingOnlyTheFile
 	}
 	if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}; !maps.Equal(got, want) {
 		t.Errorf("main = %v; want %v", got, want)
-	}
-}
-
-func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-	writes := len(f.Writes())
-
-	err := proposeMove(f, "COMMIT=1\n")
-
-	if err != nil {
-		t.Fatalf("Propose of what main carries = %v; want nil", err)
-	}
-	if got := f.Writes()[writes:]; len(got) != 0 {
-		t.Errorf("writes = %+v; want none, since main carries the files and holds no path to remove", got)
 	}
 }
 

@@ -32,7 +32,8 @@ securitygate() {
 build_securitygate() {
   local folder program status=0
   folder=$(mktemp -d) || return 1
-  if go -C "$TEMPLATE_KIT" build -o "$folder/securitygate" ./security/securitygate && exec {program}< "$folder/securitygate"; then
+  # A caller's workspace leaves the kit out, and go would refuse to build it there.
+  if GOWORK=off go -C "$TEMPLATE_KIT" build -o "$folder/securitygate" ./security/securitygate && exec {program}< "$folder/securitygate"; then
     TEMPLATE_SECURITYGATE=/proc/self/fd/$program
   else
     echo "ERROR: securitygate could not be built from $TEMPLATE_KIT" >&2

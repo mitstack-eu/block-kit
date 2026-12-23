@@ -19,7 +19,7 @@ package has [a page of its own](gitops.md).
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
-| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
+| `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database or an org's one web container on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/healthz` | Serves its health check, which every block does |
@@ -838,6 +838,7 @@ The package gives you these files and values, where `edge` is your block's
 | `edge.Setup()` | The same script, which also mounts the edge's `RouteDir` into the edge. Use it in place of `dockerhost.Setup()` whenever the edge sets `RouteDir` |
 | `edge.Caddyfile()` | The edge's config at `/opt/app/Caddyfile`, which the setup script mounts into the edge |
 | `edge.Site(route)` | The text of one route's site, with the edge's compression, to write as a `.caddy` file in `RouteDir` |
+| `dockerhost.SiteNames(file)` | The hostnames such a `.caddy` file serves, to find out whether a hostname is taken on the host |
 | `dockerhost.Package` | The one Ubuntu package to install, `docker.io` |
 | `dockerhost.EdgeRunning` | A shell test that passes only while the edge container runs, for a readiness check |
 
@@ -1258,7 +1259,7 @@ report's body, such as the platform, reads it with
 `dockerhost.ReadReport(body)` instead, which fails only on a body that is not
 JSON. Each method below decodes its own part of the report, so a capacity or
 an agent the kit cannot read never stops your block reading the report's logs
-or releases. The report gives you eight things:
+or releases. The report gives you nine things:
 
 | Method | What it gives |
 |---|---|
@@ -1269,6 +1270,7 @@ or releases. The report gives you eight things:
 | `report.ReleaseAgainst(app, subscription, asked)` | The same release command judged against the image the app's newest deploy asked for, described below |
 | `report.AppContainers(app)` | The containers the report lists under the app, each a `dockerhost.Container` that judges its own health, described below |
 | `report.AppHealth(app, subscription, causes)` | The health of the app's own containers as one answer, described below |
+| `report.ProbeDir()` | The directory on the host that holds its copy of the kit's health probe, a small program that checks whether an address answers. A container without a shell mounts it to check itself. The method answers a refusal of the class `host-release` when the host runs a version of its block too old to keep such a copy, and one of the class `host-probe` when the host failed to make it. Before the host's first try it answers a wait, so the platform asks again |
 | `report.Decode(&v)` | The report's whole body decoded into your own struct, for fields only your block reads, such as the host's volumes |
 
 `SyncedCommit` never reads the agent's log. The report carries only the log's
@@ -1639,6 +1641,21 @@ nothing. While the host has not uploaded it, the error is a `handler.Wait`. A
 failed run, or a host that takes no backups, gives an error naming why and
 nothing may be removed.
 
+Set `MaxAge` to limit what a removal tried again later can lose. Say someone
+removes a block, the host uploads the backup, and the removal then stops
+before it takes the data. The block keeps running, and a second try days later
+would find that old backup and accept it. With
+`MaxAge: dockerhost.LongestBackup + time.Hour`, `Done` asks for a new backup
+when the uploaded one started longer ago than that, and waits for it. A second
+try within those three hours still accepts the first backup, so what was
+written since that backup started is lost.
+
+`LongestBackup` is two hours: one to write the backup, where the host stops it,
+and one to upload it, which is an assumption the host does not enforce. Give
+`MaxAge` more than that. When a backup takes longer than `MaxAge`, `Done` finds
+it too old each time and asks for another, so the removal never finishes. Left
+out, `Done` accepts an upload of any age.
+
 A lost host can send no node report, so `Done` would wait on one until the
 delete budget ends. The wait ends sooner when the platform has seen the host
 gone itself: its own observer read the host's server absent, and the request
@@ -1982,6 +1999,133 @@ test after four minutes:
 | `Container.WaitHealthy()` | A wait on Docker's health events for the container to read healthy |
 | `Container.Exec(line, stdin)` | A shell line run in the container, as the host runs a backup file's line |
 | `Container.Recreate(service, network, env...)` | The container removed and made again from a newly rendered service on the same volume, as the host does when the service's settings change |
+
+### Running one web container for the whole org
+
+`dockerhost.WebContainer` runs one container on the org's Docker host with a
+web address and one kept folder, for a block that serves the whole org, such as
+an internal wiki. The host backs the folder up every day. A host runs at most
+one container of the block, and a second subscription is refused.
+
+Your block fills in the fields below and calls four methods. Each method takes
+the request's `contract.Desired`, which must hold three things:
+
+- the `appName` param, which names the container's directory on the host even
+  though no app is involved
+- the GitHub connection, since the host runs what its GitHub repository holds
+- a requirement named `host` met by a Docker host, declared in your manifest as
+  `requires: [{ name: host, type: [hetzner.docker-host] }]`
+
+Your manifest also declares a resource for the container, and `Resource` below
+repeats that resource's name.
+
+| Field | What it is |
+|---|---|
+| `Block` | The name of the container's files, service and volume, as a lowercase slug. Give your block's own id, since the host names the folder's backups by it |
+| `Resource` | The name your manifest gives the container's resource, under which the platform records the identity `Land` answers. A removal takes off the container that identity names, even when the same host now gives another repository or none, or `appName` has changed since |
+| `Kind` | What a refusal calls it, such as `wiki` |
+| `Image`, `Port` | The image, pinned by digest, and the port it serves HTTP on. The host reads the container healthy while `/` answers below 400 |
+| `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
+| `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
+| `Reports` | `observe.NodeReportsClient{}`, or in your tests the fake host `dockerhosttest.Host` |
+| `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
+
+| Method | What it does |
+|---|---|
+| `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
+| `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
+| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
+| `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than three hours after that backup started asks for a new one. It leaves a directory another subscription holds as it is, and a `route.caddy` that serves another container now |
+
+`Observe`, `Remove`, `Land` and `Check` all fail when the container's compose
+file names no subscription, since nobody can then tell whose container it is.
+Restore the file in the host's repository to go on.
+
+`Land` and `Check` take a `dockerhost.WebContainerAsk` as `ask`, which holds
+what one subscription asks:
+
+| Field | What it is |
+|---|---|
+| `Hostname` | The address the host serves the container on, in lower case |
+| `CPUMillis`, `MemoryBytes` | What the container reserves and is held to |
+| `Environment` | The container's variables. They are committed to the host's repository as plain text, so put no secret in them. `WebContainer` has no way to hand the container a secret |
+
+The kept folder stays on the host it was made on. When the `host` requirement
+names another host than the recorded one, `Remove` refuses with `host-fixed`
+and keeps every file, since the other host cannot tell whether the folder holds
+data. `Observe` reads unknown then. Give the block its own host again to go on.
+
+Three things pass without notice:
+
+- `Observe` judges the host's newest report whatever its age, so a host that
+  stopped reporting still reads as it last did.
+- `Observe` reads the container and not its route, so it still reads healthy
+  after another container took over `route.caddy` and the address with it. The
+  next `Land` or `Check` refuses that with `app-taken`.
+- `Remove` ends once the files are out of the host's repository. The host stops
+  the container and deletes the folder at its next sync, which `Remove` does not
+  wait for.
+
+A route on the host does not create the DNS record, so your block writes that
+itself. For a hostname in mitstack's apps zone, take these steps, which
+[Pointing an app's hostname at its host](#pointing-an-apps-hostname-at-its-host)
+describes in full:
+
+1. Call `apphostname.ReadClaim` first. It writes nothing, and refuses a hostname
+   another subscription holds.
+2. Call `Land`, or `Check` in a dry run, which stops here. Either can answer a
+   wait for the host, so in this order a person hears at once that the address
+   is taken.
+3. Call `Apply` on the claim that step 1 returned, which writes the record.
+
+Say your block is called `org-wiki`, and someone subscribes with the `appName`
+`notes`. `Land` then writes four files in the host's repository:
+
+| File | What it holds |
+|---|---|
+| `notes/org-wiki.compose.yaml` | The container, its limits, its health check and its volume |
+| `notes/route.caddy` | The edge's route from the hostname to the container |
+| `notes/org-wiki.backup` | The volume the host backs up every 24 hours |
+| `notes/reservations/org-wiki.json` | The CPU, memory and disk the container reserves |
+
+```go
+wiki := dockerhost.WebContainer{
+	Block: "org-wiki", Resource: "wiki", Kind: "wiki",
+	Image: image, Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 << 30,
+	Reports: observe.NodeReportsClient{},
+}
+identity, err := wiki.Land(ctx, d, dockerhost.WebContainerAsk{
+	Hostname: "notes.apps.example.org", CPUMillis: 500, MemoryBytes: 512 << 20,
+	Environment: map[string]string{"WIKI_CLIENT": client},
+})
+```
+
+`Land` and `Check` refuse with one of these classes:
+
+| Class | When |
+|---|---|
+| `invalid-subscription` | The subscription's id is not 1 to 64 letters, digits, underscores and hyphens |
+| `missing-github-access` | The request carries no GitHub token or no GitHub owner |
+| `host-binding` | The host's repository is outside the GitHub connection's account or has no usable name, or the binding names no host subscription |
+| `untrusted-api-base` | The GitHub connection's API address is not one the kit trusts |
+| `app-taken` | The host already holds a directory of that name which this subscription did not write, or the directory's `route.caddy` serves another container since |
+| `one-per-host` | The host already runs a container of this block under another name |
+| `host-fixed` | The `host` requirement names another host than the one that holds the kept folder |
+| `name-fixed` | `appName` differs from the name the kept folder is under |
+| `invalid-param` | `appName` or `Hostname` is not a name the host can use |
+| `hostname-taken` | Another app's route on the host already serves the hostname |
+| `host-full` | The container does not fit in what the host has free |
+| `host-takes-no-backups` | The host's report says its backups fail |
+| `host-release`, `host-probe` | The host holds no copy of the health probe, as `report.ProbeDir()` answers |
+| `host-absent` | The platform reads the host absent |
+| `disk-fixed` | `DiskBytes` differs from the size the volume was made at |
+
+A request that names neither an app nor an `appName` is refused as
+`handler.NeedsAppName` answers it.
+
+When the host has not reported its capacity or copied its health probe yet,
+`Land` and `Check` write nothing and answer an error the kit reads as a wait. Return it as it
+is, and the platform asks again.
 
 ### Shipping a host's journal, logs and metrics
 
@@ -3586,16 +3730,30 @@ these methods answers still pending, and mitstack sends it again, which runs
 the commit again.
 
 The process keeps in memory each blob it uploaded to a repository for a
-commit not yet created, so the next run uploads only the rest. The memory
-lives until GitHub creates the commit, refuses the tree, or answers with the
-parent's own tree. When GitHub refuses a tree naming a remembered blob, the
-method uploads the blobs once more and sends the tree again, since GitHub
-may no longer hold them, as after the repository was deleted and created
-again. The blobs go up again only once before GitHub next creates a commit
-or refuses a tree. When those uploads run past the deadline, a later run
-sends the tree. If GitHub refuses that tree as well, the call answers with
-the refusal. So a tree GitHub refuses for good is reported rather than
-rebuilt on every run.
+commit not yet created. When mitstack sends the call again, that run uploads
+only the rest. The memory lives until GitHub creates a commit in that
+repository, answers with the parent's own tree, or refuses a tree and the
+call answers with that refusal.
+
+GitHub can accept a blob and moments later refuse the tree that names it, as
+`tree.sha 80f2011dfc21e56f5de507151b89fb55c1928936 is not a valid blob`. The
+call then answers a `handler.Waiting` that asks for a redrive a minute
+later. That run sends the tree again, and while the memory lives it uploads
+no blob a second time. Each commit gets two such waits, however many other
+commits land on the repository in between. The process knows a commit by its
+repository and the paths it changes, so new content on a later run is still
+the same commit. The count starts again once GitHub creates that commit or
+the call answers with the refusal.
+
+Once a commit's waits are spent, or when GitHub refuses the tree for another
+reason, what follows depends on which call uploaded the blobs. When the tree
+names a blob from an earlier call, the method uploads the blobs once more
+and sends the tree again. GitHub may no longer hold them, as after the
+repository was deleted and created again. The blobs go up again only once
+until the memory ends. When those uploads run past the deadline, the redrive
+uploads the rest and sends the tree. If GitHub refuses that tree as well,
+or this call had uploaded every blob, the call answers with the refusal. So
+a tree GitHub refuses for good is reported rather than rebuilt on every run.
 
 GitHub can still refuse a request, for example once a token has made 500
 content-creating requests in an hour. The call then fails, and no branch
@@ -3769,9 +3927,10 @@ again.
 repository. Its `Propose` keeps a file set on the app's main through one pull
 request from the branch `mitstack/<subscription>/<name>`. It returns `nil`
 once main carries the files, which is the first call when main requires no
-check. Until then it returns a `*handler.Waiting` naming what the pull request
-waits on, so the platform calls again. In this example `client` is the block's
-`*ghapi.Client`, and `commit` is the one `NewestPassing` returned:
+check and no review. Until then it returns a `*handler.Waiting` naming what
+the pull request waits on, so the platform calls again. In this example
+`client` is the block's `*ghapi.Client`, and `commit` is the one
+`NewestPassing` returned:
 
 ```go
 err := landing.Propose(ctx, client, landing.Proposal{
@@ -3803,13 +3962,13 @@ moves the proposal's branch onto the new file set, reusing the open pull
 request rather than opening another. A pull request someone closed unmerged
 is not reopened, and the next call opens a new one. `Propose` merges the pull
 request itself, on the first call that finds main's required checks passed on
-it.
+it and the approving reviews main requires given.
 
 The merge's commit message ends with the line
 `Mitstack-Subscription: <subscription>`, as the commit of a removal pull
 request does. The app's build skips a commit carrying that line only while
 that subscription is being removed, so a proposal's merge builds and deploys
-the app like any other. While a required check holds the
+the app like any other. While a required check or review holds the
 pull request, or the repository cannot be read, `Propose` returns a
 `*handler.Waiting`. The block's `subscribe` then answers `pending:true`, and
 the engine asks again as it does for any pending answer, which
@@ -3836,14 +3995,20 @@ explains.
 | `ProposalState` member | What it means |
 |---|---|
 | `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, so `Propose` writes nothing |
-| `WaitsOn string` | The text of the wait `Propose` would return, and empty when it would not wait |
+| `WaitsOn string` | The text of the wait `Propose` would return without asking GitHub for the merge, and empty otherwise |
+| `CheckFailed bool` | True while `WaitsOn` names a required check that failed, so a block can tell that wait from one on a check still running |
 | `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild or merge the pull request |
 
-`WaitsOn` is set in two cases only. In the first, the proposal's pull request
-is open on main's head and waits on a required check that is queued,
-running, failed or not yet reported. On main's head means the pull request's
-commit has main's newest commit as its parent. In the second, the repository
-has no main branch yet.
+`WaitsOn` is set in three cases only. The first two need the proposal's pull
+request open on main's head, which means its commit has main's newest commit
+as its parent.
+
+1. The pull request waits on a required check that is queued, running, failed
+   or not yet reported.
+2. Every required check passed, and the pull request waits on a review. Main
+   requires approving reviews, and the pull request has too few of them or a
+   reviewer requested changes.
+3. The repository has no main branch yet.
 
 A read that fails returns an error with `WaitsOn` empty. Where `Propose`
 would wait on that same failure, such as a rate limit, the error is a
@@ -3874,11 +4039,42 @@ every check while its pull request waits. The engine then sends `subscribe`
 again every few seconds, and each `subscribe` only finds the same pull request
 still waiting.
 
-On a repository that requires an approving review, `ReadProposal` does not
-read the review. Once the checks pass, it reports a change while `Propose`
-waits on GitHub's refusal to merge. The validate then sets `Redrive`, so the
-engine sends `subscribe` again every few seconds until a person approves the
-pull request. This is a known limit, and the kit has no fix for it yet.
+To read how many reviews main requires, the block's GitHub token needs the
+permission `administration:read`. When GitHub refuses or hides that read on a
+main with branch protection, `Propose` and `ReadProposal` both return a
+`handler.Waiting` that names the refused GitHub call. They never take such an
+answer to mean that no review is needed. When GitHub says main has no branch
+protection, only a ruleset can require a review, and reading the rulesets
+needs no such permission.
+
+`Propose` and `ReadProposal` count each reviewer's latest decision. A person's
+request for changes counts only while GitHub answers that the person has write
+access, since anyone can review a public repository. That read needs
+`metadata:read`, and a refused one is named in the wait. An App's request for
+changes always counts, because GitHub does not answer an App's access there.
+Three things they do not read, and the kit has no fix for these limits yet:
+
+- Whether main asks for a code owner's review or for a review of the newest
+  commit. While only such a rule holds the pull request, `ReadProposal`
+  reports a change, `Propose` asks for the merge and GitHub refuses it. The
+  engine then sends `subscribe` again every few seconds until the pull request
+  can merge.
+- Whether a reviewer who approved has write access, without which GitHub does
+  not count the approval. The pull request then waits in the same way.
+- Whether a rule lets the token's own App merge without the review. `Propose`
+  then still waits for the review.
+
+`Propose` merges at once when main requires no check and no review. A block
+that must not merge an untested pull request asks first which checks main
+requires:
+
+```go
+func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) ([]string, error)
+```
+
+`RequiredChecks` returns the name of every check that the branch's protection
+or a ruleset requires, sorted and without repeats. An empty list means a pull
+request can merge into the branch untested.
 
 ## Removing the files a block landed
 
@@ -3986,8 +4182,8 @@ the host that serves the repository.
 Each wait also says what ends it. A wait on a required check ends once that
 check passes. While no required check is queued, running or failed on the
 pull request, a review main requires holds it when an approving review is
-missing or a reviewer requested changes. The observer's answer carries
-`Removing` then as well, and that wait ends once an approving review is given
+missing or a reviewer requested changes, which counts as it does for
+`Propose`. The observer's answer carries `Removing` then as well, and that wait ends once an approving review is given
 and no reviewer requests changes. Every wait ends once the pull request is
 merged or closed.
 
@@ -4100,8 +4296,9 @@ call opened. When the block starts landing one of the files again while the
 pull request waits, the next call rebuilds the pull request without that file.
 
 `Withdraw` merges the pull request on the first call that finds main's required
-checks passed on it, and then deletes that one branch. Until then it returns a
-`*handler.Waiting` naming the pull request and the check, as `Propose` does.
+checks passed on it and its required reviews given, and then deletes that one
+branch. Until then it returns a `*handler.Waiting` naming the pull request and
+the check or review, as `Propose` does.
 It never returns the wait `handler.WaitOnRemoval` builds, because the platform
 reads that one as an unsubscribe under way. The merge builds and deploys the
 app like any other. When the app edits the file while the pull request waits,
@@ -4129,10 +4326,10 @@ a `ProposalState`:
 - `Carried` is true once the withdrawal is done: main holds no file left to
   delete, and no pull request or branch of the withdrawal is left to clear.
 - `Changes()` is true when a `Withdraw` would write now, such as to merge the
-  pull request once its checks passed. Returned as `Redrive`, it makes the
+  pull request once nothing holds it. Returned as `Redrive`, it makes the
   engine send `subscribe` again, which calls `Withdraw`.
 - `WaitsOn` names what holds the withdrawal, such as the check that has not
-  passed.
+  passed or the review that is missing.
 
 An observer that skips this read answers the resource present, and the upgrade
 then ends with the pull request still open. While no file is dropped, the read

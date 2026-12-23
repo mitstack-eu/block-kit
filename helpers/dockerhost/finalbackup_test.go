@@ -64,6 +64,19 @@ func TestFinalBackup_AnswersEachStateTheHostReports(t *testing.T) {
 	}
 }
 
+func TestFinalBackup_WithAMaxAgeFailsOnAnUploadWhoseStartCannotBeRead(t *testing.T) {
+	asked := ""
+	f := finalBackup("final-7", &asked)
+	f.MaxAge = time.Hour
+	report := `{"host":{` + heldVolume + `,"backups":{"runs":[` + backupRun("docker-app-slice", "final-7", "uploaded") + `]}}}`
+
+	done, err := f.Done(context.Background(), &hostReports{reports: []observe.NodeReport{received(1, report)}}, contract.Desired{}, hostSub)
+
+	if done || err == nil || !strings.Contains(err.Error(), "final-7") || asked != "" {
+		t.Errorf("Done over an upload naming no start = %v, %v, asking %q; want an error naming final-7 and no request", done, err, asked)
+	}
+}
+
 func TestFinalBackup_WaitsWhileTheHostHasSentNoReport(t *testing.T) {
 	asked := ""
 

@@ -40,7 +40,7 @@ func (db Database) EnsureResources(ctx context.Context, d contract.Desired) ([]c
 		return nil, err
 	}
 	log.Printf("%s: subscription %s holds %s's database in %s, reserving %s", db.Block, r.subID, r.app, repo.fullName, Describe(r.size))
-	return []contract.CreatedResource{{Name: DatabaseResource, Type: db.Type, Identity: db.identity(repo, r.target)}}, nil
+	return []contract.CreatedResource{{Name: DatabaseResource, Type: db.Type, Identity: hostedIdentity(repo, r.target)}}, nil
 }
 
 // Ensure completes handler.Resource, and the handler calls EnsureResources in its place.
@@ -73,35 +73,21 @@ func (db Database) land(ctx context.Context, d contract.Desired, repo *hostRepo,
 	if heldByAnother(held.owner, r.target) {
 		return handler.Refuse("app-taken", "%s/%s belongs to the subscription %s, so %s cannot give the app a second database", r.app, db.fileCompose(), held.owner, r.subID)
 	}
-	if err := db.refuseResize(ctx, repo, snap, r); err != nil {
+	h := db.hosted(r.target)
+	if err := refuseResize(ctx, h, repo, snap, r.size.DiskBytes); err != nil {
 		return err
 	}
 	if err := db.refuseVersionChange(ctx, d, r, held, snap.head); err != nil {
 		return err
 	}
-	others, err := otherReservations(ctx, repo, snap, appPath(r.app, db.fileReservation()))
-	if err != nil {
-		return err
-	}
-	if err := db.checkFits(ctx, d, r, others); err != nil {
+	if _, err := h.checkFits(ctx, d, repo, snap, r.size); err != nil {
 		return err
 	}
 	files, err := db.renderFiles(r)
 	if err != nil {
 		return err
 	}
-	changes, err := changedFiles(ctx, repo, snap, files)
-	if err != nil {
-		return err
-	}
-	// A request left by an unsubscribe the database outlived names a backup older than the data a later one must keep.
-	if p := appPath(r.app, db.fileRequest()); snap.paths[p] {
-		changes[p] = ""
-	}
-	if len(changes) == 0 {
-		return nil
-	}
-	return repo.commit(ctx, snap.head, db.commitMessage("lands", r.target), changes)
+	return h.land(ctx, repo, snap, files)
 }
 
 // changedFiles keeps the files whose content differs from what main holds, so an unchanged upgrade commits nothing.
@@ -124,10 +110,6 @@ func changedFiles(ctx context.Context, repo *hostRepo, snap snapshot, files map[
 }
 
 func heldByAnother(owner string, t target) bool { return owner != "" && owner != t.subID }
-
-func (db Database) commitMessage(verb string, t target) string {
-	return fmt.Sprintf("%s %s %s's database\n\nMitstack-Subscription: %s\n", db.Block, verb, t.app, t.subID)
-}
 
 // owner is the subscription the database's compose file names, "" when the directory holds none.
 func (db Database) owner(ctx context.Context, repo *hostRepo, snap snapshot, app string) (string, error) {
@@ -196,12 +178,12 @@ const countFresh = agentReportInterval + time.Minute
 // heldTables reads how many tables the app's database holds from the newest output of its health check, taking it only
 // from a recent report of the head's database running healthy, since an older count may miss what the app wrote since.
 func (db Database) heldTables(ctx context.Context, d contract.Desired, r request, head string) (int, error) {
-	report, found, err := db.readReport(ctx, d, r.hostSub)
+	report, found, err := readHostReport(ctx, db.Reports, d, r.hostSub)
 	if err != nil {
 		return 0, err
 	}
 	name := db.container(r.target)
-	c, listed := report.database(name, r.app)
+	c, listed := report.container(name, r.app)
 	said := strings.TrimSpace(c.HealthCheck.Output)
 	tables, err := strconv.Atoi(said)
 	synced, unsynced := report.SyncedCommit()
@@ -221,22 +203,14 @@ func tableCount(n int) string {
 }
 
 // refuseResize refuses a disk other than the volume's, since the host makes the volume once at its first size.
-func (db Database) refuseResize(ctx context.Context, repo *hostRepo, snap snapshot, r request) error {
-	p := appPath(r.app, db.fileReservation())
-	if !snap.paths[p] {
-		return nil
-	}
-	text, err := repo.read(ctx, snap.head, p)
+func refuseResize(ctx context.Context, h hosted, repo *hostRepo, snap snapshot, asked int64) error {
+	held, err := h.heldDisk(ctx, repo, snap)
 	if err != nil {
 		return err
 	}
-	var held Reservation
-	if err := json.Unmarshal([]byte(text), &held); err != nil {
-		return fmt.Errorf("reading %s: %w", p, err)
-	}
-	if held.DiskBytes != 0 && held.DiskBytes != r.size.DiskBytes {
-		return handler.Refuse("disk-fixed", "%s's database volume was made at %s, and the host cannot resize it to %s; keep params[%q] at %s",
-			r.app, sizeText(held.DiskBytes), sizeText(r.size.DiskBytes), paramDisk, strings.TrimSuffix(sizeText(held.DiskBytes), "B"))
+	if held != 0 && held != asked {
+		return handler.Refuse("disk-fixed", "%s volume was made at %s, and the host cannot resize it to %s; keep params[%q] at %s",
+			h.what, sizeText(held), sizeText(asked), paramDisk, strings.TrimSuffix(sizeText(held), "B"))
 	}
 	return nil
 }
@@ -254,25 +228,6 @@ func otherReservations(ctx context.Context, repo *hostRepo, snap snapshot, own s
 		files[p] = []byte(text)
 	}
 	return SumReservations(files, own)
-}
-
-// checkFits waits for a host that has reported no capacity, and refuses a host that takes no backups or a database
-// whose reservation does not fit in what the host can give its apps less what the others hold.
-func (db Database) checkFits(ctx context.Context, d contract.Desired, r request, others Reservation) error {
-	report, found, err := db.readReport(ctx, d, r.hostSub)
-	if err != nil {
-		return err
-	}
-	ask := Ask{Part: r.app + "'s database", Kind: "database", Size: r.size}
-	allocatable, err := Capacity(report.Report, found, ask.Part)
-	if err != nil {
-		return err
-	}
-	if reason := report.Host.Backups.Error; reason != nil {
-		return handler.Refuse("host-takes-no-backups",
-			"the host reports %q, so a database on it could never be backed up nor removed after a final backup; give the database a host made with a backup public key", *reason)
-	}
-	return fitRoom(allocatable, ask, others)
 }
 
 // Delete asks the host for a final backup of a database that holds data, waits for the host to report it uploaded,
@@ -298,40 +253,5 @@ func (db Database) remove(ctx context.Context, d contract.Desired, repo *hostRep
 	if err != nil || heldByAnother(owner, t) {
 		return err
 	}
-	if owner != "" {
-		done, err := db.finalBackup(repo, snap, t).Done(ctx, db.Reports, d, t.hostSub)
-		if err != nil || !done {
-			return err
-		}
-	}
-	removals := map[string]string{}
-	for _, name := range db.ownedFiles() {
-		if p := appPath(t.app, name); snap.paths[p] {
-			removals[p] = ""
-		}
-	}
-	if len(removals) == 0 {
-		return nil
-	}
-	if err := repo.commit(ctx, snap.head, db.commitMessage("removes", t), removals); err != nil {
-		return err
-	}
-	log.Printf("%s: subscription %s holds no file of %s's database in %s", db.Block, t.subID, t.app, repo.fullName)
-	return nil
-}
-
-func (db Database) finalBackup(repo *hostRepo, snap snapshot, t target) FinalBackup {
-	p := appPath(t.app, db.fileRequest())
-	return FinalBackup{
-		App: t.app, Block: db.Block, Kept: t.app + "'s database", Now: db.now(),
-		Held: func(ctx context.Context) (string, error) {
-			if !snap.paths[p] {
-				return "", nil
-			}
-			return repo.read(ctx, snap.head, p)
-		},
-		Ask: func(ctx context.Context, request string) error {
-			return repo.commit(ctx, snap.head, db.commitMessage("asks for a final backup of", t), map[string]string{p: request + "\n"})
-		},
-	}
+	return db.hosted(t).remove(ctx, d, repo, snap, owner != "")
 }

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The files a Database writes in an app's directory, beside the app's own, as the host's pull agent reads them.
+// The files a Database or a WebContainer writes in an app's directory, beside the app's own, as the host's pull agent reads them.
 const (
 	composeSuffix  = ".compose.yaml"
 	envNamesSuffix = ".env.names"
@@ -23,25 +23,23 @@ const (
 	restartPolicy = "unless-stopped"
 	backupEvery   = "24h"
 	healthRetries = 5
+
+	noNewPrivileges = "no-new-privileges:true"
 )
 
-func (db Database) fileCompose() string     { return db.Block + composeSuffix }
-func (db Database) fileEnvNames() string    { return db.Block + envNamesSuffix }
-func (db Database) fileBackup() string      { return db.Block + backupSuffix }
-func (db Database) fileRequest() string     { return db.Block + requestSuffix }
-func (db Database) fileReservation() string { return ReservationDir + "/" + db.Block + ".json" }
-func (db Database) volume() string          { return db.Engine.Service + "-data" }
-
-func (db Database) ownedFiles() []string {
-	return []string{db.fileCompose(), db.fileEnvNames(), db.fileBackup(), db.fileRequest(), db.fileReservation()}
-}
-
-// landedFiles are the files whose presence at main decides the database's state.
-func (db Database) landedFiles() []string {
-	return []string{db.fileCompose(), db.fileEnvNames(), db.fileBackup(), db.fileReservation()}
-}
+func (db Database) fileCompose() string  { return db.Block + composeSuffix }
+func (db Database) fileEnvNames() string { return db.Block + envNamesSuffix }
+func (db Database) fileBackup() string   { return db.Block + backupSuffix }
+func (db Database) volume() string       { return db.Engine.Service + "-data" }
 
 func appPath(app, name string) string { return app + "/" + name }
+
+// composeText writes value for a compose file, where "$$" is a plain "$".
+func composeText(value string) string { return strings.ReplaceAll(value, "$", "$$") }
+
+func composeCPUs(millis int64) json.Number {
+	return json.Number(strconv.FormatFloat(float64(millis)/millisPerCPU, 'f', -1, 64))
+}
 
 // Compose is the compose file a Database writes, which a block's test reads back.
 type Compose struct {
@@ -88,7 +86,7 @@ type composeNetwork struct {
 	Name string `json:"name"`
 }
 
-// ComposeVolume's size label holds the volume to the disk the database reserves.
+// ComposeVolume's size label holds the volume to the disk its container reserves.
 type ComposeVolume struct {
 	Labels map[string]string `json:"labels"`
 }
@@ -96,7 +94,19 @@ type ComposeVolume struct {
 // Network is the name of the app's own network.
 func (c Compose) Network(name string) string { return c.Networks[name].Name }
 
-// renderCompose writes JSON, which Compose reads as YAML, so no value needs quoting by hand; "$$" is Compose's "$".
+func composeHealth(test []string) ComposeHealth {
+	return ComposeHealth{Test: test, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s"}
+}
+
+func composeNetworks(app string) map[string]composeNetwork {
+	return map[string]composeNetwork{"default": {Name: "app-" + app}}
+}
+
+func composeVolumes(name string, diskBytes int64) map[string]ComposeVolume {
+	return map[string]ComposeVolume{name: {Labels: map[string]string{sizeLabel: sizeText(diskBytes)}}}
+}
+
+// renderCompose writes JSON, which Compose reads as YAML, so no value needs quoting by hand.
 func (db Database) renderCompose(r request) (string, error) {
 	e, run := db.Engine, db.engineRun(r.version)
 	words, environment := e.Entrypoint, run.environment
@@ -113,14 +123,14 @@ func (db Database) renderCompose(r request) (string, error) {
 	}
 	var entrypoint []string
 	for _, word := range words {
-		entrypoint = append(entrypoint, strings.ReplaceAll(word, "$", "$$"))
+		entrypoint = append(entrypoint, composeText(word))
 	}
 	c := Compose{
 		Services: map[string]ComposeService{e.Service: {
 			Image:         run.image,
 			ContainerName: db.container(r.target),
 			Restart:       restartPolicy,
-			CPUs:          json.Number(strconv.FormatFloat(float64(r.size.CPUMillis)/millisPerCPU, 'f', -1, 64)),
+			CPUs:          composeCPUs(r.size.CPUMillis),
 			MemLimit:      r.size.MemoryBytes,
 			MemswapLimit:  r.size.MemoryBytes,
 			Entrypoint:    entrypoint,
@@ -128,15 +138,13 @@ func (db Database) renderCompose(r request) (string, error) {
 			EnvFile:       []composeEnvFile{{Path: agentEnvDir + "/" + r.app + "." + db.Block + ".env", Required: true}},
 			Environment:   environment,
 			Volumes:       []string{db.volume() + ":" + run.dataDir},
-			Healthcheck: ComposeHealth{
-				Test: run.healthcheck, Interval: "30s", Timeout: "5s", Retries: healthRetries, StartPeriod: "60s",
-			},
-			SecurityOpt: []string{"no-new-privileges:true"},
-			Labels:      labels,
-			Networks:    []string{"default"},
+			Healthcheck:   composeHealth(run.healthcheck),
+			SecurityOpt:   []string{noNewPrivileges},
+			Labels:        labels,
+			Networks:      []string{"default"},
 		}},
-		Networks: map[string]composeNetwork{"default": {Name: "app-" + r.app}},
-		Volumes:  map[string]ComposeVolume{db.volume(): {Labels: map[string]string{sizeLabel: sizeText(r.size.DiskBytes)}}},
+		Networks: composeNetworks(r.app),
+		Volumes:  composeVolumes(db.volume(), r.size.DiskBytes),
 	}
 	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -207,7 +215,7 @@ func (db Database) renderBackup(r request) string {
 
 // renderFiles is every file a Database writes in the app's directory, the backup request aside.
 func (db Database) renderFiles(r request) (map[string]string, error) {
-	composeText, err := db.renderCompose(r)
+	compose, err := db.renderCompose(r)
 	if err != nil {
 		return nil, err
 	}
@@ -216,9 +224,9 @@ func (db Database) renderFiles(r request) (map[string]string, error) {
 		return nil, fmt.Errorf("rendering %s's database reservation: %w", r.app, err)
 	}
 	return map[string]string{
-		appPath(r.app, db.fileCompose()):     composeText,
-		appPath(r.app, db.fileEnvNames()):    PasswordVariable + "=" + r.passwordSource + "\n" + db.loginNames(r),
-		appPath(r.app, db.fileBackup()):      db.renderBackup(r),
-		appPath(r.app, db.fileReservation()): string(reservation) + "\n",
+		appPath(r.app, db.fileCompose()):          compose,
+		appPath(r.app, db.fileEnvNames()):         PasswordVariable + "=" + r.passwordSource + "\n" + db.loginNames(r),
+		appPath(r.app, db.fileBackup()):           db.renderBackup(r),
+		appPath(r.app, reservationFile(db.Block)): string(reservation) + "\n",
 	}, nil
 }

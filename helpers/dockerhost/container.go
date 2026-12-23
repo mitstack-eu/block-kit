@@ -81,6 +81,24 @@ func (c Container) Unhealthy(causes ContainerCauses) *contract.Unhealthy {
 	return nil
 }
 
+// health judges the one container behind what, among those listed beside it: why the answer waits while it starts or is
+// being replaced, or while it is down or unhealthy before it ever read active, and otherwise its Unhealthy.
+func (c Container) health(what string, causes ContainerCauses, neverActive bool, trouble *regexp.Regexp, listed []Container) (*contract.Unhealthy, string) {
+	reading, quote := c.Read(), c.quote(trouble)
+	o, replaced := c.Replacement(listed)
+	switch {
+	case replaced:
+		return nil, c.replacedBy(o, what)
+	case reading == ContainerStarting && c.State == stateRunning:
+		return nil, c.Name + " is still starting" + quote
+	case reading == ContainerStarting, reading == ContainerNotRunning && neverActive:
+		return nil, c.Name + " reads " + c.State + quote
+	case reading == ContainerUnhealthy && neverActive:
+		return nil, c.Name + " reads unhealthy before it ever read active" + quote
+	}
+	return c.Unhealthy(causes), ""
+}
+
 func (h HealthCheck) said() string {
 	words := strings.TrimSpace(strings.Map(dropControl, h.Output))
 	if words == "" {

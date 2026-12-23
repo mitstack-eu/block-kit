@@ -17,12 +17,17 @@ const (
 	backupUploaded     = "uploaded"
 )
 
-// FinalBackup is a per-app block's wait, on an unsubscribe, for the host to upload a last backup of what the block keeps there.
+// LongestBackup is the most time a backup is assumed to take, an hour to write it, which the host enforces, and an hour to upload it, which it does not.
+const LongestBackup = 2 * time.Hour
+
+// FinalBackup is a block's wait, on an unsubscribe, for the host to upload a last backup of what the block keeps there.
 type FinalBackup struct {
 	App, Block string
 	// Kept names what stays on the host until the upload, such as "shop's database".
 	Kept string
 	Now  time.Time
+	// MaxAge, when set, replaces an uploaded backup started longer ago, which misses what was written since, so it must exceed LongestBackup; 0 accepts any.
+	MaxAge time.Duration
 	// Held reads the backup request the app's directory holds, "" when none; Ask commits a new one there.
 	Held func(context.Context) (string, error)
 	Ask  func(context.Context, string) error
@@ -40,6 +45,7 @@ type finalBackupParts struct {
 				Block   string `json:"block"`
 				Result  string `json:"result"`
 				Request string `json:"request"`
+				At      string `json:"at"`
 			} `json:"runs"`
 			Error *string `json:"error"`
 		} `json:"backups"`
@@ -69,7 +75,7 @@ func (f FinalBackup) Done(ctx context.Context, api observe.NodeReportsAPI, d con
 	if err != nil || request == "" {
 		return false, err
 	}
-	return f.judge(parts, request)
+	return f.judge(ctx, parts, request)
 }
 
 func (f FinalBackup) holdsData(parts finalBackupParts) bool {
@@ -90,20 +96,34 @@ func (f FinalBackup) request(ctx context.Context) (string, error) {
 	if request := strings.TrimSpace(held); strings.HasPrefix(request, finalRequestPrefix) {
 		return request, nil
 	}
-	request := finalRequestPrefix + strconv.FormatInt(f.Now.Unix(), 10)
-	if err := f.Ask(ctx, request); err != nil {
-		return "", err
-	}
-	return "", handler.Wait("asked the host for the final backup %s of %s, which is kept until the host uploads it", request, f.Kept)
+	return "", f.askAnew(ctx)
 }
 
-func (f FinalBackup) judge(parts finalBackupParts, request string) (bool, error) {
+func (f FinalBackup) askAnew(ctx context.Context) error {
+	request := finalRequestPrefix + strconv.FormatInt(f.Now.Unix(), 10)
+	if err := f.Ask(ctx, request); err != nil {
+		return err
+	}
+	return handler.Wait("asked the host for the final backup %s of %s, which is kept until the host uploads it", request, f.Kept)
+}
+
+func (f FinalBackup) judge(ctx context.Context, parts finalBackupParts, request string) (bool, error) {
 	for _, run := range parts.Host.Backups.Runs {
 		if run.App != f.App || run.Block != f.Block || run.Request != request {
 			continue
 		}
 		if run.Result != backupUploaded {
 			return false, fmt.Errorf("the host's final backup %s of %s %s, so nothing was removed; the host retries it, and a later unsubscribe removes it once it uploads", request, f.Kept, run.Result)
+		}
+		if f.MaxAge == 0 {
+			return true, nil
+		}
+		started, err := time.Parse(time.RFC3339, run.At)
+		if err != nil {
+			return false, fmt.Errorf("reading when the host started the final backup %s of %s, so nothing was removed: %w", request, f.Kept, err)
+		}
+		if f.Now.Sub(started) > f.MaxAge {
+			return false, f.askAnew(ctx)
 		}
 		return true, nil
 	}

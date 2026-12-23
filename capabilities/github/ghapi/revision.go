@@ -216,16 +216,16 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 	if err != nil {
 		return BuiltCommit{}, err
 	}
-	at := blobRepo{c.Base, repo}
+	commit := c.blobCommit(repo, changes)
 	if parent != "" && treeSHA == baseTree {
-		uploadedBlobs.forget(at)
+		uploadedBlobs.forget(commit)
 		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 	}
 	commitSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": parents})
 	if err != nil {
 		return BuiltCommit{}, err
 	}
-	uploadedBlobs.forget(at)
+	uploadedBlobs.forget(commit)
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
 }
 
@@ -263,19 +263,34 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 	return entries, remembered, nil
 }
 
-// postTree uploads remembered blobs again when GitHub refuses a tree naming them, once until a commit is created or a tree refused, since GitHub may no longer hold one, as when the repository was deleted and created again.
+// postTree uploads remembered blobs again when a tree naming them is refused and no wait answers it, once until uploadedBlobs next forgets the repository, since GitHub may no longer hold one, as when the repository was deleted and created again.
 func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
-	at := blobRepo{c.Base, repo}
-	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+	commit := c.blobCommit(repo, changes)
+	sha, err := c.postEntries(ctx, tree, commit)
 	refused := new(handler.Refused)
-	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(at) {
+	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(commit.blobRepo) {
 		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
 			return "", err
 		}
-		sha, err = c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+		sha, err = c.postEntries(ctx, tree, commit)
 	}
 	if errors.As(err, &refused) {
-		uploadedBlobs.forget(at)
+		uploadedBlobs.forget(commit)
+	}
+	return sha, err
+}
+
+// postEntries answers a tree refused over a blob with a wait while commit has one left, since a tree names only blobs GitHub accepted and it can refuse one moments later.
+func (c *Client) postEntries(ctx context.Context, tree map[string]any, commit blobCommit) (string, error) {
+	sha, err := c.postContent(ctx, "/repos/"+commit.repo+"/git/trees", tree)
+	refused := new(handler.Refused)
+	if errors.As(err, &refused) && strings.Contains(refused.Detail, " is not a valid blob") && uploadedBlobs.mayWait(commit) {
+		return "", &handler.Waiting{
+			Detail:  "GitHub refused a blob it had accepted, so the commit runs again in a minute: " + refused.Detail,
+			Redrive: true,
+			// A whole window on, the pace no longer counts any request this run sent.
+			LookAgainAt: c.pace().now().Add(contentWindow),
+		}
 	}
 	return sha, err
 }
@@ -527,7 +542,7 @@ func (c *Client) get(ctx context.Context, path string, limit int64) (int, []byte
 	return c.getAccepting(ctx, path, "", limit)
 }
 
-// getAccepting is get asking for the media type accept in place of the client's own, when accept is set.
+// getAccepting is get asking for the media type accept in place of the client's own, when accept is set, and leaves out the text of a refusal from a host GitHub redirected to.
 func (c *Client) getAccepting(ctx context.Context, path, accept string, limit int64) (int, []byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
@@ -544,9 +559,24 @@ func (c *Client) getAccepting(ctx context.Context, path, accept string, limit in
 	defer resp.Body.Close()
 	raw, err := bounded.Read(resp, "GET "+path, limit)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("ghapi: %w", err)
+		return 0, nil, nil, fmt.Errorf("ghapi: %w", withoutAddress(err))
+	}
+	if host := redirectedHost(resp); resp.StatusCode != http.StatusOK && host != "" {
+		raw = []byte("the text " + host + " answered is left out, since it can repeat the signed address of the download")
 	}
 	return resp.StatusCode, raw, resp.Header, nil
+}
+
+// redirectedHost is the host resp came from when a redirect led there from another host, else empty, and it compares the hosts that answered because a transport may rewrite the one the client named or name no request at all.
+func redirectedHost(resp *http.Response) string {
+	first := resp.Request
+	for first != nil && first.Response != nil {
+		first = first.Response.Request
+	}
+	if first == nil || first.URL.Host == resp.Request.URL.Host {
+		return ""
+	}
+	return resp.Request.URL.Host
 }
 
 // escapeRepoPath refuses an empty, "." or ".." segment so none can climb out of the contents API.
