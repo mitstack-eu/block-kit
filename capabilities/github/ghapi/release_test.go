@@ -3,9 +3,12 @@ package ghapi_test
 // The client lists a repository's newest releases, downloads one of a release's files, and reads and sets who may call the repository's workflows.
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -67,6 +70,8 @@ func TestReadReleaseAsset(t *testing.T) {
 			call:   read(64), want: "", err: errAny, errHas: "longer than 64 bytes", requests: []string{asset}},
 		{name: "ReadReleaseAsset names an asset GitHub does not show as a missing asset, which a missing repository is not",
 			call: read(1 << 20), want: "", err: ghapi.ErrAssetNotFound, requests: []string{asset}},
+		{name: "ReadReleaseAsset keeps GitHub's message after a redirect on its own host, as a renamed repository's is", headers: redirect, routes: map[string][]reply{asset: {{status: http.StatusMovedPermanently}}, download: {{http.StatusForbidden, `{"message":"no access"}`}}},
+			call: read(1 << 20), want: "", err: errAny, errHas: "returned 403: no access", refused: true, requests: []string{asset, download}},
 		{name: "ReadReleaseAsset leaves a server error retryable", routes: map[string][]reply{asset: {{http.StatusServiceUnavailable, `{"message":"unavailable for {auth}"}`}}},
 			call: read(1 << 20), want: "", err: errAny, errHas: "returned 503", retryable: true, requests: []string{asset}},
 	})
@@ -104,6 +109,53 @@ func TestActionsAccess(t *testing.T) {
 		{name: "SetActionsAccess refuses enterprise, which GitHub's reference does not list, before any request",
 			call: set("enterprise"), want: nil, err: errAny, errHas: `"enterprise"`},
 	})
+}
+
+func TestReadReleaseAsset_NoErrorNamesTheSignedAddressGitHubRedirectsTo(t *testing.T) {
+	asset := widget + "/releases/assets/7"
+	refusing := serve(t, &fakeGitHub{fallback: &reply{http.StatusForbidden, "no match for /signed-files?sig=made-up"}})
+	for host, want := range map[string]string{
+		"http://127.0.0.1:0":            "github GET " + asset + " unreachable: dial tcp",
+		"https://downloads.example/%zz": "github GET " + asset + " unreachable: failed to parse Location header",
+		refusing.Base:                   "refused:github-refused: github GET " + asset + " returned 403",
+	} {
+		c := serve(t, &fakeGitHub{routes: map[string][]reply{get(asset): {{status: http.StatusFound}}}, headers: map[string]http.Header{get(asset): {"Location": {host + "/signed-files?sig=made-up"}}}})
+		if _, err := c.ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "signed-files") || strings.Contains(err.Error(), "made-up") {
+			t.Errorf("a download redirected to %s = %v; want %q, and neither the path nor the query of that address", host, err, want)
+		}
+	}
+}
+
+// wire answers every request with the raw text answer, naming sent as the request it carried.
+type wire struct {
+	answer string
+	sent   *http.Request
+}
+
+func (w wire) RoundTrip(*http.Request) (*http.Response, error) {
+	return http.ReadResponse(bufio.NewReader(strings.NewReader(w.answer)), w.sent)
+}
+
+func TestReadReleaseAsset_KeepsAnAnswersMessageAndNoTextGoQuotesFromAMalformedOne(t *testing.T) {
+	const refusal = "HTTP/1.1 403 Forbidden\r\n\r\n" + `{"message":"no access"}`
+	for answered, want := range map[wire]string{
+		{refusal, nil}: "returned 403: no access",
+		{refusal, &http.Request{URL: &url.URL{Host: "rewritten.example"}}}:                       "returned 403: no access",
+		{"HTTP/1.1 200 OK\r\n/signed-files\r\n\r\n", nil}:                                        `unreachable: malformed MIME header: missing colon: "..."`,
+		{"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n/signed-files\r\n\r\n", nil}: `reading the answer: malformed MIME header: missing colon: "..."`,
+	} {
+		if _, err := ghapi.NewClient("https://github.example", token, &http.Client{Transport: answered}).ReadReleaseAsset(context.Background(), releasedRepo, 7, 1<<20); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("the answer %q = %v; want an error ending on %s", answered.answer, err, want)
+		}
+	}
+}
+
+func TestSendError_KeepsTheCauseACallerMatchesWithoutTheAddress(t *testing.T) {
+	for _, cause := range []error{&ghapi.RateLimited{}, context.DeadlineExceeded, context.Canceled, &net.OpError{Op: "dial", Err: errors.New("connection refused")}} {
+		if err := ghapi.SendError(http.MethodGet, widget, &url.Error{Op: "Get", URL: "https://downloads.example/signed-files?sig=made-up", Err: cause}); !errors.Is(err, cause) || !strings.HasSuffix(err.Error(), ": "+cause.Error()) || strings.Contains(err.Error(), "downloads.example") {
+			t.Errorf("SendError = %v; want it to wrap and end on %q, without the address", err, cause)
+		}
+	}
 }
 
 func TestReadReleaseAsset_AMissingAssetIsNoMissingRepository(t *testing.T) {

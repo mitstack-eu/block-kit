@@ -527,7 +527,7 @@ func (c *Client) get(ctx context.Context, path string, limit int64) (int, []byte
 	return c.getAccepting(ctx, path, "", limit)
 }
 
-// getAccepting is get asking for the media type accept in place of the client's own, when accept is set.
+// getAccepting is get asking for the media type accept in place of the client's own, when accept is set, and leaves out the text of a refusal from a host GitHub redirected to.
 func (c *Client) getAccepting(ctx context.Context, path, accept string, limit int64) (int, []byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
@@ -544,9 +544,24 @@ func (c *Client) getAccepting(ctx context.Context, path, accept string, limit in
 	defer resp.Body.Close()
 	raw, err := bounded.Read(resp, "GET "+path, limit)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("ghapi: %w", err)
+		return 0, nil, nil, fmt.Errorf("ghapi: %w", withoutAddress(err))
+	}
+	if host := redirectedHost(resp); resp.StatusCode != http.StatusOK && host != "" {
+		raw = []byte("the text " + host + " answered is left out, since it can repeat the signed address of the download")
 	}
 	return resp.StatusCode, raw, resp.Header, nil
+}
+
+// redirectedHost is the host resp came from when a redirect led there from another host, else empty, and it compares the hosts that answered because a transport may rewrite the one the client named or name no request at all.
+func redirectedHost(resp *http.Response) string {
+	first := resp.Request
+	for first != nil && first.Response != nil {
+		first = first.Response.Request
+	}
+	if first == nil || first.URL.Host == resp.Request.URL.Host {
+		return ""
+	}
+	return resp.Request.URL.Host
 }
 
 // escapeRepoPath refuses an empty, "." or ".." segment so none can climb out of the contents API.
