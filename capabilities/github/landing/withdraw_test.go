@@ -252,6 +252,11 @@ func TestReadWithdrawal_SaysWhatAWithdrawWouldDoAndWithdrawThenDoesIt(t *testing
 			opened(t, f, rec)
 			f.ReportCheck(requiredCheck, "success")
 		}, false, true, ""},
+		{"the required check passed and a required review is missing", func(t *testing.T, f *landingtest.Fake, rec landing.Record) {
+			opened(t, f, rec)
+			f.ReportCheck(requiredCheck, "success")
+			f.RequireReviews(1)
+		}, false, false, "waits on an approving review"},
 		{"the app deleted the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Remove("Dockerfile") }, true, false, ""},
 		{"the app edited the file", func(_ *testing.T, f *landingtest.Fake, _ landing.Record) { f.Edit("Dockerfile", "FROM scratch\n") }, true, false, ""},
 		{"the file left main while the pull request is open", func(t *testing.T, f *landingtest.Fake, rec landing.Record) {
