@@ -3,15 +3,15 @@
 # tools it lists in security/tools.pin, securitygate, which judges each report, and the comparison of a stored
 # file with the digest the image job reported for it.
 #
-# Usage: source this file from a script in the kit's scripts/ directory, then
+# Usage: source this file from a script in the kit's scripts/ directory or a workflow step at the kit's root, then
 #   bin=$(template_tool <name>)
 #   securitygate judge -tool <scanner> -report <file> -out <findings.json> ...
 #   compare_stored <stored-digests output> <image|sbom> <folder> <suffix>
 # It runs on Linux alone, since securitygate runs from /proc.
 #
 # Why this exists. Each gate reads its config and pins from the kit it runs from, never from the scanned
-# repository, and judges its report by the one stop rule securitygate holds. A job that reads a file another
-# job stored proves it is the same file by one comparison.
+# repository, and judges its report by the one stop rule securitygate holds. A later job proves an image
+# tarball or SBOM is the one the image job stored by one comparison.
 
 TEMPLATE_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly TEMPLATE_KIT
@@ -144,9 +144,8 @@ file_digest() {
   [[ $sum =~ ^[0-9a-f]{64}$ ]] && printf 'sha256:%s' "$sum"
 }
 
-# compare_stored compares each file under <folder> ending in <suffix> with the digest the image job's
-# stored-digests output reports for it, naming both. A digest that differs, a file with no digest and a digest
-# with no file each fail it, and it deletes the file it refuses, so no later step stores or pushes that file.
+# compare_stored fails on any difference between the files under <folder> ending in <suffix> and the digests the
+# image job reported, naming each and deleting a refused file so no later step stores or pushes it.
 compare_stored() {
   local reported="$1" key="$2" folder="${3%/}" suffix="$4" lines name path file digest expected status=0 files=()
   local -A want=() found=()

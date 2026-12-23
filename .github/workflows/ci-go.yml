@@ -128,7 +128,7 @@ on:
         description: 'The base images each image built on, as {"<name>": [{"reference", "digest"}]}'
         value: ${{ jobs.image.outputs.base-images }}
       stored-digests:
-        description: 'The sha256 of each file the image job stored, as {"<name>": {"image": "sha256:...", "sbom": "sha256:..."}}, with no image for one whose tarball is not saved'
+        description: 'The sha256 of each image tarball and SBOM the image job stored, as {"<name>": {"image": "sha256:...", "sbom": "sha256:..."}}, with no image for one whose tarball is not saved'
         value: ${{ jobs.image.outputs.stored-digests }}
       gates:
         description: 'Each gate''s result and the report''s verdict, as {"gates": {..}, "verdict": "pass"|"fail"}'
@@ -465,11 +465,13 @@ jobs:
           status=0 stored='{}'
           while IFS= read -r spec; do
             [ -n "$spec" ] || continue
-            bash "$RUNNER_TEMP/block-kit/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/images" || status=1
-            # Read before the next image's extra check runs, since that is caller code that could change the file.
-            record="$RUNNER_TEMP/images/$(jq -r '.name? // ""' <<<"$spec").stored-digests.json"
+            # An extra check that reads standard input would otherwise take the images still to build.
+            bash "$RUNNER_TEMP/block-kit/scripts/image-gates.sh" . "$spec" "$RUNNER_TEMP/images" < /dev/null || status=1
+            # Read before the next image's extra check runs, and for this image alone, since that is caller code that could change the file.
+            name=$(jq -r '.name? // ""' <<<"$spec")
+            record="$RUNNER_TEMP/images/$name.stored-digests.json"
             [ -f "$record" ] || continue
-            if merged=$(jq -c --slurpfile r "$record" '. + $r[0]' <<<"$stored"); then
+            if merged=$(jq -c --arg n "$name" --slurpfile r "$record" '. + ($r[0] | with_entries(select(.key == $n)))' <<<"$stored"); then
               stored=$merged
             else
               echo "FAIL: the stored digests in $record could not be read"
@@ -617,6 +619,7 @@ jobs:
           pattern: findings-*
           path: ${{ runner.temp }}/findings
       - name: Write security-report.json and render it as the run summary
+        id: report
         env:
           NEEDS: ${{ toJSON(needs) }}
           IMAGES: ${{ inputs.images }}
@@ -627,18 +630,20 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/findings"
+          . scripts/template-lib.sh
+          # download-artifact gives each artifact its own folder, but unpacks one that is the run's only match at the root.
+          stored="$RUNNER_TEMP/findings/findings-trivy-image" matched=true
+          [ -d "$stored" ] || [ "$(jq -c . <<<"$IMAGES")" = "[]" ] || stored="$RUNNER_TEMP/findings"
+          # Compared before any line that can end this step, since the upload below takes every SBOM left here.
+          compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || matched=false
           [ -n "$DIGESTS" ] || DIGESTS='{}'
           gates=$(jq -c 'map_values(.result)' <<<"$NEEDS")
           images=$(jq -c --argjson d "$DIGESTS" \
             '[.[] | {name, digest: ($d[.name] // "" | sub("^[^@]*@"; "")), sbom: (.name + ".cdx.json")}]' <<<"$IMAGES")
           expect=govulncheck,gitleaks,osv-scanner,trivy-config,semgrep,zizmor
           [ "$images" = "[]" ] || expect="$expect,trivy-image"
-          # download-artifact gives each artifact its own folder, but unpacks one that is the run's only match at the root.
-          stored="$RUNNER_TEMP/findings/findings-trivy-image"
-          [ -d "$stored" ] || [ "$images" = "[]" ] || stored="$RUNNER_TEMP/findings"
-          . scripts/template-lib.sh
           # A failing gate, since the report must still be written with every finding.
-          compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || gates=$(jq -c '. + {"stored-sboms": "failure"}' <<<"$gates")
+          [ "$matched" = true ] || gates=$(jq -c '. + {"stored-sboms": "failure"}' <<<"$gates")
           go run ./security/securitygate report -findings "$RUNNER_TEMP/findings" -tools security/tools.pin \
             -gates "$gates" -images "$images" -expect "$expect" -repository "$REPOSITORY" -commit "$COMMIT" \
             -run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
@@ -654,7 +659,7 @@ jobs:
             echo "security-report.json was not written, so no gate result is handed on"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.report.outcome != 'skipped'
         with:
           name: security-report
           path: |

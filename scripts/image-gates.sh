@@ -25,19 +25,19 @@
 #   GITHUB_REPOSITORY_OWNER    the owner whose base images count as the repository's own
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
-#   exit 1  a gate failed, each named, or the image's name points at another image than the one scanned, and no
-#           tarball is written
+#   exit 1  a gate failed, the image's name points at another image than the one scanned, or a stored file's
+#           digest cannot be recorded, each named, and no tarball is written
 #   exit 2  the image description cannot be read, or names a build argument, file or folder it may not
 #
 # <out>/<name>.base-images.json lists each base image the build pulled with the digest a registry served it
 # under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
 #
-# <out>/<name>.stored-digests.json holds the sha256 of each file written for a later job, as
+# <out>/<name>.stored-digests.json holds the sha256 of the image tarball and of the SBOM, as
 # {"<name>": {"image": "sha256:..", "sbom": "sha256:.."}}, with no image where no tarball is saved.
 #
-# Why this exists. The image is pushed by a later job only from the tarball this gate saves, so an image
-# that failed a gate never reaches a registry, and that job compares the tarball with the digest recorded
-# here. The build sees no .git folder, so a COPY of everything ships no history.
+# Why this exists. No image that failed a gate reaches a registry: ci-go.yml's push job pushes only the
+# tarball saved here, once it matches the digest recorded here. The build sees no .git folder, so a COPY of
+# everything ships no history.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -498,6 +498,8 @@ main() {
     image_digest=""
     status=1
   fi
+  # The extra check could have left a file here that cannot be written over.
+  rm -f "$record"
   if jq -cn --arg n "$name" --arg image "$image_digest" --arg sbom "$sbom_digest" \
     '{($n): ({$image, $sbom} | map_values(select(. != "")))}' > "$record"; then
     echo "$name: the digests of the files stored for the later jobs are $(< "$record")"

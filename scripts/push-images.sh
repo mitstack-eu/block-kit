@@ -6,8 +6,8 @@
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
-#   STORED_DIGESTS  the image job's stored-digests output, as {"<name>": {"image": "sha256:.."}}, which must
-#                   name every tarball and no other; an empty one refuses them all
+#   STORED_DIGESTS  the image job's stored-digests output, as {"<name>": {"image": "sha256:.."}}, whose image
+#                   digests must match the tarballs one for one; an empty one refuses them all
 #   PRIVATE_IMAGES  true pushes nothing to a package an anonymous reader can read, and fails an image one can
 #                   read once it is pushed; an anonymous read that fails for any reason other than the
 #                   registry's refusal fails the image too
