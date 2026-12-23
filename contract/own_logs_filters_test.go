@@ -21,7 +21,7 @@ const tenantLogFilter = "    logFilters:\n" +
 
 var tenantFilter = contract.ManifestLogFilter{Name: "tenant", Description: "The tenant whose lines to read.", Pattern: "[a-z]+(-[a-z]+)*", MaxLength: 12}
 
-// declaredFilters gives namespace and pod the bounds LogsFilters.Check holds them to.
+// declaredFilters gives namespace and pod the bounds Kubernetes holds their names to.
 func declaredFilters(more ...contract.ManifestLogFilter) []contract.ManifestLogFilter {
 	return slices.Concat([]contract.ManifestLogFilter{
 		{Name: "namespace", Description: "The Kubernetes namespace whose lines to read.", Pattern: `[a-z0-9]([-a-z0-9]*[a-z0-9])?`, MaxLength: 63},
@@ -67,12 +67,23 @@ func TestLogsFilters_AReleasedOperatorReadsNamespaceAndPodSentAsDeclaredFiltersU
 	sent := encodeFilters(t, withOwn(t, common, map[string]string{"namespace": "app-shop", "pod": "web-7d9.local"}))
 	besideTenant := encodeFilters(t, withOwn(t, common, map[string]string{"namespace": "app-shop", "pod": "web-7d9.local", "tenant": "acme"}))
 
-	if released := encodeFilters(t, want); sent != released {
-		t.Errorf("the filters are sent as %s, want the bytes a released sender writes, %s", sent, released)
+	for _, wire := range []string{sent, besideTenant} {
+		var read releasedLogsFilters
+		if err := json.Unmarshal([]byte(wire), &read); err != nil || read != want {
+			t.Errorf("a released operator reads %s as %+v, %v; want %+v", wire, read, err, want)
+		}
 	}
-	var read releasedLogsFilters
-	if err := json.Unmarshal([]byte(besideTenant), &read); err != nil || read != want {
-		t.Errorf("a released operator reads %s as %+v, %v; want %+v", besideTenant, read, err, want)
+}
+
+func TestLogsFilters_ReadsNamespaceAndPodAsAReleasedSenderWritesThem(t *testing.T) {
+	released := encodeFilters(t, releasedLogsFilters{Namespace: "app-shop", Pod: "web-7d9.local", Node: "cp-1", Limit: 200})
+
+	var got contract.LogsFilters
+	err := json.Unmarshal([]byte(released), &got)
+
+	want := withOwn(t, contract.LogsFilters{Node: "cp-1", Limit: 200}, map[string]string{"namespace": "app-shop", "pod": "web-7d9.local"})
+	if err != nil || got != want {
+		t.Errorf("%s is read as %+v, %v; want %+v", released, got, err, want)
 	}
 }
 
@@ -85,7 +96,7 @@ func TestDecodeRequest_ReadsABlocksOwnFiltersByNameBesideTheCommonOnes(t *testin
 		wantOwn map[string]string
 	}{
 		{"an own filter alone", contract.LogsFilters{}, map[string]string{"tenant": "acme"}, `{"tenant":"acme"}`, map[string]string{"tenant": "acme"}},
-		{"own filters beside a common one", contract.LogsFilters{Limit: 5}, map[string]string{"tenant": "acme", "pod": "web-1"}, `{"pod":"web-1","limit":5,"tenant":"acme"}`, map[string]string{"tenant": "acme", "pod": "web-1"}},
+		{"own filters beside a common one", contract.LogsFilters{Limit: 5}, map[string]string{"tenant": "acme", "pod": "web-1"}, `{"limit":5,"pod":"web-1","tenant":"acme"}`, map[string]string{"tenant": "acme", "pod": "web-1"}},
 		{"an own filter left empty is left out", contract.LogsFilters{Limit: 5}, map[string]string{"tenant": ""}, `{"limit":5}`, map[string]string{}},
 	}
 	for _, tc := range cases {

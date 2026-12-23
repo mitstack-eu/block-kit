@@ -374,6 +374,10 @@ lifecycle:
       description: The Kubernetes namespace whose lines to read.
       pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?"
       maxLength: 63
+    - name: pod
+      description: The Kubernetes pod whose lines to read.
+      pattern: "[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*"
+      maxLength: 253
 ```
 
 Each entry needs all four keys, and `contract.CheckManifest` holds them to
@@ -387,16 +391,24 @@ these rules:
 | `maxLength` | The most characters a value may hold | 1 to 256 |
 
 A manifest lists at most ten filters, and only a manifest that lists `logs`
-in `spec.lifecycle.operations` may list any. Without the key, the block's logs
-read takes the common filters, and also `namespace` and `pod`, and ignores a
-filter under any other name. With or without it, only a block that also lists
-`log-values` takes `node` and `service`.
+in `spec.lifecycle.operations` may list any. With or without `logFilters`, only
+a block that also lists `log-values` takes `node` and `service`.
 
-A block that declares any filter of its own must declare `namespace` and `pod`
-too if it reads them, since its handler then refuses each filter that is
-neither declared nor common. The common filters are unaffected. `namespace`
-and `pod` also keep the Kubernetes name rules the handler guide lists, whatever
-their `pattern` allows.
+Declare every filter your block reads. Once a manifest declares any, the
+block's handler refuses each filter that is neither declared nor common. While
+it declares none, the handler checks the common filters alone and passes any
+other on unchecked.
+
+This holds for `namespace` and `pod` too. In releases up to v0.117.0, block-kit
+checks those two itself, declared or not. It holds them to the Kubernetes name
+rules and refuses one sent as anything but text. A later release checks them
+only against your manifest. So if your block reads them, raise block-kit to
+v0.117.0 and declare both in your manifest, before you take a later release.
+The two entries above keep the Kubernetes rules.
+
+If your block takes a later release without declaring them, a `namespace` or
+`pod` sent as anything but text is not refused. Your block never sees that
+value, so it answers more lines than the person asked for.
 
 block-kit reads this key from v0.117.0 on, and an older release refuses the
 whole manifest, as it does for every key it does not know. So the platform must

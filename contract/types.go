@@ -467,12 +467,12 @@ func checkFilterShape(raw json.RawMessage) error {
 	}
 	// A struct, not a map, so a key matches its filter in any letter case, as it does when the request itself is decoded.
 	var fields struct {
-		Namespace, Pod, Node, Service, Contains, Since, Until, Limit json.RawMessage
+		Node, Service, Contains, Since, Until, Limit json.RawMessage
 	}
 	if raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
 		return fmt.Errorf("contract: envelope field %q must be a JSON object", "filters")
 	}
-	for _, f := range []namedFilter{{"namespace", fields.Namespace}, {"pod", fields.Pod}, {"node", fields.Node}, {"service", fields.Service}, {"contains", fields.Contains}} {
+	for _, f := range []namedFilter{{"node", fields.Node}, {"service", fields.Service}, {"contains", fields.Contains}} {
 		var text string
 		if sent(f.value) && json.Unmarshal(f.value, &text) != nil {
 			return fmt.Errorf("contract: envelope field %q must be a string", "filters."+f.name)

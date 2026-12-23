@@ -14,7 +14,7 @@ var filtersNow = time.Date(2026, 7, 15, 21, 15, 0, 0, time.UTC)
 const filtersSkew = 5 * time.Minute
 
 func TestRequestDesired_CarriesLogsFiltersOnALogsOrLogValuesRequestAlone(t *testing.T) {
-	filters := contract.LogsFilters{Pod: "web-7d9", Limit: 200}
+	filters := contract.LogsFilters{Node: "cp-1", Limit: 200}
 	cases := []struct {
 		operation string
 		want      contract.LogsFilters
@@ -121,10 +121,6 @@ func TestLogsFilters_CheckAcceptsEachFilterAtItsBound(t *testing.T) {
 		filters contract.LogsFilters
 	}{
 		{"no filter at all", contract.LogsFilters{}},
-		{"a namespace of 63 characters", contract.LogsFilters{Namespace: strings.Repeat("a", 63)}},
-		{"a namespace with hyphens and digits", contract.LogsFilters{Namespace: "app-shop-2"}},
-		{"a pod of 253 characters", contract.LogsFilters{Pod: strings.Repeat("p", 253)}},
-		{"a pod name holding dots", contract.LogsFilters{Pod: "web-7d9.node-1.local"}},
 		{"a node of 253 characters", contract.LogsFilters{Node: strings.Repeat("n", 253)}},
 		{"a node name holding dots", contract.LogsFilters{Node: "cp-1.fsn1.internal"}},
 		{"a service of 63 characters", contract.LogsFilters{Service: strings.Repeat("s", 63)}},
@@ -155,8 +151,6 @@ func TestLogsFilters_CheckRefusesEachFilterJustPastItsBoundNamingIt(t *testing.T
 		filters contract.LogsFilters
 		naming  string
 	}{
-		{"a namespace of 64 characters", contract.LogsFilters{Namespace: strings.Repeat("a", 64)}, `"filters.namespace"`},
-		{"a pod of 254 characters", contract.LogsFilters{Pod: strings.Repeat("p", 254)}, `"filters.pod"`},
 		{"a node of 254 characters", contract.LogsFilters{Node: strings.Repeat("n", 254)}, `"filters.node"`},
 		{"a service of 64 characters", contract.LogsFilters{Service: strings.Repeat("s", 64)}, `"filters.service"`},
 		{"a text of 257 characters", contract.LogsFilters{Contains: strings.Repeat("é", 257)}, `"filters.contains"`},
@@ -188,8 +182,6 @@ func TestDecodeRequest_RefusesAFilterOfTheWrongShapeNamingItAndNeverItsValue(t *
 		{"a limit past any whole number", map[string]any{"limit": 1e30}, `"filters.limit"`, "1e+30"},
 		{"a limit written as text", map[string]any{"limit": "200 INJECT"}, `"filters.limit"`, "INJECT"},
 		{"a limit of zero sent rather than left out", map[string]any{"limit": 0}, `"filters.limit"`, "INJECT"},
-		{"a namespace written as a number", map[string]any{"namespace": 1234567}, `"filters.namespace"`, "1234567"},
-		{"a pod written as an object", map[string]any{"pod": map[string]any{"INJECT": true}}, `"filters.pod"`, "INJECT"},
 		{"a text written as a number", map[string]any{"contains": 98765}, `"filters.contains"`, "98765"},
 		{"a node written as a number", map[string]any{"node": 4242424}, `"filters.node"`, "4242424"},
 		{"a service written as an object", map[string]any{"service": map[string]any{"INJECT": true}}, `"filters.service"`, "INJECT"},
@@ -220,15 +212,11 @@ func TestLogsFilters_CheckRefusesAHostileFilterTheBlockMustNeverReadNamingTheFil
 		filters contract.LogsFilters
 		naming  string
 	}{
-		{"an uppercase namespace", contract.LogsFilters{Namespace: "App-Shop"}, `"filters.namespace"`},
-		{"a namespace holding a label matcher", contract.LogsFilters{Namespace: `app"} |~ ".*INJECT`}, `"filters.namespace"`},
-		{"a namespace holding a dot", contract.LogsFilters{Namespace: "app.shop"}, `"filters.namespace"`},
-		{"a namespace starting with a hyphen", contract.LogsFilters{Namespace: "-app"}, `"filters.namespace"`},
-		{"a namespace holding a newline", contract.LogsFilters{Namespace: "app\nINJECT"}, `"filters.namespace"`},
-		{"a pod holding a pattern", contract.LogsFilters{Pod: "web.*"}, `"filters.pod"`},
-		{"a pod holding a path", contract.LogsFilters{Pod: "../INJECT"}, `"filters.pod"`},
-		{"a pod with an empty part between dots", contract.LogsFilters{Pod: "web..1"}, `"filters.pod"`},
-		{"an uppercase pod", contract.LogsFilters{Pod: "Web-1"}, `"filters.pod"`},
+		{"a service starting with a hyphen", contract.LogsFilters{Service: "-INJECT"}, `"filters.service"`},
+		{"an uppercase service", contract.LogsFilters{Service: "INJECT"}, `"filters.service"`},
+		{"a service holding a newline", contract.LogsFilters{Service: "etcd\nINJECT"}, `"filters.service"`},
+		{"a node holding a path", contract.LogsFilters{Node: "../INJECT"}, `"filters.node"`},
+		{"a node with an empty part between dots", contract.LogsFilters{Node: "cp..INJECT"}, `"filters.node"`},
 		{"a node holding a label matcher", contract.LogsFilters{Node: `cp-1"} |~ ".*INJECT`}, `"filters.node"`},
 		{"a node holding a pattern", contract.LogsFilters{Node: "cp-.*INJECT"}, `"filters.node"`},
 		{"an uppercase node", contract.LogsFilters{Node: "CP-1INJECT"}, `"filters.node"`},
