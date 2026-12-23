@@ -135,6 +135,7 @@ and `d.Instances` read the same on every call.
 | Field | What it holds |
 |---|---|
 | `SubscriptionID`, `BlockID`, `BlockVersion`, `OrgID`, `AppID` | Which subscription, block version, org and app the call is for |
+| `Holder` | Whom the subscription's stack belongs to, as a `contract.Holder` with an `ID`, a `Name` and a `Purpose`, nil when the platform sent none. [The holder of a stack](#the-holder-of-a-stack) explains it |
 | `Instances` | Each connection's settings and endpoint, keyed by the connection's name, such as the AWS region a block works in |
 | `Secrets` | Each connection's secrets, keyed by the connection's name, as in `d.Secrets["hetzner"]["api_token"]` |
 | `SecretInputs`, `AppSecrets` | The values of the secret inputs the block's types declare, and every secret the app holds when the manifest sets `receivesAppSecrets` |
@@ -172,6 +173,25 @@ The platform does that when it moves an app to another stack and restores a
 snapshot into the new subscription. A block may replace a stateful resource,
 one that holds data, only when `NeverActive` is `true`, and anything else,
 including a request without the field, reads as `false`.
+
+### The holder of a stack
+
+A subscription can sit in a stack, a set of blocks subscribed to together, and
+a stack belongs to a holder, such as an app. `d.Holder` names that holder, so
+you can file what you make under its `ID`. The request carries it like this:
+
+```json
+"holder": {"id": "app_webapp01", "name": "myapp", "purpose": "app"}
+```
+
+`Purpose` is the platform's own word for what the holder is for. The kit checks
+only that it is not empty, hands it on as sent and keeps no list of such words,
+so accept one you do not know. Before you put it in a label, clean it to what
+your provider's labels allow, and strip its line breaks before you log it. A
+holder lacking any of the three is refused as `malformed-request`.
+
+The platform may send no holder, and an older platform never does. Check
+`d.Holder` for nil before you read it.
 
 ### A validate that must write nothing
 
@@ -845,18 +865,23 @@ short, as the next section sets out. That `redrive` comes from the handler,
 never from your code.
 
 A resource the kit observer reads has no observer of yours to report this. Give
-your `Resource` a method `Converging(ctx, d)` instead, which makes it a
-`handler.Converger`. The handler asks it at the start of every validate. While
-your work runs, return a detail such as `converging: the apply is running`, and
-the validate answers every resource unknown with that detail and reads no
-provider. Once the work has finished and no subscribe has reported what it
-made, return `finished`, and the validate answers `redrive` beside `pending`.
-The subscribe that follows reports the identities the work produced, which the
-kit observer needs before it can read a resource. Return an error once the work
-failed, and the validate answers it as the block's error, with no resource
-outcomes. While nothing is in flight, return an empty detail, false and no error,
-and the validate observes as usual. An OpenTofu module's apply is
-such work, since the bucket it makes is named only once the apply has run.
+your `Resource` this method instead, which makes it a `handler.Converger`:
+
+```go
+Converging(ctx context.Context, d contract.Desired) (detail string, finished bool, err error)
+```
+
+The handler asks it at the start of every validate. While your work runs, return
+a detail such as `converging: the apply is running`, and the validate answers
+every resource unknown with that detail and reads no provider. Once the work has
+finished and no subscribe has reported what it made, return `finished` as true,
+and the validate answers `redrive` beside `pending`. The subscribe that follows
+reports the identities the work produced, which the kit observer needs before it
+can read a resource. Return an error once the work failed, and the validate
+answers it as the block's error, with no resource outcomes. While nothing is in
+flight, return an empty detail, false and no error, and the validate observes as
+usual. An OpenTofu module's apply is such work, since the bucket it makes is
+named only once the apply has run.
 
 ### When a call's time runs out
 

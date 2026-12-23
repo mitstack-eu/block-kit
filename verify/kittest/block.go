@@ -299,7 +299,7 @@ func RequestBody(t testing.TB, operation string, d contract.Desired) map[string]
 func requestFor(operation string, d contract.Desired) contract.Request {
 	return contract.Request{
 		Operation: operation, SubscriptionID: d.SubscriptionID,
-		BlockID: d.BlockID, BlockVersion: d.BlockVersion, OrgID: d.OrgID, AppID: d.AppID,
+		BlockID: d.BlockID, BlockVersion: d.BlockVersion, OrgID: d.OrgID, AppID: d.AppID, Holder: d.Holder,
 		Params: d.Params, Instances: d.Instances, Secrets: d.Secrets,
 		SecretInputs: d.SecretInputs, AppSecrets: d.AppSecrets, Bindings: d.Bindings, BindingsAll: d.BindingsAll, Absences: d.Absences,
 		CloudIdentity: d.CloudIdentity, PriorOutputs: d.PriorOutputs,

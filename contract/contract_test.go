@@ -21,7 +21,7 @@ type goldenSet struct {
 
 var goldenSets = []goldenSet{
 	{"request goldens", contract.Goldens, contract.GoldensDir, contract.ValidGoldens, contract.InvalidGoldens,
-		[]string{"logs", "restore", "snapshot", "subscribe", "unsubscribe", "upgrade", "validate"},
+		[]string{"logs", "restore", "snapshot", "subscribe", "subscribe-with-holder", "unsubscribe", "upgrade", "validate"},
 		[]string{"invalid-missing-nonce", "invalid-unknown-verb"}},
 	{"response goldens", contract.ResponseGoldens, contract.ResponseGoldensDir, contract.ValidResponseGoldens, contract.InvalidResponseGoldens,
 		[]string{"absent", "error", "last-error", "look-again-at", "null-outputs", "outputs", "own-secrets", "pending", "pending-redrive", "planned-replacements", "replaces-unknown", "secret-outputs", "still-present"},
