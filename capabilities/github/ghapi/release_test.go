@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,21 @@ import (
 )
 
 const releasedRepo = "acme/widget"
+
+func TestTagVersion_ReadsTheThreeNumbersOfAReleaseTagAndNothingElse(t *testing.T) {
+	for tag, want := range map[string][]int{
+		"v0.8.0": {0, 8, 0}, "v1.20.3": {1, 20, 3}, "v999999999.0.0": {999999999, 0, 0},
+		"": nil, "1.2.3": nil, "v1.2": nil, "v1.2.3.4": nil, "v01.2.3": nil, "v1.2.3-rc.1": nil, "v1.2.3+build": nil, "v1.2.-3": nil,
+		"v1000000000.0.0": nil, "helpers/v1.2.3": nil, "v1.2.3\n": nil,
+	} {
+		if got := ghapi.TagVersion(tag); !slices.Equal(got, want) {
+			t.Errorf("TagVersion(%q) = %v; want %v", tag, got, want)
+		}
+	}
+	if slices.Compare(ghapi.TagVersion("v0.10.0"), ghapi.TagVersion("v0.9.9")) <= 0 {
+		t.Error("v0.10.0 does not compare above v0.9.9; want the numbers compared, not their digits")
+	}
+}
 
 func TestReleases(t *testing.T) {
 	list := get(widget + "/releases?per_page=30")

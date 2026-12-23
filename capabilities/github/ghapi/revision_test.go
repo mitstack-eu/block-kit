@@ -303,6 +303,23 @@ func TestTreePaths(t *testing.T) {
 	})
 }
 
+func TestTreeEntries(t *testing.T) {
+	treeOf := get(gitops + "/git/trees/" + shaRev1 + "?recursive=1")
+	of := func(c *ghapi.Client) (any, error) { return c.TreeEntries(context.Background(), revRepo, shaRev1) }
+	runAPICases(t, []apiCase{
+		{name: "it returns every entry GitHub lists, in its order, each with its mode, type, SHA and size", routes: map[string][]reply{treeOf: {{body: `{"truncated":false,"tree":[` +
+			`{"path":"shop","mode":"040000","type":"tree","sha":"` + shaBaseTree + `"},{"path":"shop/a.css","mode":"100644","type":"blob","sha":"` + shaBase + `","size":12},` +
+			`{"path":"shop/link","mode":"120000","type":"blob","sha":"` + shaRev2 + `","size":5}]}`}}},
+			call: of, want: []ghapi.TreeEntry{{Path: "shop", Mode: "040000", Type: "tree", SHA: shaBaseTree},
+				{Path: "shop/a.css", Mode: "100644", Type: "blob", SHA: shaBase, Size: 12}, {Path: "shop/link", Mode: "120000", Type: "blob", SHA: shaRev2, Size: 5}},
+			requests: []string{treeOf}},
+		{name: "a listing GitHub truncated is an error", routes: map[string][]reply{treeOf: {{body: `{"truncated":true,"tree":[{"path":"a.yaml","type":"blob"}]}`}}},
+			call: of, want: []ghapi.TreeEntry(nil), err: errAny, errHas: "truncated", requests: []string{treeOf}},
+		{name: "a server error echoing the token never carries it", routes: map[string][]reply{treeOf: {{http.StatusInternalServerError, `{"message":"failure for {auth}"}`}}},
+			call: of, want: []ghapi.TreeEntry(nil), err: errAny, errHas: "returned 500", requests: []string{treeOf}},
+	})
+}
+
 func TestSHAReadingCalls_FailNamingTheRouteOnAnAnswerThatIsNotAFullSHA(t *testing.T) {
 	ref, parentCommit, trees, commits := get(gitops+"/git/ref/heads/main"), get(gitops+"/git/commits/"+shaParent), post(gitops+"/git/trees"), post(gitops+"/git/commits")
 	commitOf, listing, blobs := get(gitops+"/commits/"+shaRev2), get(gitops+"/git/trees/"+shaParentTree+"?recursive=1"), post(gitops+"/git/blobs")
@@ -401,6 +418,10 @@ var revisionCalls = map[string]func(c *ghapi.Client, repo, rev string) error{
 	},
 	"TreePaths": func(c *ghapi.Client, repo, rev string) error {
 		_, err := c.TreePaths(context.Background(), repo, rev)
+		return err
+	},
+	"TreeEntries": func(c *ghapi.Client, repo, rev string) error {
+		_, err := c.TreeEntries(context.Background(), repo, rev)
 		return err
 	},
 	"HeadCommit": func(c *ghapi.Client, repo, _ string) error {
