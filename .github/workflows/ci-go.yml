@@ -633,7 +633,7 @@ jobs:
           . scripts/template-lib.sh
           # download-artifact gives each artifact its own folder, but unpacks one that is the run's only match at the root.
           stored="$RUNNER_TEMP/findings/findings-trivy-image" matched=true
-          [ -d "$stored" ] || [ "$(jq -c . <<<"$IMAGES")" = "[]" ] || stored="$RUNNER_TEMP/findings"
+          compgen -G "$RUNNER_TEMP/findings/findings-*/" > /dev/null || [ "$(jq -c . <<<"$IMAGES")" = "[]" ] || stored="$RUNNER_TEMP/findings"
           # Compared before any line that can end this step, since the upload below takes every SBOM left here.
           compare_stored "$STORED_DIGESTS" sbom "$stored" .cdx.json || matched=false
           [ -n "$DIGESTS" ] || DIGESTS='{}'
