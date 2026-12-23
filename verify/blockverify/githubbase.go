@@ -20,7 +20,7 @@ var (
 	requestHostReturnRe = regexp.MustCompile(`return\s+"https?://"\s*\+\s*u\.(Host|Hostname\(\))`)
 	allowlistFuncRe     = regexp.MustCompile(`func allowedGitHubHosts\(\)`)
 	ghapiImportRe       = regexp.MustCompile(`block-kit/capabilities/github/ghapi`)
-	ghapiBaseCallRe     = regexp.MustCompile(`ghapi\.(Base|BaseFromEnv)\(`)
+	ghapiBaseCallRe     = regexp.MustCompile(`ghapi\.((Base|BaseFromEnv)\(|Connector\{)`)
 	rawAPIBaseConcatRe  = regexp.MustCompile(`\bapiBase\s*\+`)
 	wholeLineCommentRe  = regexp.MustCompile(`^\s*//`)
 )
@@ -118,7 +118,7 @@ func githubBaseBinding(target string, sources []goSource) (detail string, ok boo
 		if file, adopted := ghapiAdoption(sources); adopted {
 			return fmt.Sprintf("GitHub base resolved through ghapi in %s", file), true
 		}
-		return fmt.Sprintf("%s reads the GitHub API but has neither %s nor a ghapi.Base or ghapi.BaseFromEnv call, so the request could choose the host",
+		return fmt.Sprintf("%s reads the GitHub API but has neither %s nor a ghapi.Base or ghapi.BaseFromEnv call nor a ghapi.Connector, so the request could choose the host",
 			target, urlguardFile), false
 	}
 

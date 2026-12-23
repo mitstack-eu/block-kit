@@ -117,11 +117,8 @@ func TestPropose_OnAMainRequiringNoCheckMergesOnePullRequestCarryingTheFilesUnde
 	if err != nil {
 		t.Fatalf("Propose on a main requiring no check = %v; want the files merged", err)
 	}
-	if got := f.Main()[pointer]; got != "COMMIT=1\n" {
-		t.Errorf("main's %s = %q; want %q", pointer, got, "COMMIT=1\n")
-	}
-	if got := f.Main()["Dockerfile"]; got != "FROM scratch\n" {
-		t.Errorf("main's Dockerfile = %q; want it kept as the app had it", got)
+	if main, want := f.Main(), map[string]string{pointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"}; !maps.Equal(main, want) {
+		t.Errorf("main holds %q; want %q, the Dockerfile kept as the app had it", main, want)
 	}
 	if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
 		t.Errorf("pull requests = %+v; want one, merged", pulls)
@@ -145,6 +142,22 @@ func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *
 				t.Errorf("Propose of what main carries = %v, writing %+v; want nil and no write", err, got)
 			}
 		})
+	}
+}
+
+func TestPropose_OfRemovalsAloneTakesTheFilesOffMainInOnePullRequestThatSaysSo(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{oldPointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"})
+	removal := moving("")
+	removal.Files = nil
+
+	err := landing.Propose(context.Background(), client(f), removal)
+
+	if main, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n"}; err != nil || !maps.Equal(main, want) {
+		t.Fatalf("Propose of a removal alone = %v, leaving main with %q; want %q", err, main, want)
+	}
+	if want := "This pull request removes these files, which a mitstack subscription no longer keeps, from main:\n\n- `" + oldPointer + "`\n"; f.Pulls()[0].Body != want {
+		t.Errorf("the pull request says %q; want %q", f.Pulls()[0].Body, want)
 	}
 }
 
@@ -226,7 +239,7 @@ func TestProposeAndReadProposal_RefuseAMalformedProposalBeforeAnyRequest(t *test
 		{"a name that is no branch segment", func(p *landing.Proposal) { p.Name = "a/b" }},
 		{"the name the removal uses", func(p *landing.Proposal) { p.Name = "remove" }},
 		{"the name the withdrawal uses", func(p *landing.Proposal) { p.Name = "withdrawal" }},
-		{"no file", func(p *landing.Proposal) { p.Files = nil }},
+		{"no file to write and none to remove", func(p *landing.Proposal) { p.Files = nil }},
 		{"a path both written and removed", func(p *landing.Proposal) { p.Removes = []string{pointer} }},
 		{"an empty path to remove", func(p *landing.Proposal) { p.Removes = []string{""} }},
 	} {

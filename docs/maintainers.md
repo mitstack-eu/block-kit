@@ -342,7 +342,9 @@ cannot pass with no check run on it.
 The names a copy, its cluster and the guard share sit in `helpers/egressnames`,
 a package of the kit's main module. Every kit tag carries them, so they need
 no release of their own and no kit tag waits on one. A test in `scripts/`
-fails when the kit's `go.mod` requires a module nested in the kit.
+fails when the kit's `go.mod` requires a module nested in the kit. That is why
+`helpers/operator` answers `/healthz` itself, with the same status and body as
+the healthz module, so a change to that answer belongs in both.
 
 The rescuessh module is released by its own tags, such as
 `capabilities/hetzner/robot/rescuessh/v0.1.0`, the form Go resolves for a

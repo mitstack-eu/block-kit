@@ -32,7 +32,7 @@ func (db Database) EnsureResources(ctx context.Context, d contract.Desired) ([]c
 	if err != nil {
 		return nil, err
 	}
-	repo, err := db.dial(d)
+	repo, err := db.dial(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +237,7 @@ func (db Database) Delete(ctx context.Context, d contract.Desired) (map[string]s
 	if err != nil {
 		return nil, err
 	}
-	repo, err := db.dial(d)
+	repo, err := db.dial(ctx, d)
 	if err != nil {
 		return nil, err
 	}

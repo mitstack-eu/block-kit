@@ -64,6 +64,24 @@ func githubBase(c githubCreds) error {
 	_, err := ghapi.Base(c.Secrets["github"]["endpoint"])
 	return err
 }
+-- github-through-ghapi-connector.go --
+package main
+
+import (
+	"context"
+
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/contract"
+)
+
+var github = ghapi.Connector{}
+
+func githubClient(ctx context.Context, d contract.Desired) (*ghapi.Client, error) {
+	if d.Secrets["github"]["token"] == "" {
+		return nil, nil
+	}
+	return github.Client(ctx, d)
+}
 -- github-token-in-a-test.go --
 package main
 

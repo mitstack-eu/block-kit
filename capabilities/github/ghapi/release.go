@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 )
 
@@ -22,6 +23,22 @@ type ReleaseAsset struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+}
+
+var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+
+// TagVersion returns the three numbers of a release tag such as v1.2.3, for slices.Compare to order, and nil for any other tag, such as a prerelease's or one with a number past nine digits, which may not fit an int.
+func TagVersion(tag string) []int {
+	parts := releaseTag.FindStringSubmatch(tag)
+	if parts == nil {
+		return nil
+	}
+	version := make([]int, 0, len(parts)-1)
+	for _, digits := range parts[1:] {
+		number, _ := strconv.Atoi(digits)
+		version = append(version, number)
+	}
+	return version
 }
 
 // Releases returns repoFullName's newest n releases, drafts and prereleases among them, in GitHub's order, newest created first.

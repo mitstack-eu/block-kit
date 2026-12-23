@@ -14,23 +14,23 @@ type and kind are defined in
 is an `http.Handler` serving `POST /hook`, where the engine sends lifecycle
 calls, and `/logs`, where the platform reads recent log lines, as
 [Serving a subscription's logs](#serving-a-subscriptions-logs) describes. The
-example block builds its config in `newConfig` and serves it from
-`main`:
+example block builds its config in `newConfig` and hands it to `operator.Main`,
+which calls `handler.New` and serves the handler:
 
 ```go
-cfg, err := newConfig(newHetzner(hetznerAPI), logs)
-if err != nil {
-	log.Fatal(err)
+func main() {
+	operator.Main(func(jwksURL string, logs *webhook.LogBuffer) (handler.Config, error) {
+		cfg, err := newConfig(newHetzner(hetznerAPI), logs)
+		cfg.JWKSURL = jwksURL
+		return cfg, err
+	})
 }
-if cfg.JWKSURL, err = sender.JWKSURLFromEnv(os.Getenv); err != nil {
-	log.Fatal(err)
-}
-h, err := handler.New(cfg)
-if err != nil {
-	log.Fatal(err)
-}
-server := &http.Server{Addr: listenAddr, Handler: h, ReadHeaderTimeout: readHeaderTimeout}
 ```
+
+[Starting an operator in one line](helpers.md#starting-an-operator-in-one-line)
+describes everything `operator.Main` does. An operator with a route of its own
+calls `handler.New` itself and reads the address of the platform's public keys
+from its settings, as `operator.Main` does for the others.
 
 `sender.JWKSURLFromEnv(getenv func(string) string) (string, error)`, from
 `helpers/sender`, takes `os.Getenv` and returns the address of the platform's

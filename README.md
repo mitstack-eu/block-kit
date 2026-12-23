@@ -284,6 +284,8 @@ provider and in `capabilities` per provider:
 | `helpers/callhold` | A block whose own client calls a service that refuses calls sent too fast | A hold on each credential after a refusal. Each held call is refused at once with the time the pause ends, one call then goes out to test the limit, and the pause doubles while the refusals continue |
 | `helpers/events` | A block that reports its own progress during long work | Progress reports to mitstack while a long call runs |
 | `helpers/sender` | An operator whose copies, its running processes, fetch their own work from the platform, in place of taking its lifecycle calls | The loop that enrols a copy once with a one-hour enrolment code, fetches each lifecycle call the platform would have sent its `/hook`, runs it through the block's own handler and sends back the answer and events, with every secret the call carries cut from the events and from the answer's text. The platform takes those events only from the first platform release built on this kit release, so test first on a scratch block, your block published under an id of its own and subscribed only by a test app: enrol its copy with its own code and read its log for refused events, since a release whose copy ever enrolled never goes back to today's calls; see [Fetching a copy's jobs from the platform](docs/helpers.md#fetching-a-copys-jobs-from-the-platform) |
+| `helpers/operator` | An operator that serves only the kit's own routes, `/hook`, `/logs` and `/healthz` | `operator.Main`, the whole `main` of such an operator: it reads the settings, starts the sender and the egress forwarder, serves the routes and stops on SIGTERM; see [Starting an operator in one line](docs/helpers.md#starting-an-operator-in-one-line) |
+| `helpers/archive` | A block that reads the files of a gzipped tar it downloads, such as one a release carries | `archive.Read`, which hands over each entry from memory, writes nothing to disk, stops at 64 MiB unpacked and refuses an archive that arrived damaged; see [Reading an archive from a release](docs/helpers.md#reading-an-archive-from-a-release) |
 | `helpers/mailbox` | A block whose short-lived helper server sends a result back | Opens, reads and closes the one-time mailboxes through which a helper server hands its operator one result, with a fake in `helpers/mailbox/mailboxtest`; see [Running the rescue script from a helper server](docs/helpers.md#running-the-rescue-script-from-a-helper-server) |
 | `helpers/credrefresh` | A block whose short-lived credential must outlive one call | A cache that renews a credential before it expires |
 | `helpers/hostexec` | A block that runs a shell script on a server | One script run over AWS Systems Manager or SSH |
@@ -302,7 +304,7 @@ provider and in `capabilities` per provider:
 | `capabilities/aws/handover` | A block that replaces an app's host and keeps its data | A snapshot of the app's EBS data volume, returned only once it completes and marked under the block's own tag prefix so its orphan sweep keeps it |
 | `helpers/tftpl` | A block that renders in Go a template its OpenTofu module also renders | The subset of `templatefile` the module uses, refusing a missing or unused value and any other directive |
 | `capabilities/aws/apphostname` | A block that gives an app its hostname | The app's A record in mitstack's apps zone, held by one subscription, with an in-memory zone for tests in `capabilities/aws/apphostname/apphostnametest` |
-| `capabilities/github/ghapi` | A block that calls the GitHub API, or names a repository under the org's GitHub account | A GitHub REST client whose host the operator decides, and `Owner` and `AppID`, which read the GitHub account and App id a request carries |
+| `capabilities/github/ghapi` | A block that calls the GitHub API, or names a repository under the org's GitHub account | A GitHub REST client whose host the operator decides, `Connector`, which makes that client from a request's GitHub connection, and `Owner` and `AppID`, which read the GitHub account and App id a request carries |
 | `capabilities/github/gitops` | A block that deploys to Kubernetes through Argo CD | Commits the block's files to a GitOps repository and judges the deploy, with test fakes in `capabilities/github/gitops/gitopstest` |
 | `capabilities/github/landing` | A block that lands files in an app's repository | Records each file it lands, and at unsubscribe removes every one main still carries unchanged through one pull request per repository. `landing.Withdraw` removes a file the block's new version drops at the upgrade, and keeps one the app changed. [Withdrawing a file an upgrade drops](docs/helpers.md#withdrawing-a-file-an-upgrade-drops) shows how to call it. The package comes with a fake of GitHub in `capabilities/github/landing/landingtest` that any block's tests can hold a repository in |
 | `capabilities/hetzner/robot` | A block that adopts a Hetzner dedicated server | Hetzner's Robot webservice: adopt, name and release a server, boot it into the rescue system and back, couple a vSwitch and write the Robot firewall, hand a secret to the server from a short-lived Cloud server behind a pinned TLS key, and run the rescue script from a short-lived Cloud server in the customer's project so the operator never connects to the server, as [Running the rescue script from a helper server](docs/helpers.md#running-the-rescue-script-from-a-helper-server) describes, with a fake of the webservice in `capabilities/hetzner/robot/robottest`. The rescue SSH session is the module `capabilities/hetzner/robot/rescuessh`, with a fake rescue system in `rescuessh/rescuesshtest` |
@@ -447,20 +449,19 @@ func (b block) Ensure(ctx context.Context, d contract.Desired) error {
 `hetzner.firewall`, with the identity `firewallId` that
 `observe.HetznerFirewall` asks Hetzner about. The other files:
 
-- `config.go` builds the `handler.Config`: `Resource` holds the block,
+- `config.go` embeds `manifest.yaml` and `type-snapshot.json` and builds the
+  `handler.Config`: `Resource` holds the block,
   `Observers` files `observe.HetznerFirewall` under the resource's name,
   `Manifest` and `Types` hold the manifest and the type snapshot, and `Logs` a
   log buffer. [Serving lifecycle calls](docs/handler.md) explains each field.
-- `main.go` embeds `manifest.yaml` and `type-snapshot.json`, and sets the
-  config's `JWKSURL` from `sender.JWKSURLFromEnv(os.Getenv)`. That address is
+- `main.go` starts the operator through `operator.Main`, which serves the
+  handler on port 8080 and hands the config its `JWKSURL`. That address is
   the JSON Web Key Set holding mitstack's public keys, which the `webhook`
   checks verify signatures with: `https://api.mitstack.dev/.well-known/jwks.json`
-  in production. The function answers `MITSTACK_JWKS_URL` when it is set, and
+  in production. `operator.Main` takes `MITSTACK_JWKS_URL` when it is set, and
   otherwise the key set beneath the platform origin in `MITSTACK_API_ORIGIN`.
   A deployment whose copies fetch their jobs may set only that origin, so
-  the operator needs no second address. `main.go` passes the config to
-  `handler.New(cfg)` and serves the returned handler at the root of an
-  `http.Server` on port 8080.
+  the operator needs no second address.
 - `hetzner.go` makes the Hetzner Cloud calls and labels each firewall with the
   subscription's id.
 - `type-snapshot.json` is the `hetzner.firewall` entry of mitstack's type

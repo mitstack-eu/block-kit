@@ -54,14 +54,10 @@ func readFile(t *testing.T, path string) string {
 
 func readTxtar(t *testing.T, path string) (comment string, files map[string]string) {
 	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
 	files = map[string]string{}
 	var current string
 	var body strings.Builder
-	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc := bufio.NewScanner(strings.NewReader(readFile(t, path)))
 	for sc.Scan() {
 		line := sc.Text()
 		if name, ok := strings.CutPrefix(line, "-- "); ok && strings.HasSuffix(name, " --") && len(name) > 3 {
@@ -164,11 +160,7 @@ func withDir(dir string) option {
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			files[e.Name()] = string(raw)
+			files[e.Name()] = readFile(t, filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -247,11 +239,7 @@ func mkdir(name string) func(t *testing.T, dir string) {
 
 func baseManifest(content string) func(t *testing.T) string {
 	return func(t *testing.T) string {
-		path := filepath.Join(t.TempDir(), "base-manifest.yaml")
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return path
+		return filepath.Join(writeFixture(t, map[string]string{"base.yaml": content}), "base.yaml")
 	}
 }
 

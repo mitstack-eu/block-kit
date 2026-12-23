@@ -22,6 +22,8 @@ package has [a page of its own](gitops.md).
 | `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database or an org's one web container on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
+| `helpers/operator` | Serves only the kit's own routes, so its `main` can be one line, as [Starting an operator in one line](#starting-an-operator-in-one-line) describes |
+| `helpers/archive` | Reads the files of a gzipped tar it downloads, as [Reading an archive from a release](#reading-an-archive-from-a-release) describes |
 | `helpers/healthz` | Serves its health check, which every block does |
 | `helpers/egressforward` | Calls out from a cluster copy, or starts a program there such as `aws` or `tofu`, which then reaches the outside through the egress guard its settings name, as [Calling out through the egress guard](#calling-out-through-the-egress-guard) describes |
 | `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
@@ -39,7 +41,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
-| `capabilities/github/ghapi` | Calls the GitHub REST API, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
@@ -334,7 +336,8 @@ The kit cannot tell you when that platform release ships, so test for it on a
 scratch block, your block published under an id of its own that no app uses
 yet. A subscribe takes a block's current release, so a scratch version of your
 own block would reach every app that upgrades. The steps below use the tools of
-mitstack's MCP server, which the next section explains how to reach:
+mitstack's MCP server, and [Starting the sender](#starting-the-sender) explains
+how to reach it:
 
 1. Create the scratch block with the tool `create_block`, giving it an `id` of
    its own, and push your block's code into the repository it answers, with a
@@ -353,6 +356,48 @@ mitstack's MCP server, which the next section explains how to reach:
 
 Never run this test on a release in use. Once a copy of a release has enrolled,
 the platform sends that release's jobs only to its copies, for good.
+
+### Starting an operator in one line
+
+An operator that serves `/hook`, `/logs` and `/healthz` and nothing else needs
+no start code of its own. `operator.Main`, from the package
+`github.com/mitstack-eu/block-kit/helpers/operator`, is its whole `main`:
+
+```go
+func main() { operator.Main(newConfig) }
+
+func newConfig(jwksURL string, logs *webhook.LogBuffer) (handler.Config, error) {
+	return handler.Config{Resource: block{}, Manifest: manifestYAML, JWKSURL: jwksURL, Logs: logs}, nil
+}
+```
+
+A block that declares resources also fills `Observers` and `Types`, left out
+here.
+
+`newConfig` is the block's own function. It receives the address of the
+platform's signing keys and the buffer `GET /logs` answers from, and returns
+the configuration [Building a handler](handler.md#building-a-handler)
+describes. `Main` does the rest, in this order:
+
+1. It copies every line of Go's standard logger into the log buffer, which
+   keeps the last 500.
+2. It reads the signing keys' address through `sender.JWKSURLFromEnv`.
+3. It starts the egress forwarder, as
+   [Calling out through the egress guard](#calling-out-through-the-egress-guard)
+   describes, and only then calls `newConfig`, so a call `newConfig` makes
+   already goes through the guard.
+4. It listens on the address in `LISTEN_ADDR`, or on port 8080 when that
+   setting is empty, and serves through `sender.Serve`, which also starts the
+   sender.
+
+On SIGTERM or an interrupt, `Main` lets the calls and jobs under way finish
+for up to 25 seconds, which leaves room within the 30 seconds Kubernetes gives
+a pod to stop. A setting it cannot use, an error from `newConfig` or an address
+it cannot listen on ends the process with status 1 and a line that says which.
+
+An operator with a route of its own, or with work beside its calls, starts
+itself as the next section shows. It also starts the egress forwarder itself,
+with `egressforward.Start`, before its first call out.
 
 ### Starting the sender
 
@@ -2375,7 +2420,42 @@ mux.Handle(healthz.Path, healthz.Handler())
 The handler answers 200 with the body `ok`. It is the Go module
 `github.com/mitstack-eu/block-kit/helpers/healthz`, released by its own tags
 such as `helpers/healthz/v0.1.0`. A block requires it beside whatever kit
-release it builds on, so taking it moves no other pin.
+release it builds on, so taking it moves no other pin. An operator that starts
+through `operator.Main` answers the health check already.
+
+## Reading an archive from a release
+
+`archive.Read`, from `helpers/archive`, reads a gzipped tar your block holds in
+memory, such as a file it downloaded from a release. It calls your function
+once for each entry, in the archive's order, directories and links included.
+Your function decides by the header which entries it reads, and leaves the rest
+unread:
+
+```go
+files := map[string][]byte{}
+err := archive.Read(packed, func(header *tar.Header, content io.Reader) error {
+	if header.Typeflag != tar.TypeReg {
+		return nil
+	}
+	body, err := io.ReadAll(content)
+	files[header.Name] = body
+	return err
+})
+```
+
+`Read` writes nothing to disk, so a hostile path in an archive reaches no file
+unless your block writes it. Check each name yourself before you use it as a
+path. A small archive can unpack to a huge one, so `Read` stops with
+`archive.ErrTooLarge` once either of two sizes passes `archive.MaxUnpacked`,
+64 MiB. One is the unzipped tar, its headers and the entries you skip included.
+The other is the sum of the sizes its entries state, which also counts the
+holes of a sparse entry, a file whose empty stretches the archive only
+describes. `Read` puts no limit on `packed`, so give the download itself the
+limit `archive.MaxPacked`, 32 MiB.
+
+An archive cut short or damaged on the way fails too, and its checksum is only
+read at the very end. So use nothing you collected when `Read` returns an
+error.
 
 ## Calling out through the egress guard
 
@@ -2388,8 +2468,9 @@ block lists each host it calls in full.
 
 ### What the block does
 
-Your operator calls `egressforward.Start` once, at the top of `main`, before
-it makes any call out:
+An operator that starts through `operator.Main` makes no call of its own here,
+since `operator.Main` starts the forwarder. Any other operator calls
+`egressforward.Start` once, at the top of `main`, before it makes any call out:
 
 ```go
 if _, err := egressforward.Start(ctx, log.Default()); err != nil {
@@ -3405,7 +3486,7 @@ func (b *block) EnsureResourcesOwning(ctx context.Context, d contract.Desired) (
 `helpers/age` is the encryption underneath. It writes and reads the age v1
 format with an X25519 recipient, so the public `age` tool opens a snapshot with
 the restore key. It seals with the ChaCha20-Poly1305 of `golang.org/x/crypto`,
-the one module the kit requires beyond the standard library, and a test reads
+the Go team's own cryptography module, and a test reads
 files made by the reference age implementation.
 
 ## Removing a member of a redundant set
@@ -3582,6 +3663,26 @@ refuses a private, loopback, bare-IP or metadata host even when you listed it.
 `ghapi.NewClient(base.String(), token, httpClient)` then creates repositories,
 commits files and sets Actions variables and secrets, each idempotently.
 
+A block that works on the org's own GitHub connection needs none of those three
+calls. `ghapi.Connector` makes the client from the request:
+
+```go
+var github = ghapi.Connector{Holds: ghapi.NewHolds(time.Now)}
+
+client, err := github.Client(ctx, d)
+```
+
+`Client` refuses a request that carries no GitHub token with the class
+`missing-github-access`, and one whose connection names a host the operator
+does not trust with the class `untrusted-api-base`. The operator trusts
+`api.github.com` and the hosts in `MITSTACK_GITHUB_API_HOSTS`. `Client` sends
+nothing itself.
+Keep one `Connector` for the whole process, so every request shares its
+`Holds`, the record of the tokens GitHub has rate-limited. An observer built
+with `landing.Observer` can use the same connector, because `github.Client`
+fits its `Client` field. A test sets the connector's `NewClient` field to reach
+its fake in place of GitHub.
+
 `SetActionsSecrets(ctx, repo, secrets)` writes each secret in the map to the
 repository's GitHub Actions, where `repo` is `owner/name`. The token needs
 write access to the repository's secrets. The call reads the repository's
@@ -3648,8 +3749,9 @@ still delete the ruleset, and the next call restores it.
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
 in that tree with `TreePaths`, which refuses a listing GitHub truncated past
-100,000 entries. `ReadFileAt` then reads one file at that commit, and
-`CommitChanges` commits onto it, wrapping `ghapi.ErrNotFastForward` when main
+100,000 entries. `TreeEntries` returns the same listing, directories included,
+with each entry's mode, type and SHA, and with the size of each file.
+`ReadFileAt` then reads one file at that commit, and `CommitChanges` commits onto it, wrapping `ghapi.ErrNotFastForward` when main
 has moved on since.
 
 `CommittedAt(ctx, repo, revision)` returns when a commit was committed, as a
@@ -3769,6 +3871,8 @@ methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 - `Releases(ctx, repo, n)` returns the newest `n` releases, from 1 to 100, in
   GitHub's order, newest created first, drafts and prereleases among them.
   Each `Release` carries its tag and its attached files.
+  `ghapi.TagVersion(tag)`, a plain function, returns the three numbers of a tag
+  such as `v1.2.3`, which `slices.Compare` orders, and `nil` for any other tag.
 - `ReadReleaseAsset(ctx, repo, id, limit)` downloads one of those files by its
   `ID` and refuses one longer than `limit` bytes. A file GitHub answers 404 for
   fails with `ghapi.ErrAssetNotFound`, never `ghapi.ErrRepoNotFound`, so a block
@@ -3862,8 +3966,8 @@ engine asks again. It keeps a refusal the error already carries, such as the
 keeps a rate-limit hold's wait, so the step looks again at GitHub's reset.
 
 blockverify holds a block that calls the GitHub API to this rule: it must
-resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv` or an allowlist of
-its own, as [Running the block checks](block-checks.md) describes.
+resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv`, `ghapi.Connector`
+or an allowlist of its own, as [Running the block checks](block-checks.md) describes.
 
 ## Following an open-source project
 
@@ -3954,7 +4058,9 @@ describe. One subscription may keep several proposals, one per name.
 request merges, such as a file the block kept at an earlier path. The commit
 that writes `Files` deletes each listed path main holds, and skips one main
 does not hold. A path in `Removes` must not be empty or also appear in
-`Files`, or `Propose` refuses the proposal before any request.
+`Files`, or `Propose` refuses the proposal before any request. `Files` may be
+empty while `Removes` is not, for an upgrade that only drops files, and
+`Propose` refuses a proposal where both are.
 
 `Propose` writes nothing while main already carries the files and holds none
 of the paths in `Removes`. Otherwise it

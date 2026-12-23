@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -8,6 +9,12 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/block-kit/webhook"
 )
+
+//go:embed manifest.yaml
+var manifest []byte
+
+//go:embed type-snapshot.json
+var typeSnapshot []byte
 
 func newConfig(cloud *hetzner, logs *webhook.LogBuffer) (handler.Config, error) {
 	types, err := contract.ParseTypeSnapshot(typeSnapshot)

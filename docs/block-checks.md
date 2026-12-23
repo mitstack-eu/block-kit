@@ -118,10 +118,11 @@ anything but its `owner`, reads `Instances["github"]`, or names
 alone make no block an API caller. A block that calls the API passes only when
 both of these hold:
 
-- It resolves the API host a request supplies through the kit's `ghapi.Base`
-  or `ghapi.BaseFromEnv`, which check it against an allowlist of hosts, or
-  through a `urlguard.go` of its own whose `allowedGitHubHosts()` lists the
-  hosts it trusts.
+- It resolves the API host a request supplies through the kit or through a
+  `urlguard.go` of its own whose `allowedGitHubHosts()` lists the hosts it
+  trusts. In the kit, `ghapi.Base` and `ghapi.BaseFromEnv` check the host
+  against an allowlist, and a client from a `ghapi.Connector{…}` went through
+  that same check.
 - It never builds a URL by appending to a variable named `apiBase`, the name
   the suite looks for as an unchecked host.
 

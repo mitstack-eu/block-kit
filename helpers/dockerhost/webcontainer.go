@@ -105,12 +105,12 @@ func (w WebContainer) hosted(t target) hosted {
 	}
 }
 
-func (w WebContainer) open(d contract.Desired) (*hostRepo, hosted, error) {
+func (w WebContainer) open(ctx context.Context, d contract.Desired) (*hostRepo, hosted, error) {
 	t, err := readTarget(d)
 	if err != nil {
 		return nil, hosted{}, err
 	}
-	repo, err := dialHostRepo(d, w.recordedRepo(d), w.GitHub)
+	repo, err := dialHostRepo(ctx, d, w.recordedRepo(d), w.GitHub)
 	return repo, w.hosted(t), err
 }
 
@@ -123,7 +123,7 @@ func (w WebContainer) recordedRepo(d contract.Desired) string {
 }
 
 // openRecorded opens the repository and directory the recorded identity names, since a name or host changed later would point past the container.
-func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error) {
+func (w WebContainer) openRecorded(ctx context.Context, d contract.Desired) (*hostRepo, hosted, error) {
 	if app := w.recordedApp(d); app != "" {
 		d.Params = map[string]string{paramApp: app}
 	}
@@ -132,12 +132,12 @@ func (w WebContainer) openRecorded(d contract.Desired) (*hostRepo, hosted, error
 		delete(host, "clusterRepoUrl")
 		d.Bindings = map[string]map[string]string{reqHost: host}
 	}
-	return w.open(d)
+	return w.open(ctx, d)
 }
 
 // Land writes the container's files into its own directory on the host once every check passes, and answers the identity its resource records.
 func (w WebContainer) Land(ctx context.Context, d contract.Desired, ask WebContainerAsk) (map[string]string, error) {
-	repo, h, err := w.open(d)
+	repo, h, err := w.open(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (w WebContainer) otherHost(d contract.Desired, h hosted) string {
 
 // Check answers what Land would refuse or wait on, and writes nothing.
 func (w WebContainer) Check(ctx context.Context, d contract.Desired, ask WebContainerAsk) error {
-	repo, h, err := w.open(d)
+	repo, h, err := w.open(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -378,7 +378,7 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 // Observe reads the container absent while this subscription holds no directory for it, present only once the host runs it
 // and it has served, and unhealthy with one of causes when it then stops serving.
 func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes ContainerCauses) (contract.Observation, error) {
-	repo, h, err := w.openRecorded(d)
+	repo, h, err := w.openRecorded(ctx, d)
 	if err != nil {
 		return contract.Observation{}, err
 	}
@@ -406,7 +406,7 @@ func (w WebContainer) Observe(ctx context.Context, d contract.Desired, causes Co
 // Remove takes this subscription's files, and with them the volume, off the host, after a final backup of any kept folder
 // the host has made, and deletes no backup.
 func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
-	repo, h, err := w.openRecorded(d)
+	repo, h, err := w.openRecorded(ctx, d)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package dockerhost
 
 import (
+	"context"
 	"maps"
 	"regexp"
 	"slices"
@@ -220,6 +221,6 @@ func (db Database) hosted(t target) hosted {
 	}
 }
 
-func (db Database) dial(d contract.Desired) (*hostRepo, error) {
-	return dialHostRepo(d, d.RecordedResources[DatabaseResource].Identity["repo"], db.GitHub)
+func (db Database) dial(ctx context.Context, d contract.Desired) (*hostRepo, error) {
+	return dialHostRepo(ctx, d, d.RecordedResources[DatabaseResource].Identity["repo"], db.GitHub)
 }
