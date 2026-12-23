@@ -544,7 +544,7 @@ func (c *Client) getAccepting(ctx context.Context, path, accept string, limit in
 	defer resp.Body.Close()
 	raw, err := bounded.Read(resp, "GET "+path, limit)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("ghapi: %w", err)
+		return 0, nil, nil, fmt.Errorf("ghapi: %w", withoutAddress(err))
 	}
 	if host := redirectedHost(resp); resp.StatusCode != http.StatusOK && host != "" {
 		raw = []byte("the text " + host + " answered is left out, since it can repeat the signed address of the download")

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -53,20 +54,26 @@ func (c *Client) HTTPClient() *http.Client {
 	return &held
 }
 
-var errUnparsableRedirect = errors.New("GitHub redirected to an address that does not parse")
+// quotation matches one string as %q writes it, which is how net/http and its parsers show a Location header or a line of an answer they cannot read.
+var quotation = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// unparsableRedirect opens net/http's untyped error for a Location header it cannot parse, which quotes that address whole.
-const unparsableRedirect = "failed to parse Location header"
+// unquoted is a cause whose text leaves out every string it quotes.
+type unquoted struct{ cause error }
 
-// withoutAddress returns the cause beneath net/http's error, whose text names the address a redirect ended on, since GitHub signs a download's address and anyone holding it can read the file.
+func (e unquoted) Error() string {
+	return quotation.ReplaceAllString(e.cause.Error(), `"..."`)
+}
+
+func (e unquoted) Unwrap() error {
+	return e.cause
+}
+
+// withoutAddress returns the cause beneath net/http's error, whose text names the address a redirect ended on, and leaves out what that cause quotes, since GitHub signs a download's address and anyone holding it can read the file.
 func withoutAddress(err error) error {
 	for named := new(url.Error); errors.As(err, &named); {
 		err = named.Err
 	}
-	if strings.HasPrefix(err.Error(), unparsableRedirect) {
-		return errUnparsableRedirect
-	}
-	return err
+	return unquoted{err}
 }
 
 // SendError wraps the cause of a call on method and path that got no answer, naming a rate-limit hold as one rather than as GitHub unreachable, and never the path or query of the address a redirect ended on.
