@@ -28,10 +28,9 @@
 #   exit 1  a finding is refused, naming it, Trivy or Docker failed, or the
 #           findings file could not be written
 #
-# Why this exists. publish-block.yml's publish job runs it on the image it
-# was handed before any push, and a pull-request job can run the same scan.
-# A repository installing another project's image cannot fix that image, so
-# a change stops only on a finding its base images did not carry. The carry
+# Why this exists. A repository installing another project's image scans it
+# with this script in a job of its own, and cannot fix that image, so a
+# change stops only on a finding its base images did not carry. The carry
 # rule is this script's own, since securitygate's never carries a secret and
 # needs the Go modules the repository builds.
 set -euo pipefail
