@@ -41,7 +41,8 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
-| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/cicheck` | Offers a check to the CI pipeline of the app through the output `ciCheckContribution`, or reads such an offer |
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
 | `capabilities/hetzner/cloud` | Creates Hetzner Cloud servers whose public address DNS records name, reads a server's `serverType` input, waits on the Cloud actions its calls start, tells an order refused for want of room in its location from another refused order, or calls Hetzner Cloud through hcloud-go, Hetzner's Go client, and needs its calls held after Hetzner refuses one for its rate limit |
@@ -3748,11 +3749,91 @@ still delete the ruleset, and the next call restores it.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
-in that tree with `TreePaths`, which refuses a listing GitHub truncated past
-100,000 entries. `TreeEntries` returns the same listing, directories included,
-with each entry's mode, type and SHA, and with the size of each file.
+in that tree with `TreePaths`, which refuses a listing GitHub cut short because
+the repository is too large for one answer. `TreeEntries` returns the same
+listing, directories included, with each entry's mode, type and SHA, and with
+the size of each file.
 `ReadFileAt` then reads one file at that commit, and `CommitChanges` commits onto it, wrapping `ghapi.ErrNotFastForward` when main
 has moved on since.
+
+A block that keeps a folder in a repository reads it with
+`ReadFolder(ctx, repo, path)` and compares it with the files it wants there.
+The comparison goes by each file's hash, so it makes no request per file. Every
+path below starts inside the folder, except the one in `BlockedBy`, which
+starts at the root of the repository. `ReadFolder` lists the whole repository,
+so it fails on one too large for GitHub to list in one answer. It also fails on
+a repository that has no commit yet.
+
+| Of the `ghapi.Folder` | What it gives |
+|---|---|
+| `Head` | The commit that was read, empty when the repository has commits and no branch `main`. It is also empty for a deleted repository, or one the token cannot see. `landing.Propose` returns a failure for either of those two, and a wait for a repository that has no main yet |
+| `BlockedBy` | A file, link or submodule that lies where the folder or one of its parents would |
+| `Paths()` | Every file, link and submodule in the folder |
+| `Holds(path)`, `Carries(path, content)` | Whether the folder holds the path, and whether a file there that is `Replaceable`, explained below, has that content |
+| `Differing(files)` | The wanted files that the folder does not carry: it lacks the file, holds other content, or holds something that is not replaceable |
+| `Beside(files)` | What the folder holds that `files` does not name |
+| `InTheWay(files)` | The part of `Beside` that cannot stay when the wanted files land: a file where a wanted one needs a directory, and everything in a directory where a wanted file goes |
+| `Replaceable(path)` | Whether it is a file that `landing.Propose` can compare. It is not one when it is a submodule, a link, or a file over `ghapi.MaxFile`, 1 MiB. GitHub answers a link to a file with the content of that file, so `Propose` can take the link for that file and leave it in place |
+| `Read(ctx, path)` | The file's text at `Head`, and no text for a path that the folder lacks or that is not replaceable |
+
+The kit does not say who owns a file in the folder. A person may have written
+what `Beside` returns, and also a file at a wanted path, which `Differing`
+returns like any other. A block decides that itself before it replaces or
+removes one, since `landing.Propose` does not ask who wrote a file.
+
+In this example, `gh` is the block's `*ghapi.Client`, `d` is the request it
+answers, and `Name` names its pull request's branch. `files` holds what the
+block wants under `ui`, and `ours` is the block's own rule for which files it
+wrote. No wanted file is larger than `ghapi.MaxFile`, since the kit could not
+read it back. The block refuses what it cannot replace and what is in its way,
+leaves the other files of someone else alone, and hands the rest to
+[`landing.Propose`](#keeping-files-on-main-through-a-pull-request):
+
+```go
+on, err := gh.ReadFolder(ctx, "acme/widget", "ui")
+if err != nil {
+	return ghapi.WaitOn(err, "acme/widget cannot be read")
+}
+if on.BlockedBy != "" {
+	return handler.Refuse("folder-blocked", "%s lies where the folder ui goes; move it", on.BlockedBy)
+}
+p := landing.Proposal{Subscription: d.SubscriptionID, Repository: "acme/widget", Name: "ui", Title: "Update ui", Files: map[string]string{}}
+for path, content := range on.Differing(files) {
+	if on.Holds(path) && !(ours(path) && on.Replaceable(path)) {
+		return handler.Refuse("file-blocked", "ui/%s is not a file this block can replace; move it", path)
+	}
+	p.Files["ui/"+path] = content
+}
+if inTheWay := on.InTheWay(files); len(inTheWay) > 0 {
+	return handler.Refuse("file-blocked", "ui/%s is in the way of a file this block keeps; move it", inTheWay[0])
+}
+for _, path := range on.Beside(files) {
+	if !ours(path) {
+		continue
+	}
+	if !on.Replaceable(path) {
+		return handler.Refuse("file-blocked", "ui/%s is not a file this block can remove; remove it", path)
+	}
+	p.Removes = append(p.Removes, "ui/"+path)
+}
+if len(p.Files)+len(p.Removes) == 0 {
+	return nil
+}
+return landing.Propose(ctx, gh, p)
+```
+
+The example leaves these cases open:
+
+- When nothing differs, it returns and leaves a pull request open that it opened
+  for other files. Someone has to close that one.
+- `Propose` reads main again. A file that someone else adds or changes on main
+  between the two reads is not judged by the block's own rule, and the pull
+  request can replace it.
+- `Propose` can fail while the branch of the open pull request holds a directory
+  with the name of a wanted file. `InTheWay` cannot see that, because it knows
+  only main. It lasts until main moves or someone deletes the branch.
+- `ghapi.WaitOn` waits on every error that is no refusal. So the block keeps
+  waiting on a repository too large to list, and its wait names that reason.
 
 `CommittedAt(ctx, repo, revision)` returns when a commit was committed, as a
 `time.Time` in UTC, where `repo` is `owner/name`. It reads the committer's
@@ -3865,7 +3946,7 @@ tree it made stays in the repository with no branch pointing at it. A
 client whose `Holds` is set answers `ghapi.ErrRateLimited`, as the part on
 waiting out GitHub's rate limit below describes.
 
-A block that follows a repository's releases reads them through four more
+A block that follows a repository's releases reads them through five more
 methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
 
 - `Releases(ctx, repo, n)` returns the newest `n` releases, from 1 to 100, in
@@ -3873,7 +3954,11 @@ methods of `*ghapi.Client`, all in `capabilities/github/ghapi/release.go`.
   Each `Release` carries its tag and its attached files.
   `ghapi.TagVersion(tag)`, a plain function, returns the three numbers of a tag
   such as `v1.2.3`, which `slices.Compare` orders, and `nil` for any other tag.
-- `ReadReleaseAsset(ctx, repo, id, limit)` downloads one of those files by its
+- `ReleaseByTag(ctx, repo, tag)` returns the one published release at a tag. A
+  404 fails with `ghapi.ErrReleaseNotFound`, never `ghapi.ErrRepoNotFound`.
+  GitHub also answers 404 for a repository the token cannot see, so a block
+  that must tell the two apart then calls `ReadRepository`.
+- `ReadReleaseAsset(ctx, repo, id, limit)` downloads one of a release's files by its
   `ID` and refuses one longer than `limit` bytes. A file GitHub answers 404 for
   fails with `ghapi.ErrAssetNotFound`, never `ghapi.ErrRepoNotFound`, so a block
   does not read a deleted file as a deleted repository. GitHub redirects the
@@ -3968,6 +4053,58 @@ keeps a rate-limit hold's wait, so the step looks again at GitHub's reset.
 blockverify holds a block that calls the GitHub API to this rule: it must
 resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv`, `ghapi.Connector`
 or an allowlist of its own, as [Running the block checks](block-checks.md) describes.
+
+## Offering a check to an app's CI pipeline
+
+A block can add a check to an app's CI pipeline, on each pull request or on each
+delivery of the app's new version. It offers the check in the output
+`ciCheckContribution` of the resource it reports with the type
+`github.workflow-file`. The block that runs the pipeline takes that output as an
+input and calls the workflow. `capabilities/github/cicheck` holds the JSON of
+the output, so both sides can share one shape:
+
+```go
+offered, err := json.Marshal(cicheck.Contribution{Checks: []cicheck.Check{{
+	Name: "lint",
+	Uses: "acme/checks/.github/workflows/lint.yml@main",
+	When: cicheck.OnPullRequest,
+	With: map[string]string{"folder": "ui"},
+}}})
+```
+
+The block then sets `string(offered)` as the output's value. The type also
+requires the output `workflowPath`, the path of the workflow that `Uses` names,
+inside its own repository. The pipeline makes the key of its job from `Name`, in
+lowercase and with a dash for any other character than a letter or a digit, so
+no two checks of an app may give the same key.
+
+`Uses` is the reusable workflow and `With` its inputs, without any `${{ }}`
+expression. The pipeline writes each value of `With` into its YAML as it is, so
+quote one that YAML would read as something else, such as `a: b`. `When` is
+`OnPullRequest`, or `OnDelivery` for a job that runs after the app's new version
+is deployed. `Secrets` names the secrets that the pipeline passes on from the
+repository it runs in. `NeedsAppRepo` says that the check reads the code of the
+app, and only a pull request check may set it.
+
+The pipeline refuses a value of `With` that holds a line break. It also refuses
+an input name with another character than letters, digits, dashes and
+underscores, and a secret name with another character than letters, digits and
+underscores or with a digit in front.
+
+The pipeline adds inputs of its own, so the reusable workflow declares them
+beside those in `With`:
+
+| The check | The input | Its type |
+|---|---|---|
+| `OnPullRequest` | `prTitle`, the title of the pull request | JSON string |
+| `OnPullRequest` | `baseRef`, the branch it merges into | string |
+| `OnPullRequest` with `NeedsAppRepo` | `repo` and `headSha`, the app's repository and the commit to check | JSON string |
+| `OnDelivery` | `appSha`, the commit being delivered | string |
+| `OnDelivery` | `commitMessage`, the first line of its message | JSON string |
+| `OnDelivery` | `skipLivenessProbe`, which the pipeline passes as true only when it checks an earlier version again. The app's address serves a newer version by then, so the check must not call it. Declare it with `required: false` | boolean |
+
+A JSON string is declared as a string and arrives with double quotes around it,
+so the workflow decodes it before use.
 
 ## Following an open-source project
 
@@ -4069,6 +4206,15 @@ request rather than opening another. A pull request someone closed unmerged
 is not reopened, and the next call opens a new one. `Propose` merges the pull
 request itself, on the first call that finds main's required checks passed on
 it and the approving reviews main requires given.
+
+`Propose` keeps the commit of an open pull request while that commit sits on
+main's head, carries the proposal and changes no other path. Otherwise it
+builds the commit again and moves the branch onto it, so main's checks run once
+more. A file that only an earlier proposal changed therefore never reaches main
+with a later one. GitHub lists at most 3000 files of a commit, so a commit that
+changes that many is always built again. Have one proposal change fewer files on
+main than that, because on a main with a required check a larger change never
+merges.
 
 The merge's commit message ends with the line
 `Mitstack-Subscription: <subscription>`, as the commit of a removal pull
