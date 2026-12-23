@@ -132,18 +132,19 @@ func TestPropose_OnAMainRequiringNoCheckMergesOnePullRequestCarryingTheFilesUnde
 	}
 }
 
-func TestPropose_WritesNothingWhileMainAlreadyCarriesTheFiles(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-	writes := len(f.Writes())
+func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
+	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
+		t.Run(name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{pointer: "COMMIT=1\n"})
+			writes := len(f.Writes())
 
-	err := propose(f, "COMMIT=1\n")
+			err := call(f, "COMMIT=1\n")
 
-	if err != nil {
-		t.Fatalf("Propose of what main carries = %v; want nil", err)
-	}
-	if got := f.Writes()[writes:]; len(got) != 0 {
-		t.Errorf("writes = %+v; want none, since main already carries the files", got)
+			if got := f.Writes()[writes:]; err != nil || len(got) != 0 {
+				t.Errorf("Propose of what main carries = %v, writing %+v; want nil and no write", err, got)
+			}
+		})
 	}
 }
 
@@ -491,16 +492,19 @@ func TestReadProposal_ARepositoryWithNoMainBranchYetWaitsOnItsFirstPushAsPropose
 	proposalWaits(t, propose(f, "COMMIT=1\n"), "has no main branch yet")
 }
 
-func TestReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAState(t *testing.T) {
+func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAndTakesNoWrite(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
+	writes := len(f.Writes())
 
-	_, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
+	_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
+	proposeErr := propose(f, "COMMIT=1\n")
 
-	var w *handler.Waiting
-	if !errors.As(err, &w) || !strings.Contains(w.Detail, repo) {
-		t.Errorf("ReadProposal = %v; want a handler.Waiting naming %s, since a failed read proves no state", err, repo)
+	proposalWaits(t, readErr, repo)
+	proposalWaits(t, proposeErr, repo)
+	if got := len(f.Writes()); got != writes {
+		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}
 }
 
@@ -530,19 +534,6 @@ func TestPropose_ARepositoryGoneOrHiddenIsAnErrorRatherThanAWait(t *testing.T) {
 	var w *handler.Waiting
 	if errors.As(err, &w) || !errors.Is(err, ghapi.ErrRepoNotFound) {
 		t.Errorf("Propose = %v; want an error wrapping ghapi.ErrRepoNotFound, since no re-drive brings the repository back", err)
-	}
-}
-
-func TestPropose_AnUnreadableRepositoryWaitsAndWritesNothing(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
-	writes := len(f.Writes())
-
-	proposalWaits(t, propose(f, "COMMIT=1\n"), repo)
-
-	if got := len(f.Writes()); got != writes {
-		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}
 }
 
@@ -602,21 +593,6 @@ func TestPropose_APathToRemoveThatMainDoesNotHoldLeavesACommitWritingOnlyTheFile
 	}
 	if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}; !maps.Equal(got, want) {
 		t.Errorf("main = %v; want %v", got, want)
-	}
-}
-
-func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-	writes := len(f.Writes())
-
-	err := proposeMove(f, "COMMIT=1\n")
-
-	if err != nil {
-		t.Fatalf("Propose of what main carries = %v; want nil", err)
-	}
-	if got := f.Writes()[writes:]; len(got) != 0 {
-		t.Errorf("writes = %+v; want none, since main carries the files and holds no path to remove", got)
 	}
 }
 
