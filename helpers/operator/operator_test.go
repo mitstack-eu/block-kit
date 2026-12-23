@@ -23,8 +23,7 @@ import (
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
-const manifest = "apiVersion: mitstack/v1beta\ntype: block\nmetadata:\n  id: one-line-main\n  name: one-line-main\nspec:\n  version: 1.0.0\n" +
-	"  reaches:\n    - api.example.com\n  resources:\n    - { name: role, type: aws.iam-role }\n" +
+const manifest = "apiVersion: mitstack/v1beta\ntype: block\nmetadata:\n  id: one-line-main\n  name: one-line-main\nspec:\n  version: 1.0.0\n  reaches:\n    - api.example.com\n  resources:\n    - { name: role, type: aws.iam-role }\n" +
 	"  lifecycle:\n    endpoint: https://one-line-main.example/hook\n    operations: [subscribe, unsubscribe, upgrade, validate]\n    contract: kit/v1\n"
 
 func main() { operator.Main(newConfig) }
@@ -60,8 +59,7 @@ func hookBody(t *testing.T, signer *kittest.Signer, operation string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return kittest.Envelope("nonce-"+operation, time.Now(), map[string]any{"operation": operation, "subscriptionId": "sub-1", "blockId": "one-line-main",
-		"orgId": "org-1", "idempotencyKey": "idem-" + operation, "obo": obo})
+	return kittest.Envelope("nonce-"+operation, time.Now(), map[string]any{"operation": operation, "subscriptionId": "sub-1", "blockId": "one-line-main", "orgId": "org-1", "idempotencyKey": "idem-" + operation, "obo": obo})
 }
 
 func answers(tb testing.TB, req *http.Request, wantStatus int, wantBody string) {
