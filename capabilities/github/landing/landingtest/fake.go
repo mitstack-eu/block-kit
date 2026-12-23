@@ -599,7 +599,7 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 	return http.StatusTeapot, map[string]any{"message": "landingtest serves no " + method + " " + rest}
 }
 
-// resolveCommit answers the commit a tag, a branch or a commit ID names, with its parent and the files it touched, and 422 for a ref naming none, as GitHub does.
+// resolveCommit answers the commit a tag, a branch or a commit ID names, with its parent and the first 3000 files it touched, and 422 for a ref naming none, as GitHub does.
 func (f *Fake) resolveCommit(ref string) (int, any) {
 	sha := cmp.Or(f.refs["tags/"+ref], f.refs["heads/"+ref])
 	if _, known := f.commits[ref]; sha == "" && known {
@@ -624,7 +624,7 @@ func (f *Fake) resolveCommit(ref string) (int, any) {
 			files = append(files, map[string]any{"filename": path})
 		}
 	}
-	return http.StatusOK, map[string]any{"sha": sha, "parents": parents, "files": files}
+	return http.StatusOK, map[string]any{"sha": sha, "parents": parents, "files": files[:min(3000, len(files))]}
 }
 
 // listReleases lists per_page releases newest first, 30 when the query names no number and at most 100, as GitHub does.

@@ -43,8 +43,11 @@ const (
 	maxRefBody      = 8 << 10
 )
 
-// GitHub lists at most 3000 files of a commit, 300 per page.
-const maxCommitFilePages = 10
+// MaxCommitFiles is how many files of a commit GitHub lists at most, 300 per page, without saying that it left any out.
+const (
+	MaxCommitFiles     = 3000
+	maxCommitFilePages = MaxCommitFiles / 300
+)
 
 // HeadCommit returns the commit refs/heads/main points at, or "" when the repository has no main yet.
 func (c *Client) HeadCommit(ctx context.Context, repoFullName string) (string, error) {

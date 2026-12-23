@@ -164,7 +164,7 @@ func (p Proposal) unreadable(err error) error {
 	return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 }
 
-// builtOnHead returns the branch's commit, "" when the branch does not exist, and that commit again as built while it sits on head carrying p.
+// builtOnHead returns the branch's commit, "" when the branch does not exist, and that commit again as built while it sits on head carrying p and changing nothing else.
 func (a api) builtOnHead(ctx context.Context, branch, head string, p Proposal) (current, built string, err error) {
 	current, err = a.branchCommit(ctx, branch)
 	if err != nil || current == "" {
@@ -178,7 +178,25 @@ func (a api) builtOnHead(ctx context.Context, branch, head string, p Proposal) (
 	if err != nil || !carried {
 		return current, "", err
 	}
+	within, err := a.changesOnly(ctx, current, p)
+	if err != nil || !within {
+		return current, "", err
+	}
 	return current, current, nil
+}
+
+// changesOnly reports whether p writes or removes every path commit changes, and false for a commit so large that GitHub may leave some of its paths out.
+func (a api) changesOnly(ctx context.Context, commit string, p Proposal) (bool, error) {
+	_, changed, err := a.c.CommitParentAndPaths(ctx, a.repo, commit)
+	if err != nil || len(changed) >= ghapi.MaxCommitFiles {
+		return false, err
+	}
+	for _, path := range changed {
+		if _, written := p.Files[path]; !written && !slices.Contains(p.Removes, path) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // proposalWait is what pr waits on under the checks and then the reviews main requires, waiting on nothing once both stand, and a handler.Waiting while they cannot be read.

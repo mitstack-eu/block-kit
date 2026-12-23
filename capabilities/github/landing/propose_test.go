@@ -484,31 +484,36 @@ func TestPropose_AMainHeldByARulesetAloneTakesTheFilesWithItsProtectionRefused(t
 	}
 }
 
-func TestReadProposal_MainCarryingTheFilesChangesWhileItStillHoldsAPathToRemoveAndIsCarriedOnceThatPathIsGone(t *testing.T) {
+func TestProposeAndReadProposal_DeleteAPathToRemoveOnlyWhereMainHoldsItAndLeaveTheOtherFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		main             map[string]string
 		carried, changes bool
 	}{
-		{"the old path still on main changes, since Propose deletes it",
-			map[string]string{pointer: "COMMIT=1\n", oldPointer: "COMMIT=0\n"}, false, true},
-		{"the old path gone is carried",
-			map[string]string{pointer: "COMMIT=1\n"}, true, false},
+		{"the files on main and the old path still there changes, since Propose deletes that path alone",
+			map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n", oldPointer: "COMMIT=0\n"}, false, true},
+		{"the files on main and the old path gone is carried",
+			map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}, true, false},
+		{"neither on main changes, since Propose writes only the files",
+			map[string]string{"Dockerfile": "FROM scratch\n"}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := landingtest.New(t, repo)
-			f.Seed(maps.Clone(tc.main))
+			f.Seed(tc.main)
 
 			state, err := landing.ReadProposal(context.Background(), client(f), moving("COMMIT=1\n"))
 			read := len(f.Writes())
-			_ = proposeMove(f, "COMMIT=1\n")
+			proposed := proposeMove(f, "COMMIT=1\n")
 			wrote := len(f.Writes()) > read
 
+			if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}; proposed != nil || !maps.Equal(got, want) {
+				t.Errorf("Propose = %v, leaving main with %v; want nil and %v", proposed, got, want)
+			}
 			if err != nil || state.Carried != tc.carried || state.Changes() != tc.changes {
 				t.Errorf("ReadProposal = carried %v, changes %v, %v; want carried %v, changes %v", state.Carried, state.Changes(), err, tc.carried, tc.changes)
 			}
-			if read != 0 || wrote != tc.changes {
-				t.Errorf("ReadProposal made %d writes and Propose wrote %v; want none from the read and Propose writing %v", read, wrote, tc.changes)
+			if pulls := f.Pulls(); read != 0 || wrote != tc.changes || wrote && (len(pulls) != 1 || !pulls[0].Merged) {
+				t.Errorf("ReadProposal made %d writes and Propose wrote %v with pull requests %+v; want none from the read and Propose writing %v through one, merged", read, wrote, pulls, tc.changes)
 			}
 		})
 	}
@@ -598,34 +603,51 @@ func TestPropose_MainHoldingAPathToRemoveGetsOneCommitThatWritesTheFilesAndDelet
 	}
 }
 
-func TestPropose_MainCarryingTheFilesButStillHoldingAPathToRemoveIsNotCurrentAndOnlyThatPathIsDeleted(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n", oldPointer: "COMMIT=0\n"})
-
-	err := proposeMove(f, "COMMIT=1\n")
-
-	if err != nil {
-		t.Fatalf("Propose = %v; want the old path's removal merged", err)
+func TestProposeAndReadProposal_KeepTheOpenPullRequestsCommitOnlyWhileItChangesTheProposalsPathsAndNoOther(t *testing.T) {
+	writing := func(paths ...string) landing.Proposal {
+		p := moving("COMMIT=1\n")
+		for _, path := range paths {
+			p.Files[path] = "1\n"
+		}
+		return p
 	}
-	if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}; !maps.Equal(got, want) {
-		t.Errorf("main = %v; want %v, only %s deleted", got, want, oldPointer)
+	listed := make([]string, 3000) // GitHub lists no more files of a commit and says nothing of the others.
+	for i := range listed {
+		listed[i] = fmt.Sprintf("many/%d", i)
 	}
-	if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
-		t.Errorf("pull requests = %+v; want one, merged", pulls)
-	}
-}
+	for name, tc := range map[string]struct {
+		earlier, wanted landing.Proposal
+		kept            bool
+	}{
+		"exactly the proposal's paths, one of them removed": {writing(), writing(), true},
+		"a file the proposal does not name":                 {writing("left.env"), writing(), false},
+		"a removal the proposal does not name":              {writing(), proposal("COMMIT=1\n"), false},
+		"more files than GitHub lists":                      {writing(append(listed, "unlisted.env")...), writing(listed...), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{oldPointer: "COMMIT=0\n"})
+			f.RequireCheck("build")
+			proposalWaits(t, landing.Propose(context.Background(), client(f), tc.earlier), "pull request #1")
+			earlier, _ := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
 
-func TestPropose_APathToRemoveThatMainDoesNotHoldLeavesACommitWritingOnlyTheFiles(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
+			state, err := landing.ReadProposal(context.Background(), client(f), tc.wanted)
+			proposalWaits(t, landing.Propose(context.Background(), client(f), tc.wanted), "pull request #1")
 
-	err := proposeMove(f, "COMMIT=1\n")
-
-	if err != nil {
-		t.Fatalf("Propose naming a path main does not hold = %v; want the files merged", err)
-	}
-	if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", pointer: "COMMIT=1\n"}; !maps.Equal(got, want) {
-		t.Errorf("main = %v; want %v", got, want)
+			commit, _ := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
+			if err != nil || state.Changes() == tc.kept || (commit == earlier) != tc.kept {
+				t.Errorf("ReadProposal = %+v, %v, and Propose kept the commit %v; want both to keep it %v", state, err, commit == earlier, tc.kept)
+			}
+			f.ReportCheck("build", "success")
+			err = landing.Propose(context.Background(), client(f), tc.wanted)
+			want := maps.Clone(tc.wanted.Files)
+			if len(tc.wanted.Removes) == 0 {
+				want[oldPointer] = "COMMIT=0\n"
+			}
+			if got := f.Main(); err != nil || !maps.Equal(got, want) {
+				t.Errorf("Propose once the check passed = %v, leaving %d files on main; want it merged and exactly the proposal's %d", err, len(got), len(want))
+			}
+		})
 	}
 }
 

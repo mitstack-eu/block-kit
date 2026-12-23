@@ -62,6 +62,24 @@ func TestReleases(t *testing.T) {
 	})
 }
 
+func TestReleaseByTag(t *testing.T) {
+	at := get(widget + "/releases/tags/v0.8.0")
+	read := func(tag string) func(c *ghapi.Client) (any, error) {
+		return func(c *ghapi.Client) (any, error) { return c.ReleaseByTag(context.Background(), releasedRepo, tag) }
+	}
+	runAPICases(t, []apiCase{
+		{name: "it returns the release of that tag with its files", routes: map[string][]reply{at: {{body: `{"tag_name":"v0.8.0","assets":[{"id":7,"name":"widget-0.8.0.tgz","size":2048}]}`}}},
+			call: read("v0.8.0"), want: ghapi.Release{TagName: "v0.8.0", Assets: []ghapi.ReleaseAsset{{ID: 7, Name: "widget-0.8.0.tgz", Size: 2048}}}, requests: []string{at}},
+		{name: "a tag with no release is a missing release, which a missing repository is not",
+			call: read("v0.8.0"), want: ghapi.Release{}, err: ghapi.ErrReleaseNotFound, notErr: ghapi.ErrRepoNotFound, requests: []string{at}},
+		{name: "a tag is sent as one path segment", call: read("ui/v1?x"), want: ghapi.Release{}, err: ghapi.ErrReleaseNotFound,
+			requests: []string{get(widget + "/releases/tags/ui%2Fv1%3Fx")}},
+		{name: "a server error stays retryable", routes: map[string][]reply{at: {{http.StatusBadGateway, `{"message":"failure for {auth}"}`}}},
+			call: read("v0.8.0"), want: ghapi.Release{}, err: errAny, errHas: "returned 502", retryable: true, requests: []string{at}},
+		{name: "an empty tag is refused before any request", call: read(""), want: ghapi.Release{}, err: errAny, errHas: "names no tag"},
+	})
+}
+
 func TestReadReleaseAsset(t *testing.T) {
 	asset := get(widget + "/releases/assets/7")
 	download := get("/downloads/widget-0.8.0.tgz")

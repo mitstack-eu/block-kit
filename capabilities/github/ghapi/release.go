@@ -2,9 +2,11 @@ package ghapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 )
@@ -55,6 +57,30 @@ func (c *Client) Releases(ctx context.Context, repoFullName string, n int) ([]Re
 		return nil, err
 	}
 	return releases, nil
+}
+
+// ErrReleaseNotFound is returned by ReleaseByTag when GitHub answers 404, as it does for a tag with no release and for a repository the token cannot see.
+var ErrReleaseNotFound = errors.New("ghapi: no published release answers at the tag, so it is gone or the token cannot see its repository")
+
+// ReleaseByTag returns the published release at tag.
+func (c *Client) ReleaseByTag(ctx context.Context, repoFullName, tag string) (Release, error) {
+	repo, err := SafeRepo(repoFullName)
+	if err != nil {
+		return Release{}, err
+	}
+	if tag == "" {
+		return Release{}, fmt.Errorf("ghapi: reading a release of %s names no tag", repo)
+	}
+	path := "/repos/" + repo + "/releases/tags/" + url.PathEscape(tag)
+	raw, err := c.readOK(ctx, path, "", maxReleasesBody, ErrReleaseNotFound)
+	if err != nil {
+		return Release{}, err
+	}
+	var release Release
+	if err := json.Unmarshal(raw, &release); err != nil {
+		return Release{}, fmt.Errorf("ghapi: decode the answer to GET %s: %w", path, err)
+	}
+	return release, nil
 }
 
 // ErrAssetNotFound is returned by ReadReleaseAsset when GitHub answers 404 for the file, as it does once its release is deleted or re-created.
