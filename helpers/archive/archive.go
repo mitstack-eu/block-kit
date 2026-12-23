@@ -17,7 +17,7 @@ const (
 
 var ErrTooLarge = fmt.Errorf("the archive unpacks past %d MiB", MaxUnpacked>>20)
 
-// Read hands each entry to each in the archive's order, whose content is readable until each returns, and fails with ErrTooLarge past MaxUnpacked, with each's own error, or when the archive is damaged or cut short, which only its very end proves, so a caller uses nothing it kept from a failed Read.
+// Read hands each entry to each in the archive's order, whose content is readable until each returns, and fails with ErrTooLarge when the unzipped tar or the sum of its entries' sizes passes MaxUnpacked, with each's own error, or when the archive is damaged or cut short, which only its very end proves, so a caller uses nothing it kept from a failed Read.
 func Read(packed []byte, each func(header *tar.Header, content io.Reader) error) error {
 	unzipped, err := gzip.NewReader(bytes.NewReader(packed))
 	if err != nil {
@@ -34,7 +34,7 @@ func Read(packed []byte, each func(header *tar.Header, content io.Reader) error)
 	return err
 }
 
-// readEntries counts each entry's own size too, since the tar reader fills a sparse entry's holes itself and they never pass through the unzipped stream, and refuses a size below zero, which that reader lets through on a folder or a link and which would give room back.
+// readEntries holds the sum of the entries' sizes to a limit of its own, since the tar reader fills a sparse entry's holes itself and they never pass through the unzipped stream, and refuses a size below zero, which that reader lets through on a folder or a link and which would give room back.
 func readEntries(entries *tar.Reader, each func(header *tar.Header, content io.Reader) error) error {
 	room := int64(MaxUnpacked)
 	for {

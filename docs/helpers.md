@@ -2446,11 +2446,12 @@ err := archive.Read(packed, func(header *tar.Header, content io.Reader) error {
 `Read` writes nothing to disk, so a hostile path in an archive reaches no file
 unless your block writes it. Check each name yourself before you use it as a
 path. A small archive can unpack to a huge one, so `Read` stops with
-`archive.ErrTooLarge` once the unpacked archive passes `archive.MaxUnpacked`,
-64 MiB. Skipped entries and the tar's own headers count, and so do the holes of
-a sparse entry, a file whose empty stretches the archive only describes. `Read`
-puts no limit on `packed`, so give the download itself the limit
-`archive.MaxPacked`, 32 MiB.
+`archive.ErrTooLarge` once either of two sizes passes `archive.MaxUnpacked`,
+64 MiB. One is the unzipped tar, its headers and the entries you skip included.
+The other is the sum of the sizes its entries state, which also counts the
+holes of a sparse entry, a file whose empty stretches the archive only
+describes. `Read` puts no limit on `packed`, so give the download itself the
+limit `archive.MaxPacked`, 32 MiB.
 
 An archive cut short or damaged on the way fails too, and its checksum is only
 read at the very end. So use nothing you collected when `Read` returns an
@@ -3673,7 +3674,9 @@ client, err := github.Client(ctx, d)
 
 `Client` refuses a request that carries no GitHub token with the class
 `missing-github-access`, and one whose connection names a host the operator
-does not trust with the class `untrusted-api-base`. It sends nothing itself.
+does not trust with the class `untrusted-api-base`. The operator trusts
+`api.github.com` and the hosts in `MITSTACK_GITHUB_API_HOSTS`. `Client` sends
+nothing itself.
 Keep one `Connector` for the whole process, so every request shares its
 `Holds`, the record of the tokens GitHub has rate-limited. An observer built
 with `landing.Observer` can use the same connector, because `github.Client`
@@ -3963,8 +3966,8 @@ engine asks again. It keeps a refusal the error already carries, such as the
 keeps a rate-limit hold's wait, so the step looks again at GitHub's reset.
 
 blockverify holds a block that calls the GitHub API to this rule: it must
-resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv` or an allowlist of
-its own, as [Running the block checks](block-checks.md) describes.
+resolve the host through `ghapi.Base`, `ghapi.BaseFromEnv`, `ghapi.Connector`
+or an allowlist of its own, as [Running the block checks](block-checks.md) describes.
 
 ## Following an open-source project
 
