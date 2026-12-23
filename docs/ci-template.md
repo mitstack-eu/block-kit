@@ -41,11 +41,17 @@ same verdict the merged commit gets.
    list of every package inside the image. It then checks that the image's user
    can write each folder listed under the image's `writable-paths` key, which
    the second table below describes, and records the base images the build
-   pulled.
+   pulled. It saves the image only while the image's name still points at the
+   image it scanned, since the script you name in the `extra-check` input runs
+   after the scan and could point the name at another one. Before it uploads
+   the image and the SBOM, it takes the sha256 of both and reports them in the
+   `stored-digests` output.
 6. Only when the build, coverage, govulncheck, security and image jobs all pass,
    every shard of the build job included, the push job pushes each image,
-   tagged with the commit id it was built from. It never pushes on a pull request, or on
-   the run GitHub's merge queue makes to test a pull request before merging it.
+   tagged with the commit id it was built from. It first compares every stored
+   image with its reported digest, and pushes none of them when one differs, has
+   no digest or is missing. It never pushes on a pull request, or on the run
+   GitHub's merge queue makes to test a pull request before merging it.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
    image, with the signing tool cosign in its keyless mode, which ties the
    signature to the run's identity instead of a stored key, then verifies it.
@@ -53,7 +59,9 @@ same verdict the merged commit gets.
    beside the signing token.
 8. The report job writes `security-report.json` with the number of findings per
    scanner, the findings in each scanned image and every job's result, and shows
-   it as the run's summary.
+   it as the run's summary. It compares each SBOM the image job stored with its
+   reported digest before it stores the SBOM again. One that differs or has no
+   digest is left out, and the verdict is `fail`.
 
 The build and image jobs log in to ghcr.io, GitHub's container registry,
 before any of your code runs, the `setup` command from the inputs below
@@ -186,14 +194,15 @@ image must therefore hold a `test` command, and the runner must be able to
 start an image of that platform. A folder that is missing or that the user
 cannot write fails the image, and so does an image the runner cannot start.
 
-The template hands four outputs to the job that called it.
+The template hands five outputs to the job that called it.
 
 | Output | What it holds |
 |---|---|
 | `digests` | Each pushed image with its digest, as `{"<name>": "<registry>/<name>@sha256:..."}`, so a later job can tag or deploy exactly what was checked |
 | `coverage` | The statement coverage of all your modules' tests together, in percent, whether or not it met the floor and even when a test failed. With several shards it comes from every shard's profiles joined. It is empty only when no test run wrote a coverage profile, such as when no module compiled |
 | `base-images` | The base images each image was built on, each with the digest its registry served, as `{"<name>": [{"reference", "digest"}]}`; the list comes from the record of pulled images that Docker writes during the build, and an image whose record cannot be read lists none, and its log says so without failing the run |
-| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `coverage`, `govulncheck`, `image`, `security`, `push` and `sign`, and each value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. GitHub gives the build job one result for all its shards together, so `build` is one key however many shards run. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
+| `stored-digests` | The sha256 of each image tarball and SBOM the image job stored, as `{"<name>": {"image": "sha256:...", "sbom": "sha256:..."}}`, on a pull request too. An image that failed a gate or is marked `push: false` has no `image` key, since its tarball, the file that holds an image, is not saved. [Checking a stored image yourself](#checking-a-stored-image-yourself) shows how to use it |
+| `gates` | Each job's result and the report's verdict, as `{"gates": {...}, "verdict": "pass"}` or `"fail"`. The keys of `gates` are the jobs `source`, `build`, `coverage`, `govulncheck`, `image`, `security`, `push` and `sign`, with `stored-sboms` as `failure` beside them when a stored SBOM is not the one the image job reported. Each other value is the result GitHub gives that job: `success`, `failure`, `cancelled` or `skipped`. GitHub gives the build job one result for all its shards together, so `build` is one key however many shards run. The verdict is `fail` when a job ended other than `success` or `skipped`, a scan left no findings file, or a finding stops the run |
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version. A block's `publish-block.yml` calls it the same
@@ -721,6 +730,61 @@ jobs:
       run-id: '1234567890'
 ```
 
+## Checking a stored image yourself
+
+One job of a run cannot see how another job made a file, so a job that uses a
+stored image should prove it is the one the gates passed. The image job stores
+each image as a tarball in the run's `ci-go-images` artifact, which GitHub
+keeps for one day. The digest reaches your job as an output of the image job,
+apart from the artifact, so changing the artifact does not change the digest.
+The script in your `extra-check` input runs inside the image job, so the
+digests do not protect you from one that sets out to change the files or the
+output. Name only a script you trust.
+
+For an image named `app`, the output looks like this:
+
+```json
+{
+  "app": {
+    "image": "sha256:254eddf15d9534e3b20c55469077aa2f24f167aa4b897a36381d3e251e4829c2",
+    "sbom": "sha256:ff1b2d95440b441b0bcea089c776669531f6bf88861b40c5dceb771820076173"
+  }
+}
+```
+
+The push job compares the `image` digests and the report job the `sbom` ones.
+Neither comparison has an input that turns it off. To check an image in a job of
+your own, such as one that starts it for a test:
+
+1. Add the job to the workflow that calls the template, with `needs` naming the
+   calling job, here `go`.
+2. Download the `ci-go-images` artifact.
+3. Read the image's digest from `needs.go.outputs.stored-digests`.
+4. Compare it with the sha256 of `<name>.tar`, and stop when they differ or the
+   output holds no digest.
+
+```yaml
+  use-image:
+    needs: go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-go-images
+          path: ${{ runner.temp }}/images
+      - env:
+          STORED_DIGESTS: ${{ needs.go.outputs.stored-digests }}
+        run: |
+          reported=$(jq -er '.app.image' <<<"$STORED_DIGESTS")
+          stored="sha256:$(sha256sum < "$RUNNER_TEMP/images/app.tar" | cut -d' ' -f1)"
+          echo "app: the stored image is $stored, and the image job reported $reported"
+          [ "$stored" = "$reported" ]
+          docker load -i "$RUNNER_TEMP/images/app.tar"
+```
+
+This digest is the sha256 of the tarball. It differs from the one in the
+`digests` output, which names the image in the registry once it is pushed.
+
 ## Where each part lives
 
 | Part | File |
@@ -734,7 +798,8 @@ jobs:
 | Building, vetting, linting and testing, or testing one shard's share | `scripts/build-go.sh` |
 | The coverage floor, judged on every shard's profiles joined | `scripts/join-coverage.sh` |
 | Each source scanner's run | `scripts/scan-source.sh` and `scripts/scan-govulncheck.sh` |
-| The image build, scan, SBOM, writable folders and base images | `scripts/image-gates.sh` |
+| The image build, scan, SBOM, writable folders, base images and stored digests | `scripts/image-gates.sh` |
+| The comparison of a stored file with its digest | `compare_stored` in `scripts/template-lib.sh` |
 | The push, the private check, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
 | The silencer check | `scripts/refuse-silencers.sh` |
 | The stop rules, the exceptions and the report | `security/securitygate`, in `judge.go`, `exceptions.go` and `report.go` |

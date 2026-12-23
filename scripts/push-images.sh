@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# push-images.sh pushes each image tarball the image gates saved to <registry>/<name>:<tag> and prints the
-# pushed digests as JSON.
+# push-images.sh compares each image tarball the image gates saved with the digest they reported for it, pushes
+# each to <registry>/<name>:<tag> once every one matches, and prints the pushed digests as JSON.
 #
 # Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>
 #
 #   The login methods are template-lib.sh's registry_login: github-packages and ecr.
 #
+#   STORED_DIGESTS  the image job's stored-digests output, as {"<name>": {"image": "sha256:.."}}, whose image
+#                   digests must match the tarballs one for one; an empty one refuses them all
 #   PRIVATE_IMAGES  true pushes nothing to a package an anonymous reader can read, and fails an image one can
 #                   read once it is pushed; an anonymous read that fails for any reason other than the
 #                   registry's refusal fails the image too
@@ -13,8 +15,9 @@
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
 #           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
 #           is printed and written to GITHUB_OUTPUT as digests when that is set
-#   exit 1  a tag already names another digest the template did not sign, so it is refused and nothing is
-#           pushed for it, or a push, a read of the registry or the PRIVATE_IMAGES check failed
+#   exit 1  a tarball differs from its reported digest, has none, or is missing for one, so no image is pushed
+#           at all; or a tag already names another digest the template did not sign, so it is refused and
+#           nothing is pushed for it; or a push, a read of the registry or the PRIVATE_IMAGES check failed
 #   exit 2  the login method is not one the template lists
 #
 # Why this exists. A tag never moves to new bytes, so what a caller pulled by tag stays what was scanned,
@@ -50,6 +53,10 @@ main() {
   [ "$#" -eq 5 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>" >&2; exit 2; }
   local dir="$1" registry="${2%/}" login="$3" tag="$4" identity="$5" crane cosign tar name built existing ref pushed status=0 digests='{}'
   known_login "$login" || exit 2
+  if ! compare_stored "${STORED_DIGESTS:-}" image "$dir" .tar; then
+    echo "FAIL: a stored image is not the one the image gates passed, so no image is pushed"
+    exit 1
+  fi
   crane=$(template_tool crane) || exit 1
   cosign=$(template_tool cosign) || exit 1
   registry_login "$crane" "$registry" "$login" || exit 1

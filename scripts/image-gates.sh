@@ -25,15 +25,19 @@
 #   GITHUB_REPOSITORY_OWNER    the owner whose base images count as the repository's own
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
-#   exit 1  a gate failed, each named, and no tarball is written
+#   exit 1  a gate failed, the image's name points at another image than the one scanned, or a stored file's
+#           digest cannot be recorded, each named, and no tarball is written
 #   exit 2  the image description cannot be read, or names a build argument, file or folder it may not
 #
 # <out>/<name>.base-images.json lists each base image the build pulled with the digest a registry served it
 # under, as {"<name>": [{"reference": .., "digest": ..}]}. Reading it never fails the gate.
 #
-# Why this exists. The image is pushed by a later job only from the tarball this gate saves, so an image
-# that failed a gate never reaches a registry. The build sees no .git folder, so a COPY of everything ships
-# no history.
+# <out>/<name>.stored-digests.json holds the sha256 of the image tarball and of the SBOM, as
+# {"<name>": {"image": "sha256:..", "sbom": "sha256:.."}}, with no image where no tarball is saved.
+#
+# Why this exists. No image that failed a gate reaches a registry: ci-go.yml's push job pushes only the
+# tarball saved here, once it matches the digest recorded here. The build sees no .git folder, so a COPY of
+# everything ships no history.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
@@ -348,6 +352,11 @@ readonly WRITABLE_PATH='^/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._][A-Za-z0-9
 # Each file checked for a download is copied out of both images, so the count bounds the gate's time.
 readonly MAX_DOWNLOAD_CHECKS=200
 
+# image_id prints the id of the image a reference names, or nothing when the local store holds none.
+image_id() {
+  docker image inspect --format '{{.Id}}' "$1"
+}
+
 main() {
   [ "$#" -eq 3 ] || { echo "Usage: image-gates.sh <repository> <image json> <out dir>" >&2; exit 2; }
   local repo spec="$2" out="$3" name dockerfile="" context="" prebuilt="" push platform trivy ref status=0 key value path
@@ -398,7 +407,8 @@ main() {
     fi
     writable+=("$path")
   done < <(jq -j '.["writable-paths"] // [] | .[] | ., "\u0000"' <<<"$spec")
-  rm -f "$out/$name.metadata.json" "$out/$name.tar"
+  local record="$out/$name.stored-digests.json"
+  rm -f "$out/$name.metadata.json" "$out/$name.tar" "$record"
   trivy=$(template_tool trivy) || exit 1
   BASELINE=()
   if [ -n "$prebuilt" ]; then
@@ -438,8 +448,13 @@ main() {
     fi
     [ -z "$base" ] || against_base "$repo" "$base" "$name" "$dockerfile" "$context" "$trivy" "$files/base" "${build[@]}"
   fi
-  local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0
+  local report="$out/$name.trivy.json" sbom="$out/$name.cdx.json" rc=0 scanned now image_digest="" sbom_digest=""
   rm -f "$report" "$sbom"
+  scanned=$(image_id "$ref")
+  if [ -z "$scanned" ]; then
+    echo "FAIL: $name: the id of $ref cannot be read, so what is saved cannot be proven to be what was scanned"
+    status=1
+  fi
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
     --format json --output "$report" "$ref" || rc=$?
   judge_scan trivy-image "$report" "$out" "$repo" -1 "$rc" -image "$name" "${BASELINE[@]}" || status=1
@@ -447,6 +462,11 @@ main() {
   "$trivy" convert --config "" --ignorefile "" --format cyclonedx --output "$sbom" "$report"
   if ! jq -e '.bomFormat == "CycloneDX"' "$sbom" >/dev/null 2>&1; then
     echo "FAIL: $name: the CycloneDX SBOM is empty or unreadable"
+    status=1
+  fi
+  # The extra check below is caller code that could change the SBOM, so its digest is taken first.
+  if [ -f "$sbom" ] && ! sbom_digest=$(file_digest "$sbom"); then
+    echo "FAIL: $name: the SBOM's digest cannot be computed"
     status=1
   fi
   # The image starts with no network and no mount, so its own code reaches nothing while it answers.
@@ -467,12 +487,30 @@ main() {
       status=1
     fi
   fi
+  now=$(image_id "$ref")
+  if [ "$now" != "$scanned" ]; then
+    echo "FAIL: $name: $ref names ${now:-no image} after the extra check, and the gates scanned $scanned"
+    status=1
+  fi
+  if [ "$status" -eq 0 ] && [ "$push" = true ] \
+    && ! { docker save -o "$out/$name.tar" "$ref" && image_digest=$(file_digest "$out/$name.tar"); }; then
+    echo "FAIL: $name: the image could not be saved with its digest"
+    image_digest=""
+    status=1
+  fi
+  # The extra check could have left a file here that cannot be written over.
+  rm -f "$record"
+  if jq -cn --arg n "$name" --arg image "$image_digest" --arg sbom "$sbom_digest" \
+    '{($n): ({$image, $sbom} | map_values(select(. != "")))}' > "$record"; then
+    echo "$name: the digests of the files stored for the later jobs are $(< "$record")"
+  else
+    echo "FAIL: $name: the digests of the stored files could not be recorded"
+    status=1
+  fi
   if [ "$status" -eq 0 ]; then
-    if [ "$push" = true ]; then
-      docker save -o "$out/$name.tar" "$ref" || { echo "FAIL: $name: the image could not be saved"; exit 1; }
-    fi
     echo "ok: $name passed every image gate"
   else
+    rm -f "$out/$name.tar"
     echo "FAIL: $name failed the image gates"
   fi
   exit "$status"

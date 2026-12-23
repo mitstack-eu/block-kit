@@ -134,6 +134,102 @@ func TestGoTemplate_RefusesAnImageTheTemplateDidNotBuild(t *testing.T) {
 	}
 }
 
+// Each image's gates read standard input and write a digest for app into both records, as an extra check could.
+func TestGoTemplate_ImageJobHandsOnTheDigestsEachImagesGatesRecordedWhateverALaterImageDoes(t *testing.T) {
+	const gates = `name=$(jq -r .name <<<"$2")
+cat; mkdir -p "$3"
+echo '{"app":{"image":"sha256:changed"}}' > "$3/app.stored-digests.json"
+echo "{\"app\":{\"sbom\":\"sha256:$name\"},\"$name\":{\"sbom\":\"sha256:$name\"}}" > "$3/$name.stored-digests.json"
+[ "$name" != worker ] || exit 1
+`
+	for _, c := range []struct {
+		name, images, want string
+		exit               int
+	}{
+		{"two images, the second failing its gates, are both reported", `[{"name":"app"},{"name":"worker"}]`, `{"app":{"sbom":"sha256:app"},"worker":{"sbom":"sha256:worker"}}`, 1},
+		{"an empty image list reports an empty object", `[]`, `{}`, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			temp := t.TempDir()
+			writeFile(t, filepath.Join(temp, "block-kit", "scripts", "image-gates.sh"), gates)
+			env := []string{"RUNNER_TEMP=" + temp, "GITHUB_OUTPUT=" + temp + "/output", "IMAGES=" + c.images}
+
+			out, exit := runBash(t, env, "-ec", stepWhere(templateFields(t, "ci-go.yml"), "image", withID("images"))["run"])
+
+			if got := readLog(t, temp+"/output"); exit != c.exit || !strings.Contains(got, "stored-digests="+c.want+"\n") {
+				t.Errorf("exit %d, output %q; want exit %d and stored-digests=%s\n%s", exit, got, c.exit, c.want, out)
+			}
+		})
+	}
+}
+
+func TestGoTemplate_ReportStoresAnSBOMAgainOnlyWithTheDigestTheImageJobReported(t *testing.T) {
+	const sbom, image, own = "the scanned SBOM", "findings-trivy-image/", "findings-installed-images/"
+	const oneImage, ended = `[{"name":"app"}]`, "the stored-sboms gate ended failure"
+	const vulnerable = `[{"tool":"trivy-image","rule":"trivy:CVE-2026-1","object":"stdlib@v1.26.0","severity":"high","stops":true}]`
+	reported, missing := storedDigests{"app": {"sbom": digestOf(sbom)}}.json(), []string{"FAIL: app", digestOf(sbom), ended}
+	ci := templateFields(t, "ci-go.yml")
+	report, gates := stepWhere(ci, "report", runs("securitygate report")), stepWhere(ci, "report", withID("gates"))
+	cases := []struct {
+		name, images, reported, sbom, findings string
+		// at is the folder the image job's artifact is unpacked to, and alone leaves out every other findings artifact.
+		at, verdict string
+		alone, kept bool
+		naming      []string
+	}{
+		{name: "an SBOM with its reported digest is stored again, and the verdict is pass", images: oneImage, reported: reported, sbom: sbom, at: image, kept: true, verdict: "pass"},
+		{name: "an SBOM changed after the image job is left out, and the verdict is fail", images: oneImage, reported: reported, sbom: "changed", at: image, verdict: "fail",
+			naming: append(slices.Clone(missing), digestOf("changed"))},
+		{name: "an SBOM with no reported digest is left out, and the verdict is fail", images: oneImage, reported: `{"app":{}}`, sbom: sbom, at: image, verdict: "fail", naming: missing},
+		{name: "an SBOM beside an empty output is left out, and the verdict is fail", images: oneImage, sbom: sbom, at: image, verdict: "fail", naming: missing},
+		{name: "a reported digest whose SBOM is gone makes the verdict fail", images: oneImage, reported: reported, at: image, verdict: "fail", naming: missing},
+		{name: "a changed SBOM unpacked with no folder of its own is left out, and one of no listed image is kept", images: oneImage, reported: reported, sbom: "changed", alone: true, verdict: "fail",
+			naming: []string{"FAIL: app", digestOf("changed"), ended}},
+		{name: "a changed SBOM is left out even when the image list cannot be read, so no report is written", images: `[{"name":"app"},"x"]`, reported: reported, sbom: "changed", at: image, naming: missing[:2]},
+		{name: "an image that failed a gate has its findings in the report and its SBOM stored again, and the verdict is fail", images: oneImage, reported: reported, sbom: sbom, findings: vulnerable, at: image,
+			kept: true, verdict: "fail", naming: []string{"trivy:CVE-2026-1", "the image gate ended failure"}},
+		{name: "a caller's own SBOM is kept when the image job failed and stored nothing", images: oneImage, findings: vulnerable, at: own, verdict: "fail", naming: []string{"the image gate ended failure"}},
+		{name: "a caller's own findings and SBOM need no digest, and an empty image list passes", images: "[]", reported: "{}", at: image, verdict: "pass"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			temp, result := t.TempDir(), map[bool]string{true: "success", false: "failure"}[c.findings == ""]
+			found := func(path string) string { return filepath.Join(temp, "findings", path) }
+			proxy := found(map[bool]string{false: own}[c.alone] + "proxy")
+			if !c.alone {
+				for _, tool := range []string{"govulncheck", "gitleaks", "osv-scanner", "trivy-config", "semgrep", "zizmor"} {
+					writeFile(t, found("findings-"+tool+"/"+tool+".findings.json"), `{"tool":"`+tool+`"}`)
+				}
+			}
+			writeFile(t, proxy+".findings.json", `{"tool":"trivy-image","image":"proxy"}`)
+			writeFile(t, proxy+".cdx.json", "the caller's own SBOM")
+			if c.images != "[]" {
+				writeFile(t, found(c.at+"app.trivy-image.findings.json"), `{"tool":"trivy-image","image":"app","findings":`+cmp.Or(c.findings, "[]")+`}`)
+			}
+			if c.sbom != "" {
+				writeFile(t, found(c.at+"app.cdx.json"), c.sbom)
+			}
+			env := []string{"RUNNER_TEMP=" + temp, "GITHUB_OUTPUT=" + temp + "/output", "GITHUB_STEP_SUMMARY=" + temp + "/summary",
+				"GITHUB_SERVER_URL=https://github.com", "GITHUB_REPOSITORY=example/app", "GITHUB_RUN_ID=1", "REPOSITORY=example/app", "COMMIT=c0ffee",
+				"DIGESTS=", "IMAGES=" + c.images, "STORED_DIGESTS=" + c.reported, `NEEDS={"image":{"result":"` + result + `","outputs":{}},"push":{"result":"skipped","outputs":{}}}`}
+
+			out, exit := runBash(t, env, "-ec", "cd ..\n"+report["run"])
+			handed, _ := runBash(t, env, "-ec", gates["run"])
+
+			wantNaming(t, "the report step", out, exit, map[string]int{"pass": 0, "fail": 1, "": 5}[c.verdict], c.naming...)
+			if got := readLog(t, temp+"/output"); (c.verdict != "" || got != "") && !strings.Contains(got, `"verdict":"`+c.verdict+`"`) {
+				t.Errorf("gates output = %q; want the verdict %s\n%s", got, c.verdict, handed)
+			}
+			if kept := readLog(t, found("app.cdx.json"))+readLog(t, found(image+"app.cdx.json")) != ""; kept != c.kept {
+				t.Errorf("the image's SBOM is left for security-report = %v; want %v", kept, c.kept)
+			}
+			if readLog(t, proxy+".cdx.json") == "" {
+				t.Error("the caller's own SBOM was removed; want it stored with no digest asked")
+			}
+		})
+	}
+}
+
 func TestSecurityWorkflow_RunsEachScannerBehindThePolicyAndCachesItsDatabaseForADay(t *testing.T) {
 	all := templateFields(t, "security.yml")
 	tools := fieldOf(all, "jobs.scan.strategy.matrix.tool")
@@ -325,6 +421,11 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 		{"image is handed the strict exception setting", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["env.REFUSE_FIXABLE_EXCEPTIONS"], strict},
 		{"image names its step for its base-images output", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["id"], "images"},
 		{"image outputs the base images", fieldOf(ci, "jobs.image.outputs.base-images"), "${{ steps.images.outputs.base-images }}"},
+		{"the template outputs the digests its image job recorded, which are there on a pull request that pushed nothing",
+			fieldOf(ci, "on.workflow_call.outputs.stored-digests.value") + " " + fieldOf(ci, "jobs.image.outputs.stored-digests"), "${{ jobs.image.outputs.stored-digests }} ${{ steps.images.outputs.stored-digests }}"},
+		{"report stores no SBOM when the step that compares it never ran", report["id"] + " " + stepWhere(ci, "report", uses("actions/upload-artifact"))["if"], "report always() && steps.report.outcome != 'skipped'"},
+		{"image hands the digests on before it uploads the files they name", fmt.Sprint(slices.IndexFunc(jobSteps(ci, "image"), withID("images")) < slices.IndexFunc(jobSteps(ci, "image"), uses("actions/upload-artifact"))), "true"},
+		{"push and report are handed the image job's digests, never ones read from an artifact", push["env.STORED_DIGESTS"] + " " + report["env.STORED_DIGESTS"], "${{ needs.image.outputs.stored-digests }} ${{ needs.image.outputs.stored-digests }}"},
 		{"image reads each image's base-image record", fmt.Sprint(strings.Contains(stepWhere(ci, "image", runs("scripts/image-gates.sh"))["run"], "base-images.json")), "true"},
 		{"report names the built repository", report["env.REPOSITORY"], "${{ needs.source.outputs.repository || github.repository }}"},
 		{"report names the built commit, and never the caller's for a named repository or ref", report["env.COMMIT"],
