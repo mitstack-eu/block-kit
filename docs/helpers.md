@@ -3738,19 +3738,20 @@ call answers with that refusal.
 GitHub can accept a blob and moments later refuse the tree that names it, as
 `tree.sha 80f2011dfc21e56f5de507151b89fb55c1928936 is not a valid blob`. The
 call then answers a `handler.Waiting` that asks for a redrive a minute
-later. That run sends the tree again, and uploads nothing while the memory
-lives. Each commit gets two such waits, however many other commits land on
-the repository in between. The process knows a commit by its repository and
-the paths it changes, so new content on a later run is still the same
-commit. The count starts again once GitHub creates that commit or the call
-answers with the refusal.
+later. That run sends the tree again, and while the memory lives it uploads
+no blob a second time. Each commit gets two such waits, however many other
+commits land on the repository in between. The process knows a commit by its
+repository and the paths it changes, so new content on a later run is still
+the same commit. The count starts again once GitHub creates that commit or
+the call answers with the refusal.
 
 Once a commit's waits are spent, or when GitHub refuses the tree for another
 reason, what follows depends on which call uploaded the blobs. When the tree
 names a blob from an earlier call, the method uploads the blobs once more
 and sends the tree again. GitHub may no longer hold them, as after the
-repository was deleted and created again. When those uploads run past the
-deadline, the redrive sends the tree. If GitHub refuses that tree as well,
+repository was deleted and created again. The blobs go up again only once
+until the memory ends. When those uploads run past the deadline, the redrive
+uploads the rest and sends the tree. If GitHub refuses that tree as well,
 or this call had uploaded every blob, the call answers with the refusal. So
 a tree GitHub refuses for good is reported rather than rebuilt on every run.
 
