@@ -301,12 +301,12 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 				f.ReportCheck("managed-ci", "success")
 			},
 			false, true, nil},
-		{"an open proposal waits while a reviewer requests changes",
+		{"an open proposal waits while the repository's owner, who administers it, requests changes",
 			func(t *testing.T, f *landingtest.Fake) {
 				opened(t, f, "COMMIT=1\n")
 				f.ReportCheck("managed-ci", "success")
 				f.RequireReviewsByRuleset(1)
-				f.Review(1, "bo", "CHANGES_REQUESTED")
+				f.Review(1, "acme", "CHANGES_REQUESTED")
 			},
 			false, false, func(*landingtest.Fake) []string { return []string{"a reviewer requested changes"} }},
 		{"an open proposal waits while another App requests changes, whose permission GitHub answers as none",
