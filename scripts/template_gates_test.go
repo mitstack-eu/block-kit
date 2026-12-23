@@ -1216,8 +1216,9 @@ func TestImageGates_BuildsTheCommitsOwnFilesWithoutTheGitFolderAndStopsWhenItHas
 	}
 }
 
-// recordDocker writes the build metadata the test left in $STUB_LOG/metadata.json where docker build is told to, and answers docker image inspect from $STUB_LOG/inspect.json.
-const recordDocker = `#!/usr/bin/env bash
+// dockerStub is a docker that writes the build metadata the test left in $STUB_LOG/metadata.json where docker build is told to, saves an image, and answers the rest by cases.
+func dockerStub(cases string) string {
+	return `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/calls"
 prev=""
 case "$1" in
@@ -1226,11 +1227,12 @@ case "$1" in
       if [ "$prev" = --metadata-file ] && [ -f "$STUB_LOG/metadata.json" ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
       prev=$a
     done ;;
-  image) [ -f "$STUB_LOG/inspect.json" ] && cat "$STUB_LOG/inspect.json" || exit 1 ;;
   save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
+` + cases + `
 esac
 exit 0
 `
+}
 
 func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnTheRecord(t *testing.T) {
 	golang := "sha256:" + strings.Repeat("a", 64)
@@ -1245,7 +1247,7 @@ func TestImageGates_RecordsTheBaseImagesTheBuildPulledByDigestAndNeverFailsOnThe
 		t.Run(c.name, func(t *testing.T) {
 			repo, _ := gitRepo(t, writes("Dockerfile", "FROM golang:1.27\n"))
 			g := newGateRun(t, repo, []string{"trivy"})
-			writeFile(t, filepath.Join(g.bin, "docker"), recordDocker)
+			writeFile(t, filepath.Join(g.bin, "docker"), dockerStub(`image) [ -f "$STUB_LOG/inspect.json" ] && cat "$STUB_LOG/inspect.json" || exit 1 ;;`))
 			g.answer("trivy", `{"Results":[]}`, "0")
 			writeFile(t, filepath.Join(g.log, "trivy.sbom"), `{"bomFormat":"CycloneDX","components":[]}`)
 			if c.metadata != "" {

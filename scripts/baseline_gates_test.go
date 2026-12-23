@@ -3,6 +3,7 @@ package scripts_test
 // The image gates, the settings scan and scan-image.sh judge a finding a third-party artifact carried at the base commit as recorded, and still stop on a new finding ID and on the repository's own code.
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"os/exec"
@@ -87,17 +88,11 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			modPath, mod, image := "go.mod", goMod, spec
-			if c.modPath != "" {
-				modPath = c.modPath
-			}
-			if c.mod != "" {
-				mod = c.mod
-			}
+			image := spec
 			if c.buildArg {
 				image = `{"name":"app","dockerfile":"Dockerfile","context":".","build-args":{"V":"1"}}`
 			}
-			repo, shas := gitRepo(t, writes(modPath, mod), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
+			repo, shas := gitRepo(t, writes(cmp.Or(c.modPath, "go.mod"), cmp.Or(c.mod, goMod)), writes("Dockerfile", "FROM scratch\n"), writes("Dockerfile", "FROM scratch\nLABEL raised=true\n"))
 			g := newGateRun(t, repo, []string{"trivy"}, "docker")
 			g.answerTrivy(c.head, c.base)
 			env := []string{"STUB_BASE=*:base", "GITHUB_REPOSITORY_OWNER=Acme"}
@@ -121,30 +116,17 @@ func TestImageGates_JudgesEachThirdPartyFindingAgainstTheSameImageBuiltFromTheBa
 	}
 }
 
-// layerDocker is recordDocker answering docker image inspect of an image the gate built from $STUB_LOG/image.json, and
+// layerDocker makes dockerStub answer docker image inspect of an image the gate built from $STUB_LOG/image.json, and
 // of any other image from $STUB_LOG/inspect.json, which with $STUB_LOG/absent the store holds only once pulled, as a
 // runner's store holds no base image BuildKit pulled.
-const layerDocker = `#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$STUB_LOG/calls"
-prev=""
-case "$1" in
-  build)
-    for a; do
-      if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
-      prev=$a
-    done ;;
-  pull) touch "$STUB_LOG/pulled" ;;
+const layerDocker = `  pull) touch "$STUB_LOG/pulled" ;;
   image)
     [ "$2" = inspect ] || exit 0
     case "${@: -1}" in
       block-kit-ci/*) cat "$STUB_LOG/image.json" ;;
       *) if [ -e "$STUB_LOG/absent" ] && [ ! -e "$STUB_LOG/pulled" ]; then echo "Error: No such image: ${@: -1}" >&2; exit 1; fi
          cat "$STUB_LOG/inspect.json" ;;
-    esac ;;
-  save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
-esac
-exit 0
-`
+    esac ;;`
 
 func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhateverItsLanguage(t *testing.T) {
 	t.Parallel()
@@ -192,7 +174,7 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 			}
 			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", from), writes("Dockerfile", from+"LABEL raised=true\n"))
 			g := newGateRun(t, repo, []string{"trivy"})
-			writeFile(t, filepath.Join(g.bin, "docker"), layerDocker)
+			writeFile(t, filepath.Join(g.bin, "docker"), dockerStub(layerDocker))
 			g.answerTrivy(npm(c.layer), npm(c.layer))
 			writeFile(t, filepath.Join(g.log, "image.json"), `[{"Os":"linux","Architecture":"arm64","RootFS":{"Layers":["sha256:a1","sha256:b2"]}}]`)
 			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata(c.from, c.tagOnly))
@@ -212,26 +194,13 @@ func TestImageGates_CarriesAFindingInTheLayersOfTheBaseImageTheBuildPulledWhatev
 	}
 }
 
-// downloadDocker is layerDocker answering docker create with the side of the image, base or head, and docker cp with
-// a tar of the file $STUB_LOG/files/<side>/<path>.
-const downloadDocker = `#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$STUB_LOG/calls"
-prev=""
-case "$1" in
-  build)
-    for a; do
-      if [ "$prev" = --metadata-file ]; then cp "$STUB_LOG/metadata.json" "$a"; fi
-      prev=$a
-    done ;;
-  create)
+// downloadDocker makes dockerStub answer docker create with the side of the image, base or head, and docker cp with a
+// tar of the file $STUB_LOG/files/<side>/<path>.
+const downloadDocker = `  create)
     if [ -e "$STUB_LOG/create.fails" ]; then echo "no space left on device" >&2; exit 1; fi
     case "${@: -2:1}" in *:base) echo base ;; *) echo head ;; esac ;;
   cp) tar -C "$STUB_LOG/files/${2%%:*}" -cf - "${2#*:/}" ;;
-  image) [ "$2" != inspect ] || echo '[{"RootFS":{"Layers":["sha256:a1"]}}]' ;;
-  save) for a; do [ "$prev" != -o ] || echo image > "$a"; prev=$a; done ;;
-esac
-exit 0
-`
+  image) [ "$2" != inspect ] || echo '[{"RootFS":{"Layers":["sha256:a1"]}}]' ;;`
 
 // hashingSha256sum is a sha256sum that hashes for real while still passing every --check of the stubbed pinned tools.
 func hashingSha256sum(t *testing.T) string {
@@ -258,7 +227,6 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 	}
 	rust := func(ids ...string) string { return rustAt(0, ids...) }
 	const v1, v2 = "tool v1\n", "tool v2\n"
-	const upstream = "https://downloads.upstream.test/tool-"
 	sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	add := func(content, url string) string {
 		return "FROM scratch\nADD --checksum=sha256:" + sum(content) + " " + url + " /usr/local/bin/tool\n"
@@ -313,21 +281,14 @@ func TestImageGates_CarriesAFindingInAFileTheBuildDownloadedAtAPinnedChecksumAtB
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			url := upstream
-			if c.url != "" {
-				url = c.url
-			}
+			url := cmp.Or(c.url, "https://downloads.upstream.test/tool-")
 			repo, shas := gitRepo(t, writes("go.mod", "module example.com/app\n\ngo 1.26\n"), writes("Dockerfile", add(v1, url+"1")),
 				writes("Dockerfile", add(v2, url+"2")+c.headExtra))
 			g := newGateRun(t, repo, []string{"trivy"})
-			writeFile(t, filepath.Join(g.bin, "docker"), downloadDocker)
+			writeFile(t, filepath.Join(g.bin, "docker"), dockerStub(downloadDocker))
 			writeFile(t, filepath.Join(g.bin, "sha256sum"), hashingSha256sum(t))
 			g.answerTrivy(c.head, c.base)
-			metadata := provenance(url)
-			if c.metadata != "" {
-				metadata = c.metadata
-			}
-			writeFile(t, filepath.Join(g.log, "metadata.json"), metadata)
+			writeFile(t, filepath.Join(g.log, "metadata.json"), cmp.Or(c.metadata, provenance(url)))
 			writeFile(t, filepath.Join(g.log, "files", "base", "usr", "local", "bin", "tool"), c.baseFile)
 			if c.headFile != "" {
 				writeFile(t, filepath.Join(g.log, "files", "head", "usr", "local", "bin", "tool"), c.headFile)
