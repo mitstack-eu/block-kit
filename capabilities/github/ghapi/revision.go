@@ -216,16 +216,16 @@ func (c *Client) buildCommit(ctx context.Context, repo, parent, message string, 
 	if err != nil {
 		return BuiltCommit{}, err
 	}
-	at := blobRepo{c.Base, repo}
+	commit := c.blobCommit(repo, changes)
 	if parent != "" && treeSHA == baseTree {
-		uploadedBlobs.forget(at)
+		uploadedBlobs.forget(commit)
 		return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 	}
 	commitSHA, err := c.postContent(ctx, "/repos/"+repo+"/git/commits", map[string]any{"message": message, "tree": treeSHA, "parents": parents})
 	if err != nil {
 		return BuiltCommit{}, err
 	}
-	uploadedBlobs.forget(at)
+	uploadedBlobs.forget(commit)
 	return BuiltCommit{SHA: commitSHA, Tree: treeSHA}, nil
 }
 
@@ -265,26 +265,26 @@ func (c *Client) changeEntries(ctx context.Context, repo string, changes map[str
 
 // postTree uploads remembered blobs again when a tree naming them is refused and no wait answers it, once until uploadedBlobs next forgets the repository, since GitHub may no longer hold one, as when the repository was deleted and created again.
 func (c *Client) postTree(ctx context.Context, repo string, tree map[string]any, changes map[string]*string, held map[string]string, remembered bool) (string, error) {
-	at := blobRepo{c.Base, repo}
-	sha, err := c.postEntries(ctx, repo, tree)
+	commit := c.blobCommit(repo, changes)
+	sha, err := c.postEntries(ctx, tree, commit)
 	refused := new(handler.Refused)
-	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(at) {
+	if remembered && errors.As(err, &refused) && uploadedBlobs.sendAgain(commit.blobRepo) {
 		if tree["tree"], _, err = c.changeEntries(ctx, repo, changes, held); err != nil {
 			return "", err
 		}
-		sha, err = c.postEntries(ctx, repo, tree)
+		sha, err = c.postEntries(ctx, tree, commit)
 	}
 	if errors.As(err, &refused) {
-		uploadedBlobs.forget(at)
+		uploadedBlobs.forget(commit)
 	}
 	return sha, err
 }
 
-// postEntries answers a tree refused over a blob GitHub was sent with a wait while uploadedBlobs allows one, since GitHub can refuse a blob it accepted moments before.
-func (c *Client) postEntries(ctx context.Context, repo string, tree map[string]any) (string, error) {
-	sha, err := c.postContent(ctx, "/repos/"+repo+"/git/trees", tree)
+// postEntries answers a tree refused over a blob with a wait while commit has one left, since a tree names only blobs GitHub accepted and it can refuse one moments later.
+func (c *Client) postEntries(ctx context.Context, tree map[string]any, commit blobCommit) (string, error) {
+	sha, err := c.postContent(ctx, "/repos/"+commit.repo+"/git/trees", tree)
 	refused := new(handler.Refused)
-	if errors.As(err, &refused) && uploadedBlobs.mayWait(blobRepo{c.Base, repo}, refused.Detail) {
+	if errors.As(err, &refused) && strings.Contains(refused.Detail, " is not a valid blob") && uploadedBlobs.mayWait(commit) {
 		return "", &handler.Waiting{
 			Detail:  "GitHub refused a blob it had accepted, so the commit runs again in a minute: " + refused.Detail,
 			Redrive: true,
