@@ -3927,9 +3927,10 @@ again.
 repository. Its `Propose` keeps a file set on the app's main through one pull
 request from the branch `mitstack/<subscription>/<name>`. It returns `nil`
 once main carries the files, which is the first call when main requires no
-check and no review. Until then it returns a `*handler.Waiting` naming what the pull request
-waits on, so the platform calls again. In this example `client` is the block's
-`*ghapi.Client`, and `commit` is the one `NewestPassing` returned:
+check and no review. Until then it returns a `*handler.Waiting` naming what
+the pull request waits on, so the platform calls again. In this example
+`client` is the block's `*ghapi.Client`, and `commit` is the one
+`NewestPassing` returned:
 
 ```go
 err := landing.Propose(ctx, client, landing.Proposal{
@@ -3994,7 +3995,7 @@ explains.
 | `ProposalState` member | What it means |
 |---|---|
 | `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, so `Propose` writes nothing |
-| `WaitsOn string` | The text of the wait `Propose` would return, and empty when it would not wait |
+| `WaitsOn string` | The text of the wait `Propose` would return without asking GitHub for the merge, and empty otherwise |
 | `CheckFailed bool` | True while `WaitsOn` names a required check that failed, so a block can tell that wait from one on a check still running |
 | `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild or merge the pull request |
 
@@ -4038,24 +4039,32 @@ every check while its pull request waits. The engine then sends `subscribe`
 again every few seconds, and each `subscribe` only finds the same pull request
 still waiting.
 
-Reading how many reviews main requires takes the GitHub permission
-`administration:read`. When GitHub refuses or hides that read on a main with
-branch protection, `Propose` and `ReadProposal` both return a
-`handler.Waiting` that names the request. They never take such an answer to
-mean that no review is needed. When GitHub says main has no branch protection,
-only a ruleset can require a review, and reading the rulesets needs no such
-permission.
+To read how many reviews main requires, the block's GitHub token needs the
+permission `administration:read`. When GitHub refuses or hides that read on a
+main with branch protection, `Propose` and `ReadProposal` both return a
+`handler.Waiting` that names the refused GitHub call. They never take such an
+answer to mean that no review is needed. When GitHub says main has no branch
+protection, only a ruleset can require a review, and reading the rulesets
+needs no such permission.
 
-`Propose` and `ReadProposal` count each reviewer's latest decision and look at
-nothing else. They do not read whether main asks for a code owner's review or
-for a review of the newest commit. Nor do they read whether the reviewer has
-write access, without which GitHub counts no review. While only such a rule holds the pull request, `ReadProposal` reports a change
-and `Propose` waits on GitHub's refusal to merge. The engine then sends
-`subscribe` again every few seconds until the pull request can merge. This is
-a known limit, and the kit has no fix for it yet.
+`Propose` and `ReadProposal` count each reviewer's latest decision. A request
+for changes counts only from an owner, member or collaborator of the
+repository, since anyone can review a public one. Three things they do not
+read, and the kit has no fix for these limits yet:
 
-`Propose` merges at once when main requires no check and no review. A block that must not
-merge an untested pull request asks first which checks main requires:
+- Whether main asks for a code owner's review or for a review of the newest
+  commit. While only such a rule holds the pull request, `ReadProposal`
+  reports a change, `Propose` asks for the merge and GitHub refuses it. The
+  engine then sends `subscribe` again every few seconds until the pull request
+  can merge.
+- Whether a reviewer who approved has write access, without which GitHub does
+  not count the approval. The pull request then waits in the same way.
+- Whether a rule lets the token's own App merge without the review. `Propose`
+  then still waits for the review.
+
+`Propose` merges at once when main requires no check and no review. A block
+that must not merge an untested pull request asks first which checks main
+requires:
 
 ```go
 func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) ([]string, error)

@@ -33,7 +33,7 @@ type Pull struct {
 	MergedRevision      string
 }
 
-type review struct{ user, state string }
+type review struct{ user, state, association string }
 
 type commit struct {
 	tree   map[string]string
@@ -253,14 +253,23 @@ func (f *Fake) RequireReviewsByRuleset(n int) {
 	f.ruledApprovals = n
 }
 
-// Review records user's review of pull request number in state, such as APPROVED, CHANGES_REQUESTED or COMMENTED.
+// Review records the review of pull request number by user, a member of the repository's organisation, in state, such as APPROVED, CHANGES_REQUESTED or COMMENTED.
 func (f *Fake) Review(number int, user, state string) {
+	f.review(number, review{user, state, "MEMBER"})
+}
+
+// ReviewFromOutside records the review of a user without write access, which GitHub shows and which neither allows nor blocks a merge.
+func (f *Fake) ReviewFromOutside(number int, user, state string) {
+	f.review(number, review{user, state, "NONE"})
+}
+
+func (f *Fake) review(number int, r review) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.reviews == nil {
 		f.reviews = map[int][]review{}
 	}
-	f.reviews[number] = append(f.reviews[number], review{user, state})
+	f.reviews[number] = append(f.reviews[number], r)
 }
 
 // RequireCheckByRuleset makes a ruleset require the check on main, which the branch's protection does not list.
@@ -912,16 +921,16 @@ func (f *Fake) readReviews(number string) (int, any) {
 	n, _ := strconv.Atoi(number)
 	out := []any{}
 	for _, r := range f.reviews[n] {
-		out = append(out, map[string]any{"state": r.state, "user": map[string]any{"login": r.user}})
+		out = append(out, map[string]any{"state": r.state, "author_association": r.association, "user": map[string]any{"login": r.user}})
 	}
 	return http.StatusOK, out
 }
 
-// reviewed reports whether pull request n holds the approvals main requires and no reviewer's latest review asks for changes.
+// reviewed reports whether pull request n holds the approvals main requires and no member's latest review asks for changes.
 func (f *Fake) reviewed(n int) bool {
 	latest := map[string]string{}
 	for _, r := range f.reviews[n] {
-		if r.state != "COMMENTED" {
+		if r.state != "COMMENTED" && r.association != "NONE" {
 			latest[r.user] = r.state
 		}
 	}

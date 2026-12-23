@@ -32,11 +32,10 @@ type Proposal struct {
 // proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
 var proposalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal, and WaitsOn naming what holds it unwritten, its open pull request on main's head under a required check or review, or main's first push.
+// ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal, and WaitsOn naming what holds it unwritten, its open pull request on main's head under a required check or review, or main's first push. CheckFailed says that check failed rather than has yet to report.
 type ProposalState struct {
-	Carried bool
-	WaitsOn string
-	// CheckFailed is set while the wait is on a required check that failed, rather than one still to report.
+	Carried     bool
+	WaitsOn     string
 	CheckFailed bool
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -16,7 +17,7 @@ func RequiredApprovals(ctx context.Context, c *ghapi.Client, repo, branch string
 	return api{c: c, repo: repo}.requiredApprovals(ctx, branch)
 }
 
-// StandingReviews counts the approvals on a pull request and says whether a reviewer requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
+// StandingReviews counts the approvals on a pull request and says whether an owner, member or collaborator requested changes, reading each reviewer's latest decision, since GitHub lets a later one or a dismissal take an earlier one back.
 func StandingReviews(ctx context.Context, c *ghapi.Client, repo string, number int) (approvals int, changesRequested bool, err error) {
 	return api{c: c, repo: repo}.standingReviews(ctx, number)
 }
@@ -78,10 +79,14 @@ func (a api) unprotected(ctx context.Context, name string, unread error) error {
 	return nil
 }
 
+// insiders are the author associations whose request for changes counts, since anyone may review a public repository and GitHub lets only write access block a merge.
+var insiders = []string{"OWNER", "MEMBER", "COLLABORATOR"}
+
 func (a api) standingReviews(ctx context.Context, number int) (approvals int, changesRequested bool, err error) {
 	var reviews []struct {
-		State string `json:"state"`
-		User  struct {
+		State       string `json:"state"`
+		Association string `json:"author_association"`
+		User        struct {
 			Login string `json:"login"`
 		} `json:"user"`
 	}
@@ -90,7 +95,11 @@ func (a api) standingReviews(ctx context.Context, number int) (approvals int, ch
 	}
 	latest := map[string]string{}
 	for _, review := range reviews {
-		if review.State != "COMMENTED" && review.State != "PENDING" {
+		switch {
+		case review.State == "COMMENTED" || review.State == "PENDING":
+		case review.State == "CHANGES_REQUESTED" && !slices.Contains(insiders, review.Association):
+			latest[review.User.Login] = ""
+		default:
 			latest[review.User.Login] = review.State
 		}
 	}
