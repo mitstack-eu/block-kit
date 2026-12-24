@@ -32,9 +32,7 @@ export GIT_CONFIG_VALUE_0="https://github.com/mitstack-eu/"
 export GIT_ALLOW_PROTOCOL=file:https
 export GOPROXY=direct GOSUMDB=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-modcacherw
 export GOMODCACHE="$ROOT/modcache"
-export FAKE_GH_LOG="$LOG" FAKE_GH_API="$API" FAKE_GH_ORG="$ORG"
-REAL_GO="$(command -v go)"
-export REAL_GO GO_LOG
+export FAKE_GH_LOG="$LOG" FAKE_GH_API="$API" FAKE_GH_ORG="$ORG" TOOL_LOGS="$ROOT"
 export PATH="$BIN:$PATH"
 
 # shellcheck source=scripts/testlib-assert.sh
@@ -147,13 +145,14 @@ esac
 FAKE
 chmod +x "$BIN/gh"
 
-# The go wrapper logs the token each go command holds, since go fetches a private module with the credential of the command running it.
+# The go and git wrappers log the token each command holds, since both reach a private repository with the credential of the command running them.
 cat >"$BIN/go" <<'FAKE'
 #!/usr/bin/env bash
-printf '%s %s\n' "${GH_TOKEN:-<no token>}" "$*" >>"$GO_LOG"
-exec "$REAL_GO" "$@"
+printf '%s %s\n' "${GH_TOKEN:-<no token>}" "$*" >>"$TOOL_LOGS/${0##*/}.log"
+exec env PATH="${PATH#*:}" "${0##*/}" "$@"
 FAKE
 chmod +x "$BIN/go"
+cp "$BIN/go" "$BIN/git"
 
 # new_kit <name> <tag>... publishes a kit module whose every tag holds the package kit.
 new_kit() {
@@ -503,6 +502,68 @@ assert_names_hidden "a run with a failure"
 # --- a release whose version an untagged commit's pseudo-version sorts below ---
 release_run --module github.com/mitstack-eu/block-kit --version v0.103.1
 assert_branch_file_has "a block on a pseudo-version below the release is bumped" on-pseudo-version "kit-bump/block-kit-v0.103.1" go.mod "require github.com/mitstack-eu/block-kit v0.103.1"
+
+# --- a repository calling the kit's actions at a release's commit ---
+# The new release's tag is annotated, so the tag's own object is not the commit an action pin names.
+git -C "$WORK/block-kit" commit -q --allow-empty -m "v0.104.0"
+git -C "$WORK/block-kit" tag -a -m "v0.104.0" v0.104.0
+git -C "$WORK/block-kit" commit -q --allow-empty -m "helpers/healthz v0.2.0"
+git -C "$WORK/block-kit" tag helpers/healthz/v0.2.0
+git -C "$WORK/block-kit" push -q "$ORG/block-kit" --tags main
+commit_of() { git -C "$WORK/block-kit" rev-parse "$1^{commit}"; }
+OLD_PIN="$(commit_of v0.101.0)"
+NEW_PIN="$(commit_of v0.104.0)"
+HEALTHZ_PIN="$(commit_of helpers/healthz/v0.1.0)"
+CHECK=.github/workflows/check.yml
+
+# actions_called_at <kit commit> <kit release> <healthz commit> <healthz tag> prints a workflow that calls the kit's actions by commit and no workflow of the kit, and its last four calls never move.
+actions_called_at() {
+  cat <<YAML
+on: [workflow_call]
+jobs:
+  check:
+    steps:
+      - uses: mitstack-eu/block-kit/scripts/check-actions/open-check@$1 # $2
+      - uses: "mitstack-eu/block-kit/actions/nested/deep@$1" # $2 the kit go.mod requires
+      - uses: mitstack-eu/block-kit/helpers/healthz/act@$3 # $4
+      - uses: mitstack-eu/block-kit/scripts/held-back@$OLD_PIN # v0.100.0
+      - uses: mitstack-eu/block-kit/scripts/first-tag@$OLD_PIN # v0.1.0
+      - uses: mitstack-eu/other-kit/scripts/check-actions/open-check@$OLD_PIN # v0.101.0
+      - uses: elsewhere/block-kit/scripts/check-actions/open-check@$OLD_PIN # v0.101.0
+YAML
+}
+for name in calls-actions calls-actions-late; do
+  new_block "$name" github.com/mitstack-eu/block-kit@v0.101.0 github.com/mitstack-eu/block-kit/helpers/healthz@v0.1.0
+  actions_called_at "$OLD_PIN" v0.101.0 "$HEALTHZ_PIN" helpers/healthz/v0.1.0 >"$WORK/$name/$CHECK"
+  commit_fixture "$name" "call the kit's actions"
+done
+
+# assert_actions_called_at <desc> <branch> <actions_called_at argument>... compares the whole workflow a bump pushed.
+assert_actions_called_at() {
+  local OUT
+  OUT="$(diff <(actions_called_at "${@:3}") <(branch_file calls-actions "$2" "$CHECK"))"
+  check "$1" 0 $?
+}
+install_app_on calls-actions
+release_run --module github.com/mitstack-eu/block-kit --version v0.104.0
+ABUMP="kit-bump/block-kit-v0.104.0"
+assert_actions_called_at "a kit release moves the actions called at the old release, and no other call" "$ABUMP" "$NEW_PIN" v0.104.0 "$HEALTHZ_PIN" helpers/healthz/v0.1.0
+assert_log "$ROOT/git.log" held "the kit's own tag is read with the read-only token, which alone reaches a private kit" "fake-read-token ls-remote" "refs/tags/v0.104.0"
+assert_branch_file_has "the kit workflow's ref moves in the same bump" calls-actions "$ABUMP" .github/workflows/ci.yml "      kit-ref: v0.104.0"
+release_run --module github.com/mitstack-eu/block-kit/helpers/healthz --version v0.2.0
+assert_actions_called_at "a nested module's release moves the action called at its own tag, and none at the kit's tag of the same number" kit-bump/block-kit-helpers-healthz-v0.2.0 "$OLD_PIN" v0.101.0 "$(commit_of helpers/healthz/v0.2.0)" helpers/healthz/v0.2.0
+
+# go keeps a fetched release in its cache, so only the action pins miss a tag the kit's repository does not hold.
+git --git-dir="$ORG/block-kit" tag -d v0.104.0 >/dev/null
+install_app_on calls-actions-late requires-kit
+release_run --module github.com/mitstack-eu/block-kit --version v0.104.0
+check "a run that cannot read the new tag's commit exits 1" 1 "$STATUS"
+assert_out_contains "the run names the tag whose commit it could not read" "the commit of block-kit's tag v0.104.0 could not be read"
+assert_out_contains "the repository whose action pins could not move is named as failed" "failed: repository ${ID[calls-actions-late]}: the bump from v0.101.0 to v0.104.0 could not be opened"
+assert_no_bump_branch "a repository whose action pins could not move gets no half-raised branch" calls-actions-late
+assert_gh_not_called "a repository whose action pins could not move gets no pull request" "pr create" "mitstack-eu/calls-actions-late"
+assert_gh_called "a repository that pins no action still gets its bump" "pr create" "mitstack-eu/requires-kit" "--head $ABUMP"
+assert_names_hidden "a run that cannot read the new tag's commit"
 
 # --- failures a run must not read as success ---
 new_block bad-manifest-version github.com/mitstack-eu/block-kit@v0.101.0
