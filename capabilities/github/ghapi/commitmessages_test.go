@@ -33,9 +33,11 @@ func messagePage(from, to int) string {
 	return "[" + strings.Join(commits, ",") + "]"
 }
 
-func trunkPage(n int) string {
-	return get(fmt.Sprintf("%s/commits?page=%d&per_page=100&sha=trunk", widget, n))
+func commitsPage(n int, branchQuery string) string {
+	return get(fmt.Sprintf("%s/commits?page=%d&per_page=100%s", widget, n, branchQuery))
 }
+
+func trunkPage(n int) string { return commitsPage(n, "&sha=trunk") }
 
 // firstMessages reads at most n messages, and returns those it read beside the error that ended the listing.
 func firstMessages(branch string, n int) func(*ghapi.Client) (any, error) {
@@ -54,7 +56,7 @@ func firstMessages(branch string, n int) func(*ghapi.Client) (any, error) {
 }
 
 func TestCommitMessages_ListsNewestFirstAndReadsAPageOnlyWhenTheCallerGetsThere(t *testing.T) {
-	first, second, onDefault := trunkPage(1), trunkPage(2), get(widget+"/commits?page=1&per_page=100")
+	first, second, onDefault := trunkPage(1), trunkPage(2), commitsPage(1, "")
 	twoPages := map[string][]reply{first: {{0, messagePage(1, 100)}}, second: {{0, messagePage(101, 120)}}}
 	for _, c := range []struct {
 		name, branch string
