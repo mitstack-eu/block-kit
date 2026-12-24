@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -16,6 +17,9 @@ const markTrailer = "Mitstack-Landing: "
 
 // maxHistoryBody bounds one page of a file's commits, whose entries each carry a whole commit message.
 const maxHistoryBody = 8 << 20
+
+// historyCommits is how many of a file's newest commits one read lists, the most GitHub puts on a page.
+const historyCommits = 100
 
 type mark struct {
 	Resource string `json:"resource"`
@@ -52,9 +56,9 @@ func (l Landing) message(rec Record) (string, error) {
 	return l.Message + "\n\n" + observe.GitHubSubscriptionTrailer(l.Subscription) + "\n" + markTrailer + string(encoded), nil
 }
 
-// landedBefore is path as l's own subscription and resource last created it, read from the newest 100 commits that changed path, and not found when none of them is such a landing.
+// landedBefore is path as l's own subscription and resource last created it, read from the newest historyCommits commits that changed path, and not found when none of them is such a landing.
 func (l Landing) landedBefore(ctx context.Context, c *ghapi.Client, head, path string) (File, bool, error) {
-	query := url.Values{"sha": {head}, "path": {path}, "per_page": {"100"}}
+	query := url.Values{"sha": {head}, "path": {path}, "per_page": {strconv.Itoa(historyCommits)}}
 	var commits []struct {
 		Commit struct {
 			Message string `json:"message"`

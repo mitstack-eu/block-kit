@@ -53,7 +53,7 @@ func TestDeclaredResources(t *testing.T) {
 | Field | What you supply |
 |---|---|
 | `Config` | The `handler.Config` your `main` hands `handler.New`, of which the check replaces only the signing key and the JWKS address |
-| `Provider` | Your fake provider, which lists everything carrying the subscription's id and can lose one resource behind the block's back. A block declaring a file-landing type passes a `kittest.RepositoryProvider`, whose `Repository` method hands the check the `landingtest` fake its config lands on. A block landing files in more than one repository passes a `kittest.RepositoriesProvider` instead, whose `Repositories` method hands one fake per repository, keyed by `owner/name` |
+| `Provider` | Your fake provider, which lists everything carrying the subscription's id and can lose one resource behind the block's back. A block declaring a file-landing type passes a `kittest.RepositoryProvider`, whose `Repository` method hands the check the [`landingtest` fake](helpers.md#testing-a-block-that-lands-files) its config lands on, built with `landingtest.New(t, "owner/name")`. A block landing files in more than one repository passes a `kittest.RepositoriesProvider` instead, whose `Repositories` method hands one fake per repository, keyed by `owner/name` |
 | `Desired` | The subscription, with a `SubscriptionID`, a `BlockID`, an `OrgID` and the secrets your code reads |
 | `Upgrade` | The `Desired` of an upgrade, the call that brings a subscription to a new version of the block, which the check sends after subscribe. It is required when a declared type is stateful |
 | `Requirements` | For each requirement and each type that may meet it, the outputs the check binds, keyed by requirement and then type |
@@ -572,8 +572,8 @@ calls](handler.md#work-that-outlasts-one-call) describes, proves its re-drive,
 the fresh subscribe the engine sends once the long work is done, with
 `kittest.AssertVerbSemantics`. It takes a `kittest.VerbSeams`, a struct of
 functions your test supplies, each driving one property against your own
-handler. Only a block with such work sets `Redrive`, and the others are
-required:
+handler. Only a block with such work sets `Redrive`. Every other function in
+the table is required:
 
 | Function | What it does, and what the check expects |
 |---|---|

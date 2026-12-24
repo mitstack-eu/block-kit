@@ -21,8 +21,7 @@ type Landing struct {
 	Subscription, Resource string
 }
 
-// Land commits l.Files onto main in one commit and records each one, a path main already held recorded not created unless l.Prior created it; an empty l.Files commits nothing onto a main that has a head, and fails on a repository with no commit.
-// With an empty l.Prior, a marked landing records a path its own earlier commit created as created, and leaves one changed since as main holds it, recorded at the blob it had landed.
+// Land commits l.Files onto main in one commit and records each one, a path main already held recorded not created unless l.Prior or, for a marked landing with an empty l.Prior, its own earlier commit created it, whose content changed since stays as main holds it; an empty l.Files commits nothing onto a main that has a head, and fails on a repository with no commit.
 func Land(ctx context.Context, c *ghapi.Client, l Landing) (Record, error) {
 	if err := l.checkMark(); err != nil {
 		return Record{}, err

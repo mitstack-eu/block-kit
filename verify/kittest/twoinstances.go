@@ -18,10 +18,13 @@ const overlapRounds = 10
 // tokenKind is the kind of the types a second instance may replace, since a provider can show a token's value only once.
 const tokenKind = "api-token"
 
-// repeatOnSecondInstance sends the subscribe that settled again, with the record it carried, to a second server of the same Config, as when only its answer never arrived, and leaves the run on that server and its answer, whose required outputs it reads only when the first answer had them all.
-func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedResource, firstComplete bool) (contract.Response, bool) {
+// onSecondInstance ends each problem and note about the repeated subscribe.
+const onSecondInstance = " (the subscribe sent again, as if its answer was lost, to a second instance)"
+
+// repeatOnSecondInstance sends the subscribe that settled again, with the record it carried, to a second server of the same Config, as when only its answer never arrived, and leaves the run on that server and its answer.
+func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedResource) (contract.Response, bool) {
 	label, found := c.label, len(c.problems)
-	c.label += " (the subscribe sent again, as if its answer was lost, to a second instance)"
+	c.label += onSecondInstance
 	defer func() { c.label = label }()
 	first := c.desired.RecordedResources
 	before, err := c.taggedIDs()
@@ -51,10 +54,16 @@ func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedRe
 	if len(c.problems) == found {
 		c.sameIdentities(c.excused(first), gone)
 	}
-	if firstComplete {
-		c.requiredOutputs(resp, "subscribe")
-	}
 	return resp, len(c.problems) == found
+}
+
+// secondInstanceComplete reports whether the second instance's answer has every required output, failing each it leaves out.
+func (c *blockCheck) secondInstanceComplete(resp contract.Response) bool {
+	label, found := c.label, len(c.problems)
+	c.label += onSecondInstance
+	defer func() { c.label = label }()
+	c.requiredOutputs(resp, "subscribe")
+	return len(c.problems) == found
 }
 
 // createdOnce fails a type whose objects are not the ones the first subscribe left, but notes each token replaced by another, and returns the ids gone.

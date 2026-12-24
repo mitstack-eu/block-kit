@@ -4458,9 +4458,9 @@ of `Repository`, `Message`, `Files` (each path and its content), `Prior`,
 commit and returns a `landing.Record`. For each path the record holds the git
 blob hash of what was written and `created`, which is true only when main
 lacked the path before the block's first landing. Pass the record of an earlier
-landing as `Prior`, so a path the block created stays recorded created, and
-[set the other two](#landing-again-when-the-first-answer-was-lost) for the case
-that no record reached you. `Record.Identity()` turns the record into the
+landing as `Prior`, so a path the block created stays recorded created. Set
+[`Subscription` and `Resource`](#landing-again-when-the-first-answer-was-lost)
+for the case that no record reached you. `Record.Identity()` turns the record into the
 identity of the resource that landed the files, with the files as one JSON
 list:
 
@@ -4608,7 +4608,8 @@ look like files the app had before, and an unsubscribe would leave them there.
 
 Set `Subscription` to `d.SubscriptionID` and `Resource` to the resource's name
 in the manifest, both or neither. `Land` then ends its commit message with two
-lines that name them and list each file the landing created with its blob hash.
+lines that name them and list, with its blob hash, each file the record holds
+as created, by this landing or by an earlier one.
 For the resource `starter` they look like this:
 
 ```text
@@ -4622,7 +4623,7 @@ one its own subscription and resource made:
 
 | What `Land` finds | What it does |
 |---|---|
-| Its own commit created the file, and main still holds what it wrote | Records the file as created, and commits new content when `Files` has any |
+| Its own commit created the file, and main still holds what it wrote | Records the file as created, and commits the content in `Files` when it differs from main's |
 | Its own commit created the file, and main now holds something else | Leaves main's content alone, and records the file as created at the blob it had written. An unsubscribe then keeps the file and names it in `Kept` |
 | No commit of its own, or one that did not create the file | Records the file as not created, and commits the content in `Files` over it, as a first landing does |
 | A failed read, or a `Mitstack-Landing` line it cannot decode | Returns an error and commits nothing |
@@ -4631,6 +4632,10 @@ The search has these limits:
 
 - `Land` reads the newest 100 commits of a file. After 100 later changes to it,
   it no longer finds its own.
+- It compares content and not who wrote it. When somebody deletes the file and
+  adds it again with exactly the content the block landed, it counts as the
+  block's, and an unsubscribe removes it. It is the same when `Prior` names the
+  file.
 - It searches only when `Prior` is empty. When an upgrade adds a file and that
   answer is lost, the next call carries the record from before the upgrade, and
   the file is recorded as not created.

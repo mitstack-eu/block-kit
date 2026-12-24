@@ -600,7 +600,11 @@ func (c *blockCheck) run() {
 	}
 	found := len(c.problems)
 	c.requiredOutputs(resp, "subscribe")
-	if resp, ok = c.repeatOnSecondInstance(c.askedWith, len(c.problems) == found); !ok {
+	firstComplete := len(c.problems) == found
+	if resp, ok = c.repeatOnSecondInstance(c.askedWith); !ok {
+		return
+	}
+	if firstComplete && !c.secondInstanceComplete(resp) {
 		return
 	}
 	for _, name := range unitNames(c.included(), c.desired.RecordedResources) {
