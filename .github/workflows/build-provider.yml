@@ -115,11 +115,9 @@ jobs:
           overwrite: true
 
   # This job holds the credential that writes packages, so it checks out nothing
-  # and runs none of the code the build job ran. GitHub gives Dependabot's pull
-  # request a token that may only read, so its run stops at the build.
+  # and runs none of the code the build job ran.
   publish:
     needs: build
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     timeout-minutes: 20
     permissions:

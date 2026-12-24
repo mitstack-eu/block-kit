@@ -75,9 +75,7 @@ jobs:
 | `credential-runs-on` | The runner of the job that writes the package, as a JSON list, `["ubuntu-latest"]` by default |
 
 A pull request from a fork builds nothing, because its run may not write
-packages. One that Dependabot opened compiles and checks the provider but never
-publishes it, even after you push to it. Start the workflow by hand on its
-branch to publish.
+packages.
 
 ## Building the provider for the first time
 
@@ -111,7 +109,8 @@ COPY --from=provider --chown=10001:10001 / /var/cache/tofu-plugins/
 
 `10001:10001` is the user and group the opentofu-operator image runs as. It must
 own the copied folders, because OpenTofu writes any other provider of your
-module beside this one.
+module beside this one. A block built on another image names that image's user,
+and copies into the folder its OpenTofu settings name as `plugin_cache_dir`.
 
 To pull a private package, the job that builds your image needs
 `packages: read` and a login to `ghcr.io`. The kit's `publish-block.yml` logs
