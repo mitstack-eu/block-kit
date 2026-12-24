@@ -442,6 +442,131 @@ func TestLand_RefusesAMarkItCannotReadBackBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// starter names the landing ReadBack looks for, as a block that commits its own files does.
+var starter = landing.Landing{Repository: repo, Subscription: subscription, Resource: "starter"}
+
+func TestReadBack_RecordsOnlyWhatItsOwnSubscriptionsCommitCreated(t *testing.T) {
+	const older = "FROM nginx:1.26\n"
+	own := "land\n\n" + kitobserve.GitHubSubscriptionTrailer(subscription)
+	commit := func(message, content string) func(*testing.T, *landingtest.Fake) {
+		return func(t *testing.T, f *landingtest.Fake) {
+			commitAs(t, f, message, map[string]string{"Dockerfile": content})
+		}
+	}
+	mark := func(resource string) func(*testing.T, *landingtest.Fake) {
+		return func(t *testing.T, f *landingtest.Fake) {
+			l := marked(map[string]string{"Dockerfile": dockerfile})
+			l.Resource = resource
+			mustLand(t, f, l)
+		}
+	}
+	deleted := func(_ *testing.T, f *landingtest.Fake) { f.Remove("Dockerfile") }
+	removal := func(t *testing.T, f *landingtest.Fake) {
+		rec := landing.Record{Repository: repo, Files: []landing.File{{Path: "Dockerfile", Blob: landing.BlobHash([]byte(dockerfile)), Created: true}}}
+		if _, err := remove(client(f), rec); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		commits []func(*testing.T, *landingtest.Fake)
+		found   bool
+	}{
+		"its commit names only the subscription":                      {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile)}, true},
+		"GitHub added co-authors after its line":                      {[]func(*testing.T, *landingtest.Fake){commit(own+"\n\nCo-authored-by: Ada <ada@example.com>", dockerfile)}, true},
+		"its commit also carries its mark":                            {[]func(*testing.T, *landingtest.Fake){mark("starter")}, true},
+		"it rewrote what it created":                                  {[]func(*testing.T, *landingtest.Fake){commit(own, older), commit(own, dockerfile)}, true},
+		"a person changed the file since":                             {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), commit("Pin nginx", older)}, true},
+		"a person deleted the file since":                             {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), deleted}, true},
+		"a person's commit":                                           {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", dockerfile)}, false},
+		"a person's commit that quotes its line":                      {[]func(*testing.T, *landingtest.Fake){commit(own+"\n\nWe need it back.", dockerfile)}, false},
+		"another subscription's commit":                               {[]func(*testing.T, *landingtest.Fake){commit("land\n\n"+kitobserve.GitHubSubscriptionTrailer("sub_another"), dockerfile)}, false},
+		"a commit marked for another of its resources":                {[]func(*testing.T, *landingtest.Fake){mark("another")}, false},
+		"it rewrote a person's file":                                  {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", older), commit(own, dockerfile)}, false},
+		"it rewrote a person's file and marked that":                  {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", older), mark("starter")}, false},
+		"its unsubscribe removed the file and a person made it again": {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), removal, commit("Add a Dockerfile", dockerfile)}, false},
+	} {
+		for _, onto := range []string{"an empty repository", "a repository with files"} {
+			t.Run(name+" on "+onto, func(t *testing.T) {
+				f := landingtest.New(t, repo)
+				if onto != "an empty repository" {
+					f.Seed(map[string]string{"README.md": "# weather\n"})
+				}
+				for _, commit := range tc.commits {
+					commit(t, f)
+				}
+				want := landing.Record{Repository: repo}
+				if tc.found {
+					want.Files = []landing.File{{Path: "Dockerfile", Blob: landing.BlobHash([]byte(dockerfile)), Created: true}}
+				}
+
+				if got, err := landing.ReadBack(context.Background(), client(f), starter, "main", "Dockerfile"); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("ReadBack = %+v, %v; want %+v", got, err, want)
+				}
+			})
+		}
+	}
+}
+
+func TestReadBack_FailsRatherThanAnswerFromAReadThatFailed(t *testing.T) {
+	const contents, commit = "/repos/" + repo + "/contents/Dockerfile", "/repos/" + repo + "/git/commits/"
+	own := "land\n\n" + kitobserve.GitHubSubscriptionTrailer(subscription)
+	for name, tc := range map[string]struct {
+		message string
+		answers map[string]int
+	}{
+		"the history fails":                      {own, map[string]int{commitsPath: http.StatusBadGateway}},
+		"the history answers 404":                {own, map[string]int{commitsPath: http.StatusNotFound}},
+		"the history answers 409":                {own, map[string]int{commitsPath: http.StatusConflict}},
+		"the file as landed fails":               {own, map[string]int{contents: http.StatusBadGateway}},
+		"the file and its commit answer 404":     {own, map[string]int{contents: http.StatusNotFound, commit + "LANDED": http.StatusNotFound}},
+		"the commit before its own answers 404":  {own, map[string]int{commit + "BEFORE": http.StatusNotFound}},
+		"its mark is no JSON":                    {own + "\nMitstack-Landing: {", nil},
+		"no commit listed ever changed the file": {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{"README.md": "# weather\n"})
+			before := f.Head()
+			if tc.message != "" {
+				commitAs(t, f, tc.message, map[string]string{"Dockerfile": dockerfile})
+			}
+			for path, status := range tc.answers {
+				f.Answer(http.MethodGet, strings.NewReplacer("LANDED", f.Head(), "BEFORE", before).Replace(path), status)
+			}
+
+			if rec, err := landing.ReadBack(context.Background(), client(f), starter, "main", "Dockerfile"); err == nil || !strings.Contains(err.Error(), "Dockerfile") {
+				t.Errorf("ReadBack = %+v, %v; want an error naming Dockerfile", rec, err)
+			}
+		})
+	}
+}
+
+func TestReadBack_FailsOnAHistoryThatLeavesOutACommitsParents(t *testing.T) {
+	message, _ := json.Marshal("land\n\n" + kitobserve.GitHubSubscriptionTrailer(subscription))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"sha":"` + strings.Repeat("a", 40) + `","commit":{"message":` + string(message) + `}}]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	if rec, err := landing.ReadBack(context.Background(), ghapi.NewClient(srv.URL, token, nil), starter, "main", "Dockerfile"); err == nil || !strings.Contains(err.Error(), "parents") {
+		t.Errorf("ReadBack = %+v, %v; want an error that names the missing parents, since a commit with none would count as having created the file", rec, err)
+	}
+}
+
+func TestReadBack_RefusesALandingThatNamesNoOwnerBeforeAnyRequest(t *testing.T) {
+	nobody, noResource, noRepository := starter, starter, starter
+	nobody.Subscription, nobody.Resource, noResource.Resource, noRepository.Repository = "", "", "", "weather"
+	for name, l := range map[string]landing.Landing{"neither a subscription nor a resource": nobody, "no resource": noResource, "a repository with no owner": noRepository, "no branch": starter} {
+		f, branch := landingtest.New(t, repo), "main"
+		if name == "no branch" {
+			branch = ""
+		}
+		if _, err := landing.ReadBack(context.Background(), client(f), l, branch, "Dockerfile"); err == nil || len(f.Requests()) != 0 {
+			t.Errorf("%s: ReadBack = %v after %d requests, want an error before any", name, err, len(f.Requests()))
+		}
+	}
+}
+
 func TestOfferObserver_OutsideAnUnsubscribeAnswersPresentWhileTheRepositoryCanBeRead(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
