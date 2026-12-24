@@ -1,0 +1,160 @@
+# Provider build: compiles an OpenTofu provider from its source and publishes it as an image of the caller's repository.
+#
+# The build job runs scripts/build-provider.sh, which refuses a provider whose
+# hash the caller's lock file does not hold. The publish job puts that provider
+# in an image that holds nothing else, pushes it to
+# ghcr.io/<repository>-<name>-provider and prints the reference a Dockerfile
+# copies the provider from.
+#
+# Usage: a block's repository calls it by a kit release, as docs/provider-build.md
+# shows. The calling job grants contents: read and packages: write.
+#
+# The compile runs in a job of its own because a large provider needs more
+# memory than the Docker engine building the block's image may have.
+name: Provider build
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: The provider's GitHub repository, as <owner>/terraform-provider-<name>
+        required: true
+        type: string
+      version:
+        description: The provider's release, such as 1.2.3, whose tag is v1.2.3
+        required: true
+        type: string
+      commit:
+        description: The full commit the release's tag must name
+        required: true
+        type: string
+      go-version:
+        description: The Go release that compiles the provider
+        required: true
+        type: string
+      modules:
+        description: The Go modules to raise before the compile, as <path>@<version>, one space apart
+        required: false
+        type: string
+        default: ''
+      version-variable:
+        description: The Go variable the provider reads its own version from, as <package>.<variable>
+        required: false
+        type: string
+        default: ''
+      lock-file:
+        description: The OpenTofu lock file, in the caller's repository, that must hold the provider's hash
+        required: false
+        type: string
+        default: .terraform.lock.hcl
+      runs-on:
+        description: The runner that compiles, as a JSON list. A provider as large as hashicorp/aws compiles on a runner with 12 GiB of memory
+        required: true
+        type: string
+      credential-runs-on:
+        description: The runner of the job that may write packages, as a JSON list
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      checksum: ${{ steps.build.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mitstack-eu/block-kit
+          ref: ${{ job.workflow_sha }}
+          path: block-kit
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+
+      - name: Compile the provider, check it against the lock file and pack it
+        id: build
+        env:
+          PROVIDER_REPOSITORY: ${{ inputs.repository }}
+          PROVIDER_VERSION: ${{ inputs.version }}
+          PROVIDER_COMMIT: ${{ inputs.commit }}
+          GO_VERSION: ${{ inputs.go-version }}
+          MODULES: ${{ inputs.modules }}
+          VERSION_VARIABLE: ${{ inputs.version-variable }}
+          LOCK_FILE: ${{ inputs.lock-file }}
+        run: |
+          block-kit/scripts/build-provider.sh "$RUNNER_TEMP/provider"
+          checksum=$(sha256sum "$RUNNER_TEMP/provider/provider.tar")
+          echo "checksum=${checksum%% *}" >> "$GITHUB_OUTPUT"
+
+      # Every call in a run shares its artifacts, so the name carries the
+      # archive's checksum and no call publishes another one's provider.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: provider-${{ steps.build.outputs.checksum }}
+          path: ${{ runner.temp }}/provider/provider.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # This job holds the credential that writes packages, so it checks out nothing
+  # and runs none of the code the build job ran.
+  publish:
+    needs: build
+    runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provider-${{ needs.build.outputs.checksum }}
+          path: ${{ runner.temp }}/provider
+
+      - name: Log in to ghcr.io with the job's token
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+
+      # The tag carries the archive's own checksum, so no later build takes a
+      # published tag over.
+      - name: Publish the provider as an image and print its reference
+        env:
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
+          PROVIDER_REPOSITORY: ${{ inputs.repository }}
+          PROVIDER_VERSION: ${{ inputs.version }}
+        run: |
+          # Another job of the run could have replaced the artifact the build checked.
+          echo "$CHECKSUM  $RUNNER_TEMP/provider/provider.tar" | sha256sum --check
+          package="ghcr.io/${GITHUB_REPOSITORY}-${PROVIDER_REPOSITORY#*/terraform-provider-}-provider"
+          image="${package,,}:${PROVIDER_VERSION}-${CHECKSUM:0:12}"
+          docker buildx build --load --platform linux/amd64 --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "$image" --file - "$RUNNER_TEMP/provider" <<'DOCKERFILE'
+          FROM scratch
+          ADD provider.tar /
+          DOCKERFILE
+          docker push "$image"
+          # A runner that keeps its images may hold this provider under another repository's name too.
+          reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "${package,,}@")
+          echo "Copy the provider from ${reference}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io

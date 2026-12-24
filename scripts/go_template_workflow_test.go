@@ -67,7 +67,7 @@ func needsOf(all map[string]string, job string) []string {
 var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
 func TestGoTemplateWorkflows_PinEveryActionKeepNoCheckoutTokenAndPutNoExpressionInARunLine(t *testing.T) {
-	for _, name := range []string{"ci-go.yml", "security.yml", "scan-sbom.yml"} {
+	for _, name := range []string{"ci-go.yml", "security.yml", "scan-sbom.yml", "build-provider.yml"} {
 		all := templateFields(t, name)
 		for _, job := range jobsOf(all) {
 			for i, step := range jobSteps(all, job) {
