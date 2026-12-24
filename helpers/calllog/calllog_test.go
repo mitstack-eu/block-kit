@@ -225,6 +225,12 @@ func TestKitClients_EachWritesOneLineForOneCall(t *testing.T) {
 		{"the GitHub client", http.MethodGet, "/repos/{id}/{id}/git/ref/heads/{id}", func(ctx context.Context, base string) {
 			_, _ = ghapi.NewClient(base, token, nil).HeadCommit(ctx, "acme/gitops")
 		}},
+		{"the GitHub client's topics read", http.MethodGet, "/repos/{id}/{id}/topics", func(ctx context.Context, base string) {
+			_, _ = ghapi.NewClient(base, token, nil).Topics(ctx, "acme/gitops")
+		}},
+		{"the GitHub client's topics write", http.MethodPut, "/repos/{id}/{id}/topics", func(ctx context.Context, base string) {
+			_ = ghapi.NewClient(base, token, nil).ReplaceTopics(ctx, "acme/gitops", []string{"go"})
+		}},
 		{"the lease client", http.MethodPost, "/v1/cluster-leases", func(ctx context.Context, base string) {
 			_, _ = lease.Platform{BaseURL: base, Token: token}.Ask(ctx, "scaleway.snapshot-bucket", nil)
 		}},
