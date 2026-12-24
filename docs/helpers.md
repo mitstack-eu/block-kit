@@ -4047,16 +4047,21 @@ route the client has no method for.
 
 `client.CommitMessages(ctx, repo, branch)` lists the message of each commit on
 a branch, newest first, so a block can find a commit it made. It reads 100
-commits at a time, and the next 100 only when your loop gets there, so leave
-the loop once you found the commit or looked far enough back:
+commits at a time, and the next 100 only when your loop gets there. Leave the
+loop once you found the commit or looked far enough back, because each page
+counts against the token's rate limit:
 
 ```go
+read := 0
 for message, err := range client.CommitMessages(ctx, "acme/widget", "main") {
 	if err != nil {
 		return err
 	}
 	if strings.HasPrefix(message, "seed: ") {
 		return use(message)
+	}
+	if read++; read == 500 {
+		return errSeedOutOfReach
 	}
 }
 ```

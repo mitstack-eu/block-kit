@@ -856,8 +856,8 @@ the lister finds the record by its name, which no other app holds.
 
 ## Telling whose a GitHub repository is
 
-A block that creates a GitHub repository by name can meet one that is already
-there. Another stack may have the same name, so its repository would be
+A block that names a GitHub repository after the stack can meet one that is
+already there. Another stack may have the same name, so its repository would be
 overwritten, or deleted on a removal. An `observe.GitHubClaim` marks what your
 block creates and tells whose an existing repository is. It holds the
 subscription's id and the id of [the stack's holder](handler.md#the-holder-of-a-stack),
@@ -873,7 +873,8 @@ First read two things from the repository:
   list [`client.CommitMessages`](helpers.md#calling-the-github-api) returns. A
   newer commit a person made does not count.
 
-Then ask the claim, here before a write:
+Then ask the claim, here before a write. `d` is the request your block's
+`Ensure` receives:
 
 ```go
 claim := observe.GitHubClaimOf(d).KeepingHolder(message)
@@ -895,9 +896,9 @@ claim's.
 | Answer | What the marks say | What is safe |
 |---|---|---|
 | `GitHubOthers` | The commit names another holder | Nothing |
-| `GitHubContradictory` | A topic names another holder. The commit names this claim's holder or subscription, or another topic names this claim's holder | Nothing, until a person removes the wrong topic |
+| `GitHubContradictory` | A topic names another holder, and this claim is named too: its holder or subscription by the commit, or its holder by a second topic | Nothing, until a person removes the wrong topic |
 | `GitHubOthers` | A topic names another holder | Nothing |
-| `GitHubOthers` | The commit names no holder, and no topic names this claim's subscription. The commit or a topic names another subscription | Nothing |
+| `GitHubOthers` | The commit or a topic names another subscription, while the commit names no holder and no topic names this claim's subscription | Nothing |
 | `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `claim.Topics()` lists off the repository and leave it standing |
 | `GitHubOwn` | The commit names this claim's holder or subscription. Or there is no commit, and the topics name both | Write and delete |
 | `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
@@ -910,15 +911,21 @@ before you write, for example in the block's outputs, and decide from the
 record.
 
 A `GitHubShared` repository stays shared while the other subscription's topic
-is there. Suppose that subscription has another holder. Once the commit names
-this claim's holder, the other one gets `GitHubOthers`, and a person decides
-what happens to the repository.
+is there. Your block may have let two stacks with different holders mark one
+repository before it wrote the holder on it, so only their subscriptions show.
+The first of them to commit its holder keeps the repository. The other then
+gets `GitHubOthers`, and a person decides what happens to the repository.
 
 When your block stopped reading the list before it found its commit, call
-`claim.OwnershipByTopics(topics)` instead. It reads the table as if there were
-no commit. When no topic names anyone, or the claim has no holder, it answers
-`GitHubUntold`. Then nothing is safe until a person says whose the repository
-is, because the commit you did not reach may name another holder.
+`claim.OwnershipByTopics(topics)` instead. The commit you did not reach may
+name another holder, so its answers prove less:
+
+- It answers `GitHubUntold` first, when no topic names anyone or the claim has
+  no holder. Then nothing is safe until a person says whose the repository is.
+- Otherwise it reads the table as if there were no commit. `GitHubUnmarked` can
+  then still be another holder's repository, whose topics someone removed. Take
+  it only when your block recorded that this subscription created it, and
+  refuse it otherwise.
 
 ### Mark what you write
 

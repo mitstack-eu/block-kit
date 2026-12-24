@@ -11,7 +11,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 )
 
-const GitHubHolderTrailerKey = "Mitstack-Holder"
+const gitHubHolderTrailerKey = "Mitstack-Holder"
 
 const GitHubHolderTopicPrefix = "mitstack-holder-"
 
@@ -23,8 +23,8 @@ func GitHubHolderTopic(holderID string) string {
 	return GitHubHolderTopicPrefix + hex.EncodeToString(sum[:12])
 }
 
-func GitHubHolderTrailer(holderID string) string {
-	return GitHubHolderTrailerKey + ": " + holderID
+func gitHubHolderTrailer(holderID string) string {
+	return gitHubHolderTrailerKey + ": " + holderID
 }
 
 // GitHubClaim is who asks for a repository, or whom a commit on it names; an empty HolderID names no holder and matches none.
@@ -58,7 +58,7 @@ func (c GitHubClaim) Trailers() (string, error) {
 	}
 	trailers := GitHubSubscriptionTrailer(c.SubscriptionID)
 	if c.HolderID != "" {
-		trailers = GitHubHolderTrailer(c.HolderID) + "\n" + trailers
+		trailers = gitHubHolderTrailer(c.HolderID) + "\n" + trailers
 	}
 	return trailers, nil
 }
@@ -68,7 +68,7 @@ func GitHubTrailers(message string) GitHubClaim {
 	for _, line := range closingParagraph(message) {
 		if id, ok := strings.CutPrefix(line, GitHubSubscriptionTrailer("")); ok {
 			named.SubscriptionID = id
-		} else if id, ok := strings.CutPrefix(line, GitHubHolderTrailer("")); ok {
+		} else if id, ok := strings.CutPrefix(line, gitHubHolderTrailer("")); ok {
 			named.HolderID = id
 		}
 	}
