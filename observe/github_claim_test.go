@@ -164,8 +164,11 @@ func TestGitHubClaim_TrailersAreTheParagraphGitHubTrailersReadsBack(t *testing.T
 			if err != nil || trailers != c.want {
 				t.Fatalf("%+v.Trailers() = %q, %v; want %q", c.claim, trailers, err, c.want)
 			}
-			if got := observe.GitHubTrailers("seed\n\n" + trailers + "\n"); got != c.claim {
-				t.Errorf("GitHubTrailers of a message closing with %q = %+v; want %+v", trailers, got, c.claim)
+			coAuthors := "\n\nCo-authored-by: app[bot] <1+app[bot]@users.noreply.github.com>\nCo-authored-by: Ada <ada@example.com>\n"
+			for _, after := range []string{"\n", coAuthors, "\n\n---------" + coAuthors} {
+				if got := observe.GitHubTrailers("seed\n\n" + trailers + after); got != c.claim {
+					t.Errorf("GitHubTrailers of a message closing with %q = %+v; want %+v", trailers+after, got, c.claim)
+				}
 			}
 		})
 	}
@@ -193,6 +196,7 @@ func TestGitHubTrailers_ReadsOnlyAClosingParagraphAfterTheSubject(t *testing.T) 
 	for _, c := range []struct{ name, message string }{
 		{"the subject alone", "Mitstack-Holder: app_one"},
 		{"a paragraph with text after it", "seed\n\nMitstack-Holder: app_one\n\nwritten by hand"},
+		{"a paragraph with a co-author and text after it", "seed\n\nMitstack-Holder: app_one\n\nCo-authored-by: Ada <ada@example.com>\nwritten by hand"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := observe.GitHubTrailers(c.message); got != (observe.GitHubClaim{}) {
