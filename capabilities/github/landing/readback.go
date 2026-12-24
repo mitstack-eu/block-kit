@@ -18,7 +18,6 @@ const markTrailer = "Mitstack-Landing: "
 // maxHistoryBody bounds one page of a file's commits, whose entries each carry a whole commit message.
 const maxHistoryBody = 8 << 20
 
-// historyCommits is how many of a file's newest commits one read lists, the most GitHub puts on a page.
 const historyCommits = 100
 
 type mark struct {
