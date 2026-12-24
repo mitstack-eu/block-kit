@@ -636,6 +636,29 @@ reports. A block that passes an API of its own reads it only when that API
 also implements `observe.ClusterReportsAPI`, and otherwise keeps the last
 row's answer.
 
+The platform keeps up to 50 reports of a subscription, and on a large cluster
+reading them all takes seconds. Set `Newest` to a number from 1 to 50 to read
+only that many of the newest reports. The check still reads the enrolment
+beside them:
+
+```go
+observe.NodeReported{API: observe.NodeReportsClient{}, Newest: 1}
+```
+
+The platform picks the newest by when it received them, and the check judges by
+when they were made. So one report is enough only while a cluster's reports
+arrive in the order it makes them. `Newest` needs an API
+that implements `observe.NewestClusterReportsAPI`, as `NodeReportsClient`
+does, and any other API is asked for every report it holds. A block that
+judges the reports itself calls
+`NodeReportsClient.NewestClusterReports(ctx, d, subscriptionID, limit)`, which
+returns those newest reports and the enrolment as an `observe.ClusterReports`.
+
+An API that embeds `NodeReportsClient` to leave out some reports, such as
+unsigned ones, must do so in its own `NewestClusterReports` too. With `Newest`
+set, the check calls that method alone, and the embedded one leaves nothing
+out.
+
 ### The state member of a report
 
 A node report may carry a `state` member, an object holding every member a

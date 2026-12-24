@@ -147,7 +147,7 @@ func TestNodeReported_ClaimsAbsenceOnlyFromAReportMadeAfterTheVerbThatReadTheObj
 }
 
 // Node reports are stored under the cluster's own subscription, whose nodes send them, while a namespace carries the label of the subscription that created it, here sub-1.
-func TestNodeReported_ReadsTheReportsOfTheClusterSubscriptionTheIdentityNames(t *testing.T) {
+func TestNodeReported_ReadsTheReportsOfTheClusterSubscriptionTheIdentityNamesFromAnAPIThatTakesNoLimit(t *testing.T) {
 	complete := func(items ...map[string]any) nodeReport {
 		return nodeReport{received: time.Minute, made: at(30 * time.Second), complete: flag(true), items: append([]map[string]any{}, items...)}
 	}
@@ -180,7 +180,7 @@ func TestNodeReported_ReadsTheReportsOfTheClusterSubscriptionTheIdentityNames(t 
 			if tc.cluster != "" {
 				ref.Identity["clusterSubscription"] = tc.cluster
 			}
-			got, err := observe.NodeReported{API: api}.ObserveResource(context.Background(), ref)
+			got, err := observe.NodeReported{API: api, Newest: 1}.ObserveResource(context.Background(), ref)
 			wantObservation(t, ref, got, err, tc.want, nil, "")
 			if len(api.asked) != 1 || api.asked[0] != tc.wantAsked {
 				t.Errorf("asked for the reports of %q, want %s once", api.asked, tc.wantAsked)
@@ -209,8 +209,9 @@ func TestNodeReported_ReturnsTheAPIsError(t *testing.T) {
 }
 
 var (
-	_ observe.NodeReportsAPI       = observe.NodeReportsClient{}
-	_ observe.NewestNodeReportsAPI = observe.NodeReportsClient{}
+	_ observe.NodeReportsAPI          = observe.NodeReportsClient{}
+	_ observe.NewestNodeReportsAPI    = observe.NodeReportsClient{}
+	_ observe.NewestClusterReportsAPI = observe.NodeReportsClient{}
 )
 
 const callbackToken = "callback-token-7f3a"
@@ -227,6 +228,25 @@ func TestNodeReportsClient_NewestNodeReportsAsksForThatManyAndNodeReportsForEver
 
 	if want := []string{"", "limit=1"}; everyErr != nil || newestErr != nil || !reflect.DeepEqual(queries, want) {
 		t.Errorf("NodeReports then NewestNodeReports(1) = %v, %v, sending queries %q; want %q", everyErr, newestErr, queries, want)
+	}
+}
+
+func TestNodeReportsClient_NewestClusterReportsGivesTheSameReportsAndEnrolmentTwiceAndOnlyReads(t *testing.T) {
+	var requests []string
+	client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.RawQuery)
+		_, _ = io.WriteString(w, `{"reports":[{"receivedAt":"2026-10-07T12:00:00Z","body":{}}],"enrolledAt":"2026-10-07T12:00:00Z"}`)
+	})
+	want := observe.ClusterReports{Reports: []observe.NodeReport{{ReceivedAt: verbAt, Body: json.RawMessage(`{}`)}}, Enrolment: &observe.Enrolment{SpentAt: verbAt}}
+
+	first, firstErr := client.NewestClusterReports(ctx, contract.Desired{}, "sub-cluster", 3)
+	second, secondErr := client.NewestClusterReports(ctx, contract.Desired{}, "sub-cluster", 3)
+
+	if firstErr != nil || secondErr != nil || !reflect.DeepEqual(first, want) || !reflect.DeepEqual(second, want) {
+		t.Errorf("NewestClusterReports(3) = %+v, %v, then %+v, %v; want %+v twice", first, firstErr, second, secondErr, want)
+	}
+	if want := []string{"GET limit=3", "GET limit=3"}; !reflect.DeepEqual(requests, want) {
+		t.Errorf("reading twice sent %q, want %q", requests, want)
 	}
 }
 
@@ -338,21 +358,35 @@ func TestNodeReportsClient_AnAnswerPastItsBoundFailsNamingTheSubscriptionAndTheB
 	}
 }
 
-func TestNodeReported_NamesWhetherAClusterThatSentNoReportEnrolledANode(t *testing.T) {
+func TestNodeReported_NamesWhetherAClusterWithNoReportSinceTheVerbEnrolledANodeWhetherItReadsEveryReportOrTheNewest(t *testing.T) {
 	silent := `resource "kubernetes.namespace": no node report made since the verb has arrived`
+	old := `{"receivedAt": "2026-10-07T11:30:00Z", "body": {}}`
 	cases := []struct{ label, listing, want string }{
+		{"a node enrolled and only old reports", `{"reports": [` + old + `], "enrolledAt": "2026-10-07T11:00:00Z"}`, silent + `, though cluster subscription "sub-1" enrolled a node at 2026-10-07T11:00:00Z`},
 		{"a node enrolled", `{"reports": [], "enrolledAt": "2026-10-07T11:00:00Z"}`, silent + `, though cluster subscription "sub-1" enrolled a node at 2026-10-07T11:00:00Z`},
 		{"no node enrolled", `{"reports": [], "enrolledAt": null}`, silent + `, and cluster subscription "sub-1" has enrolled no node with the platform`},
 		{"a platform that says nothing of enrolment", `{"reports": []}`, silent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			client, ctx := clientOf(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.listing) })
+			var queries []string
+			client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
+				queries = append(queries, r.URL.RawQuery)
+				_, _ = io.WriteString(w, tc.listing)
+			})
+			pass := reqcache.Snapshot(ctx)
 
-			got, err := observe.NodeReported{API: client}.ObserveResource(ctx, namespaceRef())
+			every, everyErr := observe.NodeReported{API: client}.ObserveResource(pass, namespaceRef())
+			newest, newestErr := observe.NodeReported{API: client, Newest: 1}.ObserveResource(pass, namespaceRef())
 
-			if err != nil || got.State != contract.Unknown || got.StatusDetail != tc.want {
-				t.Errorf("ObserveResource = %+v, %v; want unknown, detail %q", got, err, tc.want)
+			if everyErr != nil || every.State != contract.Unknown || every.StatusDetail != tc.want {
+				t.Errorf("reading every report = %+v, %v; want unknown, detail %q", every, everyErr, tc.want)
+			}
+			if newestErr != nil || !reflect.DeepEqual(newest, every) {
+				t.Errorf("reading the newest report = %+v, %v; want %+v, as from every report", newest, newestErr, every)
+			}
+			if want := []string{"", "limit=1"}; !reflect.DeepEqual(queries, want) {
+				t.Errorf("the two checks in one pass sent the queries %q, want %q", queries, want)
 			}
 		})
 	}
