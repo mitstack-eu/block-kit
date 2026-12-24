@@ -48,7 +48,7 @@ on:
         type: string
         default: .terraform.lock.hcl
       runs-on:
-        description: The runner that compiles, as a JSON list. A provider as large as hashicorp/aws is known to compile on 12 GiB of memory
+        description: The runner that compiles, as a JSON list. A provider as large as hashicorp/aws compiles on a runner with 12 GiB of memory
         required: true
         type: string
       credential-runs-on:
@@ -148,7 +148,7 @@ jobs:
           echo "$CHECKSUM  $RUNNER_TEMP/provider/provider.tar" | sha256sum --check
           package="ghcr.io/${GITHUB_REPOSITORY}-${PROVIDER_REPOSITORY#*/terraform-provider-}-provider"
           image="${package,,}:${PROVIDER_VERSION}-${CHECKSUM:0:12}"
-          docker buildx build --load --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "$image" --file - "$RUNNER_TEMP/provider" <<'DOCKERFILE'
+          docker buildx build --load --platform linux/amd64 --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "$image" --file - "$RUNNER_TEMP/provider" <<'DOCKERFILE'
           FROM scratch
           ADD provider.tar /
           DOCKERFILE

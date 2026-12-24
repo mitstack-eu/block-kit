@@ -60,7 +60,7 @@ raise_modules() {
 compile() (
   local ldflags="-s -w"
   # The runner's own settings would change the provider's bytes, and so its hash.
-  export GOOS=linux GOARCH=amd64 GOAMD64=v1 GOFLAGS='' GOEXPERIMENT=''
+  export GOOS=linux GOARCH=amd64 GOAMD64=v1 GOFLAGS='' GOEXPERIMENT='' GOENV=off GOFIPS140=off GOWORK=off
   # The module proxy drops a download now and then, and a "|" sends Go on to the source after any error.
   export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY='https://proxy.golang.org|direct'
   mkdir -p "$WORK/plugins/$PACKAGE"
@@ -69,7 +69,7 @@ compile() (
   if [ -n "${VERSION_VARIABLE:-}" ]; then
     ldflags+=" -X '${VERSION_VARIABLE}=${PROVIDER_VERSION}'"
   fi
-  # GOGC=50 and -p 3 let a provider as large as hashicorp/aws compile on 12 GiB of memory.
+  # GOGC=50 and -p 3 let a provider as large as hashicorp/aws compile on a runner with 12 GiB of memory.
   # -buildvcs=false keeps a scanner from reading a shallow clone's pseudo-version as an old release.
   GOGC=50 go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags="$ldflags" -o "$WORK/plugins/$PACKAGE/$BINARY" .
 )
@@ -79,7 +79,7 @@ check_against_the_lock_file() {
   local built
   built="h1:$(cd "$WORK/plugins/$PACKAGE" && sha256sum "$BINARY" | openssl dgst -sha256 -binary | base64)"
   # A hash in a comment vouches for nothing, so only a line that is the hash alone counts.
-  if ! sed -e 's@/\*.*\*/@@g' -e '\@/\*@,\@\*/@d' "$LOCK_FILE" | tr -d ' \t\r,' | grep -xF "\"${built}\"" >/dev/null; then
+  if ! tr -d ' \t\r,' <"$LOCK_FILE" | grep -xF "\"${built}\"" >/dev/null; then
     echo "::error::the provider built here has the hash ${built}, which ${LOCK_FILE} does not hold"
     exit 1
   fi
@@ -101,6 +101,10 @@ want_form MODULES "|${MODULE}( ${MODULE})*" 'modules such as golang.org/x/net@v0
 want_form VERSION_VARIABLE '|[A-Za-z0-9._~/-]+\.[A-Za-z0-9_]+' 'a Go variable such as example.com/provider/version.Version'
 if [ ! -f "${LOCK_FILE:-}" ]; then
   echo "::error::there is no lock file at '${LOCK_FILE:-}' to check the provider against"
+  exit 1
+fi
+if grep -qF '/*' "$LOCK_FILE"; then
+  echo "::error::${LOCK_FILE} has a block comment, which could hide a hash from tofu that this check accepts; write the comment with # instead"
   exit 1
 fi
 
