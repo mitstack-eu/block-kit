@@ -529,7 +529,11 @@ type blockCheck struct {
 	snapshotting *unitSend
 	// resendsFailures sends a call answered 5xx again within the settle budget, as the engine does.
 	resendsFailures bool
-	reported        map[string]bool
+	// losesAnswers has converge throw away once each answer that asks for a redrive, and send the same call with the same record to another instance.
+	losesAnswers bool
+	// askedWith is the record converge's last call of the operation carried.
+	askedWith map[string]contract.RecordedResource
+	reported  map[string]bool
 }
 
 type unitSend struct {
@@ -572,15 +576,16 @@ func (c *blockCheck) resourceProblem(name, format string, args ...any) {
 }
 
 func (c *blockCheck) run() {
-	asked := c.desired.RecordedResources
+	c.losesAnswers = true
 	resp, ok := c.converge("subscribe")
+	c.losesAnswers = false
 	if !ok {
 		return
 	}
 	found := len(c.problems)
 	c.requiredOutputs(resp, "subscribe")
 	firstComplete := len(c.problems) == found
-	if resp, ok = c.repeatOnSecondInstance(asked); !ok {
+	if resp, ok = c.repeatOnSecondInstance(c.askedWith); !ok {
 		return
 	}
 	for _, name := range unitNames(c.included(), c.desired.RecordedResources) {
@@ -862,9 +867,13 @@ func (c *blockCheck) converge(operation string) (contract.Response, bool) {
 	recorded := maps.Clone(c.desired.RecordedResources)
 	dropped := map[string]contract.RecordedResource{}
 	call, deadline := operation, time.Now().Add(settleBudget)
+	lost := false
 	for {
 		d := c.desired
 		d.RecordedResources = recorded
+		if call == operation {
+			c.askedWith = maps.Clone(recorded)
+		}
 		status, resp, err := c.settleSend(call, d)
 		if c.resendsFailures && err == nil && status >= http.StatusInternalServerError && time.Now().Before(deadline) {
 			recorded = c.recordReported(recorded, resp)
@@ -873,6 +882,15 @@ func (c *blockCheck) converge(operation string) (contract.Response, bool) {
 		}
 		if _, _, ok := c.answeredOK(call, status, resp, err); !ok {
 			return resp, false
+		}
+		if lost = c.losesAnswers && call == operation && !lost && resp.Redrive && !c.settled(resp); lost {
+			if c.server, err = newBlockServer(c.in.Config); err != nil {
+				c.problem("%v", err)
+				return resp, false
+			}
+			c.notes = append(c.notes, fmt.Sprintf("the pending answer %q to a %s was thrown away, and the same call sent to another instance%s", resp.StatusDetail, call, c.label))
+			time.Sleep(settlePause)
+			continue
 		}
 		recorded = c.recordReported(recorded, resp)
 		if call == operation && c.snapshotting == nil {

@@ -18,10 +18,10 @@ const overlapRounds = 10
 // tokenKind is the kind of the types a second instance may replace, since a provider can show a token's value only once.
 const tokenKind = "api-token"
 
-// repeatOnSecondInstance sends the subscribe as it was first asked to a second server of the same Config, as when the first answer never arrived, and leaves the run on that server and its answer.
+// repeatOnSecondInstance sends the subscribe that settled again, with the record it carried, to a second server of the same Config, as when only its answer never arrived, and leaves the run on that server and its answer.
 func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedResource) (contract.Response, bool) {
 	label, found := c.label, len(c.problems)
-	c.label += " (the subscribe sent again, with no record of the first, to a second instance)"
+	c.label += " (the subscribe sent again, as if its answer was lost, to a second instance)"
 	defer func() { c.label = label }()
 	first := c.desired.RecordedResources
 	before, err := c.taggedIDs()
