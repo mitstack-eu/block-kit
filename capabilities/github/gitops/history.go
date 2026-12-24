@@ -132,9 +132,14 @@ func lookUpStanding(ctx context.Context, history History, commit, revision strin
 		if err != nil {
 			return standing{}, err
 		}
-		if last != before {
-			return standing{after: true, moved: last, path: path}, nil
+		if last == before {
+			continue
 		}
+		// A merge can drop a path by keeping a parent that never held it, and no commit is then listed for it, so revision itself is named.
+		if last == "" {
+			last = revision
+		}
+		return standing{after: true, moved: last, path: path}, nil
 	}
 	return standing{after: true}, nil
 }

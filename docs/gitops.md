@@ -429,31 +429,35 @@ that revision left `Paths` alone. That revision then holds the block's files
 as its own commit does. When a commit in between changed one of them, the
 verdict stays pending, and `Detail` names that commit and the path.
 
-`GitHubRepository` answers both questions however many commits other blocks
-landed since. It is also a `gitops.History`, which asks GitHub two things:
+With a `GitHubRepository`, `Check` works however many commits other blocks
+landed since. That repository is also a `gitops.History`, which asks GitHub two
+things:
 
 - `LastChange` asks for the newest commit up to a revision that changed one
   path. `Check` compares that commit at the block's own commit and at the later
-  revision, so it still names a commit whose change a later one took back.
+  revision, so it still names a commit whose change a later one took back. When
+  GitHub lists no commit for the path at the later revision, as after a merge
+  that dropped the file, `Check` names that revision.
 - `Holds` asks whether a revision is a commit or a later one. It reads only how
   the two stand to each other. GitHub's comparison also lists changed files, but
   it stops at 300 of them, so the kit never decides anything by that list.
 
 One `Check` therefore makes a number of requests that depends on how many paths
 the block has and never on the distance. `CommitManifests` finds the block's own
-last commit the same way when nothing differs. `LastChanged` gives you that
-commit from any revision, such as when an observe has no recorded commit and
-must name the one head still holds. When no commit up to the revision changed
+last commit the same way when nothing differs. The function `LastChanged` gives
+you that commit for all the block's paths together, from any revision, such as
+when an observe has no recorded commit and must name the one head still holds. When no commit up to the revision changed
 the paths, both answer the revision itself. The code is in
 `capabilities/github/gitops/history.go`.
 
 ### A repository with no `History`
 
 `History` is optional, so a `Repository` of your own needs only the four methods
-of that interface. For one without it, such as `gitopstest.Repository`, the kit
-walks back one commit at a time through `Repository.Changed`, and at most 50
-commits. `Check` then reads a block's own commit that lies further back as not
-held, and `Revert` refuses a failed revision that far behind head.
+of the `Repository` interface. For one without `History`, such as
+`gitopstest.Repository`, the kit walks back one commit at a time through
+`Repository.Changed`, and at most 50 commits. When the block's own commit lies
+further back, `Check` stays pending on a later revision and says it does not
+hold that commit. `Revert` refuses a failed revision that far behind head.
 
 A type that embeds the `gitops.Repository` interface hides the `History` of the
 repository inside it. Embed `*gitops.GitHubRepository`, or add both methods, to
