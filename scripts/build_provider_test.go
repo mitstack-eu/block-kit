@@ -21,7 +21,7 @@ const (
 	providerCommit = "1f0c5b7e9a3d4c2b8e6f1a0d9c8b7a6f5e4d3c2b"
 	otherCommit    = "2f0c5b7e9a3d4c2b8e6f1a0d9c8b7a6f5e4d3c2b"
 	providerGit    = "#!/usr/bin/env bash\necho \"git $*\" >> \"$CALLS\"\n[ \"$1\" != clone ] || { mkdir -p \"${!#}\"; exit 0; }\necho \"$TAG_COMMIT\"\n"
-	providerGo     = "#!/usr/bin/env bash\necho \"cgo=$CGO_ENABLED toolchain=$GOTOOLCHAIN go $*\" >> \"$CALLS\"\n[ \"$1\" != get ] || echo \"$GO_GET_SAYS\" >&2\n[ \"$1\" = build ] || exit 0\nwhile [ \"$1\" != -o ]; do shift; done\nprintf compiled > \"$2\"\nchmod 755 \"$2\"\n"
+	providerGo     = "#!/usr/bin/env bash\necho \"$GOOS/$GOARCH/$GOAMD64 cgo=$CGO_ENABLED toolchain=$GOTOOLCHAIN flags=$GOFLAGS$GOEXPERIMENT go $*\" >> \"$CALLS\"\n[ \"$1\" != get ] || echo \"$GO_GET_SAYS\" >&2\n[ \"$1\" = build ] || exit 0\nwhile [ \"$1\" != -o ]; do shift; done\nprintf compiled > \"$2\"\nchmod 755 \"$2\"\n"
 )
 
 // lockHash is OpenTofu's h1 hash of a package holding one file.
@@ -37,9 +37,10 @@ func buildProvider(t *testing.T, locked string, env ...string) (out string, exit
 	writeFile(t, dir+"/bin/git", providerGit)
 	writeFile(t, dir+"/bin/go", providerGo)
 	writeFile(t, dir+"/calls", "")
-	writeFile(t, dir+"/lock.hcl", "  hashes = [\n    # \""+lockHash("terraform-provider-cloud", "compiled")+"\",\n    \""+lockHash("terraform-provider-cloud", locked)+"\",\n  ]\n")
+	comment := `"` + lockHash("terraform-provider-cloud", "compiled") + `",`
+	writeFile(t, dir+"/lock.hcl", "/*\n"+comment+"\n*/\n  hashes = [\n    # "+comment+"\n    /* "+comment+" */\n    \"h1:other\",// "+comment+"\n    \"h1:other\",# "+comment+"\n    \""+lockHash("terraform-provider-cloud", locked)+"\",\n  ]\n")
 	out, exit = runBash(t, append([]string{"PATH=" + dir + "/bin:" + os.Getenv("PATH"), "CALLS=" + dir + "/calls", "TAG_COMMIT=" + providerCommit,
-		"PROVIDER_REPOSITORY=Example/terraform-provider-cloud", "PROVIDER_VERSION=1.2.3", "PROVIDER_COMMIT=" + providerCommit, "GO_VERSION=1.27.5", "LOCK_FILE=" + dir + "/lock.hcl",
+		"GOOS=darwin", "GOARCH=arm64", "GOAMD64=v3", "GOFLAGS=-mod=mod", "GOEXPERIMENT=loopvar", "PROVIDER_REPOSITORY=Example/terraform-provider-Cloud", "PROVIDER_VERSION=1.2.3", "PROVIDER_COMMIT=" + providerCommit, "GO_VERSION=1.27.5", "LOCK_FILE=" + dir + "/lock.hcl",
 		"MODULES=golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0", "VERSION_VARIABLE=example.com/cloud/version.Version"}, env...), "build-provider.sh", dir+"/work")
 	return out, exit, readFile(t, dir+"/calls"), dir + "/work/provider.tar"
 }
@@ -49,9 +50,9 @@ func TestBuildProvider_PacksTheProviderTheLockFileHoldsAtItsPluginCachePathWithN
 
 	wantNaming(t, "build-provider.sh", out, exit, 0, lockHash("terraform-provider-cloud", "compiled"))
 	wantNaming(t, "the build's git and go calls", calls, 0, 0,
-		"--branch v1.2.3 https://github.com/Example/terraform-provider-cloud.git",
-		"cgo=0 toolchain=local go get golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0\n",
-		"cgo=0 toolchain=local go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags=-s -w -X 'example.com/cloud/version.Version=1.2.3' ")
+		"--branch v1.2.3 https://github.com/Example/terraform-provider-Cloud.git",
+		"linux/amd64/v1 cgo=0 toolchain=local flags= go get golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0\n",
+		"linux/amd64/v1 cgo=0 toolchain=local flags= go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags=-s -w -X 'example.com/cloud/version.Version=1.2.3' ")
 	f, err := os.Open(archive)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +124,8 @@ func TestBuildProviderWorkflow_CompilesWithReadAccessAndPublishesFromAJobHolding
 		{"the publish job writes packages and reads no code", fieldOf(all, "jobs.publish.permissions.packages") + " " + fieldOf(all, "jobs.publish.permissions.contents"), "write <absent>"},
 		{"the publish job runs no action but the download", strings.Join(beside, " "), "actions/download-artifact"},
 		{"the publish job waits for the build", fieldOf(all, "jobs.publish.needs"), "build"},
+		{"Dependabot's pull request, whose token may not write packages, publishes nothing", fieldOf(all, "jobs.publish.if"), "github.event.pull_request.user.login != 'dependabot[bot]'"},
+		{"the publish step takes the checksum of the archive the build checked", stepWhere(all, "publish", runs("docker push"))["env.CHECKSUM"], "${{ needs.build.outputs.checksum }}"},
 		{"a fork's pull request builds nothing", fieldOf(all, "jobs.build.if"), "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"},
 		{"the script comes from the commit the caller names", kit["with.repository"] + " " + kit["with.ref"], "mitstack-eu/block-kit ${{ job.workflow_sha }}"},
 		{"the caller names the machine that compiles", fieldOf(all, "on.workflow_call.inputs.runs-on.required") + " " + fieldOf(all, "jobs.build.runs-on"), "true ${{ fromJSON(inputs.runs-on) }}"},
@@ -134,20 +137,36 @@ func TestBuildProviderWorkflow_CompilesWithReadAccessAndPublishesFromAJobHolding
 	})
 }
 
-func TestBuildProviderWorkflow_TagsTheImageByItsArchiveAndPrintsTheReferenceTheRegistryHolds(t *testing.T) {
+// publishProvider runs the publish step over an archive, with a docker that logs each call.
+func publishProvider(t *testing.T, checksum string) (got kittest.ScriptResult, dir string) {
+	t.Helper()
 	step, err := kittest.ReadWorkflowScript([]byte(readFile(t, "../.github/workflows/build-provider.yml")), "publish", "Publish the provider as an image and print its reference")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir = t.TempDir()
 	writeFile(t, filepath.Join(dir, "provider/provider.tar"), "archive")
-	image := "ghcr.io/example/app-cloud-provider:1.2.3-" + digestOf("archive")[len("sha256:"):][:12]
-
-	got := kittest.RunWorkflowScript(t, step, kittest.ScriptRun{
+	writeFile(t, dir+"/calls", "")
+	return kittest.RunWorkflowScript(t, step, kittest.ScriptRun{
 		Fakes: map[string]string{"docker": `echo "$*" >> "$RUNNER_TEMP/calls"; case "$1" in buildx) cat >> "$RUNNER_TEMP/calls" ;; image) printf '%s\n' ghcr.io/example/another@sha256:1 ghcr.io/example/app-cloud-provider@sha256:2 ;; esac`},
 		Tools: []string{"sha256sum", "tee", "cat", "grep"},
-		Env:   map[string]string{"RUNNER_TEMP": dir, "GITHUB_REPOSITORY": "Example/App", "GITHUB_STEP_SUMMARY": dir + "/summary", "PROVIDER_REPOSITORY": "example/terraform-provider-cloud", "PROVIDER_VERSION": "1.2.3"},
-	})
+		Env:   map[string]string{"RUNNER_TEMP": dir, "GITHUB_REPOSITORY": "Example/App", "GITHUB_STEP_SUMMARY": dir + "/summary", "PROVIDER_REPOSITORY": "example/terraform-provider-cloud", "PROVIDER_VERSION": "1.2.3", "CHECKSUM": checksum},
+	}), dir
+}
+
+func TestBuildProviderWorkflow_PublishesNoArchiveButTheOneTheBuildChecked(t *testing.T) {
+	got, dir := publishProvider(t, digestOf("another archive")[len("sha256:"):])
+
+	if calls := readFile(t, dir+"/calls"); got.ExitCode == 0 || calls != "" {
+		t.Errorf("publishing another archive than the build checked exits %d and runs docker:\n%s\nwant a failure before any docker call", got.ExitCode, calls)
+	}
+}
+
+func TestBuildProviderWorkflow_TagsTheImageByItsArchiveAndPrintsTheReferenceTheRegistryHolds(t *testing.T) {
+	checksum := digestOf("archive")[len("sha256:"):]
+	image := "ghcr.io/example/app-cloud-provider:1.2.3-" + checksum[:12]
+
+	got, dir := publishProvider(t, checksum)
 
 	wantNaming(t, "the publish step", got.Stdout+got.Stderr, got.ExitCode, 0, "Copy the provider from ghcr.io/example/app-cloud-provider@sha256:2\n")
 	wantNaming(t, "the run's summary", readFile(t, dir+"/summary"), 0, 0, "Copy the provider from ghcr.io/example/app-cloud-provider@sha256:2\n")
