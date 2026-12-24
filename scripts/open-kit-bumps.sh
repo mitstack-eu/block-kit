@@ -52,6 +52,7 @@ readonly MODULE_SHAPE='^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~-]+)+$'
 readonly VERSION_SHAPE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 readonly REPO_SHAPE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 readonly ID_SHAPE='^[0-9]+$'
+readonly COMMIT_SHAPE='^[0-9a-f]{40}$'
 readonly BRANCH_SHAPE='^[A-Za-z0-9._/-]+$'
 readonly BUMP_PREFIX=kit-bump
 readonly RELEASE_CLASS=correctness-fix
@@ -258,6 +259,42 @@ raise_workflow_refs() {
   done
 }
 
+# release_tag <version> prints the tag of the released module at version, which opens with the module's folder for a nested module.
+release_tag() {
+  local folder
+  folder="$(kit_label)/"
+  echo "${folder#*/}$1"
+}
+
+# tag_commit <tag> prints the commit the kit's repository holds tag at, following an annotated tag to it.
+tag_commit() {
+  local refs commit
+  # The write token reaches the bumped repositories alone, so the kit's own is read with the read-only one.
+  refs=$(GH_TOKEN="$MODULE_READ_TOKEN" git ls-remote "https://github.com/$(kit_repository)" "refs/tags/$1" "refs/tags/$1^{}")
+  # An annotated tag lists its own object first and the commit it names, marked ^{}, after it.
+  commit=$(awk 'END { print $1 }' <<<"$refs")
+  if ! [[ "$commit" =~ $COMMIT_SHAPE ]]; then
+    echo "open-kit-bumps: the commit of $(kit_label)'s tag $1 could not be read" >&2
+    return 1
+  fi
+  echo "$commit"
+}
+
+# raise_action_pins <dir> <old> moves each call into the kit's repository by commit, whose comment opens with old's tag, to the new release's commit and tag.
+raise_action_pins() {
+  local dir=$1 repo old new pin commit="" workflow
+  repo=$(kit_repository)
+  old=$(release_tag "$2")
+  new=$(release_tag "$VERSION")
+  pin="(uses:[[:space:]]*[\"']?${repo}(/[^@[:space:]]+)?)@[0-9a-f]{40}([\"']?[[:space:]]+#[[:space:]]*)${old//./\\.}([[:space:]]|\$)"
+  for workflow in "$dir"/.github/workflows/*.yml "$dir"/.github/workflows/*.yaml; do
+    [ -f "$workflow" ] || continue
+    grep -qE "$pin" "$workflow" || continue
+    [ -n "$commit" ] || commit=$(tag_commit "$new") || return 1
+    sed -i -E "s%$pin%\1@$commit\3$new\4%" "$workflow" || return 1
+  done
+}
+
 # modules_to_raise <go.mod> prints module@version for the released module and each sibling go.mod requires.
 modules_to_raise() {
   local go_mod=$1 sibling required
@@ -284,12 +321,13 @@ open_bump() {
       go get "${targets[@]}" &&
       go mod tidy &&
       raise_workflow_refs . "$old" &&
+      raise_action_pins . "$old" &&
       { [ ! -f manifest.yaml ] || { new=$(raise_manifest manifest.yaml) && title="Release $new, taking $(kit_label) $VERSION"; }; } &&
       git add -A &&
       git commit -q -m "$title" &&
       git push -q --force origin "HEAD:refs/heads/$branch" &&
       url=$(gh pr create --repo "$repo" --base "$base" --head "$branch" --title "$title" \
-        --body "$(kit_label) released $VERSION. This raises the requirement in go.mod, and moves any call into the kit's workflows to the same release. In a block it also raises the patch version and rewrites the release note. Auto-merge merges it once every check this repository requires passes; a red check keeps it open. The kit's release job opened it." ) &&
+        --body "$(kit_label) released $VERSION. This raises the requirement in go.mod, and moves any call to the kit's workflows and actions to the same release. In a block it also raises the patch version and rewrites the release note. Auto-merge merges it once every check this repository requires passes; a red check keeps it open. The kit's release job opened it." ) &&
       echo "$url"
   }
   local status=$?
