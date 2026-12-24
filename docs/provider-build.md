@@ -69,7 +69,7 @@ jobs:
 | `version` and `commit` | The release without the `v` of its tag, and the full commit that tag names |
 | `go-version` | The full Go release that compiles the provider, such as 1.27.5, since another one gives another hash. The provider's `go.mod` must accept it, since the build downloads no other |
 | `modules` | The Go modules to raise first, one space apart. Leave it out when the release's own modules pass the scan. The build stops when a module you name would go down, because the release already requires a newer version |
-| `version-variable` | The Go variable the provider reads its version from, which its release build sets. Leave it out when the provider has none |
+| `version-variable` | The Go variable the provider reads its version from, which its release build sets. Look for `-X <package>.<variable>=` in the release's build files, such as `.goreleaser.yml` or a workflow under `.github/workflows/`, and give its `<package>.<variable>`. Leave it out when no build file sets one |
 | `lock-file` | The path of your lock file, `.terraform.lock.hcl` by default |
 | `runs-on` | The runner that compiles, as a JSON list, which you must name. The AWS provider compiles on a runner with 12 GiB of memory |
 | `credential-runs-on` | The runner of the job that writes the package, as a JSON list, `["ubuntu-latest"]` by default |

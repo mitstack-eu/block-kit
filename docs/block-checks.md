@@ -882,9 +882,10 @@ carries. Its `mark-secret-outputs` command reads two files at your block
 repository's root.
 
 - You write `resources.json`, which maps each declared resource's outputs to
-  module outputs. Its format is in the section "How each output maps to a
-  declared resource" of opentofu-operator's
-  [`docs/inject-a-module.md`](https://github.com/mitstack-eu/opentofu-operator/blob/main/docs/inject-a-module.md).
+  module outputs. The example below shows its format, and the section "How each
+  output maps to a declared resource" of opentofu-operator's
+  [`docs/inject-a-module.md`](https://github.com/mitstack-eu/opentofu-operator/blob/main/docs/inject-a-module.md)
+  describes every field.
 - `type-snapshot.json` is the platform's copy of the catalogue's types, and a
   type marks an output `"secret": true` there. You fetch it with a personal
   token from the console's API Tokens page, as the section "How to fetch the
@@ -894,6 +895,28 @@ repository's root.
 curl -sSf https://api.mitstack.dev/v1/resource-types/snapshots/latest \
   -H "Authorization: Bearer $MITSTACK_TOKEN" -o type-snapshot.json
 ```
+
+A `resources.json` for a block that declares two resources looks like this:
+
+```json
+{
+  "resources": [
+    { "name": "tofu-state", "backend": true },
+    { "name": "backup-bucket", "output": "bucket_name", "identity": "bucket",
+      "outputs": { "accessKey": "access_key" } }
+  ]
+}
+```
+
+The `resources` list has one entry for each resource your `manifest.yaml`
+declares, under the same `name`.
+
+| Field | What it holds |
+|---|---|
+| `output` | The module output whose value identifies the resource |
+| `identity` | The name that value is recorded under, which is the type's `observeSpec.find.identity` in `type-snapshot.json`. Left out, it is the output's name |
+| `outputs` | Each output of the resource's type, with the module output that carries its value |
+| `backend` | `true` on the bucket that holds OpenTofu's state. The operator creates that bucket itself, so its entry names no output |
 
 The command then writes `zz_outputs_override.tf.json` into the module. For
 example, when `resources.json` maps a resource's `accessKey` to the module
@@ -908,11 +931,17 @@ the output. Delete that line, since the override sets it.
 
 The command needs opentofu-operator 0.5.9 or later. An older one does not
 know it and stops, so the check fails. Your `Dockerfile` already names the
-operator image by digest, and that digest is the one you replace. Each push to `main` in mitstack-eu/opentofu-operator tags
-the image `v` plus its version, such as `v0.5.9`, and the last line of its
-step "Push the operator image to ECR" reads
-`pushed: …/mitstack-opentofu-operator@sha256:<digest>`. Take the digest from
-the run that pushed 0.5.9 or a later version.
+operator image by digest, and that digest is the one you replace. Each push to
+`main` in mitstack-eu/opentofu-operator tags the image `v` plus its version,
+such as `v0.5.9`. The last line of its step "Push the operator image to ECR"
+reads `pushed: <registry host>/mitstack-opentofu-operator@sha256:<digest>`.
+Take the digest from the run that pushed 0.5.9 or a later version.
+
+The registry host stays the one your `Dockerfile` already names. In a new
+block, write it as `<account>.dkr.ecr.<region>.amazonaws.com`. `<account>` is
+the 12-digit number in your repository's `AWS_BLOCK_VERIFY_ROLE_ARN` variable,
+and `<region>` is the `aws-region` your workflow passes to `publish-block.yml`,
+`eu-central-1` by default.
 
 block-verify judges an OpenTofu-only block's module as blockverify's Go
 operator suites judge a Go block's code. It comes from the operator image,

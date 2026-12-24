@@ -328,10 +328,9 @@ comes from a registry. Three parts of the kit serve this:
    of an image by digest and checks its sha256. It uses Docker where Docker
    runs, and otherwise reads the image over the registry's HTTP API, as on a
    node with no container runtime yet.
-3. The shared check `scripts/check-runtime-downloads.sh` runs in every block's
-   `secrets` job, the publish workflow's scan for leaked secrets, and fails a
-   block whose shipped files name a `releases/download` URL, naming the file
-   and line.
+3. The shared check `scripts/check-runtime-downloads.sh` runs on every block, in
+   the publish workflow's `scripts` job. It fails a block whose shipped files
+   name a `releases/download` URL, naming the file and line.
 
 For example, a Docker host that has written `tools.CopyScript` to
 `copy-tool.sh` copies age with:
