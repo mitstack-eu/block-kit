@@ -164,6 +164,7 @@ func TestCIWorkflow_TestsGatesReleasesAndRecordsTheKit(t *testing.T) {
 				stepAt(all, "release", "name", "Pull the image with no login") < stepAt(all, "release", "run", toolsImageTest) &&
 				stepAt(all, "release", "run", toolsImageTest) < stepAt(all, "release", "run", cutPinned)), "true"},
 		{"the test job runs the sign-in route in caddy:2", strconv.FormatBool(stepWith(all, "test", "run", "CADDY_IMAGE=caddy:2 go test -tags edgecaddy -count=1 -run '^TestEdge_' ./helpers/dockerhost")), "true"},
+		{"the test job runs a pod in a real k3s cluster", strconv.FormatBool(stepWith(all, "test", "run", "go test -tags k3scluster -count=1 -run '^TestK3sCluster_' ./helpers/k3stest")), "true"},
 		{"the test job vets and tests the example block, then runs blockverify on it", strconv.FormatBool(stepWith(all, "test", "run", "go -C examples/hetzner-firewall vet ./...\ngo -C examples/hetzner-firewall test ./...\ngo run ./verify/blockverify --standalone examples/hetzner-firewall")), "true"},
 		{"the test job refuses an import of the core module or of a block's module from the kit and from every module nested in it, the example block's included", strconv.FormatBool(stepWith(all, "test", "run", importCheck)), "true"},
 		{"the import check carries no if, so a push to main runs it too", fieldOf(all, stepOf(all, "test", "run", importCheck)+"if"), "<absent>"},

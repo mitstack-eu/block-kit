@@ -55,6 +55,19 @@ the host's authority signed the app's certificate. CI runs both against
 CADDY_IMAGE=caddy:2 go test -tags edgecaddy -run '^TestEdge_' ./helpers/dockerhost
 ```
 
+A test behind the `k3scluster` build tag starts the cluster of
+`helpers/k3stest` and runs a pod in it to completion. It does so twice: on your
+machine's own Docker engine, and on one inside a user namespace, where root has
+no rights over the machine itself. The test runs
+`scripts/engine-in-user-namespace.sh` to start that second engine, and removes
+it at the end. You start nothing yourself. The test needs a Docker engine that
+allows privileged containers, on a machine with cgroup v2, the kernel's present
+way of sharing out memory and processor time. CI runs it on every event:
+
+```sh
+go test -tags k3scluster -run '^TestK3sCluster_' ./helpers/k3stest
+```
+
 The rescuessh module, the healthz module, the s3store module and the example
 block are Go modules of their own, so `./...` leaves them out and CI tests each
 by itself. The healthz module is one so that an operator on any kit release can

@@ -31,6 +31,7 @@ package has [a page of its own](gitops.md).
 | `helpers/reportsender` | Builds a server with cloud-init and no Kubernetes that must enrol, its one first call that trades a one-use token for a report token, and then send its own signed report, as [Sending a server's own report](#sending-a-servers-own-report) describes |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
+| `helpers/k3stest` | Has a test that needs a real Kubernetes cluster, as [Running a Kubernetes cluster in a test](testing.md#running-a-kubernetes-cluster-in-a-test) describes |
 | `helpers/hostca` | Keeps a Docker host's own certificate authority, and issues and checks the certificates its apps serve over TLS, as [Reaching an app over TLS on the host's own network](#reaching-an-app-over-tls-on-the-hosts-own-network) describes |
 | `helpers/signin` | Builds the sign-in companion, a program a Docker host runs to open an app only to its org's members, as [Opening an app only to its org's members](#opening-an-app-only-to-its-orgs-members) describes. A block reads only its constants, such as `signin.ContainerName` |
 | `helpers/age` | Encrypts or decrypts a file in the age v1 format with an X25519 key, so the public `age` tool opens what a block wrote |
