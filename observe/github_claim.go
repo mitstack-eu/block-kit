@@ -86,19 +86,24 @@ const (
 	GitHubShared
 	// GitHubTopicOnly names no holder but the claim's and carries its subscription's topic and no other's, though its commit names another subscription, so the claim may update it and only a person knows whether it may go.
 	GitHubTopicOnly
-	// GitHubContradictory carries another holder's topic while its commit names the claim or a topic the claim's holder, so nothing may be written or deleted until a person removes the wrong topic.
 	GitHubContradictory
 	GitHubUntold
 	GitHubOwn
 )
 
-// Ownership says whose a repository is from its topics and from message, the newest commit the block made on it or empty for none; a claim with no holder takes the one its own subscription's commit names.
-func (c GitHubClaim) Ownership(topics []string, message string) GitHubOwnership {
-	commit := GitHubTrailers(message)
-	committed := commit.SubscriptionID != "" && commit.SubscriptionID == c.SubscriptionID
-	if c.HolderID == "" && committed {
+// KeepingHolder is the claim to write with, where one with no holder takes the one its own subscription's commit names, so that its next commit does not drop it.
+func (c GitHubClaim) KeepingHolder(message string) GitHubClaim {
+	if commit := GitHubTrailers(message); c.HolderID == "" && c.SubscriptionID != "" && c.SubscriptionID == commit.SubscriptionID {
 		c.HolderID = commit.HolderID
 	}
+	return c
+}
+
+// Ownership says whose a repository is from its topics and from message, the newest commit the block made on it or empty for none, judging the claim as KeepingHolder returns it.
+func (c GitHubClaim) Ownership(topics []string, message string) GitHubOwnership {
+	c = c.KeepingHolder(message)
+	commit := GitHubTrailers(message)
+	committed := commit.SubscriptionID != "" && commit.SubscriptionID == c.SubscriptionID
 	if commit.HolderID != "" && commit.HolderID != c.HolderID {
 		return GitHubOthers
 	}

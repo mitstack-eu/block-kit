@@ -863,25 +863,79 @@ block creates and tells whose an existing repository is. It holds the
 subscription's id and the id of [the stack's holder](handler.md#the-holder-of-a-stack),
 which is whatever the stack belongs to, such as an app.
 
-You mark a repository in two places:
+### Ask before you write or delete
+
+First read two things from the repository:
+
+- its topics, which GitHub's `GET /repos/{owner}/{repo}/topics` lists;
+- the message of the newest commit your block made on it, or an empty text when
+  there is none. Find it by the subject your block gives its commits, in the
+  list [`client.CommitMessages`](helpers.md#calling-the-github-api) returns. A
+  newer commit a person made does not count.
+
+Then ask the claim, here before a write:
 
 ```go
-claim := observe.GitHubClaimOf(d)
+claim := observe.GitHubClaimOf(d).KeepingHolder(message)
+switch claim.Ownership(topics, message) {
+case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
+	// write to it, and mark it as the next section shows
+case observe.GitHubUnmarked:
+	// nobody marked it, so take it or refuse, as your block's docs promise
+default:
+	// refuse, naming the repository
+}
+```
+
+The answer is the first row of this table that fits, read from the top. In it,
+"the commit" is the one whose message you passed, and one that names nobody
+counts as no commit. "Another" holder or subscription is one that is not the
+claim's.
+
+| Answer | What the marks say | What is safe |
+|---|---|---|
+| `GitHubOthers` | The commit names another holder | Nothing |
+| `GitHubContradictory` | A topic names another holder. The commit names this claim's holder or subscription, or another topic names this claim's holder | Nothing, until a person removes the wrong topic |
+| `GitHubOthers` | A topic names another holder | Nothing |
+| `GitHubOthers` | The commit names no holder, and no topic names this claim's subscription. The commit or a topic names another subscription | Nothing |
+| `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `claim.Topics()` lists off the repository and leave it standing |
+| `GitHubOwn` | The commit names this claim's holder or subscription. Or there is no commit, and the topics name both | Write and delete |
+| `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
+| `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository |
+
+Your own commit changes the answer. Once a claim has marked a `GitHubTopicOnly`
+or `GitHubUnmarked` repository, it reads `GitHubOwn`, which allows a delete. If
+your block must still ask a person before that delete, record the first answer
+before you write, for example in the block's outputs, and decide from the
+record.
+
+A `GitHubShared` repository stays shared while the other subscription's topic
+is there. Suppose that subscription has another holder. Once the commit names
+this claim's holder, the other one gets `GitHubOthers`, and a person decides
+what happens to the repository.
+
+When your block stopped reading the list before it found its commit, call
+`claim.OwnershipByTopics(topics)` instead. It reads the table as if there were
+no commit. When no topic names anyone, or the claim has no holder, it answers
+`GitHubUntold`. Then nothing is safe until a person says whose the repository
+is, because the commit you did not reach may name another holder.
+
+### Mark what you write
+
+Mark the repository with the same claim, in a commit and in its topics:
+
+```go
 trailers, err := claim.Trailers()
 if err != nil {
 	return err
 }
-message := "seed: first files\n\n" + trailers
+commitMessage := "seed: first files\n\n" + trailers
 for _, topic := range claim.Topics() {
 	if !slices.Contains(topics, topic) {
 		topics = append(topics, topic)
 	}
 }
 ```
-
-Here `topics` are the ones the repository already has, which GitHub's
-`GET /repos/{owner}/{repo}/topics` lists. Write the commit as well as the
-topics, because one topic alone does not prove whose a repository is.
 
 For the subscription `sub_9e8d7c6b5a40` of the holder `app_webapp01`, the
 commit message then closes with these lines:
@@ -891,63 +945,18 @@ Mitstack-Holder: app_webapp01
 Mitstack-Subscription: sub_9e8d7c6b5a40
 ```
 
-The commit carries the exact ids, and a person who edits the topics leaves it
-standing. The holder's topic is `mitstack-holder-` and a hash of its id,
-because GitHub allows a topic 50 characters and no underscore.
+Write both marks. The commit carries the exact ids, and a person who edits the
+topics leaves it standing. One topic alone does not prove whose a repository
+is. The holder's topic is `mitstack-holder-` and a hash of its id, because
+GitHub allows a topic 50 characters and no underscore.
 
-Before you write to a repository or delete it, read its topics and the message
-of the newest commit your block made on it. Find that commit by the subject
-your block gives its commits, in the list
-[`client.CommitMessages`](helpers.md#calling-the-github-api) returns. A newer
-commit a person made does not count. Then ask the claim, here before a write:
+### When the request names no holder
 
-```go
-switch claim.Ownership(topics, message) {
-case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
-	// commit with the claim's trailers, and write its topics
-case observe.GitHubUnmarked:
-	// nobody marked it, so take it or refuse, as your block's docs promise
-default:
-	// refuse, naming the repository
-}
-```
+A request can come without a holder, and its claim then has none.
+`KeepingHolder` fills in the holder that the commit names, when that commit is
+from the same subscription. Without it, the next commit would drop the holder
+while its topic stays, and your block would be refused on its own repository.
 
-The answer is the first row that fits, read from the top. "The commit" is the
-one whose message you passed, and "another" is a holder or subscription that is
-not the claim's:
-
-| Answer | What the marks say | What is safe |
-|---|---|---|
-| `GitHubContradictory` | The commit names no other holder, but a topic does. The commit also names this claim's holder or subscription, or a topic names its holder | Nothing, until a person removes the wrong topic |
-| `GitHubOthers` | The commit or a topic names another holder. Or the commit names no holder, no topic names this subscription, and the commit or a topic names another one | Nothing |
-| `GitHubShared` | A topic names another subscription | Commit with the claim's trailers. Never delete. On a removal, take this subscription's topic off and leave the repository |
-| `GitHubOwn` | The commit names this claim's holder, or its subscription. With no commit, the topics name both | Write and delete |
-| `GitHubTopicOnly` | The commit names another subscription, and a topic names this one | Commit with the claim's trailers. Ask a person before a delete, who may have removed the other subscription's topic by hand |
-| `GitHubUnmarked` | Nobody is named, such as on a repository a person made. Or there is no commit and only one of this claim's two topics, which a person can add by mistake | Your block decides whether to take it. Delete it only on other proof |
-
-A commit takes the repository over, so ask before you write. After a claim
-commits its trailers to a `GitHubTopicOnly` or `GitHubUnmarked` repository, the
-answer is `GitHubOwn`. A `GitHubShared` one stays shared while the other
-subscription's topic is there. If that subscription has another holder, it gets
-`GitHubOthers` once the commit names this one, and a person decides what
-happens to the repository.
-
-Pass an empty message when the repository holds no commit your block made. When
-your block stopped reading the list before it found one, call
-`claim.OwnershipByTopics(topics)` instead. It reads the table as if there were
-no commit, except that it answers `GitHubUntold` when no topic names anyone or
-the claim has no holder. Then nothing is safe until a person says whose the
-repository is, because the commit you did not reach may name another holder.
-
-A request without a holder makes a claim without one:
-
-- When the commit names its subscription and a holder, the claim is judged as
-  that holder's.
-- When the commit names its subscription and no holder, the subscription alone
-  decides, and a holder's topic makes the answer `GitHubContradictory`.
-- Otherwise a holder's topic makes the repository another's.
-
-Such a request can keep the holder on the repository when it commits again. Set
-the claim's `HolderID` to the one `observe.GitHubTrailers(message)` reads, but
-only after the answer was `GitHubOwn` or `GitHubShared`. Set before you ask, it
-would make another holder's repository read as this claim's.
+When no commit of its subscription names a holder, the claim stays without one.
+Its marks name the subscription alone, and a holder's topic on the repository
+always counts as another's.
