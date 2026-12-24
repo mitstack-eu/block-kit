@@ -109,6 +109,48 @@ func TestRun_FailsOnAnUntrackedFileThatPolls(t *testing.T) {
 	}
 }
 
+func TestRun_LeavesOutOnlyAFileGitattributesMarksVendoredAndNamesItWithItsMatchingLines(t *testing.T) {
+	const name = `charts/a "new" chart.yaml`
+	for mark, leftOut := range map[string]bool{
+		"*.yaml linguist-vendored":                    true,
+		"*.yaml linguist-vendored=true":               true,
+		"*.yaml linguist-generated linguist-vendored": true,
+		"*.yaml linguist-generated":                   false,
+		"*.yaml linguist-vendored=false":              false,
+		"*.yaml -linguist-vendored":                   false,
+		"*.yaml text":                                 false,
+		"other.yaml linguist-vendored":                false,
+	} {
+		t.Run(mark, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{".gitattributes": mark + "\n", name: "a: |\n  " + shSleep + " 5\n  " + shSleep + " 6\n"})
+			commitAll(t, dir)
+
+			stdout, stderr, code := run("-base", base)
+
+			named := strings.Contains(stdout, name+": left out, since .gitattributes marks it vendored: 2 added lines sleep or poll\n")
+			if want := map[bool]int{true: 0, false: 1}[leftOut]; code != want || named != leftOut {
+				t.Errorf("exit %d, want %d, left out by name %v, want %v\nstdout:\n%s\nstderr:\n%s", code, want, named, leftOut, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestRun_StillFailsOnAHandWrittenFileBesideLeftOutOnes(t *testing.T) {
+	dir, base := repoAt(t, map[string]string{".gitattributes": "charts/** linguist-vendored\n"})
+	write(t, dir, map[string]string{"charts/quiet.yaml": "a: 1\n", "charts/waits.yaml": "a: |\n  " + shSleep + " 5\n", "scripts/wait.sh": shSleep + " 5\n"})
+
+	stdout, _, code := run("-base", base)
+
+	for _, want := range []string{"scripts/wait.sh:1: adds a shell sleep", "checkpolls: found 1 added line ",
+		"charts/waits.yaml: left out, since .gitattributes marks it vendored: 1 added line sleeps or polls\n",
+		"charts/quiet.yaml: left out, since .gitattributes marks it vendored: 0 added lines sleep or poll\n"} {
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Errorf("exit %d, want 1 with %q\n%s", code, want, stdout)
+		}
+	}
+}
+
 func TestRun_PassesAChangeThatAddsNoPollLine(t *testing.T) {
 	poll := "package x\n\n\t" + sleepCall + "time.Second)\nvar n = 1\n"
 	prose := strings.Join([]string{sleepCall, tickCall, tickerCall, interval, refetch, shSleep + " 10"}, "\n")
