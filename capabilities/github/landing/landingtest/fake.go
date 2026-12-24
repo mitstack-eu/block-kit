@@ -1055,7 +1055,11 @@ func (f *Fake) listCommits(start, perPage, path string) (int, any) {
 	out := []any{}
 	for ; sha != "" && len(out) < n; sha = f.commits[sha].parent {
 		if path == "" || f.changed(sha, path) {
-			out = append(out, map[string]any{"sha": sha, "commit": map[string]any{"message": f.messages[sha]}})
+			parents := []any{}
+			if parent := f.commits[sha].parent; parent != "" {
+				parents = append(parents, map[string]any{"sha": parent})
+			}
+			out = append(out, map[string]any{"sha": sha, "parents": parents, "commit": map[string]any{"message": f.messages[sha]}})
 		}
 	}
 	return http.StatusOK, out

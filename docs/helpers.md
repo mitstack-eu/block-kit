@@ -4652,6 +4652,45 @@ The search has these limits:
   its files is another block's. Called with an empty `Prior` after that commit,
   it records the files as not created.
 
+### When your block commits the files itself
+
+A block that makes its own commit, or lands its files through a pull request of
+its own, can ask the same question with `landing.ReadBack`. Close the message of
+that commit with `observe.GitHubSubscriptionTrailer(d.SubscriptionID)`. A squash
+merge can write the pull request's description into the commit, so close the
+description with the same line. When a subscribe arrives with no record and main
+already holds the file, read the record back:
+
+```go
+prior, err := landing.ReadBack(ctx, client, landing.Landing{
+	Repository:   "acme/weather",
+	Subscription: d.SubscriptionID,
+	Resource:     "starter",
+}, "main", "Dockerfile")
+```
+
+`ReadBack` changes nothing. It returns a `landing.Record` of the paths you name
+that a commit of this subscription created on that branch, each at the blob hash
+the subscription's newest commit gave it. You can pass that record as `Prior`. A
+path is left out when the app had it before, when somebody else added it, or
+when this subscription's newest commit to it deleted it.
+
+A commit is this subscription's when its trailers name the subscription. When it
+also carries a `Mitstack-Landing` line, that line decides which files it created,
+and a line for another resource is passed over. A commit without one created the
+file when the commit before it did not hold the file.
+
+A failed read is an error and never an empty record. A history with no commit in
+it is an error too, so call `ReadBack` only for paths the branch holds.
+
+`ReadBack` has these limits:
+
+- It reads the newest 100 commits of each path, as `Land` does.
+- A commit without a `Mitstack-Landing` line does not name its resource. When two
+  resources of one subscription commit the same path, each of them gets it back.
+- It does not notice that somebody else deleted the file and added it again after
+  this subscription created it. The file still counts as created.
+
 ## Withdrawing a file an upgrade drops
 
 A block's new version may stop landing a file its old version landed, such as
