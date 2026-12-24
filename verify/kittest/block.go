@@ -80,6 +80,16 @@ type Block struct {
 	UnboundRefusals map[string]string
 	// Fresh builds the Config and Provider over a new fake, serving the same manifest, which each run takes so no run sees what an earlier one left; a manifest with a requirement carrying when needs it.
 	Fresh func() (handler.Config, Provider)
+	// Overlap also sends one subscribe to two instances at once, each time over a new fake from Fresh, which must then be safe for concurrent use; leave it unset only when calls for one subscription reach the block one at a time.
+	Overlap bool
+}
+
+func (in Block) fresh(label string) (Block, error) {
+	in.Config, in.Provider = in.Fresh()
+	if in.Provider == nil {
+		return in, fmt.Errorf("kittest.Block.Fresh built a run%s a nil Provider", label)
+	}
+	return in, nil
 }
 
 const (
@@ -93,47 +103,61 @@ const (
 	guardEmptyID     = "empty-identity-unsubscribe"
 	guardUnbound     = "unbound-refusal"
 	guardConditional = "conditional-requirement"
+	guardRepeat      = "repeated-subscribe"
+	guardOverlap     = "overlapping-subscribe"
 )
 
-// CheckBlock serves the block through handler.New from its Config, as the engine reaches it, and returns one problem per violation.
+// CheckBlock serves the block through handler.New from its Config, as the engine reaches it, and returns one problem per violation; its two instances share the test's process and the Config, so state a block keeps in memory looks shared between them and goes unseen.
 func CheckBlock(in Block) []string {
-	problems, _ := checkBlock(in)
-	return problems
+	return checkBlock(in).problems
 }
 
 // AssertBlock runs CheckBlock, logs which guards ran, and fails tb with one error per problem.
 func AssertBlock(tb testing.TB, in Block) {
 	tb.Helper()
-	problems, ran := checkBlock(in)
-	tb.Logf("kittest.AssertBlock guards ran: %s", strings.Join(ran, ", "))
-	for _, p := range problems {
+	report := checkBlock(in)
+	tb.Logf("kittest.AssertBlock guards ran: %s", strings.Join(report.ran, ", "))
+	if !in.Overlap {
+		tb.Logf("kittest.AssertBlock guard not run: %s, since kittest.Block.Overlap is unset, so nothing here proves this block against two subscribes at once", guardOverlap)
+	}
+	for _, note := range report.notes {
+		tb.Logf("kittest.AssertBlock: %s", note)
+	}
+	for _, p := range report.problems {
 		tb.Error(p)
 	}
 }
 
-func checkBlock(in Block) ([]string, []string) {
+type blockReport struct {
+	problems, ran []string
+	// notes holds what the check allows and a reader should still see.
+	notes []string
+}
+
+func checkBlock(in Block) blockReport {
 	spec, problems := blockSpec(in)
 	if len(problems) > 0 {
-		return problems, nil
+		return blockReport{problems: problems}
 	}
 	if problems := unservedKitTypes(in, spec); len(problems) > 0 {
-		return problems, []string{guardKitObserver}
+		return blockReport{problems: problems, ran: []string{guardKitObserver}}
 	}
 	server, err := newBlockServer(in.Config)
 	if err != nil {
-		return []string{err.Error()}, nil
+		return blockReport{problems: []string{err.Error()}}
 	}
 	ran := map[string]bool{}
+	var notes []string
 	problems = append(problems, ownObservers(in, spec, ran)...)
-	for _, run := range blockRuns(spec, in) {
+	runs := blockRuns(spec, in)
+	for _, run := range runs {
 		runIn, runServer := in, server
 		if in.Fresh != nil {
-			runIn.Config, runIn.Provider = in.Fresh()
-			if runIn.Provider == nil {
-				return append(problems, "kittest.Block.Fresh built a run"+run.label+" a nil Provider"), nil
+			if runIn, err = in.fresh(run.label); err != nil {
+				return blockReport{problems: append(problems, err.Error())}
 			}
 			if runServer, err = newBlockServer(runIn.Config); err != nil {
-				return append(problems, fmt.Sprintf("kittest.Block.Fresh built a run%s a Config handler.New does not serve: %v", run.label, err)), nil
+				return blockReport{problems: append(problems, fmt.Sprintf("kittest.Block.Fresh built a run%s a Config handler.New does not serve: %v", run.label, err))}
 			}
 		}
 		c := &blockCheck{in: runIn, spec: spec, server: runServer, label: run.label, desired: run.desired, types: run.types, inputs: run.inputs, ran: ran}
@@ -145,15 +169,19 @@ func checkBlock(in Block) ([]string, []string) {
 		} else {
 			c.run()
 		}
-		problems = append(problems, c.problems...)
+		problems, notes = append(problems, c.problems...), append(notes, c.notes...)
+	}
+	if in.Overlap {
+		ran[guardOverlap] = true
+		problems = append(problems, overlapProblems(in, runs[0], spec)...)
 	}
 	var names []string
-	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID, guardUnbound, guardConditional} {
+	for _, g := range []string{guardTagging, guardProvider, guardReplacement, guardAbsence, guardOutputs, guardKitObserver, guardProbeReads, guardEmptyID, guardUnbound, guardConditional, guardRepeat, guardOverlap} {
 		if ran[g] {
 			names = append(names, g)
 		}
 	}
-	return problems, names
+	return blockReport{problems: problems, ran: names, notes: notes}
 }
 
 func blockSpec(in Block) (contract.ManifestSpec, []string) {
@@ -175,6 +203,9 @@ func blockSpec(in Block) (contract.ManifestSpec, []string) {
 		problems = append(problems, "Desired needs a SubscriptionID, a BlockID and an OrgID, which every request the engine sends carries")
 	}
 	if in.Fresh == nil {
+		if in.Overlap {
+			problems = append(problems, "kittest.Block.Fresh is nil, but Overlap is set, and each pair of subscribes sent at once needs a new fake")
+		}
 		for _, q := range m.Block.Spec.Requires {
 			if q.When != nil {
 				problems = append(problems, fmt.Sprintf("kittest.Block.Fresh is nil, but requires.%s carries when, so its runs at different values of %s would share one fake and each would see what the last left", q.Reference(), q.When.Input))
@@ -480,6 +511,7 @@ type blockCheck struct {
 	inputs   map[string]string
 	ran      map[string]bool
 	problems []string
+	notes    []string
 	kept     map[string][]contract.Kept
 	// failedCauses holds each resource and unhealthy cause already failed, so a cause every answer repeats fails once.
 	failedCauses map[[2]string]bool
@@ -495,7 +527,9 @@ type blockCheck struct {
 	afterRestore bool
 	// snapshotting, while the replacement drill settles a snapshot, names the unit every send carries and keeps the first send's createdAt, which each resend carries as settlesAt.
 	snapshotting *unitSend
-	reported     map[string]bool
+	// resendsFailures sends a call answered 5xx again within the settle budget, as the engine does.
+	resendsFailures bool
+	reported        map[string]bool
 }
 
 type unitSend struct {
@@ -538,8 +572,15 @@ func (c *blockCheck) resourceProblem(name, format string, args ...any) {
 }
 
 func (c *blockCheck) run() {
+	asked := c.desired.RecordedResources
 	resp, ok := c.converge("subscribe")
 	if !ok {
+		return
+	}
+	found := len(c.problems)
+	c.requiredOutputs(resp, "subscribe")
+	firstComplete := len(c.problems) == found
+	if resp, ok = c.repeatOnSecondInstance(asked); !ok {
 		return
 	}
 	for _, name := range unitNames(c.included(), c.desired.RecordedResources) {
@@ -547,7 +588,9 @@ func (c *blockCheck) run() {
 			c.resourceProblem(name, "observed present after subscribe with no identity, so the check cannot lose it from the provider; report each resource's identity through handler.ResourceReporter or the Observation its observer returns")
 		}
 	}
-	c.requiredOutputs(resp, "subscribe")
+	if firstComplete {
+		c.requiredOutputs(resp, "subscribe")
+	}
 	c.commitContributions(resp)
 	c.taggedMatchDeclared()
 	c.probeReads()
@@ -822,8 +865,13 @@ func (c *blockCheck) converge(operation string) (contract.Response, bool) {
 	for {
 		d := c.desired
 		d.RecordedResources = recorded
-		_, resp, ok := c.settleOK(call, d)
-		if !ok {
+		status, resp, err := c.settleSend(call, d)
+		if c.resendsFailures && err == nil && status >= http.StatusInternalServerError && time.Now().Before(deadline) {
+			recorded = c.recordReported(recorded, resp)
+			time.Sleep(settlePause)
+			continue
+		}
+		if _, _, ok := c.answeredOK(call, status, resp, err); !ok {
 			return resp, false
 		}
 		recorded = c.recordReported(recorded, resp)
@@ -1017,12 +1065,11 @@ func (c *blockCheck) problemOnce(format string, args ...any) {
 	}
 }
 
-func (c *blockCheck) settleOK(call string, d contract.Desired) (int, contract.Response, bool) {
-	if call != "validate" {
-		return c.sendOK(call, d)
+func (c *blockCheck) settleSend(call string, d contract.Desired) (int, contract.Response, error) {
+	if call == "validate" {
+		return c.server.settle(d)
 	}
-	status, resp, err := c.server.settle(d)
-	return c.answeredOK(call, status, resp, err)
+	return c.send(call, d)
 }
 
 func (c *blockCheck) answeredOK(operation string, status int, resp contract.Response, err error) (int, contract.Response, bool) {
