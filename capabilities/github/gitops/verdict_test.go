@@ -329,6 +329,18 @@ func TestCheck_ReturnsTheNodeReportsError(t *testing.T) {
 	}
 }
 
+func TestCheck_AFailedWalkIsAnErrorAndNoVerdict(t *testing.T) {
+	h := newHome(t)
+	d := h.deployment()
+	d.Repository = failingChanged{h.repo}
+
+	out, err := gitops.Check(context.Background(), d, h.own)
+
+	if err == nil || out.Verdict != gitops.VerdictPending {
+		t.Errorf("Check on an unreadable history = %+v, %v; want an error and a pending verdict", out, err)
+	}
+}
+
 func TestCheck_ANotificationAtAnAncestorOrNoneLeavesTheVerdictToTheNodeReport(t *testing.T) {
 	runVerdicts(t, []verdictCase{
 		{"a Degraded notification at an ancestor, sent before the commit landed, leaves Synced and Healthy objects to succeed, naming it", func(_ *testing.T, h *home) {

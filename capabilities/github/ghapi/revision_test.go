@@ -504,6 +504,7 @@ func TestLastCommitChanging_AsksForTheOneNewestCommitThatChangedAPath(t *testing
 		{name: "it returns the commit GitHub lists", routes: answer(200, `[{"sha":"`+shaParent+`"}]`), call: last("apps/a b.yaml"), want: shaParent, requests: []string{list}},
 		{name: "it is empty when no commit changed the path", routes: answer(200, `[]`), call: last("apps/a b.yaml"), want: "", requests: []string{list}},
 		{name: "it fails on a listed commit that is no full SHA", routes: answer(200, `[{"sha":"main"}]`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "main", requests: []string{list}},
+		{name: "it fails on an answer that is no list", routes: answer(200, `null`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "no list", requests: []string{list}},
 		{name: "it fails on an unknown revision", routes: answer(404, `{"message":"Not Found for {auth}"}`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "404", requests: []string{list}},
 		{name: "it refuses an empty path, which GitHub would answer with every commit", call: last(""), want: "", err: errAny, errHas: "invalid repository path"},
 	})
