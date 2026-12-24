@@ -257,16 +257,11 @@ The guards have limits you should know:
   requirement lists, though the other guards also run with other inputs and
   types. It proves nothing about two upgrades or two unsubscribes at once.
 
-A block that lands files with `landing.Land`, or records them with
-`landing.Offer`, fails `repeated-subscribe`, and that failure is real. Both mark
-a file as created by the block only when main lacked it or the `Prior` field of
-the `landing.Landing` you pass says so. `Prior` is a `landing.Record`, which
-lists each file's path and blob hash and whether the block created it. With no
-record of the first landing, the second one reports the files as not created,
-and an unsubscribe under that record leaves them on main. The check then reports
-the resource as observed absent, or its identity as changed. The `landing`
-package cannot recognise the block's own earlier landing, and the fix belongs in
-that package and not in each block.
+A block that lands files with `landing.Land` passes `repeated-subscribe` when
+its landing names a `Subscription` and a `Resource`, as
+[Landing again when the first answer was lost](helpers.md#landing-again-when-the-first-answer-was-lost)
+explains. Without them the second instance records the files as not created, and
+the guard fails the block.
 
 ## Proving a block that lands files
 

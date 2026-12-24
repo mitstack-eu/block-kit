@@ -4385,14 +4385,16 @@ changed since, and keeps the rest. Here main is the repository's `main`
 branch, and a landing is one commit of the block's files onto it.
 
 `landing.Land(ctx, client, l)` takes a `*ghapi.Client` and a `landing.Landing`
-of `Repository`, `Message`, `Files` (each path and its content) and `Prior`.
-It commits the files straight onto main in one commit and returns a
-`landing.Record`. For each path the record holds the git blob hash of what was
-written and `created`, which is true only when main lacked the path before the
-block's first landing. Pass the record of an earlier landing as `Prior`, so a
-path the block created stays recorded created. `Record.Identity()` turns the
-record into the identity of the resource that landed the files, with the files
-as one JSON list:
+of `Repository`, `Message`, `Files` (each path and its content), `Prior`,
+`Subscription` and `Resource`. It commits the files straight onto main in one
+commit and returns a `landing.Record`. For each path the record holds the git
+blob hash of what was written and `created`, which is true only when main
+lacked the path before the block's first landing. Pass the record of an earlier
+landing as `Prior`, so a path the block created stays recorded created, and
+[set the other two](#landing-again-when-the-first-answer-was-lost) for the case
+that no record reached you. `Record.Identity()` turns the record into the
+identity of the resource that landed the files, with the files as one JSON
+list:
 
 ```json
 {"repository": "acme/weather",
@@ -4525,6 +4527,45 @@ When the handler observes it after an unsubscribe's delete, where
 repository proven deleted reads absent either way, and an unreadable one reads
 unknown.
 
+## Landing again when the first answer was lost
+
+The answer to a subscribe can get lost after the block has committed its files.
+The platform then sends the subscribe again with no record, perhaps to another
+instance of the block. Main already holds the files, so from main alone they
+look like files the app had before, and an unsubscribe would leave them there.
+
+Set `Subscription` to `d.SubscriptionID` and `Resource` to the resource's name
+in the manifest, both or neither. `Land` then ends its commit message with two
+lines that name them and list each file the landing created with its blob hash.
+For the resource `starter` they look like this:
+
+```text
+Mitstack-Subscription: sub_0a1b2c3d4e5f
+Mitstack-Landing: {"resource":"starter","created":{"Dockerfile":"c901703072104919a085c3bba881ebf634c4728c"}}
+```
+
+When `Prior` is empty, `Land` asks GitHub for the commits that changed each
+listed file main already holds, one request per file, and looks for the newest
+one its own subscription and resource made:
+
+| What `Land` finds | What it does |
+|---|---|
+| Its own commit created the file, and main still holds what it wrote | Records the file as created, and commits new content when `Files` has any |
+| Its own commit created the file, and main now holds something else | Leaves main's content alone, and records the file as created at the blob it had written. An unsubscribe then keeps the file and names it in `Kept` |
+| No commit of its own, or one that did not create the file | Records the file as not created, and commits the content in `Files` over it, as a first landing does |
+| A failed read, or a `Mitstack-Landing` line it cannot decode | Returns an error and commits nothing |
+
+The search has these limits:
+
+- `Land` reads the newest 100 commits of a file. After 100 later changes to it,
+  it no longer finds its own.
+- It searches only when `Prior` is empty. When an upgrade adds a file and that
+  answer is lost, the next call carries the record from before the upgrade, and
+  the file is recorded as not created.
+- `Offer` ignores both fields, because the commit that lands its files is
+  another block's. Called with an empty `Prior` after that commit, it records
+  the files as not created.
+
 ## Withdrawing a file an upgrade drops
 
 A block's new version may stop landing a file its old version landed, such as
@@ -4554,7 +4595,10 @@ if recorded, ok := d.RecordedResources["build-files"]; ok {
 		return nil, err
 	}
 }
-l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+l := landing.Landing{
+	Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior,
+	Subscription: d.SubscriptionID, Resource: "build-files",
+}
 record, err := landing.Land(ctx, client, l)
 if err != nil {
 	return nil, err
