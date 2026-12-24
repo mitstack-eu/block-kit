@@ -334,7 +334,7 @@ the removal the same way, handing `Deploy` each rendered path with no content.
 Paths already gone commit nothing. `Deploy` then asks the repository which
 commit last changed each of the block's files:
 
-- When no commit ever changed one of them, the removal has nothing to remove,
+- When no commit ever changed any of them, the removal has nothing to remove,
   and `Deploy` returns a succeeded verdict at once.
 - When a commit did, `Deploy` waits for the verdict on the newest such commit,
   which succeeds once none of the objects it removed is still applied.
@@ -342,7 +342,8 @@ commit last changed each of the block's files:
 A `Repository` with [no `History`](#a-repository-with-no-history) reads back
 at most 50 commits instead. When none of them changed the files and the history
 goes on past them, `Deploy` cannot tell whether an older commit held them. The
-verdict then stays pending until the context ends.
+verdict then stays pending until the context ends, and `Deploy` returns the
+context's error.
 
 ## Reverting a failed deploy
 
@@ -433,11 +434,12 @@ With a `GitHubRepository`, `Check` works however many commits other blocks
 landed since. That repository is also a `gitops.History`, which asks GitHub two
 things:
 
-- `LastChange` asks for the newest commit up to a revision that changed one
-  path. `Check` compares that commit at the block's own commit and at the later
-  revision, so it still names a commit whose change a later one took back. When
-  GitHub lists no commit for the path at the later revision, as after a merge
-  that dropped the file, `Check` names that revision.
+- `LastChange` asks which commit last changed a path, counting back from a
+  revision. `Check` asks it once from the block's own commit and once from the
+  later revision. When the two answers differ, the file changed in between and
+  the verdict is pending, even if a later commit took the change back. `Detail`
+  names the later answer, or the later revision itself when GitHub lists no
+  commit there, as can happen after a merge that dropped the file.
 - `Holds` asks whether a revision is a commit or a later one. It reads only how
   the two stand to each other. GitHub's comparison also lists changed files, but
   it stops at 300 of them, so the kit never decides anything by that list.
@@ -446,18 +448,20 @@ One `Check` therefore makes a number of requests that depends on how many paths
 the block has and never on the distance. `CommitManifests` finds the block's own
 last commit the same way when nothing differs. The function `LastChanged` gives
 you that commit for all the block's paths together, from any revision, such as
-when an observe has no recorded commit and must name the one head still holds. When no commit up to the revision changed
-the paths, both answer the revision itself. The code is in
+when an observe has no recorded commit and must name the one head still holds.
+When no commit up to the revision changed the paths, `CommitManifests` and
+`LastChanged` answer the revision itself. The code is in
 `capabilities/github/gitops/history.go`.
 
 ### A repository with no `History`
 
-`History` is optional, so a `Repository` of your own needs only the four methods
-of the `Repository` interface. For one without `History`, such as
+`History` is optional, so a `Repository` of your own needs only `Head`,
+`ReadFile`, `Commit` and `Changed`. For one without `History`, such as
 `gitopstest.Repository`, the kit walks back one commit at a time through
-`Repository.Changed`, and at most 50 commits. When the block's own commit lies
-further back, `Check` stays pending on a later revision and says it does not
-hold that commit. `Revert` refuses a failed revision that far behind head.
+`Changed`, and at most 50 commits. The walk is a supported fallback with a
+limit. When the block's own commit lies further back, `Check` stays pending on a
+later revision, because the walk stopped before it found the commit. `Revert`
+refuses a failed revision that far behind head.
 
 A type that embeds the `gitops.Repository` interface hides the `History` of the
 repository inside it. Embed `*gitops.GitHubRepository`, or add both methods, to
