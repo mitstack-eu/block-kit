@@ -640,8 +640,35 @@ checkpolls: found 1 added line holding a fixed sleep or a polling interval. A wa
 ```
 
 The check judges only the lines a change adds, so it takes no flag but
-`-base` and reads no list of paths or lines to skip. A poll the base already
-holds passes until a change rewrites its line.
+`-base`. A poll the base already holds passes until a change rewrites its line.
+
+It leaves out a file taken from an outside package, copied or rendered from
+that package's pinned release, such as the manifests of another project's Helm
+chart. Its waits are that project's, and an edit to one would be lost at the
+next copy or render. The repository marks the file in its `.gitattributes` with
+`linguist-vendored`, an attribute GitHub reads too:
+
+```text
+charts/cache.yaml linguist-vendored
+```
+
+The run then names every marked file the change adds lines to, with the number
+of those lines it would have failed:
+
+```text
+charts/cache.yaml: left out, since .gitattributes marks it vendored: 14 added lines sleep or poll
+```
+
+A file your own tools generate is no such file. `linguist-generated` alone
+changes nothing, so the check still judges it, since its waits are your own and
+its generator is the place to remove them.
+
+A file may carry the mark only where the repository's CI proves that it equals
+a fresh copy or render of its pinned release. That proof is what keeps a
+hand-written wait out of the file. The check cannot see whether CI holds such a
+proof, and a pull request can add a mark for its own file. So the reviewer of a
+new mark confirms the proof and names the CI step that holds it, and refuses
+the mark where there is none.
 
 It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's

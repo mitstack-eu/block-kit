@@ -6,8 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
+
+	"github.com/mitstack-eu/block-kit/cmd/internal/gitdiff"
 )
 
 const usage = `Usage: checkpolls -base REV
@@ -29,6 +33,12 @@ Only added lines are judged, so a poll the base already holds passes until a
 change rewrites its line. A line that opens with a comment marker, // or a
 shell #, runs nothing and is not judged. A quoted string that opens with sleep
 and a number is judged as a command, so word a message another way.
+
+A file .gitattributes marks linguist-vendored is left out, and the run names it
+with the number of lines it would have failed. The mark is for a file taken
+from an outside package, copied or rendered from its pinned release. The
+repository's CI proves the file equals a fresh copy or render. The reviewer of
+a new mark confirms that and names the CI step.
 
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against
@@ -68,30 +78,61 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "checkpolls: -base is required")
 		return 2
 	}
-	lines, err := addedLines(*base)
+	lines, leftOut, err := read(*base)
 	if err != nil {
 		fmt.Fprintln(stderr, "checkpolls:", err)
 		return 2
 	}
-	return report(stdout, lines)
+	return report(stdout, lines, leftOut)
 }
 
-func report(stdout io.Writer, lines []addedLine) int {
-	files := map[string]bool{}
-	found := 0
+func read(base string) (lines []addedLine, leftOut map[string]bool, err error) {
+	top, err := gitdiff.Run(".", "", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, nil, err
+	}
+	top = strings.TrimSpace(top)
+	if lines, err = addedLines(top, base); err != nil {
+		return nil, nil, err
+	}
+	leftOut, err = vendored(top, lines)
+	return lines, leftOut, err
+}
+
+func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
+	files, unjudged := map[string]bool{}, map[string]int{}
+	judged, found := 0, 0
 	for _, l := range lines {
+		f, ok := match(l)
+		if leftOut[l.path] {
+			n := unjudged[l.path]
+			if ok {
+				n++
+			}
+			unjudged[l.path] = n // a file without a matching line is named too
+			continue
+		}
+		judged++
 		files[l.path] = true
-		if f, ok := match(l); ok {
+		if ok {
 			fmt.Fprintf(stdout, "%s:%d: adds %s: %s\n", l.path, l.number, f.label, strings.TrimSpace(l.text))
 			found++
 		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(unjudged)) {
+		verbs := "sleep or poll"
+		if unjudged[path] == 1 {
+			verbs = "sleeps or polls"
+		}
+		fmt.Fprintf(stdout, "%s: left out, since .gitattributes marks it vendored: %d added %s %s\n",
+			path, unjudged[path], plural(unjudged[path], "line"), verbs)
 	}
 	if found > 0 {
 		fmt.Fprintf(stdout, "checkpolls: found %d added %s holding a fixed sleep or a polling interval. %s\n", found, plural(found, "line"), advice)
 		return 1
 	}
 	fmt.Fprintf(stdout, "checkpolls: judged %d added %s in %d %s, and none sleeps or polls on a timer\n",
-		len(lines), plural(len(lines), "line"), len(files), plural(len(files), "file"))
+		judged, plural(judged, "line"), len(files), plural(len(files), "file"))
 	return 0
 }
 

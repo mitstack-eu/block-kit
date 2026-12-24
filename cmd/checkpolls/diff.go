@@ -17,12 +17,7 @@ type addedLine struct {
 }
 
 // addedLines returns every line the working tree adds over base, with each untracked file's lines among them, so a change is judged before it is committed too.
-func addedLines(base string) ([]addedLine, error) {
-	top, err := gitdiff.Run(".", "", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return nil, err
-	}
-	top = strings.TrimSpace(top)
+func addedLines(top, base string) ([]addedLine, error) {
 	if _, err := gitdiff.Run(top, "", "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
 		return nil, fmt.Errorf("-base %q is not a commit", base)
 	}
@@ -50,6 +45,26 @@ func addedLines(base string) ([]addedLine, error) {
 		}
 	}
 	return lines, nil
+}
+
+// vendored holds each file of lines that .gitattributes marks as taken from an outside package, with the attribute GitHub reads for such a file.
+func vendored(top string, lines []addedLine) (map[string]bool, error) {
+	var files []string
+	for _, l := range lines {
+		files = append(files, l.path)
+	}
+	slices.Sort(files)
+	out, err := gitdiff.Run(top, strings.Join(slices.Compact(files), "\x00"), "check-attr", "--stdin", "-z", "linguist-vendored")
+	if err != nil {
+		return nil, err
+	}
+	marked := map[string]bool{}
+	for answer := range slices.Chunk(gitdiff.SplitZ(out), 3) { // the file, the attribute and its value
+		if value := answer[2]; value == "set" || value == "true" {
+			marked[answer[0]] = true
+		}
+	}
+	return marked, nil
 }
 
 // parsePatch reads a zero-context patch, counting each hunk's lines from its header so an added line that starts with +++ is never taken for a file header.
