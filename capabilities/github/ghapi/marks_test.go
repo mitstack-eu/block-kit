@@ -85,6 +85,7 @@ func TestReadMarks_AFailedReadIsAnErrorAndNeverAnOwnership(t *testing.T) {
 	runAPICases(t, []apiCase{
 		{name: "the topics", routes: map[string][]reply{get(topicsPath): badGateway}, call: readMarks, want: ghapi.Marks{}, err: errAny, errHas: "topics", retryable: true, requests: []string{get(topicsPath)}},
 		{name: "the commits", routes: map[string][]reply{get(topicsPath): topicsAnswer(firstClaim.Topics()...), onMain: badGateway}, call: readMarks, want: ghapi.Marks{}, err: errAny, errHas: "commit", retryable: true, requests: []string{get(topicsPath), onMain}},
+		{name: "commits GitHub refuses to show", routes: map[string][]reply{get(topicsPath): topicsAnswer(firstClaim.Topics()...), onMain: {{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`}}}, call: readMarks, want: ghapi.Marks{}, err: errAny, errHas: "commit", refused: true, requests: []string{get(topicsPath), onMain}},
 		{name: "a repository that is gone", call: readMarks, want: ghapi.Marks{}, err: ghapi.ErrRepoNotFound, requests: []string{get(topicsPath)}},
 	})
 }
