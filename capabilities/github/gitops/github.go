@@ -120,3 +120,27 @@ func (r *GitHubRepository) Changed(ctx context.Context, revision string) (string
 	})
 	return got.parent, slices.Clone(got.paths), err
 }
+
+// historyRead keys what a revision's history answers of a path or a commit, which never changes.
+type historyRead struct{ base, repo, revision, path, commit string }
+
+// Revision must be a full lowercase hex SHA, and a request asks for each path at a revision once.
+func (r *GitHubRepository) LastChange(ctx context.Context, revision, path string) (string, error) {
+	return reqcache.Immutable(ctx, historyRead{base: r.Client.Base, repo: r.Repo, revision: revision, path: path}, func() (string, error) {
+		return r.Client.LastCommitChanging(ctx, r.Repo, revision, path)
+	})
+}
+
+// A revision that is no commit SHA, as a chart's version, holds no commit, and one GitHub does not know is asked for again, since it may be a commit still on its way.
+func (r *GitHubRepository) Holds(ctx context.Context, revision, commit string) (bool, error) {
+	if ghapi.CheckRevision(revision) != nil {
+		return false, nil
+	}
+	held, err := reqcache.Immutable(ctx, historyRead{base: r.Client.Base, repo: r.Repo, revision: revision, commit: commit}, func() (bool, error) {
+		return r.Client.HoldsCommit(ctx, r.Repo, revision, commit)
+	})
+	if errors.Is(err, ghapi.ErrRevisionNotFound) {
+		return false, nil
+	}
+	return held, err
+}

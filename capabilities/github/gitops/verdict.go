@@ -46,15 +46,11 @@ func Check(ctx context.Context, d Deployment, revision string) (Outcome, error) 
 	if err := d.complete(revision); err != nil {
 		return pending, err
 	}
-	head, err := d.Repository.Head(ctx)
-	if err != nil {
-		return pending, fmt.Errorf("gitops: reading head: %w", err)
-	}
-	line, err := walkLineage(ctx, d.Repository, head, revision, d.Paths)
+	line, err := lineageOf(ctx, d.Repository, revision, d.Paths)
 	if err != nil {
 		return pending, err
 	}
-	j := judgement{d: d, line: line, own: line.ownRevision(revision)}
+	j := judgement{d: d, line: line, own: line.own}
 	if j.notice, err = j.readNotice(ctx, revision); err != nil {
 		return Outcome{Verdict: VerdictPending, Revision: j.own}, err
 	}
@@ -106,11 +102,9 @@ func (j judgement) readNotice(ctx context.Context, revision string) (notice, err
 		return notice{}, err
 	}
 	out := notice{n: n, found: true}
-	if i := j.line.at(n.Revision); i >= 0 {
-		out.moved, out.path = j.line.changedAfterOwn(i)
-		out.holds = out.moved == ""
-	}
-	return out, nil
+	s, err := j.line.standing(ctx, n.Revision)
+	out.moved, out.path, out.holds = s.moved, s.path, s.after && s.moved == ""
+	return out, err
 }
 
 func (n notice) failedSync() bool {
@@ -143,9 +137,9 @@ func (j judgement) fromReport(ctx context.Context) (Outcome, error) {
 		out.Detail = fmt.Sprintf("cluster subscription %s: %s", j.d.Cluster, why)
 		return out, nil
 	}
-	if why = j.counts(app); why != "" {
+	if why, err = j.counts(ctx, app); why != "" || err != nil {
 		out.Detail = why
-		return out, nil
+		return out, err
 	}
 	out.Judged = app.Revision
 	out.Verdict, why, err = j.judgeObjects(ctx, app)
@@ -154,20 +148,24 @@ func (j judgement) fromReport(ctx context.Context) (Outcome, error) {
 }
 
 // counts says why the report's Application is no view of the block's commit, "" when it is one.
-func (j judgement) counts(app observe.Application) string {
+func (j judgement) counts(ctx context.Context, app observe.Application) (string, error) {
 	switch {
 	case app.RevisionUnread:
-		return fmt.Sprintf("the newest node report carries no revision of Argo CD Application %s, as a report of an earlier talos-cluster-kit release does", j.d.Application)
+		return fmt.Sprintf("the newest node report carries no revision of Argo CD Application %s, as a report of an earlier talos-cluster-kit release does", j.d.Application), nil
 	case app.Revision == "":
-		return fmt.Sprintf("the newest node report gives Argo CD Application %s no revision to judge, as it does before Argo CD's first comparison and for an Application with several sources", j.d.Application)
+		return fmt.Sprintf("the newest node report gives Argo CD Application %s no revision to judge, as it does before Argo CD's first comparison and for an Application with several sources", j.d.Application), nil
 	}
-	if why := j.line.holding(app.Revision, j.own); why != "" {
-		return fmt.Sprintf("the newest node report shows Argo CD Application %s at %s, %s", j.d.Application, app.Revision, why)
+	s, err := j.line.standing(ctx, app.Revision)
+	if err != nil {
+		return "", err
+	}
+	if why := s.unheld(j.own); why != "" {
+		return fmt.Sprintf("the newest node report shows Argo CD Application %s at %s, %s", j.d.Application, app.Revision, why), nil
 	}
 	if app.Objects == nil {
-		return fmt.Sprintf("the newest node report carries no list of the objects Argo CD Application %s applied, as a report cut to fit its size does", j.d.Application)
+		return fmt.Sprintf("the newest node report carries no list of the objects Argo CD Application %s applied, as a report cut to fit its size does", j.d.Application), nil
 	}
-	return ""
+	return "", nil
 }
 
 func (j judgement) judgeObjects(ctx context.Context, app observe.Application) (Verdict, string, error) {
