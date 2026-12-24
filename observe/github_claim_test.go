@@ -57,6 +57,7 @@ func TestGitHubClaim_OwnershipFollowsTheCommitAboveTheTopics(t *testing.T) {
 		{"this subscription's topic and no commit", firstClaim, []string{firstSubTopic}, "", observe.GitHubUnmarked},
 		{"this holder's topic and no commit", firstClaim, []string{firstHolderTopic}, "", observe.GitHubUnmarked},
 		{"no holder asks and the commit names its subscription", noHolder, []string{firstHolderTopic}, byFirst, observe.GitHubOwn},
+		{"no holder asks, and its commit names one and a topic another", noHolder, []string{firstHolderTopic, secondHolderTopic}, byFirst, observe.GitHubContradictory},
 		{"no holder asks and the commit names another's", noHolder, []string{firstSubTopic}, bySecond, observe.GitHubOthers},
 		{"no holder asks and nothing marks it", noHolder, nil, "", observe.GitHubUnmarked},
 		{"no holder asks and a topic names one", noHolder, []string{firstHolderTopic}, "", observe.GitHubOthers},
