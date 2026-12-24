@@ -4453,14 +4453,16 @@ changed since, and keeps the rest. Here main is the repository's `main`
 branch, and a landing is one commit of the block's files onto it.
 
 `landing.Land(ctx, client, l)` takes a `*ghapi.Client` and a `landing.Landing`
-of `Repository`, `Message`, `Files` (each path and its content) and `Prior`.
-It commits the files straight onto main in one commit and returns a
-`landing.Record`. For each path the record holds the git blob hash of what was
-written and `created`, which is true only when main lacked the path before the
-block's first landing. Pass the record of an earlier landing as `Prior`, so a
-path the block created stays recorded created. `Record.Identity()` turns the
-record into the identity of the resource that landed the files, with the files
-as one JSON list:
+of `Repository`, `Message`, `Files` (each path and its content), `Prior`,
+`Subscription` and `Resource`. It commits the files straight onto main in one
+commit and returns a `landing.Record`. For each path the record holds the git
+blob hash of what was written and `created`, which is true only when main
+lacked the path before the block's first landing. Pass the record of an earlier
+landing as `Prior`, so a path the block created stays recorded created. Set
+[`Subscription` and `Resource`](#landing-again-when-the-first-answer-was-lost)
+for the case that no record reached you. `Record.Identity()` turns the record into the
+identity of the resource that landed the files, with the files as one JSON
+list:
 
 ```json
 {"repository": "acme/weather",
@@ -4597,6 +4599,126 @@ When the handler observes it after an unsubscribe's delete, where
 repository proven deleted reads absent either way, and an unreadable one reads
 unknown.
 
+## Landing again when the first answer was lost
+
+The answer to a subscribe can get lost after the block has committed its files.
+The platform then sends the subscribe again with no record, perhaps to another
+instance of the block. Main already holds the files, so from main alone they
+look like files the app had before, and an unsubscribe would leave them there.
+
+Set two fields of the `landing.Landing`, both or neither. `Subscription` is
+`d.SubscriptionID`, where `d` is the `contract.Desired` the block was called
+with. `Resource` is the resource's name in the manifest. `Land` then marks its
+commit with two trailers, lines of the form `Name: value` that close a commit
+message. The first names the subscription. The second names the resource and
+lists, with its blob hash, each file the record holds as created, by this
+landing or by an earlier one. For the resource `starter` they look like this:
+
+```text
+Mitstack-Subscription: sub_0a1b2c3d4e5f
+Mitstack-Landing: {"resource":"starter","created":{"Dockerfile":"c901703072104919a085c3bba881ebf634c4728c"}}
+```
+
+Your `Message` may already close with trailers, such as those
+[`claim.Trailers()`](observe.md#mark-what-you-write) gives. `Land` then adds its
+own to that same paragraph and does not repeat the subscription's line, so the
+line that names the holder is still read. A last paragraph of `Co-authored-by:`
+lines alone stays last. When the trailers in `Message` name another
+subscription, `Land` returns an error and sends no request.
+
+When `Prior` is empty, `Land` asks GitHub for the commits that changed each
+listed file main already holds, one request per file, and looks for the newest
+one its own subscription and resource made:
+
+| What `Land` finds | What it does |
+|---|---|
+| Its own commit created the file, and main still holds what it wrote | Records the file as created, and commits the content in `Files` when it differs from main's |
+| Its own commit created the file, and main now holds something else | Leaves main's content alone, and records the file as created at the blob it had written. An unsubscribe then keeps the file and names it in `Kept` |
+| No commit of its own, or one that did not create the file | Records the file as not created, and commits the content in `Files` over it, as a first landing does |
+| A failed read, or a `Mitstack-Landing` line it cannot decode | Returns an error and commits nothing |
+
+The search has these limits:
+
+- `Land` reads the newest 100 commits of a file. After 100 later changes to it,
+  it no longer finds its own.
+- It compares content and not who wrote it. When somebody deletes the file and
+  adds it again with exactly the content the block landed, it counts as the
+  block's, and an unsubscribe removes it. A file that `Prior` records as created
+  also counts as the block's then, whoever added it.
+- It searches only when `Prior` is empty. When an upgrade adds a file and that
+  answer is lost, the next call carries the record from before the upgrade, and
+  the file is recorded as not created.
+- `Offer` ignores `Subscription` and `Resource`, because the commit that lands
+  its files is another block's. Called with an empty `Prior` after that commit,
+  it records the files as not created.
+
+### When your block commits the files itself
+
+A block that makes its own commit, or lands its files through a pull request of
+its own, can ask the same question with `landing.ReadBack`. Close the message of
+that commit with the line `observe.GitHubSubscriptionTrailer(d.SubscriptionID)`
+returns, `Mitstack-Subscription:` and the subscription's id. Close
+the pull request's description with the same line too. When your block merges the
+pull request directly, pass a `commit_message` that ends with it. A
+[merge queue](#where-main-has-a-merge-queue) takes no message and builds one from
+the repository's settings. A squash through it carries the line when the default
+squash message is the pull request's description. A commit without the line
+leaves `ReadBack` nothing to find.
+
+When a subscribe arrives with no record and main already holds the file, read
+the record back. `client` is the repository's `*ghapi.Client`:
+
+```go
+prior, err := landing.ReadBack(ctx, client, landing.Landing{
+	Repository:   "acme/weather",
+	Subscription: d.SubscriptionID,
+	Resource:     "starter",
+}, "main", "Dockerfile")
+```
+
+`ReadBack` changes nothing. It returns a
+[`landing.Record`](#removing-the-files-a-block-landed) of the paths you name that
+a commit of this subscription created on that branch, each at the blob hash the
+newest commit that counts for this resource gave it. A path is left out when no commit of this
+subscription created it, or when the subscription's newest commit to it deleted
+it.
+
+The record says what the block wrote, and the app may have changed a file since.
+Use it with care when you write or delete:
+
+- With that record as `Prior`, `Land` commits `Files` over whatever main holds,
+  the app's change included, and a later `landing.Remove` then deletes the file.
+  So ask `ReadBack` about every path in `Files` that main holds, and compare each
+  file on main, through `landing.BlobHash`, with its recorded blob hash. Here and
+  at every later landing, leave a path that differs from its hash in `Prior` out
+  of `Files`, and append its entry from `Prior.Files` to the `Files` of the record
+  `Land` returns. A later `landing.Remove` then keeps that file and names it as
+  changed. A `Land` that marks its commits needs no
+  `ReadBack`: with an empty `Prior` it keeps the app's change by itself.
+- `landing.Remove` keeps a file whose content differs from the record. A block
+  that deletes files itself compares the blob hashes first.
+
+A commit is this subscription's when its trailers name the subscription. When it
+also carries a `Mitstack-Landing` line, that line decides which files it created,
+and a line for another resource is passed over. A commit without one created the
+file when the commit before it did not hold the file.
+
+A failed read is an error and never an empty record. A history with no commit in
+it is an error too, so call `ReadBack` only for paths the branch holds.
+
+`ReadBack` has these limits:
+
+- It reads the newest 100 commits of each path, as `Land` does.
+- A commit without a `Mitstack-Landing` line does not name its resource. When two
+  resources of one subscription commit the same path, each of them gets it back.
+  A block that drops one of the two must not delete a path the other still
+  commits.
+- It does not notice that a person or another subscription deleted the file and
+  added it again after this subscription created it. The file still counts as
+  created, also when this subscription rewrote it afterwards.
+- A squash merge is one commit. What a person pushed to the pull request's branch
+  counts as the block's, and the recorded blob hash includes it.
+
 ## Withdrawing a file an upgrade drops
 
 A block's new version may stop landing a file its old version landed, such as
@@ -4626,7 +4748,10 @@ if recorded, ok := d.RecordedResources["build-files"]; ok {
 		return nil, err
 	}
 }
-l := landing.Landing{Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior}
+l := landing.Landing{
+	Repository: "acme/shop", Message: "Add the build files", Files: files, Prior: prior,
+	Subscription: d.SubscriptionID, Resource: "build-files",
+}
 record, err := landing.Land(ctx, client, l)
 if err != nil {
 	return nil, err

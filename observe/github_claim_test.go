@@ -192,6 +192,28 @@ func TestGitHubClaim_TrailersRefuseAnIDNoTrailerLineCanCarry(t *testing.T) {
 	}
 }
 
+func TestAddGitHubTrailers_PutsEachTrailerAMessageLacksWhereGitHubTrailersReadsIt(t *testing.T) {
+	const (
+		first, note = "Mitstack-Subscription: sub_first", "Kept-Files: 2"
+		holder      = "Mitstack-Holder: app_one"
+		coAuthor    = "\n\nCo-authored-by: Ada <ada@example.com>"
+	)
+	for message, want := range map[string]string{
+		"seed":                           "seed\n\n" + first + "\n" + note,
+		"seed\n\nwritten by hand":        "seed\n\nwritten by hand\n\n" + first + "\n" + note,
+		"seed\n\n" + holder:              "seed\n\n" + holder + "\n" + first + "\n" + note,
+		"seed\n\nSigned-off-by: Ada":     "seed\n\nSigned-off-by: Ada\n" + first + "\n" + note,
+		"seed\n\nwritten by\n" + first:   "seed\n\nwritten by\n" + first + "\n" + note,
+		"seed" + coAuthor:                "seed\n\n" + first + "\n" + note + coAuthor,
+		"seed\n\n" + first + coAuthor:    "seed\n\n" + first + "\n" + note + coAuthor,
+		"seed\n\n" + first + "\n" + note: "seed\n\n" + first + "\n" + note,
+	} {
+		if got := observe.AddGitHubTrailers(message, first, note); got != want {
+			t.Errorf("AddGitHubTrailers(%q) = %q; want %q", message, got, want)
+		}
+	}
+}
+
 func TestGitHubTrailers_ReadsOnlyAClosingParagraphAfterTheSubject(t *testing.T) {
 	for _, c := range []struct{ name, message string }{
 		{"the subject alone", "Mitstack-Holder: app_one"},

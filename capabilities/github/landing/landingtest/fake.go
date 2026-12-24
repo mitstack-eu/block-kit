@@ -547,7 +547,7 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 	case method == http.MethodGet && rest == "":
 		return http.StatusOK, map[string]any{"full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
 	case method == http.MethodGet && rest == "/commits":
-		return f.listCommits(r.URL.Query().Get("sha"), r.URL.Query().Get("per_page"))
+		return f.listCommits(r.URL.Query().Get("sha"), r.URL.Query().Get("per_page"), r.URL.Query().Get("path"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/ref/"):
 		return f.readRef(strings.TrimPrefix(rest, "/git/ref/"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/matching-refs/"):
@@ -1039,8 +1039,8 @@ func (f *Fake) checkRuns(ref string) (int, any) {
 	return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}
 }
 
-// listCommits lists up to perPage commits from the branch or commit start, newest first, following each commit's parent.
-func (f *Fake) listCommits(start, perPage string) (int, any) {
+// listCommits lists up to perPage commits from the branch or commit start, newest first, following each commit's parent, and with a path only those that changed it.
+func (f *Fake) listCommits(start, perPage, path string) (int, any) {
 	n, err := strconv.Atoi(perPage)
 	if err != nil || n < 1 {
 		n = 30
@@ -1054,9 +1054,21 @@ func (f *Fake) listCommits(start, perPage string) (int, any) {
 	}
 	out := []any{}
 	for ; sha != "" && len(out) < n; sha = f.commits[sha].parent {
-		out = append(out, map[string]any{"sha": sha})
+		if path == "" || f.changed(sha, path) {
+			parents := []any{}
+			if parent := f.commits[sha].parent; parent != "" {
+				parents = append(parents, map[string]any{"sha": parent})
+			}
+			out = append(out, map[string]any{"sha": sha, "parents": parents, "commit": map[string]any{"message": f.messages[sha]}})
+		}
 	}
 	return http.StatusOK, out
+}
+
+func (f *Fake) changed(sha, path string) bool {
+	was, held := f.commits[f.commits[sha].parent].tree[path]
+	is, holds := f.commits[sha].tree[path]
+	return held != holds || was != is
 }
 
 func (f *Fake) pullBody(p *Pull) map[string]any {

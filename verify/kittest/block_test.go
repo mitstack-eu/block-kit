@@ -432,6 +432,114 @@ func (b unnamedBlock) EnsureResources(ctx context.Context, d contract.Desired) (
 	return created, err
 }
 
+// forgetfulBlock makes anew, on each subscribe with no record after its first, the resource it forgets, removing the old one when it replaces it, or with renames keeps it and reports an identity that says which subscribe answered.
+type forgetfulBlock struct {
+	*fakeBlock
+	forgets           string
+	replaces, renames bool
+	// failsOnce fails its second subscribe with no record and answers every later one.
+	failsOnce bool
+	// removes is an object it takes from the provider after every ensure from its second subscribe with no record on.
+	removes    string
+	subscribes int
+}
+
+func (b *forgetfulBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	if len(d.RecordedResources) == 0 {
+		b.subscribes++
+		if b.failsOnce && b.subscribes == 2 {
+			return nil, errors.New("the name is already taken")
+		}
+		if held, ok := b.created[b.forgets]; ok && !b.renames {
+			delete(b.created, b.forgets)
+			if b.replaces {
+				b.p.remove(held.Identity["id"])
+			}
+		}
+	}
+	created, err := b.fakeBlock.EnsureResources(ctx, d)
+	if b.removes != "" && b.subscribes > 1 {
+		b.p.remove(b.removes)
+	}
+	for i, r := range created {
+		if b.renames && r.Name == b.forgets {
+			created[i].Identity = map[string]string{"id": r.Identity["id"], "subscribe": strconv.Itoa(b.subscribes)}
+		}
+	}
+	return created, err
+}
+
+// recordFirstBlock names its server in the record and asks to be sent the subscribe again before it creates it, refusing a server no record names; with createsFirst it creates the server before it asks.
+type recordFirstBlock struct {
+	*fakeBlock
+	createsFirst bool
+}
+
+func (b *recordFirstBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	const server = "aws.ec2-instance"
+	named := contract.CreatedResource{Name: server, Type: server, Identity: map[string]string{"id": d.RecordedResources[server].Identity["id"]}}
+	if id := named.Identity["id"]; id != "" {
+		b.p.put(id, server, d.SubscriptionID)
+		b.created = map[string]contract.CreatedResource{server: named, "aws.ebs-volume": b.created["aws.ebs-volume"]}
+		return b.fakeBlock.EnsureResources(ctx, d)
+	}
+	held, err := b.p.ListTagged(ctx, d.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(held) > 0 && !b.createsFirst {
+		return nil, handler.Refuse("server-in-use", "a server stands that no record names")
+	}
+	named.Identity["id"] = b.newID(server)
+	if b.createsFirst {
+		b.p.put(named.Identity["id"], server, d.SubscriptionID)
+	}
+	return []contract.CreatedResource{named}, handler.WaitForSignal("the server is named, and the next subscribe creates it")
+}
+
+// racingBlock holds each of two callers until both have found nothing, and then lets each act on that, one after the other: each creates its own, or with refusesLoser the later one fails until it is asked again, or with renames both share what the earlier one made and are told identities of their own.
+type racingBlock struct {
+	*fakeBlock
+	refusesLoser, renames bool
+	looked                sync.WaitGroup
+	acting                sync.Mutex
+	callers               int
+}
+
+func (b *racingBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	held, err := b.p.ListTagged(ctx, d.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(held) > 0 {
+		return b.fakeBlock.EnsureResources(ctx, d)
+	}
+	b.looked.Done()
+	b.looked.Wait()
+	b.acting.Lock()
+	defer b.acting.Unlock()
+	b.callers++
+	if b.refusesLoser && b.callers > 1 {
+		return nil, errors.New("the name is already taken")
+	}
+	if !b.renames {
+		b.forgetAll()
+	}
+	created, err := b.fakeBlock.EnsureResources(ctx, d)
+	for i, r := range created {
+		if b.renames {
+			created[i].Identity = map[string]string{"id": r.Identity["id"], "caller": strconv.Itoa(b.callers)}
+		}
+	}
+	return created, err
+}
+
+func (b *racingBlock) forgetAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.created = nil
+}
+
 type silentBlock struct{ b *fakeBlock }
 
 func (s silentBlock) Ensure(ctx context.Context, d contract.Desired) error { return s.b.Ensure(ctx, d) }
@@ -780,6 +888,169 @@ func TestAssertBlock_FailsTheTestWithEveryProblem(t *testing.T) {
 	}
 }
 
+func TestAssertBlock_PassesAndLogsATokenARepeatedSubscribeReplaced(t *testing.T) {
+	b, in := hostBlock(t)
+	in.Config.Types = snapshotWith(t, "kind", "api-token", "aws.ec2-instance")
+	in.Config.Resource = &forgetfulBlock{fakeBlock: b, forgets: "aws.ec2-instance", replaces: true}
+
+	got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+	if got.failed {
+		t.Errorf("AssertBlock failed a block that replaced only its token: %q", got.logs)
+	}
+	wantProblemNaming(t, got.logs, "guards ran:", "repeated-subscribe")
+	wantProblemNaming(t, got.logs, "replaced", "aws.ec2-instance-3")
+}
+
+func TestAssertBlock_PassesAnIdentityTheTestSaysMayChangeAndLogsWhy(t *testing.T) {
+	const reason = "a new key seals the same content again"
+	for _, tc := range []struct {
+		name     string
+		as       forgetfulBlock
+		mayBe    string
+		excused  bool
+		problems []string
+	}{
+		{"the named resource's identity changed", forgetfulBlock{forgets: "aws.ec2-instance", renames: true}, "aws.ec2-instance", true, nil},
+		{"the named resource's identity stayed", forgetfulBlock{}, "aws.ec2-instance", false, nil},
+		{"another resource's identity changed", forgetfulBlock{forgets: "aws.ec2-instance", renames: true}, "aws.ebs-volume", false, []string{`resource "aws.ec2-instance"`, "identity"}},
+		{"the named resource was created twice", forgetfulBlock{forgets: "aws.ec2-instance"}, "aws.ec2-instance", false, []string{"aws.ec2-instance-3", "another"}},
+		{"the named resource was replaced", forgetfulBlock{forgets: "aws.ec2-instance", replaces: true}, "aws.ec2-instance", false, []string{`resource "aws.ec2-instance`, "replaced by"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, in := hostBlock(t)
+			tc.as.fakeBlock = b
+			in.Config.Resource = &tc.as
+			in.IdentityMayChange = map[string]string{tc.mayBe: reason}
+
+			got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+			if got.failed != (tc.problems != nil) {
+				t.Fatalf("AssertBlock failed = %v; want %v, naming %q: %q", got.failed, tc.problems != nil, tc.problems, got.logs)
+			}
+			wantProblemNaming(t, got.logs, tc.problems...)
+			if logged := slices.ContainsFunc(got.logs, func(l string) bool { return strings.Contains(l, reason) && strings.Contains(l, "aws.ec2-instance") }); logged != tc.excused {
+				t.Errorf("logged the reason = %v; want %v: %q", logged, tc.excused, got.logs)
+			}
+		})
+	}
+}
+
+func TestCheckBlock_FailsAnIdentityMayChangeThatNamesNoResourceOrNoReason(t *testing.T) {
+	_, in := hostBlock(t)
+	in.IdentityMayChange = map[string]string{"aws.ec2-instnace": "a typing error", "aws.ebs-volume": " "}
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "IdentityMayChange", "aws.ec2-instnace", "declares no")
+	wantProblemNaming(t, problems, "IdentityMayChange", "aws.ebs-volume", "no reason")
+}
+
+func TestAssertBlock_LogsTheRedriveAnswerItThrewAway(t *testing.T) {
+	b, in := hostBlock(t)
+	in.Config.Resource = &recordFirstBlock{fakeBlock: b}
+
+	got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+	wantProblemNaming(t, got.logs, "the next subscribe creates it", "thrown away", "another instance")
+}
+
+// racingHostBlock leaves the first block Fresh builds unraced, since that run has one caller at a time and a racingBlock would wait forever for a second.
+func racingHostBlock(t *testing.T, race func(b *fakeBlock) handler.Resource) kittest.Block {
+	t.Helper()
+	_, in := hostBlock(t)
+	built := 0
+	in.Overlap = true
+	in.Fresh = func() (handler.Config, kittest.Provider) {
+		b, fresh := hostBlock(t)
+		if built++; built > 1 {
+			fresh.Config.Resource = race(b)
+		}
+		return fresh.Config, fresh.Provider
+	}
+	return in
+}
+
+func TestAssertBlock_SendsOneSubscribeToTwoInstancesAtOnceWhenOverlapIsSet(t *testing.T) {
+	racing := func(refusesLoser, renames bool) func(b *fakeBlock) handler.Resource {
+		return func(b *fakeBlock) handler.Resource {
+			r := &racingBlock{fakeBlock: b, refusesLoser: refusesLoser, renames: renames}
+			r.looked.Add(2)
+			return r
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		race func(b *fakeBlock) handler.Resource
+		want []string
+	}{
+		{"a block that finds what the other caller made passes", func(b *fakeBlock) handler.Resource { return b }, nil},
+		{"a block whose later caller fails once and then finds what the other made passes", racing(true, false), nil},
+		{"a block whose callers both found nothing and each created fails", racing(false, false), []string{"at once", "neither the manifest's resources"}},
+		{"a block that tells its two callers different identities of the same resources fails", racing(false, true), []string{"at once", "identity"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := racingHostBlock(t, tc.race)
+
+			got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+			if got.failed != (tc.want != nil) {
+				t.Fatalf("AssertBlock failed = %v; want %v, naming %q: %q", got.failed, tc.want != nil, tc.want, got.logs)
+			}
+			wantProblemNaming(t, got.logs, tc.want...)
+			wantProblemNaming(t, got.logs, "guards ran:", "overlapping-subscribe")
+		})
+	}
+}
+
+func TestCheckBlock_FailsARequiredOutputOneOfTwoCallersAtOnceIsNotAnswered(t *testing.T) {
+	in := racingHostBlock(t, func(b *fakeBlock) handler.Resource { return b })
+	fresh, built := in.Fresh, 0
+	in.Fresh = func() (handler.Config, kittest.Provider) {
+		config, provider := fresh()
+		if built++; built > 1 {
+			var observes atomic.Int32
+			config.Observers["aws.ec2-instance"] = amendedObserver{inner: config.Observers["aws.ec2-instance"], amend: func(o *contract.Observation) {
+				if observes.Add(1) == 2 {
+					delete(o.Outputs, "hostId")
+				}
+			}}
+		}
+		return config, provider
+	}
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "at once", "hostId")
+}
+
+func TestCheckBlock_ReadsAContributionsOfferAfterTwoSubscribesAtOnce(t *testing.T) {
+	in := landingBlockThat(t, landingType, "records one file", true)
+	in.Overlap = true
+	in.Fresh = func() (handler.Config, kittest.Provider) {
+		fresh := landingBlockThat(t, landingType, "records one file", true)
+		return fresh.Config, fresh.Provider
+	}
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "at once", "Dockerfile", "landing record")
+}
+
+func TestAssertBlock_LogsThatItSentNoTwoSubscribesAtOnceWhenOverlapIsUnset(t *testing.T) {
+	_, in := hostBlock(t)
+
+	got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+	if got.failed {
+		t.Fatalf("AssertBlock failed a block that sets no Overlap: %q", got.logs)
+	}
+	wantProblemNaming(t, got.logs, "guard not run:", "overlapping-subscribe", "Overlap")
+}
+
+func TestCheckBlock_RefusesOverlapWhenTheBlockBuildsNoFreshFake(t *testing.T) {
+	_, in := hostBlock(t)
+	in.Overlap = true
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "Overlap", "Fresh")
+}
+
 // The volume's delete leaves it standing, so every unsubscribe observes it present.
 func TestAssertBlock_ObservesAResourceOncePerVerb(t *testing.T) {
 	b, in := hostBlock(t)
@@ -922,6 +1193,75 @@ func TestCheckBlock_PassesAnEntryMarkedManyWithNoMemberAndFailsAStrayObjectBesid
 	}
 }
 
+// repeatedPool is a pool of two whose subscribe with no record, from its second on, hands amend what the pool made.
+type repeatedPool struct {
+	*poolBlock
+	subscribes int
+	amend      func(p *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource
+}
+
+func (b *repeatedPool) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	made, err := b.poolBlock.EnsureResources(ctx, d)
+	if len(d.RecordedResources) > 0 {
+		return made, err
+	}
+	if b.subscribes++; b.subscribes > 1 {
+		made = b.amend(b.p, made)
+	}
+	return made, err
+}
+
+func TestCheckBlock_FailsAMemberTheSecondInstanceLeavesOutOrRenames(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		amend func(p *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource
+	}{
+		{"it leaves the second member out of its answer", func(_ *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource {
+			return made[:1]
+		}},
+		{"it replaces the first member, a token, and renames the second", func(p *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource {
+			p.remove("server-1")
+			p.put("server-7", "hetzner.server", "sub-pool")
+			made[0].Identity, made[1].Identity = map[string]string{"id": "server-7"}, map[string]string{"id": "server-2", "subscribe": "2"}
+			return made
+		}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			in, p, _ := poolCheck(t, "2", "2", false)
+			in.Config.Types = snapshotWith(t, "kind", "api-token", "hetzner.server")
+			in.Config.Resource = &repeatedPool{poolBlock: &poolBlock{p: p}, amend: tc.amend}
+
+			problems := kittest.CheckBlock(in)
+
+			wantProblemNaming(t, problems, `resource "cloud-worker/2"`, "second instance", "identity")
+		})
+	}
+}
+
+func TestCheckBlock_ExcusesAMembersChangedIdentityButNotOneLeftOut(t *testing.T) {
+	for _, leftOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("left out %v", leftOut), func(t *testing.T) {
+			in, p, _ := poolCheck(t, "2", "2", false)
+			in.Upgrade, in.IdentityMayChange = nil, map[string]string{"cloud-worker": "each answer counts its subscribes"}
+			in.Config.Resource = &repeatedPool{poolBlock: &poolBlock{p: p}, amend: func(_ *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource {
+				if leftOut {
+					return made[:1]
+				}
+				made[1].Identity = map[string]string{"id": "server-2", "subscribe": "2"}
+				return made
+			}}
+
+			problems := kittest.CheckBlock(in)
+
+			if !leftOut {
+				wantNoProblems(t, problems)
+				return
+			}
+			wantProblemNaming(t, problems, `resource "cloud-worker/2"`, "second instance", "identity")
+		})
+	}
+}
+
 func TestCheckBlock_AnUpgradeDroppingAMemberPassesOnlyOnceItsTaggedServerIsGone(t *testing.T) {
 	for _, tc := range []struct {
 		label string
@@ -1038,6 +1378,11 @@ spec:
 
 func markedSnapshot(t *testing.T, mark string, ids ...string) contract.TypeSnapshot {
 	t.Helper()
+	return snapshotWith(t, mark, true, ids...)
+}
+
+func snapshotWith(t *testing.T, field string, value any, ids ...string) contract.TypeSnapshot {
+	t.Helper()
 	raw, err := os.ReadFile("../../contract/testdata/type-snapshot.json")
 	if err != nil {
 		t.Fatal(err)
@@ -1051,7 +1396,7 @@ func markedSnapshot(t *testing.T, mark string, ids ...string) contract.TypeSnaps
 	}
 	for _, typ := range doc.Types {
 		if slices.Contains(ids, typ["id"].(string)) {
-			typ[mark] = true
+			typ[field] = value
 		}
 	}
 	if raw, err = json.Marshal(doc); err != nil {
@@ -1513,6 +1858,12 @@ func TestCheckBlock(t *testing.T) {
 	waitingOnce := func(b *fakeBlock, in *kittest.Block) {
 		in.Config.Observers["aws.ebs-volume"] = &waitingOnceObserver{inner: providerObserver{p: b.p}}
 	}
+	forgetful := func(as forgetfulBlock) mutation {
+		return func(b *fakeBlock, in *kittest.Block) {
+			as.fakeBlock = b
+			in.Config.Resource = &as
+		}
+	}
 	withParts := func(parts ...observe.Tagged) mutation {
 		return func(b *fakeBlock, _ *kittest.Block) { b.parts = parts }
 	}
@@ -1594,6 +1945,38 @@ func TestCheckBlock(t *testing.T) {
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"a present resource answered removing with no waitsOn fails, naming the resource", host(removing("", false)),
 			[][]string{{`resource "aws.ebs-volume"`, "waitsOn"}}, true},
+		{"a block that creates another server when the same subscribe reaches a second instance with no record fails, naming the server it added", host(forgetful(forgetfulBlock{forgets: "aws.ec2-instance"})),
+			[][]string{{"second instance", "aws.ec2-instance-3", "another"}}, true},
+		{"a block that replaces its server when that subscribe is repeated fails, naming the server", host(forgetful(forgetfulBlock{forgets: "aws.ec2-instance", replaces: true})),
+			[][]string{{"second instance", `resource "aws.ec2-instance`, "replaced by"}}, true},
+		{"a block whose second instance reports another identity for the resource still standing fails, naming the resource", host(forgetful(forgetfulBlock{forgets: "aws.ec2-instance", renames: true})),
+			[][]string{{`resource "aws.ec2-instance"`, "second instance", "identity"}}, true},
+		{"a block whose second instance removes a part fails, naming the part", host(func(b *fakeBlock, in *kittest.Block) {
+			b.parts = hostParts()
+			in.Config.Resource = &forgetfulBlock{fakeBlock: b, removes: "eipalloc-0host"}
+		}), [][]string{{"second instance", `resource "eipalloc-0host"`, "removed"}}, true},
+		{"a block whose second instance answers one error fails, though the next subscribe would pass", host(forgetful(forgetfulBlock{failsOnce: true})),
+			[][]string{{"subscribe answered 500", "second instance"}}, true},
+		{"a block whose second instance leaves out a required output the first one answered fails, naming the output and the instance", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Observers["aws.ec2-instance"] = amendedObserver{inner: providerObserver{p: b.p}, amend: func(o *contract.Observation) {
+				if len(b.ensured) == 2 {
+					delete(o.Outputs, "hostId")
+				}
+			}}
+		}), [][]string{{`resource "aws.ec2-instance"`, "second instance", "hostId"}}, true},
+		{"a block that has its server's id recorded before it creates the server passes, though it refuses a server no record names", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Resource = &recordFirstBlock{fakeBlock: b}
+		}), nil, true},
+		{"a block that creates its server before it has the id recorded fails, since a lost answer leaves two servers", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Resource = &recordFirstBlock{fakeBlock: b, createsFirst: true}
+		}), [][]string{{`resource "aws.ec2-instance-2"`, "account for another of that type"}}, true},
+		{"a block that reports a required output only once the resource already stands fails, naming the output", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Observers["aws.ec2-instance"] = amendedObserver{inner: providerObserver{p: b.p}, amend: func(o *contract.Observation) {
+				if len(b.ensured) == 1 {
+					delete(o.Outputs, "hostId")
+				}
+			}}
+		}), [][]string{{`resource "aws.ec2-instance"`, "hostId", "after subscribe"}}, true},
 		{"tagged resources the provider lists by no value of their identity pass, each matched by its type", host(func(b *fakeBlock, _ *kittest.Block) { b.p.listPrefix = "arn:" }), nil, true},
 	}
 	for _, tc := range cases {
@@ -1635,13 +2018,14 @@ var starterFiles = map[string]string{"CLAUDE.md": "# weather\n", "Dockerfile": "
 type landingBlock struct {
 	repo          *landingtest.Fake
 	typ, teardown string
-	offer, lost   bool
+	offer         bool
+	lost          atomic.Bool
 }
 
 func (b *landingBlock) client() *ghapi.Client { return ghapi.NewClient(b.repo.URL, "ghs_kittest", nil) }
 
 func (b *landingBlock) reachableClient(context.Context, contract.Desired) (*ghapi.Client, error) {
-	if b.lost {
+	if b.lost.Load() {
 		return nil, errors.New("the installation no longer reaches the repository")
 	}
 	return b.client(), nil
@@ -1658,23 +2042,23 @@ func (b *landingBlock) EnsureResources(ctx context.Context, d contract.Desired) 
 }
 
 func (b *landingBlock) record(ctx context.Context, d contract.Desired, prior landing.Record) (landing.Record, error) {
+	l := landing.Landing{Repository: b.repo.Repo, Message: "land", Files: starterFiles, Prior: prior, Subscription: d.SubscriptionID, Resource: b.typ}
 	if !b.offer {
-		rec, err := landing.Land(ctx, b.client(), landing.Landing{Repository: b.repo.Repo, Message: "land", Files: starterFiles, Prior: prior})
+		rec, err := landing.Land(ctx, b.client(), l)
 		if err == nil {
 			b.repo.Branch(landing.BranchPrefix(d.SubscriptionID) + "land")
 		}
 		return rec, err
 	}
-	b.lost = false
-	files := b.offered()
-	if b.teardown == "records one file" {
-		delete(files, "Dockerfile")
+	b.lost.Store(false)
+	l.Files = b.offered()
+	switch b.teardown {
+	case "records one file":
+		delete(l.Files, "Dockerfile")
+	case "commits its offer itself":
+		return landing.Land(ctx, b.client(), l)
 	}
-	rec, err := landing.Offer(ctx, b.client(), landing.Landing{Repository: b.repo.Repo, Files: files, Prior: prior})
-	if err == nil && b.teardown == "commits its offer itself" {
-		b.repo.Seed(files)
-	}
-	return rec, err
+	return landing.Offer(ctx, b.client(), l)
 }
 
 // offered is what the contribution offers app-scaffold, the starter files unless teardown is "offers no file".
@@ -1739,7 +2123,7 @@ func (p repositoryProvider) ListTagged(context.Context, string) ([]observe.Tagge
 
 func (p repositoryProvider) Lose(ctx context.Context, r contract.CreatedResource) error {
 	if p.b.offer {
-		p.b.lost = true
+		p.b.lost.Store(true)
 		return nil
 	}
 	rec, _ := landing.RecordFromIdentity(r.Identity)
@@ -1860,7 +2244,7 @@ func (b *twoRepositoryBlock) EnsureResources(ctx context.Context, d contract.Des
 		files     map[string]string
 	}{{"app-files", "github.commit", b.app, starterFiles}, {"ci-workflows", "github.workflow-file", b.ci, ciFiles}} {
 		prior, _ := landing.RecordFromIdentity(d.RecordedResources[l.name].Identity)
-		rec, err := landing.Land(ctx, b.client(l.fake.Repo), landing.Landing{Repository: l.fake.Repo, Message: "land", Files: l.files, Prior: prior})
+		rec, err := landing.Land(ctx, b.client(l.fake.Repo), landing.Landing{Repository: l.fake.Repo, Message: "land", Files: l.files, Prior: prior, Subscription: d.SubscriptionID, Resource: l.name})
 		if err != nil {
 			return nil, err
 		}

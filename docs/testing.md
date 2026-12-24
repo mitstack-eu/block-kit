@@ -25,6 +25,13 @@ describes. A test file holding one of the last two must not build
 `kittest.FakeResource`, the kit's own stand-in block, because a test over the
 kit's fake judges the fake instead of your block.
 
+`kittest.AssertGuardedClient(t, newClient)` takes the function your operator
+builds its vendor client with, a `func(hosts []string) *http.Client`, where
+`hosts` are the vendor hosts the client may call. The check calls that function
+with hosts of its own and sends requests that must be refused. The client that
+`guardedhttp.New` in the kit's `helpers/guardedhttp` package returns for
+`guardedhttp.Config{Hosts: hosts}` refuses each of them.
+
 ## Proving the guards with AssertBlock
 
 `kittest.AssertBlock` takes a `kittest.Block` and runs your block through
@@ -46,15 +53,25 @@ func TestDeclaredResources(t *testing.T) {
 | Field | What you supply |
 |---|---|
 | `Config` | The `handler.Config` your `main` hands `handler.New`, of which the check replaces only the signing key and the JWKS address |
-| `Provider` | Your fake provider, which lists everything carrying the subscription's id and can lose one resource behind the block's back. A block declaring a file-landing type passes a `kittest.RepositoryProvider`, whose `Repository` method hands the check the `landingtest` fake its config lands on. A block landing files in more than one repository passes a `kittest.RepositoriesProvider` instead, whose `Repositories` method hands one fake per repository, keyed by `owner/name` |
+| `Provider` | Your fake provider, which lists everything carrying the subscription's id and can lose one resource behind the block's back. A block declaring a file-landing type, one whose resource commits files to an app's main or offers them for another block to commit, passes a `kittest.RepositoryProvider`, whose `Repository` method hands the check the [`landingtest` fake](helpers.md#testing-a-block-that-lands-files) its config lands on, built with `landingtest.New(t, "owner/name")`. A block landing files in more than one repository passes a `kittest.RepositoriesProvider` instead, whose `Repositories` method hands one fake per repository, keyed by `owner/name` |
 | `Desired` | The subscription, with a `SubscriptionID`, a `BlockID`, an `OrgID` and the secrets your code reads |
 | `Upgrade` | The `Desired` of an upgrade, the call that brings a subscription to a new version of the block, which the check sends after subscribe. It is required when a declared type is stateful |
 | `Requirements` | For each requirement and each type that may meet it, the outputs the check binds, keyed by requirement and then type |
 | `UnboundRefusals` | Optional, a `map[string]string` such as `{"registry": "missing-registry"}`. Each key is an optional requirement's reference: its `name` in the manifest, or its type when it has no name. Each value is the refusal class the block answers when that requirement is unbound and the inputs are those `Desired` carries. `AssertBlock` runs the block once more for each optional requirement with that requirement unbound, and the field changes only that run. Leave it unset unless the block refuses on purpose there, as [Writing a block's manifest](manifest.md) explains |
 | `Fresh` | A `func() (handler.Config, kittest.Provider)` that builds the same `Config` and `Provider` over a new fake. When it is set, each run of the block takes a fresh pair, so no run sees what an earlier run left in the fake. `Config` and `Provider` are still required beside it. A manifest with a requirement that is needed only for some input values, through [`when`](manifest.md#requirements-resources-and-what-a-block-provides), needs `Fresh`, since those runs set the input to different values. The check fails such a block without it |
+| `Overlap` | Optional, a `bool`. When it is true, the check also sends one subscribe to two instances of the block at once, ten times over, as [Proving a block that runs as several instances](#proving-a-block-that-runs-as-several-instances) explains. It needs `Fresh` |
+| `IdentityMayChange` | Optional, a `map[string]string` such as `{"manifests": "a new key seals the same content again"}`. Each key is a resource's name in the manifest whose identity changes when a subscribe is sent again. Each value is the reason that is no defect, which the log prints. [Proving a block that runs as several instances](#proving-a-block-that-runs-as-several-instances) says when to set it |
 
-A `kittest.Provider` has two methods. `ListTagged` lists what carries the
-subscription's id, and `Lose` removes one resource from the provider without
+A `kittest.Provider` has two methods:
+
+```go
+ListTagged(ctx context.Context, subscriptionID string) ([]observe.Tagged, error)
+Lose(ctx context.Context, r contract.CreatedResource) error
+```
+
+`ListTagged` lists what carries the subscription's id, each as an
+`observe.Tagged` with the object's `Type` and `ID`. `Lose` removes the resource
+with the `Name`, `Type` and `Identity` it is given from the provider, without
 telling the block. `kittest.ListerProvider` builds one from a lister in the
 `observe` package and your fake's `Lose`, and hands the lister the
 subscription's `Desired`, which carries the requirement bindings.
@@ -85,7 +102,9 @@ holds the block to the guards below and logs the name of every guard that ran:
 | `probe-reads` | A probe of such a resource makes no more provider reads than its type's `maxReads`, counted by a `Provider` that implements `kittest.ReadCounter` |
 | `empty-identity-unsubscribe` | A resource whose identity is empty, as a failed create leaves it, still gets a true answer when the engine tears it down. The check sends each recorded resource a `validate` that names it, carries no identity and sets `ResourceUnsubscribing`, so its observer sees an empty `r.Identity` and `r.Unsubscribing` true. It sends it twice: while `Provider` still holds the resource, and after the check has lost every resource through `Provider.Lose`. With nothing held the observer must answer absent. While `Provider` holds one it must answer present, and absent fails. An unknown answer passes only if it sets `WaitingOnPerson`, the response asks for a redrive, or its status detail names an object `Provider` holds. A resource whose type `Config.Types` marks `providerHoldsNothing` must answer absent both times, since the provider holds none of it. A resource whose type [lands files](#proving-a-block-that-lands-files) is left out, because its landing record, the identity that names the files and repository it landed, is the only way to find what it landed |
 | `unbound-refusal` | Runs only for a requirement `UnboundRefusals` names, and takes the place of every other guard on the run that leaves that requirement unbound, since no resource is meant to exist there. The check sends one subscribe, which must be refused with the class the field gives. The refusal's detail must hold the requirement's reference as a whole word, in which a hyphen or an underscore counts as part of the word. The subscribe must leave nothing new carrying the subscription's id and, when `Provider` hands the check a fake repository, write nothing to it. [Writing a block's manifest](manifest.md) explains when a block sets the field |
-| `conditional-requirement` | Runs for a requirement carrying `when`. The check runs the block once more with the input set in `Desired.Params` to the first value `when` lists and the requirement bound from `Requirements`. When the input allows a value `when` leaves out, it runs once more at the first such value, with the requirement absent from `Desired.Bindings`, `Desired.BindingsAll` and `Desired.RequirementTypes`. Every other guard runs on these runs too, each over a fresh fake from `Fresh`. Each of these runs upgrades at its own value of the input, and takes its other inputs from `Upgrade`. Every other run upgrades with the inputs of `Upgrade` alone |
+| `conditional-requirement` | Runs for a requirement carrying `when`. The check runs the block once more with the input set in `Desired.Params` to the first value `when` lists and the requirement bound from `Requirements`. When the input allows a value `when` leaves out, it runs once more at the first such value, with the requirement absent from `Desired.Bindings`, `Desired.BindingsAll` and `Desired.RequirementTypes`. Every other guard except `overlapping-subscribe` runs on these runs too, each over a fresh fake from `Fresh`. Each of these runs upgrades at its own value of the input, and takes its other inputs from `Upgrade`. Every other run upgrades with the inputs of `Upgrade` alone |
+| `repeated-subscribe` | A subscribe whose answer was lost, sent again to a second instance, creates nothing twice and reports each resource under the same identity, except an API token it replaced |
+| `overlapping-subscribe` | Runs only when `Overlap` is set. Two instances sent the same subscribe at once end with one of each resource, and both answers name it |
 
 An observer that answers unknown only because `r.Identity` is empty leaves the
 engine's unsubscribe check repeating without an answer. When `r.Unsubscribing` is true and
@@ -138,6 +157,120 @@ A requirement listing more than one type runs the check once per listed type,
 with `Requirements` giving each type's outputs, and each problem names the
 type. `kittest.CheckBlock` does the same work and returns the problems as
 strings.
+
+## Proving a block that runs as several instances
+
+A block can run as several instances of one program, so that it keeps answering
+when one of them stops. Any instance may then receive any call. An instance can
+also stop after it created a server and before its answer arrived. The engine
+sends the subscribe again, to another instance and with no record of that
+server, and a block that creates without looking first makes a second one.
+
+`kittest.AssertBlock` proves this for every block, in the
+`repeated-subscribe` guard. Once the subscribe has settled, the check throws
+its answer away. It builds a second instance from the same `Config` and sends
+it the same subscribe, with the recorded resources that call carried. A block
+that settles in one call therefore gets no record of what it created. The rest
+of the check then runs on that instance and its answer. `repeatOnSecondInstance`
+and `overlapProblems` in
+[`twoinstances.go`](../verify/kittest/twoinstances.go) hold the two guards this
+section describes, and `askAnotherInstance` in
+[`block.go`](../verify/kittest/block.go) loses the answers that ask for
+`redrive`. The guard fails a block whose second subscribe never settles, and in
+these five cases:
+
+| What the second subscribe did | Why it fails |
+|---|---|
+| It answered an error, even once | The check does not send this call again. A block that refuses what already exists cannot finish what it started |
+| It left more objects of a type than the first one did | The extra object is a duplicate. Look for what already carries the subscription's id before you create |
+| It removed an object the first subscribe made, or replaced one other than an API token | What that object held is lost, or it stops answering for a while. Find the object and keep it |
+| It left out an output the resource's type marks required, though the first answer had it | The lost answer was the only one with the value, so nobody receives it. When a provider shows a value only once, keep it where a second instance can read it |
+| It left the object standing and reported another identity for it, or left the resource out of its answer | The engine records the second answer, and an unsubscribe that goes by it can miss what the first call made |
+
+A subscribe can also answer `pending`, report an identity beside it and ask to
+be sent again with `redrive`. The engine records that identity before it sends
+the next subscribe, and the check does the same. Use this for an object that
+carries neither a name nor a tag, by reporting which one it will be before you
+create it. On the first subscribe the check also loses each answer that asks for
+`redrive` once: it sends the same call with the same record to another instance,
+and logs that it did. A block that creates the object first, reports it only
+then and does not look for it on the next call leaves a duplicate, and the
+`tagging` guard fails.
+
+A block that reports a commit's `sha` as an identity fails by the last row when
+the repeat commits again, even though each file still exists once. That second
+commit can also start a second deploy. Read what main holds and commit only
+what differs. When nothing differs, report the commit that last changed the
+files, and not main's newest commit, which may be somebody else's.
+`LastCommitChanging` of the client in `capabilities/github/ghapi` finds it for
+one path. When the content comes from a random value, such as a key, keep
+that value where a second instance can read it, since a new one changes the
+files each time.
+
+Some blocks cannot keep such a value, and the second answer is still right. An
+example is a key that only the lost answer carried: the block seals the same
+content under a new key, commits again and reports the new `sha`. Name that
+resource in `IdentityMayChange` with the reason. The check then passes its
+changed identity and logs both identities and the reason. It still fails an
+object that was created twice, removed or replaced, and a resource left out of
+the second answer. The overlap guard ignores this field.
+
+An API token is the one object a block may replace. A provider can show a
+token's value only once, so a second instance that cannot read the value
+anywhere has to create another. The check passes a replaced object when
+`Config.Types` gives its type the kind `api-token`, and logs the replacement.
+The identity you report must hold the token's id exactly as `ListTagged` gives
+it. Otherwise the check cannot match the two and fails the changed identity.
+
+Set `Overlap` for a block that must also hold when two instances receive the
+same subscribe at the same moment. The check then builds ten fakes through
+`Fresh`, one after the other. For each one it starts two instances and sends
+both the same subscribe. A call answered with a status of 500 or above is sent
+again for up to ten seconds, so the slower instance may fail and then find what
+the other one made. Any other refusal, such as a status of 400, fails the
+block. Your fake must be safe for concurrent use, or Go can stop the whole test
+with `concurrent map writes`.
+
+A token that one instance replaced fails under `Overlap`, because the other
+instance's answer then names a token that is gone. A block that creates a token
+passes only if the slower instance finds the token the other one made and
+reports that one. When the token's value is a required output, that instance
+must answer the value too. The faster one therefore has to store the value
+where the other can read it, and the kit has no helper for that.
+
+Set `Overlap` unless you know that calls for one subscription reach your block
+one at a time. The check cannot tell whether they do. While `Overlap` is unset,
+it logs a line that starts
+`kittest.AssertBlock guard not run: overlapping-subscribe`.
+
+The guards have limits you should know:
+
+- Both instances live in one test process and share the `Config`. A block that
+  keeps what it created in memory looks as if both instances know it, so
+  neither guard catches it. Keep nothing in memory that a later call needs. A
+  lock in memory, such as a `sync.Mutex`, has the same flaw. It makes the
+  overlap guard pass, and it does nothing between two instances that run apart.
+- Both guards see what `Provider.ListTagged` lists. An extra object it leaves
+  out goes unseen, and so does an object deleted and created again under the
+  same id.
+- Both guards check that a required output is there and do not compare its value
+  between the two answers. A block that sets a new password on every subscribe
+  passes, although the password in the other answer no longer works.
+- When a subscribe answers pending without `redrive`, and a later validate asks
+  for it, the check does not lose that subscribe's answer. It loses only the
+  answer of the last subscribe, so a duplicate the earlier one could cause goes
+  unseen.
+- The overlap guard sees a duplicate only when both calls look before either
+  creates, which ten rounds make likelier and do not ensure. It sends the
+  subscribe with the inputs `Desired` carries and the first type each
+  requirement lists, though the other guards also run with other inputs and
+  types. It proves nothing about two upgrades or two unsubscribes at once.
+
+A block that lands files with `landing.Land` passes `repeated-subscribe` when
+its landing names a `Subscription` and a `Resource`, as
+[Landing again when the first answer was lost](helpers.md#landing-again-when-the-first-answer-was-lost)
+explains. Without them the second instance records the files as not created, and
+the guard fails the block.
 
 ## Proving a block that lands files
 
@@ -220,9 +353,16 @@ everything:
 You pass it a `kittest.BrokenSetup` holding your `Manifest`, your type
 snapshot as `Types`, the subscription as `Desired`, and `NewProvider`, which
 returns an empty fake provider for each run. The fake is a
-`kittest.FaultProvider`: its `Process` returns your block's `handler.Resource`
-and observers as a newly started operator builds them, and its `Holds` names
-everything it holds for a subscription. Each fake calls
+`kittest.FaultProvider`, which has two methods:
+
+```go
+Process() (handler.Resource, map[string]handler.Observer)
+Holds(subscriptionID string) []string
+```
+
+`Process` returns your block's `handler.Resource` and its observers, keyed as in
+`Config.Observers`, as a newly started operator builds them. `Holds` names
+everything the fake holds for a subscription. Each fake calls
 `faults.SideEffect("<what>")` before every change it makes and returns the
 error it gets back. A fake that makes several changes in one call reports
 each, so the check can break the call between them. The example's test:
@@ -432,9 +572,20 @@ calls](handler.md#work-that-outlasts-one-call) describes, proves its re-drive,
 the fresh subscribe the engine sends once the long work is done, with
 `kittest.AssertVerbSemantics`. It takes a `kittest.VerbSeams`, a struct of
 functions your test supplies, each driving one property against your own
-handler: `Subscribe`, `Unsubscribe`, `UnsubscribeWhenAbsent`, `Upgrade`,
-`ValidateWhileConverging` and `ValidateWhenDead` are required, and `Redrive` is
-set only by a block with such work. `Redrive` returns a `kittest.RedriveRun`:
+handler. Only a block with such work sets `Redrive`. Every other function in
+the table is required:
+
+| Function | What it does, and what the check expects |
+|---|---|
+| `Subscribe func() (resourceCount int, err error)` | Subscribes and counts the resources that exist. A second call must return the same count |
+| `Unsubscribe func() (remaining int, err error)` | Unsubscribes and counts the resources left, which must be zero |
+| `UnsubscribeWhenAbsent func() error` | Unsubscribes when nothing exists, which must return no error |
+| `Upgrade func() (preservedExistingState bool, err error)` | Upgrades and reports whether what existed before is still there, which must be true |
+| `ValidateWhileConverging func() (pending bool, isError bool)` | Validates a resource still coming up, which must be pending and no error |
+| `ValidateWhenDead func() (pending bool, isError bool)` | Validates a resource that will not recover, which must not be pending |
+| `Redrive func() (RedriveRun, error)` | Runs the long work across its calls and returns what each answered |
+
+A `kittest.RedriveRun` has these fields:
 
 | Field | What the run reports |
 |---|---|
@@ -636,8 +787,13 @@ not judged, so make `CallOut` wait for the answer that follows the call out.
 The sender is the part of `helpers/sender` that enrols a copy and fetches its
 jobs. `kittest.AssertFetchesJobsOnlyOnceEnrolled` proves your `main` starts
 the sender in the same process as its server, and answers each fetched job
-through the same routes that answer the platform's calls. The helpers guide's
-section on [starting the sender](helpers.md#starting-the-sender) shows how. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
+through the same routes that answer the platform's calls. Your `main` starts it
+by calling `sender.Serve` with a `sender.Serving`, whose `Server` is the
+`http.Server` with your routes, `Listener` its listener, `Config` the result of
+`sender.ConfigFromEnv(os.Getenv)`, `StopLimit` how long a stop waits for work in
+flight, and `Release` the handler from `handler.New`.
+The helpers guide's section on
+[starting the sender](helpers.md#starting-the-sender) shows the whole call. A [copy](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#copy)
 is one running instance of an operator release, an
 [enrolment](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md#enrolment)
 is the platform's record that a copy may fetch its block's requests, and each
