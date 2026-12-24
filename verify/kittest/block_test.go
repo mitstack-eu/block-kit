@@ -1952,9 +1952,6 @@ type landingBlock struct {
 	typ, teardown string
 	offer         bool
 	lost          atomic.Bool
-	landing       sync.Mutex
-	// landed is the last record, which a subscribe carrying none lands under, so a file the block created stays recorded created.
-	landed landing.Record
 }
 
 func (b *landingBlock) client() *ghapi.Client { return ghapi.NewClient(b.repo.URL, "ghs_kittest", nil) }
@@ -1967,39 +1964,33 @@ func (b *landingBlock) reachableClient(context.Context, contract.Desired) (*ghap
 }
 
 func (b *landingBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
-	b.landing.Lock()
-	defer b.landing.Unlock()
-	prior, err := landing.RecordFromIdentity(d.RecordedResources[b.typ].Identity)
-	if err != nil {
-		prior = b.landed
-	}
+	prior, _ := landing.RecordFromIdentity(d.RecordedResources[b.typ].Identity)
 	rec, err := b.record(ctx, d, prior)
 	if err != nil {
 		return nil, err
 	}
-	b.landed = rec
 	identity, err := rec.Identity()
 	return []contract.CreatedResource{{Name: b.typ, Type: b.typ, Identity: identity}}, err
 }
 
 func (b *landingBlock) record(ctx context.Context, d contract.Desired, prior landing.Record) (landing.Record, error) {
+	l := landing.Landing{Repository: b.repo.Repo, Message: "land", Files: starterFiles, Prior: prior, Subscription: d.SubscriptionID, Resource: b.typ}
 	if !b.offer {
-		rec, err := landing.Land(ctx, b.client(), landing.Landing{Repository: b.repo.Repo, Message: "land", Files: starterFiles, Prior: prior})
+		rec, err := landing.Land(ctx, b.client(), l)
 		if err == nil {
 			b.repo.Branch(landing.BranchPrefix(d.SubscriptionID) + "land")
 		}
 		return rec, err
 	}
 	b.lost.Store(false)
-	files := b.offered()
-	if b.teardown == "records one file" {
-		delete(files, "Dockerfile")
+	l.Files = b.offered()
+	switch b.teardown {
+	case "records one file":
+		delete(l.Files, "Dockerfile")
+	case "commits its offer itself":
+		return landing.Land(ctx, b.client(), l)
 	}
-	rec, err := landing.Offer(ctx, b.client(), landing.Landing{Repository: b.repo.Repo, Files: files, Prior: prior})
-	if err == nil && b.teardown == "commits its offer itself" {
-		b.repo.Seed(files)
-	}
-	return rec, err
+	return landing.Offer(ctx, b.client(), l)
 }
 
 // offered is what the contribution offers app-scaffold, the starter files unless teardown is "offers no file".
@@ -2154,8 +2145,6 @@ var ciFiles = map[string]string{"build.yml": "name: build\n", "dispatch.yml": "n
 type twoRepositoryBlock struct {
 	app, ci  *landingtest.Fake
 	teardown string
-	// landed is each resource's last record, so a file the block created stays recorded created when a subscribe carries none.
-	landed map[string]landing.Record
 }
 
 func (b *twoRepositoryBlock) fakes() map[string]*landingtest.Fake {
@@ -2186,15 +2175,11 @@ func (b *twoRepositoryBlock) EnsureResources(ctx context.Context, d contract.Des
 		fake      *landingtest.Fake
 		files     map[string]string
 	}{{"app-files", "github.commit", b.app, starterFiles}, {"ci-workflows", "github.workflow-file", b.ci, ciFiles}} {
-		prior, err := landing.RecordFromIdentity(d.RecordedResources[l.name].Identity)
-		if err != nil {
-			prior = b.landed[l.name]
-		}
-		rec, err := landing.Land(ctx, b.client(l.fake.Repo), landing.Landing{Repository: l.fake.Repo, Message: "land", Files: l.files, Prior: prior})
+		prior, _ := landing.RecordFromIdentity(d.RecordedResources[l.name].Identity)
+		rec, err := landing.Land(ctx, b.client(l.fake.Repo), landing.Landing{Repository: l.fake.Repo, Message: "land", Files: l.files, Prior: prior, Subscription: d.SubscriptionID, Resource: l.name})
 		if err != nil {
 			return nil, err
 		}
-		b.landed[l.name] = rec
 		identity, err := rec.Identity()
 		if err != nil {
 			return nil, err
@@ -2267,7 +2252,7 @@ func TestAssertBlock_ReadsEachLandingRecordAgainstItsOwnRepository(t *testing.T)
 			name += ", with a nil fake beside its two"
 		}
 		t.Run(name, func(t *testing.T) {
-			b := &twoRepositoryBlock{app: landingtest.New(t, "acme/weather"), ci: landingtest.New(t, "acme/weather-ci"), teardown: tc.teardown, landed: map[string]landing.Record{}}
+			b := &twoRepositoryBlock{app: landingtest.New(t, "acme/weather"), ci: landingtest.New(t, "acme/weather-ci"), teardown: tc.teardown}
 			var provider kittest.Provider = repositoriesProvider{b: b}
 			if tc.nilEntry {
 				provider = nilEntryProvider{repositoriesProvider{b: b}}

@@ -181,6 +181,32 @@ func TestFake_ListsMainsCommitsNewestFirst(t *testing.T) {
 	}
 }
 
+func TestFake_ListsAPathsCommitsWithTheirMessagesOnlyWhereACommitChangedThePath(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	content := "1"
+	added, err := client(f).CommitChanges(context.Background(), repo, f.Head(), "add VERSION", map[string]*string{"VERSION": &content})
+	if err != nil {
+		t.Fatalf("CommitChanges: %v", err)
+	}
+	f.Edit("README.md", "changed\n")
+	f.Remove("VERSION")
+	removed := f.Head()
+	f.Edit("README.md", "changed again\n")
+
+	var got []struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	getJSON(t, f, "/repos/"+repo+"/commits?path=VERSION&sha="+f.Head(), &got)
+
+	if len(got) != 2 || got[0].SHA != removed || got[1].SHA != added || got[1].Commit.Message != "add VERSION" {
+		t.Errorf("the commits that changed VERSION = %+v; want %s, which removed it, then %s, which added it with its message", got, removed, added)
+	}
+}
+
 func TestFake_AnswersACommitsCheckRunsWithTheFieldsTheUpstreamGoldenRecords(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"VERSION": "1"})
