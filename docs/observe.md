@@ -654,6 +654,11 @@ judges the reports itself calls
 `NodeReportsClient.NewestClusterReports(ctx, d, subscriptionID, limit)`, which
 returns those newest reports and the enrolment as an `observe.ClusterReports`.
 
+An API that embeds `NodeReportsClient` to leave out some reports, such as
+unsigned ones, must do so in its own `NewestClusterReports` too. With `Newest`
+set, the check calls that method alone, and the embedded one leaves nothing
+out.
+
 ### The state member of a report
 
 A node report may carry a `state` member, an object holding every member a
