@@ -62,7 +62,6 @@ type fileRead struct {
 	ok      bool
 }
 
-// commitChange is what Changed answers for one revision.
 type commitChange struct {
 	parent string
 	paths  []string
