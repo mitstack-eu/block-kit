@@ -640,8 +640,54 @@ checkpolls: found 1 added line holding a fixed sleep or a polling interval. A wa
 ```
 
 The check judges only the lines a change adds, so it takes no flag but
-`-base` and reads no list of paths or lines to skip. A poll the base already
-holds passes until a change rewrites its line.
+`-base`. A poll the base already holds passes until a change rewrites its line.
+
+It leaves out a file taken from an outside package, copied or rendered from
+that package's pinned release, such as the manifests of another project's Helm
+chart. Its waits are that project's, and an edit to one would be lost at the
+next copy or render. The repository marks the file in its `.gitattributes` with
+`linguist-vendored`, an attribute GitHub reads too:
+
+```text
+charts/cache.yaml linguist-vendored
+```
+
+The run then names every marked file the change adds lines to, with the number
+of those lines it would have failed:
+
+```text
+charts/cache.yaml: left out, since .gitattributes marks it vendored: 14 added lines sleep or poll
+```
+
+A file your own tools generate is no such file. `linguist-generated` alone
+changes nothing, so the check still judges it, since its waits are your own and
+its generator is the place to remove them.
+
+Only the repository's own `.gitattributes` files count, so a mark in your own or
+your machine's git attributes file changes nothing. A mark in
+`.git/info/attributes` does count, but that file belongs to one clone and no
+pull request can change it.
+
+The mark belongs only on a file the repository's CI proves equal to a fresh
+copy or render of its pinned release. That proof is what keeps a hand-written
+wait out of the file. The check cannot see whether CI holds such a proof, so a
+reviewer confirms it for each file:
+
+1. Read every "left out" line of the run.
+2. For each one, find the CI step that proves that very file equal to a fresh
+   copy or render, and name the step in the review.
+3. Refuse the change where a file has no such step.
+
+A new mark is not the only case. A pattern such as `charts/** linguist-vendored`
+also covers each file a later pull request puts under `charts/`, a hand-written
+script included. Such a pull request changes no mark, so its "left out" line is
+the only sign of it.
+
+A text file marked `-diff` or `binary`, which `git diff` shows no lines of, is
+judged like any other. A file whose `.gitattributes` line names a `filter`, as
+Git LFS uses, is judged as that filter writes it, so the reviewer looks at such
+a line. A binary file is not judged and not named. The check takes a file for
+binary when one of its first 8000 bytes is zero, the same test git uses.
 
 It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's

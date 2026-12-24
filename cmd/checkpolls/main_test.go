@@ -45,11 +45,13 @@ func write(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// repoAt commits files as the base of a new repository, enters it, and returns the base commit.
+// repoAt commits files as the base of a new repository, enters it, and returns the base commit, with git kept from the settings and attributes of this machine and its user.
 func repoAt(t *testing.T, files map[string]string) (dir, base string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ATTR_NOSYSTEM", "1")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir = t.TempDir()
 	gitIn(t, dir, "init", "-q")
 	write(t, dir, files)
@@ -106,6 +108,111 @@ func TestRun_FailsOnAnUntrackedFileThatPolls(t *testing.T) {
 	write(t, dir, map[string]string{"scripts/new.sh": "#!/bin/sh\n" + shSleep + " 5\n"})
 	if stdout, _, code := run("-base", base); code != 1 || !strings.Contains(stdout, "scripts/new.sh:2: adds a shell sleep") {
 		t.Errorf("exit %d, want 1 naming scripts/new.sh:2\n%s", code, stdout)
+	}
+}
+
+func TestRun_LeavesOutOnlyAFileGitattributesMarksVendoredAndNamesItWithItsMatchingLines(t *testing.T) {
+	const name = `charts/a "new" chart.yaml`
+	for mark, leftOut := range map[string]bool{
+		"*.yaml linguist-vendored":                    true,
+		"*.yaml linguist-vendored=true":               true,
+		"*.yaml linguist-generated linguist-vendored": true,
+		"*.yaml linguist-generated":                   false,
+		"*.yaml linguist-vendored=false":              false,
+		"*.yaml -linguist-vendored":                   false,
+		"*.yaml text":                                 false,
+		"other.yaml linguist-vendored":                false,
+	} {
+		t.Run(mark, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{".gitattributes": mark + "\n", name: "a: |\n  " + shSleep + " 5\n  " + shSleep + " 6\n"})
+			commitAll(t, dir)
+
+			stdout, stderr, code := run("-base", base)
+
+			named := strings.Contains(stdout, name+": left out, since .gitattributes marks it vendored: 2 added lines sleep or poll\n")
+			if want := map[bool]int{true: 0, false: 1}[leftOut]; code != want || named != leftOut {
+				t.Errorf("exit %d, want %d, left out by name %v, want %v\nstdout:\n%s\nstderr:\n%s", code, want, named, leftOut, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestRun_StillFailsOnAHandWrittenFileBesideLeftOutOnes(t *testing.T) {
+	dir, base := repoAt(t, map[string]string{".gitattributes": "charts/** linguist-vendored\n"})
+	write(t, dir, map[string]string{"charts/quiet.yaml": "a: 1\n", "charts/waits.yaml": "a: |\n  " + shSleep + " 5\n", "scripts/wait.sh": shSleep + " 5\n"})
+
+	stdout, _, code := run("-base", base)
+
+	for _, want := range []string{"scripts/wait.sh:1: adds a shell sleep", "checkpolls: found 1 added line ",
+		"charts/waits.yaml: left out, since .gitattributes marks it vendored: 1 added line sleeps or polls\n",
+		"charts/quiet.yaml: left out, since .gitattributes marks it vendored: 0 added lines sleep or poll\n"} {
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Errorf("exit %d, want 1 with %q\n%s", code, want, stdout)
+		}
+	}
+}
+
+func TestRun_StillJudgesAFileThatOnlyTheUsersOwnGitAttributesMarkVendored(t *testing.T) {
+	dir, base := repoAt(t, nil)
+	write(t, os.Getenv("XDG_CONFIG_HOME"), map[string]string{"git/attributes": "*.sh linguist-vendored\n"})
+	write(t, dir, map[string]string{"scripts/wait.sh": shSleep + " 5\n"})
+	commitAll(t, dir)
+
+	stdout, stderr, code := run("-base", base)
+
+	if want := "scripts/wait.sh:1: adds a shell sleep"; code != 1 || !strings.Contains(stdout, want) {
+		t.Errorf("exit %d, want 1 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+	}
+}
+
+func TestRun_JudgesATextFileWhateverGitTakesItsContentFor(t *testing.T) {
+	const script = "#!/bin/sh\n" + shSleep + " 5\n"
+	for _, c := range []struct{ name, mark, body string }{
+		{"its diff switched off", "scripts/x.sh -diff", script},
+		{"marked binary", "scripts/x.sh binary", script},
+		{"kept as UTF-16 in the working tree alone", "scripts/x.sh working-tree-encoding=UTF-16", utf16Text(script)},
+		{"a zero byte past the start git looks for one in", "scripts/x.sh text", script + strings.Repeat("#", 8000) + "\x00\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{".gitattributes": c.mark + "\n", "scripts/x.sh": c.body})
+			commitAll(t, dir)
+
+			stdout, stderr, code := run("-base", base)
+
+			if want := "scripts/x.sh:2: adds a shell sleep"; code != 1 || !strings.Contains(stdout, want) {
+				t.Errorf("exit %d, want 1 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+			}
+		})
+	}
+}
+
+// utf16Text encodes ASCII text as little-endian UTF-16 with its byte order mark.
+func utf16Text(ascii string) string {
+	out := "\xff\xfe"
+	for _, c := range []byte(ascii) {
+		out += string([]byte{c, 0})
+	}
+	return out
+}
+
+func TestRun_JudgesNoLineOfABinaryFile(t *testing.T) {
+	const image = "\x89PNG\x00\n%s\nend\n"
+	waits := strings.Replace(image, "%s", shSleep+" 5", 1)
+	for _, mark := range []string{"", "*.png binary", "*.png linguist-vendored"} {
+		t.Run("marked "+mark, func(t *testing.T) {
+			dir, base := repoAt(t, map[string]string{".gitattributes": mark + "\n", "changed.png": image})
+			write(t, dir, map[string]string{"changed.png": waits, "added.png": waits})
+			commitAll(t, dir)
+			write(t, dir, map[string]string{"untracked.png": waits})
+
+			stdout, stderr, code := run("-base", base)
+
+			if want := "checkpolls: judged 0 added lines in 0 files, and none sleeps or polls on a timer\n"; code != 0 || stdout != want {
+				t.Errorf("exit %d, want 0 with only %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+			}
+		})
 	}
 }
 

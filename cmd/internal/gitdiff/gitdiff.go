@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,15 +17,37 @@ import (
 var DiffFlags = []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
 
 func Run(dir, stdin string, args ...string) (string, error) {
-	c := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotePath=false", "--literal-pathspecs"}, args...)...)
+	return output(command(dir, args...), stdin, args[0])
+}
+
+func command(dir string, args ...string) *exec.Cmd {
+	return exec.Command("git", append([]string{"-C", dir, "-c", "core.quotePath=false", "--literal-pathspecs"}, args...)...)
+}
+
+func output(c *exec.Cmd, stdin, name string) (string, error) {
 	c.Stdin = strings.NewReader(stdin)
 	var errOut bytes.Buffer
 	c.Stderr = &errOut
 	out, err := c.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errOut.String()))
+		return "", fmt.Errorf("git %s: %v: %s", name, err, strings.TrimSpace(errOut.String()))
 	}
 	return string(out), nil
+}
+
+// Attributes reads each file's value of attribute, leaving out the attribute files of the user and the machine, which no pull request holds.
+func Attributes(dir, attribute string, files []string) (map[string]string, error) {
+	c := command(dir, "-c", "core.attributesFile="+os.DevNull, "check-attr", "--stdin", "-z", attribute)
+	c.Env = append(os.Environ(), "GIT_ATTR_NOSYSTEM=1")
+	out, err := output(c, strings.Join(files, "\x00"), "check-attr")
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]string{}
+	for answer := range slices.Chunk(SplitZ(out), 3) { // the file, the attribute and its value
+		values[answer[0]] = answer[2]
+	}
+	return values, nil
 }
 
 func SplitZ(s string) []string {
