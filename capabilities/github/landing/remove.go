@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -43,9 +44,9 @@ func removalBranch(subscription string) string {
 	return BranchPrefix(subscription) + "remove"
 }
 
-// Remove opens one pull request per repository deleting every file r's records created that main still carries at its recorded blob, merges it under the subscription's trailer once main's required checks pass on it, and deletes every branch under the subscription's prefix.
+// Remove opens one pull request per repository deleting every file r's records created that main still carries at its recorded blob, merges it, or adds it to main's merge queue, under the subscription's trailer once main's required checks pass on it, and deletes every branch under the subscription's prefix.
 // Under contract.AppDeleting it only closes the subscription's open removal pull request and deletes its branches, since the app's source repository outlives the app.
-// While a pull request waits on a check, or a repository cannot be read, it returns a handler.Waiting and writes nothing it has not written before, so the unsubscribe stays unsettled and is re-driven.
+// While a pull request waits on a check or in a merge queue, or a repository cannot be read, it returns a handler.Waiting, so the unsubscribe stays unsettled and is re-driven.
 func Remove(ctx context.Context, c *ghapi.Client, r Removal) (Result, error) {
 	if !subscriptionID.MatchString(r.Subscription) {
 		return Result{}, fmt.Errorf("landing: subscription %q is not a subscription id", r.Subscription)
@@ -162,16 +163,23 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	}
 	pr.head = commit
 	wait, err := a.requiredCheckWait(ctx, pr)
+	if wait.queue != "" {
+		// The queue would still merge a proposal of the subscription while its removal waits.
+		if err := a.deleteBranches(ctx, subscription, branch); err != nil {
+			return err
+		}
+	}
 	switch {
 	case err != nil:
 		return handler.Wait("%s waits until its checks can be read or it is merged or closed, since %v", a.named(pr), err)
 	case wait.waitsOn != "":
 		return handler.WaitOnRemoval("%s", wait.waitsOn)
 	}
+	pr.queue = wait.queue
 	return a.merge(ctx, pr, title, trailer)
 }
 
-// removalCommit returns the branch's commit when it already deletes from main's head, and otherwise builds one onto the head and points the branch at it.
+// removalCommit returns the branch's commit when it already deletes from main's head, waits on one held by a queue main's rulesets require, and otherwise builds one onto the head and points the branch at it.
 func (a api) removalCommit(ctx context.Context, st mainState, branch, message string) (string, error) {
 	current, err := a.branchCommit(ctx, branch)
 	if err != nil {
@@ -181,6 +189,13 @@ func (a api) removalCommit(ctx context.Context, st mainState, branch, message st
 		onHead, err := a.parentIs(ctx, current, st.head)
 		if err != nil || onHead {
 			return current, err
+		}
+		queued, err := a.queuedFrom(ctx, branch)
+		if err != nil {
+			return "", err
+		}
+		if queued != "" {
+			return "", a.waitOnQueue(queued)
 		}
 	}
 	commit, err := a.commitDeletions(ctx, st, message)
@@ -251,6 +266,8 @@ type openPull struct {
 	head   string
 	// address is the html_url GitHub answered, so a wait names the page on whichever host serves the repository.
 	address string
+	// queue is how the merge queue main's rulesets require merges, SQUASH, MERGE or REBASE, and empty when they require none.
+	queue string
 }
 
 // pullAnswer is what the landings read of a pull request GitHub answers.
@@ -312,22 +329,43 @@ func removalBody(removed []string, kept []Kept) string {
 	return b.String()
 }
 
-// merge squashes pr at its head under title and message, which a repository's squash default would otherwise replace, and answers a merge GitHub refuses for now, 405 or 409, as waiting.
-func (a api) merge(ctx context.Context, pr openPull, title, message string) error {
-	err := a.repos(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", pr.number), map[string]any{"merge_method": "squash", "sha": pr.head, "commit_title": title, "commit_message": message}, nil)
-	if s := statusOf(err); s == http.StatusMethodNotAllowed || s == http.StatusConflict {
-		return handler.Wait("GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), err)
+// merge joins main's merge queue where it has one, and otherwise squashes pr at its head under title and trailer, which a repository's squash default would otherwise replace, answering a merge GitHub refuses for now, 405 or 409, as waiting.
+func (a api) merge(ctx context.Context, pr openPull, title, trailer string) error {
+	if pr.queue != "" {
+		place, err := a.queuePlace(ctx, pr)
+		if err != nil {
+			return err
+		}
+		return a.joinQueue(ctx, pr, place, trailer)
 	}
-	return err
+	refused := a.repos(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", pr.number), map[string]any{"merge_method": "squash", "sha": pr.head, "commit_title": title, "commit_message": trailer}, nil)
+	status := statusOf(refused)
+	if status != http.StatusMethodNotAllowed && status != http.StatusConflict {
+		return refused
+	}
+	if status == http.StatusMethodNotAllowed {
+		// A queue that the branch's protection requires is in no rule GitHub lists, and shows only here.
+		place, err := a.queuePlace(ctx, pr)
+		if err == nil && place.enabled {
+			return a.joinQueue(ctx, pr, place, trailer)
+		}
+		if err != nil {
+			refused = fmt.Errorf("%w; whether main has a merge queue cannot be read: %w", refused, err)
+		}
+	}
+	return handler.Wait("GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), refused)
 }
 
-// deleteBranches deletes every branch under the subscription's prefix.
-func (a api) deleteBranches(ctx context.Context, subscription string) error {
+// deleteBranches deletes every branch under the subscription's prefix but those in keep, and GitHub closes the pull request open from each.
+func (a api) deleteBranches(ctx context.Context, subscription string, keep ...string) error {
 	names, err := a.branches(ctx, subscription)
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
+		if slices.Contains(keep, name) {
+			continue
+		}
 		if err := a.deleteBranch(ctx, name); err != nil {
 			return err
 		}

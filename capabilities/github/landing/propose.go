@@ -33,14 +33,14 @@ type Proposal struct {
 // proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
 var proposalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal, and WaitsOn naming what holds it unwritten, its open pull request on main's head under a required check or review, or main's first push, with CheckFailed saying that check failed rather than has yet to report.
+// ProposalState is what a Propose would find with no write: Carried while main's head already holds the proposal and no pull request of it is open, and WaitsOn naming the check, review, merge queue or first push of main that holds it unwritten, with CheckFailed saying that check failed rather than has yet to report.
 type ProposalState struct {
 	Carried     bool
 	WaitsOn     string
 	CheckFailed bool
 }
 
-// Changes reports whether a Propose would write, opening, rebuilding or merging the proposal's pull request.
+// Changes reports whether a Propose would write, opening, rebuilding, merging or closing the proposal's pull request.
 func (s ProposalState) Changes() bool { return !s.Carried && s.WaitsOn == "" }
 
 // ReadProposal reads what a Propose of p would find through the judgement Propose acts on, making no write and failing on each read as Propose does.
@@ -62,20 +62,26 @@ func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalSta
 	return a.standingState(ctx, s)
 }
 
-// standingState is what the files main does not carry yet wait on, with no write.
+// standingState is what a proposal Propose has yet to finish waits on, with no write.
 func (a api) standingState(ctx context.Context, s standing) (ProposalState, error) {
-	if s.built == "" {
-		return ProposalState{}, nil
+	if s.built == "" || s.queued != "" {
+		return ProposalState{WaitsOn: s.queued}, nil
 	}
 	pr, open, err := a.openPullRequest(ctx, s.branch)
 	if err != nil || !open {
 		return ProposalState{}, err
 	}
 	pr.head = s.built
-	return a.proposalWait(ctx, pr)
+	state, queue, err := a.proposalWait(ctx, pr)
+	if err != nil || state.WaitsOn != "" {
+		return state, err
+	}
+	pr.queue = queue
+	state.WaitsOn, err = a.readQueueWait(ctx, pr)
+	return state, err
 }
 
-// Propose keeps p's files on main through one pull request from the proposal's branch, merged under the subscription's trailer once main's required checks pass and its required reviews stand, returning a handler.Waiting while a check, a review or a read holds it.
+// Propose keeps p's files on main through one pull request from the proposal's branch, merged under the subscription's trailer, by main's merge queue where it has one, once main's required checks pass and its required reviews stand, returning a handler.Waiting while a check, a review, the queue or a read holds it.
 func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 	if err := checkProposal(p); err != nil {
 		return err
@@ -96,12 +102,17 @@ func Propose(ctx context.Context, c *ghapi.Client, p Proposal) error {
 		return handler.Wait("%s", wait)
 	case s.carried:
 		return nil
+	case s.leftOpen:
+		return a.closePullRequest(ctx, s.branch)
 	}
 	return a.propose(ctx, s, p, p.Title+"\n\n"+observe.GitHubSubscriptionTrailer(p.Subscription), proposalBody(p.Files, s.removed))
 }
 
 // propose finds or opens the pull request only once the branch is written, so a run overlapping this one finds the pull request it opened instead of opening a second.
 func (a api) propose(ctx context.Context, s standing, p Proposal, message, body string) error {
+	if s.queued != "" {
+		return a.waitOnQueue(s.queued)
+	}
 	commit, err := a.proposalCommit(ctx, s, message, p)
 	if err != nil {
 		return err
@@ -117,22 +128,27 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 		}
 	}
 	pr.head = commit
-	state, err := a.proposalWait(ctx, pr)
+	state, queue, err := a.proposalWait(ctx, pr)
 	switch {
 	case err != nil:
 		return err
 	case state.WaitsOn != "":
 		return handler.Wait("%s", state.WaitsOn)
 	}
+	pr.queue = queue
 	return a.merge(ctx, pr, p.Title, observe.GitHubSubscriptionTrailer(p.Subscription))
 }
 
 // standing is what main and the proposal's branch hold, the one judgement Propose acts on and ReadProposal reports.
 type standing struct {
-	head, branch   string
-	carried        bool
+	head, branch string
+	carried      bool
+	// leftOpen is true while main holds the proposal and an earlier one's pull request is open, which a merge queue would still merge over it.
+	leftOpen       bool
 	removed        []string
 	current, built string
+	// queued is what the pull request waits on while a queue main's rulesets require holds built behind main's head, empty otherwise.
+	queued string
 }
 
 // readStanding reads what p's proposal stands on with no write, a read of main failing as a handler.Waiting.
@@ -145,16 +161,22 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 	if head == "" {
 		return s, nil
 	}
-	if s.carried, err = a.carries(ctx, head, p); err != nil || s.carried {
+	carried, err := a.carries(ctx, head, p)
+	if err != nil {
+		return s, p.unreadable(err)
+	}
+	if carried {
+		_, s.leftOpen, err = a.openPullRequest(ctx, s.branch)
+		s.carried = err == nil && !s.leftOpen
 		return s, p.unreadable(err)
 	}
 	if s.removed, err = a.heldPaths(ctx, head, p.Removes); err != nil {
 		return standing{}, p.unreadable(err)
 	}
-	if s.current, s.built, err = a.builtOnHead(ctx, s.branch, head, p); err != nil {
-		return standing{}, err
+	if s.current, err = a.branchCommit(ctx, s.branch); err != nil || s.current == "" {
+		return s, err
 	}
-	return s, nil
+	return a.readBuilt(ctx, s, p)
 }
 
 func (p Proposal) unreadable(err error) error {
@@ -164,25 +186,28 @@ func (p Proposal) unreadable(err error) error {
 	return ghapi.WaitOn(err, "%s cannot be read, so its %s pull request is not proposed yet", p.Repository, p.Name)
 }
 
-// builtOnHead returns the branch's commit, "" when the branch does not exist, and that commit again as built while it sits on head carrying p and changing nothing else.
-func (a api) builtOnHead(ctx context.Context, branch, head string, p Proposal) (current, built string, err error) {
-	current, err = a.branchCommit(ctx, branch)
-	if err != nil || current == "" {
-		return current, "", err
+// readBuilt sets the branch's commit as built while it carries p, changes nothing else, and sits on main's head or in a queue main's rulesets require.
+func (a api) readBuilt(ctx context.Context, s standing, p Proposal) (standing, error) {
+	onHead, err := a.parentIs(ctx, s.current, s.head)
+	if err != nil {
+		return s, err
 	}
-	onHead, err := a.parentIs(ctx, current, head)
-	if err != nil || !onHead {
-		return current, "", err
+	queued := ""
+	if !onHead {
+		if queued, err = a.queuedFrom(ctx, s.branch); err != nil || queued == "" {
+			return s, err
+		}
 	}
-	carried, err := a.carries(ctx, current, p)
+	carried, err := a.carries(ctx, s.current, p)
 	if err != nil || !carried {
-		return current, "", err
+		return s, err
 	}
-	within, err := a.changesOnly(ctx, current, p)
+	within, err := a.changesOnly(ctx, s.current, p)
 	if err != nil || !within {
-		return current, "", err
+		return s, err
 	}
-	return current, current, nil
+	s.built, s.queued = s.current, queued
+	return s, nil
 }
 
 // changesOnly reports whether p writes or removes every path commit changes, and false for a commit so large that GitHub may leave some of its paths out.
@@ -199,20 +224,20 @@ func (a api) changesOnly(ctx context.Context, commit string, p Proposal) (bool, 
 	return true, nil
 }
 
-// proposalWait is what pr waits on under the checks and then the reviews main requires, waiting on nothing once both stand, and a handler.Waiting while they cannot be read.
-func (a api) proposalWait(ctx context.Context, pr openPull) (ProposalState, error) {
+// proposalWait is what pr waits on under the checks and then the reviews main requires, waiting on nothing once both stand, beside the merge queue openPull holds, and a handler.Waiting while they cannot be read.
+func (a api) proposalWait(ctx context.Context, pr openPull) (state ProposalState, queue string, err error) {
 	wait, err := a.requiredCheckWait(ctx, pr)
 	if err != nil {
-		return ProposalState{}, ghapi.WaitOn(err, "%s waits until its checks can be read or it is merged or closed", a.named(pr))
+		return ProposalState{}, "", ghapi.WaitOn(err, "%s waits until its checks can be read or it is merged or closed", a.named(pr))
 	}
 	if wait.waitsOn != "" {
-		return ProposalState{WaitsOn: wait.waitsOn, CheckFailed: wait.failed}, nil
+		return ProposalState{WaitsOn: wait.waitsOn, CheckFailed: wait.failed}, wait.queue, nil
 	}
 	review, err := a.reviewWait(ctx, pr)
 	if err != nil {
-		return ProposalState{}, ghapi.WaitOn(err, "%s waits until the reviews main requires can be read or it is merged or closed", a.named(pr))
+		return ProposalState{}, "", ghapi.WaitOn(err, "%s waits until the reviews main requires can be read or it is merged or closed", a.named(pr))
 	}
-	return ProposalState{WaitsOn: review}, nil
+	return ProposalState{WaitsOn: review}, wait.queue, nil
 }
 
 // noMain tells a repository with no main branch yet, which a later push fixes and whose wait it returns, from one gone or hidden from the token, which no re-drive brings back.

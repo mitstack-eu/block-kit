@@ -468,7 +468,12 @@ func carriesTrailer(message, trailer string) bool {
 	return slices.Contains(closingParagraph(message), trailer)
 }
 
-// closingParagraph is the lines of a closing paragraph after the subject, where git keeps trailers.
+const (
+	coAuthorTrailer = "Co-authored-by: "
+	coAuthorDivider = "\n\n---------"
+)
+
+// closingParagraph is the lines of a closing paragraph after the subject, where git keeps trailers, passing over one of co-authors alone and the divider before it, which GitHub adds to a squash commit whose message it builds itself.
 func closingParagraph(message string) []string {
 	msg := strings.TrimRight(message, "\r\n\t ")
 	i := strings.LastIndex(msg, "\n\n")
@@ -478,6 +483,9 @@ func closingParagraph(message string) []string {
 	lines := strings.Split(msg[i+2:], "\n")
 	for i, line := range lines {
 		lines[i] = strings.TrimRight(line, "\r\t ")
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool { return !strings.HasPrefix(line, coAuthorTrailer) }) {
+		return closingParagraph(strings.TrimSuffix(msg[:i], coAuthorDivider))
 	}
 	return lines
 }

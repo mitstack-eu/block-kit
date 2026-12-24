@@ -3,6 +3,7 @@ package ghapi_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -58,6 +59,47 @@ func TestRateLimit_ARefusalAnswersTheStepWaitingUntilGitHubsResetAndSendsNoCallO
 			}
 			if got := len(f.keys()); got != 1 {
 				t.Errorf("requests sent = %q; want the refused one alone, the second held unsent until the reset", f.keys())
+			}
+		})
+	}
+}
+
+func TestRateLimit_AGraphQLRefusalInA200HoldsTheTokenWhileAnyOther200ReachesTheCallerWhole(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	quoted := strings.Repeat("rate limit ", 10_000)
+	for name, tc := range map[string]struct {
+		path, body string
+		held       bool
+	}{
+		"a spent limit":               {"/graphql", `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 1."}]}`, true},
+		"a secondary limit":           {"/graphql", `{"message":"You have exceeded a secondary rate limit."}`, true},
+		"another refusal":             {"/graphql", `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`, false},
+		"a check named for a limit":   {"/graphql", `{"errors":[{"type":"UNPROCESSABLE","message":"Required status check \"rate limit\" is in progress."}]}`, false},
+		"data that quotes a limit":    {"/graphql", `{"data":{"body":"` + quoted + `"}}`, false},
+		"a REST answer about a limit": {widget, `{"message":"rate limit"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeGitHub{
+				routes:  map[string][]reply{get(tc.path): {{0, tc.body}}},
+				headers: map[string]http.Header{get(tc.path): {"Retry-After": {"30"}, "X-Ratelimit-Remaining": {"0"}}},
+			}
+			c := heldClient(t, f, token, func() time.Time { return now })
+
+			resp, err := c.HTTPClient().Get(c.Base + tc.path)
+
+			var w *handler.Waiting
+			if tc.held {
+				if !errors.As(err, &w) || !w.LookAgainAt.Equal(now.Add(30*time.Second)) || !errors.Is(err, ghapi.ErrRateLimited) {
+					t.Errorf("the call = %v; want a rate-limit wait looking again in 30 seconds", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the call = %v; want GitHub's answer", err)
+			}
+			defer resp.Body.Close()
+			if got, err := io.ReadAll(resp.Body); err != nil || string(got) != tc.body {
+				t.Errorf("the caller read %d bytes, %v; want all %d of GitHub's answer", len(got), err, len(tc.body))
 			}
 		})
 	}

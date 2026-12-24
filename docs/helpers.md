@@ -4033,6 +4033,8 @@ tokens keep calling. A hold lasts a minute, doubled by each refusal in a row
 up to an hour, and ends sooner when GitHub names an earlier reset. The error
 matches `ghapi.ErrRateLimited` and wraps a `*handler.Waiting` whose
 `LookAgainAt` is that end, so the handler answers the step waiting until then.
+GitHub's GraphQL API can refuse a call for its rate limit in a 200 answer, and
+that refusal holds the token too.
 A client with no `Holds` sends every call, and its rate limit stays a plain
 error the platform retries, as the paragraph on `ghapi.AnswerError` describes.
 
@@ -4245,13 +4247,16 @@ does not hold. A path in `Removes` must not be empty or also appear in
 empty while `Removes` is not, for an upgrade that only drops files, and
 `Propose` refuses a proposal where both are.
 
-`Propose` writes nothing while main already carries the files and holds none
-of the paths in `Removes`. Otherwise it
+While main already carries the files and holds none of the paths in `Removes`,
+`Propose` only closes the proposal's pull request where an earlier call left
+one open, since a merge queue would still merge it. Otherwise it
 moves the proposal's branch onto the new file set, reusing the open pull
 request rather than opening another. A pull request someone closed unmerged
 is not reopened, and the next call opens a new one. `Propose` merges the pull
 request itself, on the first call that finds main's required checks passed on
-it and the approving reviews main requires given.
+it and the approving reviews main requires given. Where main has a merge
+queue, that call adds the pull request to the queue instead, as
+[Where main has a merge queue](#where-main-has-a-merge-queue) describes.
 
 `Propose` keeps the commit of an open pull request while that commit sits on
 main's head, carries the proposal and changes no other path. Otherwise it
@@ -4292,12 +4297,12 @@ explains.
 
 | `ProposalState` member | What it means |
 |---|---|
-| `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, so `Propose` writes nothing |
+| `Carried bool` | Main's newest commit holds every file in `Files` and none of the paths in `Removes`, and no pull request of the proposal is open, so `Propose` writes nothing |
 | `WaitsOn string` | The text of the wait `Propose` would return without asking GitHub for the merge, and empty otherwise |
 | `CheckFailed bool` | True while `WaitsOn` names a required check that failed, so a block can tell that wait from one on a check still running |
-| `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild or merge the pull request |
+| `Changes() bool` | True when `Carried` is false and `WaitsOn` is empty, so `Propose` would open, rebuild, merge, queue or close the pull request |
 
-`WaitsOn` is set in three cases only. The first two need the proposal's pull
+`WaitsOn` is set in four cases only. The first two need the proposal's pull
 request open on main's head, which means its commit has main's newest commit
 as its parent.
 
@@ -4306,7 +4311,9 @@ as its parent.
 2. Every required check passed, and the pull request waits on a review. Main
    requires approving reviews, and the pull request has too few of them or a
    reviewer requested changes.
-3. The repository has no main branch yet.
+3. A ruleset gives main a merge queue, and the pull request is in it, or was
+   dropped by it and main has no newer commit yet.
+4. The repository has no main branch yet.
 
 A read that fails returns an error with `WaitsOn` empty. Where `Propose`
 would wait on that same failure, such as a rate limit, the error is a
@@ -4374,6 +4381,67 @@ func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) (
 or a ruleset requires, sorted and without repeats. An empty list means a pull
 request can merge into the branch untested.
 
+### Where main has a merge queue
+
+GitHub refuses a direct merge into a branch that has a
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+The queue tests each pull request on top of the ones before it, and then
+merges it. `Propose`, `Withdraw` and `Remove` add their pull request to that
+queue, through GitHub's `enqueuePullRequest` mutation, once main's required
+checks and reviews stand. They merge directly where main has no queue. Your
+block passes nothing for this.
+
+Each of the three then returns a `*handler.Waiting` until the queue has merged
+the pull request. A later call acts on where the pull request stands:
+
+| The pull request | What the call does |
+|---|---|
+| Is in the queue | Waits, and leaves the branch alone even when main moved, since the kit expects a push to take the pull request out of the queue. When the files `Propose` is given have changed, it still builds and pushes a new commit, which joins the queue again once its checks pass |
+| Was dropped by the queue, for example because the queue's checks failed | Waits, naming GitHub's reason, and does not queue the same commit again. The next commit on main makes the call build the pull request again and queue it |
+| Is refused as `UNPROCESSABLE`. The kit expects GitHub to answer this for a pull request it cannot queue yet, which nobody has seen on a live queue so far | Waits, naming GitHub's reason, and tries again on the next call |
+| Is refused for any other reason, such as a missing permission | Returns an error with GitHub's reason |
+
+GitHub takes no commit message for a queued pull request. It builds one from
+the repository's own settings, so the kit makes the description of the pull
+request end with the line `Mitstack-Subscription: <subscription>`, as its
+commit already does. Two settings would still drop that line. The call then
+queues nothing and returns an error naming the setting to change:
+
+- The queue squashes, and the default message of a squash is left blank.
+- The queue makes merge commits, and their default message is not the
+  description of the pull request.
+
+A squash whose message GitHub builds can end with one more paragraph, of
+`Co-authored-by:` lines alone, and with a `---------` line before it.
+`observe.GitHubTrailers` and the kit's observers read past both. Read the line
+through `observe.GitHubTrailers` in your own code too, rather than from the
+last paragraph.
+
+A pull request joins the queue only from main's newest commit. When main gets
+another commit while the pull request's checks still run, the next call builds
+the pull request again and its checks start over. On a main that gets commits
+faster than those checks finish, the pull request may never join the queue.
+
+A queue merges on its own, so a pull request left in it could land after your
+block has moved on. Where a ruleset gives main a queue, `Remove` therefore
+deletes the subscription's other branches before it waits on its own pull
+request, and GitHub closes the pull requests open from them.
+
+A queue required by classic branch protection, and not by a ruleset, is not in
+the rules GitHub lists for main. The kit finds it when GitHub refuses the
+direct merge, and then joins it. Four things differ there:
+
+- `ReadProposal` reports a change while such a queue holds the pull request.
+- `landing.Observer` does not report a removal waiting in it as under way.
+- A commit on main makes the next call build the pull request again, which
+  costs it its place. On a main that moves faster than its queue merges, the
+  pull request may never land.
+- `Remove` deletes the subscription's other branches only once its own pull
+  request has merged, so a pull request queued earlier can still land before
+  it.
+
+Require the queue through a ruleset to avoid all four.
+
 ## Removing the files a block landed
 
 `capabilities/github/landing` serves a block that writes files into an app's
@@ -4420,16 +4488,20 @@ Returned from `Delete`, either makes the unsubscribe answer `absent:false`,
 and the platform sends the unsubscribe again, as
 [Serving lifecycle calls](handler.md#what-the-handler-calls-for-each-call)
 describes. A later call reuses the branch and pull request while main has not
-moved, and rebuilds the removal onto main's new head when it has. Once the
+moved, and rebuilds the removal onto main's new head when it has. A main with
+a merge queue merges the pull request through it, and a removal waiting in a
+queue a ruleset requires is not rebuilt when main moves, as
+[Where main has a merge queue](#where-main-has-a-merge-queue) describes. Once the
 merge lands, `Remove` deletes every branch whose name starts with
 `landing.BranchPrefix(subscription)`, `mitstack/<subscription>/`. A block that
 also opens pull requests of its own names their branches under that prefix,
 so the removal clears them too.
 
-The removal's own commit and the squash the merge puts on main both end with
-the trailer `Mitstack-Subscription: <subscription>`. The merge passes its own
-`commit_title` and `commit_message`, so the repository's squash setting cannot
-drop the trailer. mitstack reads it to start no build from the merge, as the
+The removal's own commit and the commit the merge puts on main both end with
+the trailer `Mitstack-Subscription: <subscription>`, which only the co-author
+lines GitHub can add in a merge queue follow. A direct merge passes its
+own `commit_title` and `commit_message`, so the repository's squash setting
+cannot drop the trailer. mitstack reads it to start no build from the merge, as the
 README's section
 [How mitstack reads a teardown's commits](../README.md#how-mitstack-reads-a-teardowns-commits)
 describes.

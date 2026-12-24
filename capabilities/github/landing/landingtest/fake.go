@@ -1,4 +1,4 @@
-// Package landingtest is an in-memory fake of the GitHub REST routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests, checks and releases.
+// Package landingtest is an in-memory fake of the GitHub REST and GraphQL routes the landing, ghapi and upstream packages call, holding one repository's main, branches, pull requests, checks and releases.
 package landingtest
 
 import (
@@ -23,6 +23,8 @@ import (
 // Request is one call the fake received, with the Authorization header it carried.
 type Request struct {
 	Method, Path, Authorization string
+	// Query is true of a GraphQL call that changes nothing, which GitHub takes as a POST too.
+	Query bool
 }
 
 // Pull is a pull request as the fake holds it.
@@ -90,7 +92,8 @@ type Fake struct {
 	lastAsset     int64
 	actionsAccess string
 	// once holds the statuses AnswerNext set, each spent by the one request it answers.
-	once map[string]int
+	once  map[string]int
+	queue mergeQueue
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -172,8 +175,8 @@ func (f *Fake) CommittedAt(sha string) time.Time {
 	return f.commits[sha].at
 }
 
-// BeforeWrite runs hook ahead of each request but a GET, outside the fake's lock so it may change main, and answers 422
-// to a request it returns an error for.
+// BeforeWrite runs hook ahead of each request but a GET or a GraphQL query, outside the fake's lock so it may change
+// main, and answers 422 to a request it returns an error for.
 func (f *Fake) BeforeWrite(hook func(method, path string) error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -474,11 +477,11 @@ func (f *Fake) Requests() []Request {
 	return slices.Clone(f.requests)
 }
 
-// Writes lists every request but a GET or a HEAD.
+// Writes lists every request but a GET, a HEAD or a GraphQL query.
 func (f *Fake) Writes() []Request {
 	var out []Request
 	for _, r := range f.Requests() {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !r.Query {
 			out = append(out, r)
 		}
 	}
@@ -486,10 +489,13 @@ func (f *Fake) Writes() []Request {
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	query := r.URL.Path == "/graphql" && !strings.HasPrefix(str(body["query"]), "mutation")
 	f.mu.Lock()
 	before := f.before
 	f.mu.Unlock()
-	if before != nil && r.Method != http.MethodGet {
+	if before != nil && r.Method != http.MethodGet && !query {
 		if err := before(r.Method, r.URL.Path); err != nil {
 			reply(w, http.StatusUnprocessableEntity, map[string]any{"message": err.Error()})
 			return
@@ -497,7 +503,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.RequestURI(), Authorization: r.Header.Get("Authorization")})
+	f.requests = append(f.requests, Request{Method: r.Method, Path: r.URL.RequestURI(), Authorization: r.Header.Get("Authorization"), Query: query})
 	if time.Now().Before(f.limitedUntil) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.limitedUntil.Unix(), 10))
@@ -523,13 +529,15 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"repository_selection": f.selection, "repositories": []any{map[string]any{"owner": map[string]any{"login": owner}}}})
 		return
 	}
+	if r.URL.Path == "/graphql" {
+		reply(w, http.StatusOK, f.graph(query, body))
+		return
+	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+f.Repo)
 	if !ok || f.deleted {
 		reply(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 		return
 	}
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
 	status, out := f.route(r.Method, rest, r, body)
 	reply(w, status, out)
 }
@@ -786,6 +794,7 @@ func (f *Fake) updateRef(ref string, body map[string]any) (int, any) {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Update is not a fast forward"}
 	}
 	f.refs[ref] = next
+	f.pushed(strings.TrimPrefix(ref, "heads/"))
 	return http.StatusOK, refBody(ref, next)
 }
 
@@ -848,23 +857,43 @@ func (f *Fake) mergePull(number string, body map[string]any) (int, any) {
 	if sha := str(body["sha"]); sha != "" && sha != head {
 		return http.StatusConflict, map[string]any{"message": "Head branch was modified. Review and try the merge again."}
 	}
+	unmet := f.unmet(n)
+	if unmet == "" && f.queue.method != "" {
+		unmet = "Changes must be made through the merge queue"
+	}
+	if unmet == "" && !f.land(p, squashMessage(p, body)) {
+		unmet = "Pull Request is not mergeable"
+	}
+	if unmet != "" {
+		return http.StatusMethodNotAllowed, map[string]any{"message": unmet}
+	}
+	return http.StatusOK, map[string]any{"sha": p.MergedRevision, "merged": true, "message": "Pull Request successfully merged"}
+}
+
+// unmet is the check or review main requires that pull request n lacks, empty when it has them all.
+func (f *Fake) unmet(n int) string {
 	for _, check := range append(slices.Clone(f.required), f.ruled...) {
 		if !passing(f.checks[check]) {
-			return http.StatusMethodNotAllowed, map[string]any{"message": fmt.Sprintf("Required status check %q is expected.", check)}
+			return fmt.Sprintf("Required status check %q is expected.", check)
 		}
 	}
 	if !f.reviewed(n) {
-		return http.StatusMethodNotAllowed, map[string]any{"message": fmt.Sprintf("At least %d approving review is required by reviewers with write access.", f.approvals)}
+		return fmt.Sprintf("At least %d approving review is required by reviewers with write access.", f.approvals)
 	}
-	tree, ok := f.squash(head)
+	return ""
+}
+
+// land squashes p onto main under message, answering false for one that conflicts with main.
+func (f *Fake) land(p *Pull, message string) bool {
+	tree, ok := f.squash(f.refs["heads/"+p.Branch])
 	if !ok {
-		return http.StatusMethodNotAllowed, map[string]any{"message": "Pull Request is not mergeable"}
+		return false
 	}
 	merged := f.commit(f.storeTree(tree), f.refs["heads/main"])
-	f.messages[merged] = squashMessage(p, body)
+	f.messages[merged] = message
 	f.refs["heads/main"] = merged
 	p.Open, p.Merged, p.MergedRevision = false, true, merged
-	return http.StatusOK, map[string]any{"sha": merged, "merged": true, "message": "Pull Request successfully merged"}
+	return true
 }
 
 // updatePull mirrors GitHub's update route, which closes a pull request unmerged or replaces its description.
@@ -980,10 +1009,13 @@ func (f *Fake) readRules() (int, any) {
 	if f.ruledApprovals > 0 {
 		rules = append(rules, map[string]any{"type": "pull_request", "ruleset_id": 2, "parameters": map[string]any{"required_approving_review_count": f.ruledApprovals}})
 	}
+	if f.queue.method != "" && !f.queue.unlisted {
+		rules = append(rules, map[string]any{"type": "merge_queue", "ruleset_id": 3, "parameters": map[string]any{"merge_method": f.queue.method}})
+	}
 	return http.StatusOK, rules
 }
 
-func (f *Fake) protected() bool { return len(f.required)+len(f.ruled) > 0 }
+func (f *Fake) protected() bool { return len(f.required)+len(f.ruled) > 0 || f.queue.method != "" }
 
 // checkRuns lists the runs reported on every commit, then those reported on ref alone.
 func (f *Fake) checkRuns(ref string) (int, any) {
