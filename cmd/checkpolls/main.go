@@ -39,7 +39,7 @@ and the run names it with the number of lines it would have failed. The mark
 belongs only on a file taken from an outside package that the repository's CI
 proves equal to a fresh copy or render of its pinned release. checkpolls cannot
 check that, so the reviewer reads every "left out" line of the run, confirms
-that CI proves that very file and names the CI step. A file that falls under a
+that CI proves that very file and names the CI job. A file that falls under a
 pattern .gitattributes already holds needs the same confirmation as a new mark.
 
 A text file marked -diff or binary is judged like any other. A file whose
