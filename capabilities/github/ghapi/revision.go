@@ -360,7 +360,7 @@ func (c *Client) unchangedParent(ctx context.Context, repo, parent string) (Buil
 	return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 }
 
-// ErrRevisionNotFound is wrapped by HoldsCommit when GitHub knows the commit but not the revision, or finds no history the two share.
+// ErrRevisionNotFound is wrapped by HoldsCommit when GitHub knows the commit but answers 404 to its comparison with the revision, as it does for a revision it does not know.
 var ErrRevisionNotFound = errors.New("ghapi: GitHub finds no such revision beside the commit")
 
 // LastCommitChanging returns the newest commit at or before revision that changed path, "" when none did, and errors on an unknown revision.
@@ -382,6 +382,9 @@ func (c *Client) LastCommitChanging(ctx context.Context, repoFullName, revision,
 	}
 	if err := c.ReadJSON(ctx, list, maxCommitListBody, &commits); err != nil {
 		return "", err
+	}
+	if commits == nil {
+		return "", fmt.Errorf("ghapi: GET %s answered no list of commits", list)
 	}
 	if len(commits) == 0 {
 		return "", nil

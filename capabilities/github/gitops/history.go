@@ -51,16 +51,19 @@ func lineageOf(ctx context.Context, repo Repository, revision string, paths []st
 		return lineage{}, fmt.Errorf("gitops: reading head: %w", err)
 	}
 	w, err := walkLineage(ctx, repo, head, revision, paths)
+	if err != nil {
+		return lineage{}, err
+	}
 	own := w.ownRevision(revision)
 	return lineage{own: own, standing: func(_ context.Context, revision string) (standing, error) {
 		if revision == own {
 			return standing{after: true}, nil
 		}
 		return w.standing(revision), nil
-	}}, err
+	}}, nil
 }
 
-// lookUpOwn returns the newest commit at or before revision that changed one of paths, or revision itself when none did or a merge left no single one holding the others.
+// lookUpOwn returns the newest commit at or before revision that changed one of paths, or revision itself when none did or it met two last changes of which neither holds the other.
 func lookUpOwn(ctx context.Context, repo Repository, history History, revision string, paths []string) (string, error) {
 	if revision == "" {
 		return "", nil
@@ -159,7 +162,7 @@ func neverHeld(ctx context.Context, repo Repository, paths []string) (bool, erro
 	return true, nil
 }
 
-// LastChanged returns the block's own commit, the newest at or before revision that changed one of paths, and when none did revision itself, or the oldest commit the walk read when repo has no History.
+// LastChanged returns the block's own commit, the newest at or before revision that changed one of paths, falling back to revision itself when repo's History names no single one, or to the oldest commit read when a repo with no History shows none within the walk's bound.
 func LastChanged(ctx context.Context, repo Repository, revision string, paths []string) (string, error) {
 	if history, ok := repo.(History); ok {
 		return lookUpOwn(ctx, repo, history, revision, paths)
