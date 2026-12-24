@@ -42,6 +42,9 @@ check that, so the reviewer reads every "left out" line of the run, confirms
 that CI proves that very file and names the CI step. A file that falls under a
 pattern .gitattributes already holds needs the same confirmation as a new mark.
 
+No other attribute leaves a file out, -diff and binary included. A binary file,
+one with a zero byte in its first 8000 bytes, holds no line to judge.
+
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against
 the rule.

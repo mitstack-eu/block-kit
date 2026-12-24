@@ -22,12 +22,16 @@ func addedLines(top, base string) ([]addedLine, error) {
 		return nil, fmt.Errorf("-base %q is not a commit", base)
 	}
 	// Renames are followed so a moved file adds none of the lines it carries.
+	// --text shows the lines of a file whose attributes call it binary or switch its diff off.
 	patch, err := gitdiff.Run(top, "", slices.Concat(gitdiff.DiffFlags,
-		[]string{"--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-M", "-U0", base, "--"})...)
+		[]string{"--text", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-M", "-U0", base, "--"})...)
 	if err != nil {
 		return nil, err
 	}
-	lines := parsePatch(patch)
+	lines, err := withoutBinaryFiles(top, parsePatch(patch))
+	if err != nil {
+		return nil, err
+	}
 	untracked, err := gitdiff.Untracked(top)
 	if err != nil {
 		return nil, err
@@ -37,7 +41,7 @@ func addedLines(top, base string) ([]addedLine, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !ok || strings.IndexByte(body, 0) >= 0 {
+		if !ok || isBinary(body) {
 			continue
 		}
 		for i, text := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
@@ -47,14 +51,45 @@ func addedLines(top, base string) ([]addedLine, error) {
 	return lines, nil
 }
 
-// vendored holds each file of lines that .gitattributes marks as taken from an outside package, with the attribute GitHub reads for such a file.
-func vendored(top string, lines []addedLine) (map[string]bool, error) {
+// binaryProbe is how many bytes from a file's start git searches for the zero byte that makes the file binary.
+const binaryProbe = 8000
+
+func isBinary(body string) bool {
+	return strings.IndexByte(body[:min(len(body), binaryProbe)], 0) >= 0
+}
+
+// withoutBinaryFiles drops the lines of each file whose content is binary, since an attribute can call a text file binary too.
+func withoutBinaryFiles(top string, lines []addedLine) ([]addedLine, error) {
+	encodings, err := gitdiff.Attributes(top, "working-tree-encoding", filesOf(lines))
+	if err != nil {
+		return nil, err
+	}
+	binary := map[string]bool{}
+	for file, encoding := range encodings {
+		if encoding != "unspecified" {
+			continue // git commits such a file as UTF-8, so a zero byte in the working tree does not make it binary
+		}
+		body, _, err := gitdiff.ReadFile(filepath.Join(top, filepath.FromSlash(file)))
+		if err != nil {
+			return nil, err
+		}
+		binary[file] = isBinary(body)
+	}
+	return slices.DeleteFunc(lines, func(l addedLine) bool { return binary[l.path] }), nil
+}
+
+func filesOf(lines []addedLine) []string {
 	var files []string
 	for _, l := range lines {
 		files = append(files, l.path)
 	}
 	slices.Sort(files)
-	values, err := gitdiff.Attributes(top, "linguist-vendored", slices.Compact(files))
+	return slices.Compact(files)
+}
+
+// vendored holds each file of lines that .gitattributes marks as taken from an outside package, with the attribute GitHub reads for such a file.
+func vendored(top string, lines []addedLine) (map[string]bool, error) {
+	values, err := gitdiff.Attributes(top, "linguist-vendored", filesOf(lines))
 	if err != nil {
 		return nil, err
 	}
