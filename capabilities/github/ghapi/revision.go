@@ -360,6 +360,78 @@ func (c *Client) unchangedParent(ctx context.Context, repo, parent string) (Buil
 	return BuiltCommit{SHA: parent, Tree: baseTree, Unchanged: true}, nil
 }
 
+// ErrRevisionNotFound is wrapped by HoldsCommit when GitHub knows the commit but answers 404 to its comparison with the revision, as it does for a revision it does not know.
+var ErrRevisionNotFound = errors.New("ghapi: GitHub finds no such revision beside the commit")
+
+// LastCommitChanging returns the newest commit at or before revision that changed path, "" when none did, and errors on an unknown revision.
+func (c *Client) LastCommitChanging(ctx context.Context, repoFullName, revision, path string) (string, error) {
+	repo, err := SafeRepo(repoFullName)
+	if err != nil {
+		return "", err
+	}
+	if err := CheckRevision(revision); err != nil {
+		return "", err
+	}
+	if _, err := escapeRepoPath(path); err != nil {
+		return "", err
+	}
+	query := url.Values{"sha": {revision}, "path": {path}, "per_page": {"1"}}
+	list := "/repos/" + repo + "/commits?" + query.Encode()
+	var commits []struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.ReadJSON(ctx, list, maxCommitListBody, &commits); err != nil {
+		return "", err
+	}
+	if commits == nil {
+		return "", fmt.Errorf("ghapi: GET %s answered no list of commits", list)
+	}
+	if len(commits) == 0 {
+		return "", nil
+	}
+	return c.answeredSHA("GET "+list, commits[0].SHA)
+}
+
+// HoldsCommit reads whether revision is commit or a later one, wrapping ErrRevisionNotFound when GitHub knows only the commit.
+func (c *Client) HoldsCommit(ctx context.Context, repoFullName, revision, commit string) (bool, error) {
+	repo, err := SafeRepo(repoFullName)
+	if err != nil {
+		return false, err
+	}
+	for _, sha := range []string{revision, commit} {
+		if err := CheckRevision(sha); err != nil {
+			return false, err
+		}
+	}
+	// GitHub lists the changed files, up to 300 with their patches, on the first page alone, so the second keeps the answer small.
+	compare := "/repos/" + repo + "/compare/" + commit + "..." + revision + "?page=2&per_page=1"
+	var answer struct {
+		Status string `json:"status"`
+	}
+	err = c.ReadJSON(ctx, compare, maxCommitBody, &answer)
+	if errors.Is(err, ErrRepoNotFound) {
+		return false, c.revisionNotFound(ctx, repo, revision, commit)
+	}
+	if err != nil {
+		return false, err
+	}
+	switch answer.Status {
+	case "identical", "ahead":
+		return true, nil
+	case "behind", "diverged":
+		return false, nil
+	}
+	return false, fmt.Errorf("ghapi: GET %s answered status %q, want identical, ahead, behind or diverged", compare, safe.LogSafe(answer.Status, c.Token))
+}
+
+// revisionNotFound wraps ErrRevisionNotFound only once GitHub confirms commit, since a comparison answers 404 alike for an unknown commit and an unseen repository.
+func (c *Client) revisionNotFound(ctx context.Context, repo, revision, commit string) error {
+	if _, _, err := c.CommitParentAndPaths(ctx, repo, commit); err != nil {
+		return fmt.Errorf("ghapi: confirming commit %s: %w", commit, err)
+	}
+	return fmt.Errorf("%w: revision %s, commit %s", ErrRevisionNotFound, revision, commit)
+}
+
 // CommitParentAndPaths returns revision's first parent, "" for a root commit, and the sorted paths it touched, with a rename naming both.
 func (c *Client) CommitParentAndPaths(ctx context.Context, repoFullName, revision string) (string, []string, error) {
 	repo, err := SafeRepo(repoFullName)

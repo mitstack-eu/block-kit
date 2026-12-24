@@ -753,3 +753,32 @@ func TestRepository_ServeGitHubCommitAnswers422AsGitHubDoesForACommitTheReposito
 		t.Errorf("ServeGitHubCommit answered %d %s, want 422 with GitHub's message %q", w.Code, w.Body, "No commit found for SHA: "+unknown)
 	}
 }
+
+func TestRepository_ServeGitHubListAndCompareAnswerEachHistoryReadOfTheKitsGitHubRepository(t *testing.T) {
+	repo, deployed, removed := webThenRemoved(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/gitops/commits", repo.ServeGitHubList)
+	mux.HandleFunc("GET /repos/acme/gitops/compare/{basehead}", repo.ServeGitHubCompare)
+	mux.HandleFunc("GET /repos/acme/gitops/commits/{sha}", repo.ServeGitHubCommit)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	ctx, unknown := context.Background(), strings.Repeat("f", 40)
+	github := &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, "token", srv.Client()), Repo: "acme/gitops"}
+
+	for path, want := range map[string]string{"app/account.yaml": deployed, "app/deployment.json": removed, "never.yaml": ""} {
+		if got, err := github.LastChange(ctx, removed, path); err != nil || got != want {
+			t.Errorf("LastChange(%s, %s) = %q, %v; want %q", removed, path, got, err, want)
+		}
+	}
+	if got, err := github.LastChange(ctx, unknown, "never.yaml"); err == nil {
+		t.Errorf("LastChange at a revision never held = %q, nil; want an error", got)
+	}
+	for _, tc := range []struct {
+		revision, commit string
+		want             bool
+	}{{removed, deployed, true}, {removed, removed, true}, {deployed, removed, false}, {unknown, deployed, false}} {
+		if got, err := github.Holds(ctx, tc.revision, tc.commit); err != nil || got != tc.want {
+			t.Errorf("Holds(%s, %s) = %v, %v; want %v", tc.revision, tc.commit, got, err, tc.want)
+		}
+	}
+}

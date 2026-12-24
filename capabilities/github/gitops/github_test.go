@@ -280,3 +280,42 @@ func TestNewGitHubRepository_IsAnErrorNeverCarryingTheTokenWhenTheBaseOrTokenIsM
 		})
 	}
 }
+
+func TestRevert_OverALongGitHubHistory(t *testing.T) {
+	const path = "apps/app-alpha/deploy.yaml"
+	for _, tc := range []struct {
+		name string
+		// later lands what follows the failed revision and returns the revision to revert.
+		later     func(repo *gitops.GitHubRepository, f *fakeGitHub, failed string) string
+		wantErr   error
+		wantImage string
+	}{
+		{"a failed revision 200 commits behind head is reverted on head", func(_ *gitops.GitHubRepository, f *fakeGitHub, failed string) string {
+			f.landSiblings(200)
+			return failed
+		}, nil, "v1"},
+		{"a later deploy of the block 200 commits behind head gets no revert", func(repo *gitops.GitHubRepository, f *fakeGitHub, failed string) string {
+			landOn(t, repo, failed, map[string][]byte{path: []byte("v3")})
+			f.landSiblings(200)
+			return failed
+		}, gitops.ErrHeadMoved, "v3"},
+		{"a failed revision off head's history gets no revert", func(_ *gitops.GitHubRepository, f *fakeGitHub, failed string) string {
+			f.landSiblings(200)
+			return f.fork(failed)
+		}, errSaying("is not an ancestor of head"), "v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, f := newGitHubRepo(t)
+			healthy := landOn(t, repo, "", map[string][]byte{path: []byte("v1")})
+			failed := tc.later(repo, f, landOn(t, repo, healthy, map[string][]byte{path: []byte("v2")}))
+			notes := gitopstest.NewNotifications()
+			notes.Set(gitops.Notification{App: "app-alpha", Revision: healthy, Phase: "Succeeded", Health: "Healthy"})
+
+			out, err := gitops.Revert(context.Background(), repo, notes, gitops.BlockRevert{App: "app-alpha", Failed: failed, Owned: ownsAlphaDeploy, Message: "revert"})
+
+			if got := f.filesAt(f.head())[path]; !errMatches(err, tc.wantErr) || got != tc.wantImage {
+				t.Errorf("Revert(%s) = %+v, %v leaving %q at head; want error %v and %q", failed, out, err, got, tc.wantErr, tc.wantImage)
+			}
+		})
+	}
+}

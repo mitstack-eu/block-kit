@@ -404,6 +404,18 @@ var revisionCalls = map[string]func(c *ghapi.Client, repo, rev string) error{
 		_, _, err := c.CommitParentAndPaths(context.Background(), repo, rev)
 		return err
 	},
+	"LastCommitChanging": func(c *ghapi.Client, repo, rev string) error {
+		_, err := c.LastCommitChanging(context.Background(), repo, rev, "a.yaml")
+		return err
+	},
+	"HoldsCommit": func(c *ghapi.Client, repo, rev string) error {
+		_, err := c.HoldsCommit(context.Background(), repo, rev, shaRev2)
+		return err
+	},
+	"HoldsCommit of a commit": func(c *ghapi.Client, repo, rev string) error {
+		_, err := c.HoldsCommit(context.Background(), repo, shaRev2, rev)
+		return err
+	},
 	"CommittedAt": func(c *ghapi.Client, repo, rev string) error {
 		_, err := c.CommittedAt(context.Background(), repo, rev)
 		return err
@@ -478,6 +490,42 @@ func TestRevisionCalls_RefuseAnUnsafeRepositoryOrRevisionBeforeAnyRequest(t *tes
 			}
 		})
 	}
+}
+
+func TestLastCommitChanging_AsksForTheOneNewestCommitThatChangedAPath(t *testing.T) {
+	list := get(gitops + "/commits?path=apps%2Fa+b.yaml&per_page=1&sha=" + shaRev1)
+	last := func(path string) func(c *ghapi.Client) (any, error) {
+		return func(c *ghapi.Client) (any, error) {
+			return c.LastCommitChanging(context.Background(), revRepo, shaRev1, path)
+		}
+	}
+	answer := func(status int, body string) map[string][]reply { return map[string][]reply{list: {{status, body}}} }
+	runAPICases(t, []apiCase{
+		{name: "it returns the commit GitHub lists", routes: answer(200, `[{"sha":"`+shaParent+`"}]`), call: last("apps/a b.yaml"), want: shaParent, requests: []string{list}},
+		{name: "it is empty when no commit changed the path", routes: answer(200, `[]`), call: last("apps/a b.yaml"), want: "", requests: []string{list}},
+		{name: "it fails on a listed commit that is no full SHA", routes: answer(200, `[{"sha":"main"}]`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "main", requests: []string{list}},
+		{name: "it fails on an answer that is no list", routes: answer(200, `null`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "no list", requests: []string{list}},
+		{name: "it fails on an unknown revision", routes: answer(404, `{"message":"Not Found for {auth}"}`), call: last("apps/a b.yaml"), want: "", err: errAny, errHas: "404", requests: []string{list}},
+		{name: "it refuses an empty path, which GitHub would answer with every commit", call: last(""), want: "", err: errAny, errHas: "invalid repository path"},
+	})
+}
+
+func TestHoldsCommit_ReadsHowTheCommitStandsToTheRevision(t *testing.T) {
+	compare := get(gitops + "/compare/" + shaRev2 + "..." + shaRev1 + "?page=2&per_page=1")
+	commit := get(gitops + "/commits/" + shaRev2)
+	holds := func(c *ghapi.Client) (any, error) {
+		return c.HoldsCommit(context.Background(), revRepo, shaRev1, shaRev2)
+	}
+	var cases []apiCase
+	for status, want := range map[string]bool{"identical": true, "ahead": true, "behind": false, "diverged": false} {
+		cases = append(cases, apiCase{name: fmt.Sprintf("%s reads %v", status, want), routes: map[string][]reply{compare: {{body: `{"status":"` + status + `"}`}}}, call: holds, want: want, requests: []string{compare}})
+	}
+	runAPICases(t, append(cases,
+		apiCase{name: "an answer with no status it knows is an error", routes: map[string][]reply{compare: {{body: `{}`}}}, call: holds, want: false, err: errAny, errHas: `status ""`, requests: []string{compare}},
+		apiCase{name: "a server error is an error", routes: map[string][]reply{compare: {{500, `{"message":"failure for {auth}"}`}}}, call: holds, want: false, err: errAny, errHas: "500", requests: []string{compare}},
+		apiCase{name: "a revision GitHub does not know beside a commit it does wraps ErrRevisionNotFound", routes: map[string][]reply{compare: {notFound}, commit: {{body: `{"sha":"` + shaRev2 + `","parents":[],"files":[]}`}}}, call: holds, want: false, err: ghapi.ErrRevisionNotFound, requests: []string{compare, commit}},
+		apiCase{name: "a commit GitHub does not know either is another error", routes: map[string][]reply{compare: {notFound}, commit: {{422, `{"message":"No commit found"}`}}}, call: holds, want: false, err: errAny, notErr: ghapi.ErrRevisionNotFound, errHas: "422", requests: []string{compare, commit}},
+	))
 }
 
 func TestCommittedAt_ReadsWhenTheCommitWasCommitted(t *testing.T) {
