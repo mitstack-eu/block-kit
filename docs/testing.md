@@ -86,7 +86,7 @@ holds the block to the guards below and logs the name of every guard that ran:
 | `probe-reads` | A probe of such a resource makes no more provider reads than its type's `maxReads`, counted by a `Provider` that implements `kittest.ReadCounter` |
 | `empty-identity-unsubscribe` | A resource whose identity is empty, as a failed create leaves it, still gets a true answer when the engine tears it down. The check sends each recorded resource a `validate` that names it, carries no identity and sets `ResourceUnsubscribing`, so its observer sees an empty `r.Identity` and `r.Unsubscribing` true. It sends it twice: while `Provider` still holds the resource, and after the check has lost every resource through `Provider.Lose`. With nothing held the observer must answer absent. While `Provider` holds one it must answer present, and absent fails. An unknown answer passes only if it sets `WaitingOnPerson`, the response asks for a redrive, or its status detail names an object `Provider` holds. A resource whose type `Config.Types` marks `providerHoldsNothing` must answer absent both times, since the provider holds none of it. A resource whose type [lands files](#proving-a-block-that-lands-files) is left out, because its landing record, the identity that names the files and repository it landed, is the only way to find what it landed |
 | `unbound-refusal` | Runs only for a requirement `UnboundRefusals` names, and takes the place of every other guard on the run that leaves that requirement unbound, since no resource is meant to exist there. The check sends one subscribe, which must be refused with the class the field gives. The refusal's detail must hold the requirement's reference as a whole word, in which a hyphen or an underscore counts as part of the word. The subscribe must leave nothing new carrying the subscription's id and, when `Provider` hands the check a fake repository, write nothing to it. [Writing a block's manifest](manifest.md) explains when a block sets the field |
-| `conditional-requirement` | Runs for a requirement carrying `when`. The check runs the block once more with the input set in `Desired.Params` to the first value `when` lists and the requirement bound from `Requirements`. When the input allows a value `when` leaves out, it runs once more at the first such value, with the requirement absent from `Desired.Bindings`, `Desired.BindingsAll` and `Desired.RequirementTypes`. Every other guard runs on these runs too, each over a fresh fake from `Fresh`. Each of these runs upgrades at its own value of the input, and takes its other inputs from `Upgrade`. Every other run upgrades with the inputs of `Upgrade` alone |
+| `conditional-requirement` | Runs for a requirement carrying `when`. The check runs the block once more with the input set in `Desired.Params` to the first value `when` lists and the requirement bound from `Requirements`. When the input allows a value `when` leaves out, it runs once more at the first such value, with the requirement absent from `Desired.Bindings`, `Desired.BindingsAll` and `Desired.RequirementTypes`. Every other guard except `overlapping-subscribe` runs on these runs too, each over a fresh fake from `Fresh`. Each of these runs upgrades at its own value of the input, and takes its other inputs from `Upgrade`. Every other run upgrades with the inputs of `Upgrade` alone |
 | `repeated-subscribe` | A subscribe whose answer was lost, sent again to a second instance, creates nothing twice and reports each resource under the same identity, except an API token it replaced |
 | `overlapping-subscribe` | Runs only when `Overlap` is set. Two instances sent the same subscribe at once end with one of each resource, and both answers name it |
 
@@ -216,7 +216,9 @@ The guards have limits you should know:
 
 - Both instances live in one test process and share the `Config`. A block that
   keeps what it created in memory looks as if both instances know it, so
-  neither guard catches it. Keep nothing in memory that a later call needs.
+  neither guard catches it. Keep nothing in memory that a later call needs. A
+  lock in memory, such as a `sync.Mutex`, has the same flaw. It makes the
+  overlap guard pass, and it does nothing between two instances that run apart.
 - Both guards see what `Provider.ListTagged` lists. An extra object it leaves
   out goes unseen, and so does an object deleted and created again under the
   same id.
@@ -238,8 +240,11 @@ each file's path and blob hash and whether the block created it. With no record
 of the first landing, the second one reports the files as not created, and an
 unsubscribe under that record leaves them on main. The `landing` package has no
 way yet to recognise the block's own earlier landing. So a block that keeps no
-record of its own cannot pass. One that stores, outside the lost answer, which
-files it created can read that back and pass it in `Prior`.
+record of its own cannot pass. A block can name the files it creates in the
+landing commit's message, which `Message` in the `landing.Landing` sets. A
+second instance can then read that commit back, for example with
+`NewestCommitMessage` of the client in `capabilities/github/ghapi`, and pass
+those files in `Prior`.
 
 ## Proving a block that lands files
 

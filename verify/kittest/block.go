@@ -863,7 +863,6 @@ func (c *blockCheck) converge(operation string) (contract.Response, bool) {
 	recorded := maps.Clone(c.desired.RecordedResources)
 	dropped := map[string]contract.RecordedResource{}
 	call, deadline := operation, time.Now().Add(settleBudget)
-	lost := false
 	for {
 		d := c.desired
 		d.RecordedResources = recorded
@@ -871,42 +870,50 @@ func (c *blockCheck) converge(operation string) (contract.Response, bool) {
 			c.askedWith = maps.Clone(recorded)
 		}
 		status, resp, err := c.settleSend(call, d)
-		if c.resendsFailures && err == nil && status >= http.StatusInternalServerError && time.Now().Before(deadline) {
-			recorded = c.recordReported(recorded, resp)
-			time.Sleep(settlePause)
-			continue
-		}
-		if _, _, ok := c.answeredOK(call, status, resp, err); !ok {
-			return resp, false
-		}
-		if lost = c.losesAnswers && call == operation && !lost && resp.Redrive && !c.settled(resp); lost {
-			if c.server, err = newBlockServer(c.in.Config); err != nil {
-				c.problem("%v", err)
+		failed := c.resendsFailures && err == nil && status >= http.StatusInternalServerError && time.Now().Before(deadline)
+		if !failed {
+			_, _, ok := c.answeredOK(call, status, resp, err)
+			if ok && c.losesAnswers && call == operation && resp.Redrive {
+				resp, ok = c.askAnotherInstance(call, d, resp)
+			}
+			if !ok {
 				return resp, false
 			}
-			c.notes = append(c.notes, fmt.Sprintf("the pending answer %q to a %s was thrown away, and the same call sent to another instance%s", resp.StatusDetail, call, c.label))
-			time.Sleep(settlePause)
-			continue
 		}
 		recorded = c.recordReported(recorded, resp)
-		if call == operation && c.snapshotting == nil {
-			c.dropUnreported(recorded, resp, dropped)
-		}
-		if c.settled(resp) {
-			c.desired.RecordedResources = recorded
-			c.proveDroppedAbsent(operation, dropped)
-			return resp, true
-		}
-		if time.Now().After(deadline) {
-			c.unsettled(operation, resp)
-			return resp, false
-		}
-		call = "validate"
-		if resp.Redrive {
-			call = operation
+		if !failed {
+			if call == operation && c.snapshotting == nil {
+				c.dropUnreported(recorded, resp, dropped)
+			}
+			if c.settled(resp) {
+				c.desired.RecordedResources = recorded
+				c.proveDroppedAbsent(operation, dropped)
+				return resp, true
+			}
+			if time.Now().After(deadline) {
+				c.unsettled(operation, resp)
+				return resp, false
+			}
+			call = "validate"
+			if resp.Redrive {
+				call = operation
+			}
 		}
 		time.Sleep(settlePause)
 	}
+}
+
+// askAnotherInstance throws the lost answer to call away, and sends the same call with the same record to another server of the same Config, where the run stays.
+func (c *blockCheck) askAnotherInstance(call string, d contract.Desired, lost contract.Response) (contract.Response, bool) {
+	var err error
+	if c.server, err = newBlockServer(c.in.Config); err != nil {
+		c.problem("%v", err)
+		return lost, false
+	}
+	c.notes = append(c.notes, fmt.Sprintf("the pending answer %q to a %s was thrown away, and the same call sent to another instance%s", lost.StatusDetail, call, c.label))
+	status, resp, err := c.send(call, d)
+	_, _, ok := c.answeredOK(call, status, resp, err)
+	return resp, ok
 }
 
 // recordReported keeps, as the engine's record does, the type and identity each ensure and observe reported, and what was recorded where a call reported none.

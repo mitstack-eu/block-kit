@@ -143,8 +143,9 @@ func overlapRound(in Block, run blockRun, spec contract.ManifestSpec) []string {
 	answers, settled := convergeAtOnce(callers)
 	first, second := callers[0], callers[1]
 	if settled {
-		first.requiredOutputs(answers[0], "subscribe")
-		second.requiredOutputs(answers[1], "subscribe")
+		for i, c := range callers {
+			c.requiredOutputs(answers[i], "subscribe")
+		}
 		first.commitContributions(answers[0])
 		first.taggedMatchDeclared()
 		second.sameIdentities(first.desired.RecordedResources, nil)
