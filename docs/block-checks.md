@@ -787,7 +787,9 @@ the same script on it and keeps its findings and SBOM in the run's
 A finding in an OpenTofu provider's binary, the plugin OpenTofu downloads to
 call a cloud's API, stops the run like any other. The block passes again once
 the provider ships a release built on the fixed module and the block moves to
-that release.
+that release. Until then you can compile the release yourself on the fixed
+module or a newer Go, as
+[Building an OpenTofu provider from its source](provider-build.md) shows.
 
 ### Checks for an OpenTofu-only block
 
