@@ -51,11 +51,15 @@ func (a api) repos(ctx context.Context, method, path string, payload, out any) e
 	return a.call(ctx, method, "/repos/"+a.repo+path, payload, out)
 }
 
-// call decodes a 2xx answer into out and returns any other as a *statusError.
+// call is send under the rule that a read-only context sends GitHub no write.
 func (a api) call(ctx context.Context, method, path string, payload, out any) error {
 	if err := contract.RefuseWrite(ctx, method); err != nil {
 		return fmt.Errorf("landing: %s %s: %w", method, path, err)
 	}
+	return a.send(ctx, method, path, payload, out)
+}
+
+func (a api) send(ctx context.Context, method, path string, payload, out any) error {
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)

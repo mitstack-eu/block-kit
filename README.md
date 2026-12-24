@@ -362,16 +362,21 @@ mitstack: remove the files subscription sub_0a1b2c3d4e5f landed
 Mitstack-Subscription: sub_0a1b2c3d4e5f
 ```
 
-The platform's CI webhook reads that trailer, so a removal never builds or
-deploys the app it is taking down. A push to main whose head commit names a
+The platform's CI webhook reads that trailer, so a removal does not build or
+deploy the app it is taking down. A push to main whose head commit names a
 subscription being removed starts no build. While a whole app is being
 deleted, mitstack starts no build and commits no deploy for it.
 
-The one build it still starts is the pull request build of a teardown's own
-branch, `mitstack/<subscription>/remove`. The repository's ruleset for main
-requires that build's check to pass before the removal can merge. mitstack
-knows the branch by its prefix, which `landing.BranchPrefix` returns as
-`mitstack/<subscription>/`.
+A removal can still start a build in two cases. The first is a main with a
+merge queue. The webhook reads the last paragraph alone, and GitHub can add a
+paragraph of `Co-authored-by:` lines after the trailer there, so the removal's
+commit can start one.
+
+The second is the pull request build of a teardown's own branch,
+`mitstack/<subscription>/remove`, which mitstack does start. The repository's
+ruleset for main requires that build's check to pass before the removal can
+merge. mitstack knows the branch by its prefix, which `landing.BranchPrefix`
+returns as `mitstack/<subscription>/`.
 
 Your block gets all of this by calling `landing.Remove`, with no code of its
 own. `Remove` is in `capabilities/github/landing/remove.go`.

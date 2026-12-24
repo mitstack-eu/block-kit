@@ -2,10 +2,12 @@ package ghapi
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
@@ -20,7 +22,7 @@ const (
 	longestHold = time.Hour
 )
 
-// maxRefusalBytes bounds the read of a 403's body, which only says whether it names a rate limit.
+// maxRefusalBytes bounds the read of an answer that may be a refusal, which only says whether it names a rate limit.
 const maxRefusalBytes = 64 << 10
 
 // RateLimited is a refused or held call's error until Until, the hold's end, read as callhold.Held describes.
@@ -49,13 +51,17 @@ func (h *Holds) transport(next http.RoundTripper) http.RoundTripper {
 
 func limited(until time.Time) error { return &RateLimited{Until: until} }
 
-// rateLimitedAnswer reads whether resp is GitHub's rate-limit refusal, closing its body when it is and restoring it for the caller when it is not.
+// rateLimitedAnswer reads whether resp is GitHub's rate-limit refusal, which its GraphQL API can send in a 200, closing its body when it is and restoring it for the caller when it is not.
 func rateLimitedAnswer(resp *http.Response) (bool, error) {
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
 		_ = resp.Body.Close()
 		return true, nil
 	case http.StatusForbidden:
+	case http.StatusOK:
+		if resp.Request == nil || !strings.HasSuffix(resp.Request.URL.Path, "/graphql") {
+			return false, nil
+		}
 	default:
 		return false, nil
 	}
@@ -64,12 +70,37 @@ func rateLimitedAnswer(resp *http.Response) (bool, error) {
 		_ = resp.Body.Close()
 		return false, err
 	}
-	if refusesForGood(resp.StatusCode, resp.Header, answerMessage(body)) {
+	refused := graphLimited(body)
+	if resp.StatusCode == http.StatusForbidden {
+		refused = !refusesForGood(resp.StatusCode, resp.Header, answerMessage(body))
+	}
+	if !refused {
 		resp.Body = readCloser{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
 		return false, nil
 	}
 	_ = resp.Body.Close()
 	return true, nil
+}
+
+// graphLimited reads a rate limit from a GraphQL answer's own messages, never from its data or an error typed as something else, since both can quote the words from a repository.
+func graphLimited(body []byte) bool {
+	var answer struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	text := answer.Message
+	for _, e := range answer.Errors {
+		if e.Type == "" || strings.HasPrefix(e.Type, "RATE_LIMIT") {
+			text += "\n" + e.Message
+		}
+	}
+	return strings.Contains(strings.ToLower(text), "rate limit")
 }
 
 type readCloser struct {

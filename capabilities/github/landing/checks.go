@@ -48,7 +48,7 @@ func furthest(kept, next checkReport) checkReport {
 
 // RequiredChecks names each check branch's protection or an active ruleset requires, once and sorted, and is empty when a pull request may merge into branch untested.
 func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) ([]string, error) {
-	required, err := api{c: c, repo: repo}.requiredChecks(ctx, branch)
+	required, _, err := api{c: c, repo: repo}.requirements(ctx, branch)
 	slices.Sort(required)
 	return slices.Compact(required), err
 }
@@ -57,24 +57,26 @@ func RequiredChecks(ctx context.Context, c *ghapi.Client, repo, branch string) (
 type checkWait struct {
 	waitsOn          string
 	underWay, failed bool
+	// queue is the merge queue read beside the checks, as openPull holds it, and is set even where the checks' own reports cannot be read.
+	queue string
 }
 
 // requiredCheckWait is the one judgement of the checks main requires, by branch protection or by a ruleset, on pr's head, which the unsubscribe and the observer both read.
 func (a api) requiredCheckWait(ctx context.Context, pr openPull) (checkWait, error) {
-	required, err := a.requiredChecks(ctx, "main")
+	required, queue, err := a.requirements(ctx, "main")
 	if err != nil {
 		return checkWait{}, fmt.Errorf("main's required checks cannot be read: %w", err)
 	}
 	if len(required) == 0 {
-		return checkWait{}, nil
+		return checkWait{queue: queue}, nil
 	}
 	reports, err := a.checkReports(ctx, pr.head, required)
 	if err != nil {
-		return checkWait{}, fmt.Errorf("its checks cannot be read: %w", err)
+		return checkWait{queue: queue}, fmt.Errorf("its checks cannot be read: %w", err)
 	}
 	check, held := holdingCheck(reports, required)
 	if !held {
-		return checkWait{}, nil
+		return checkWait{queue: queue}, nil
 	}
 	report := reports[check]
 	waitsOn := fmt.Sprintf("%s, whose required check %q %s", a.named(pr), check, report.state.reads())
@@ -82,7 +84,7 @@ func (a api) requiredCheckWait(ctx context.Context, pr openPull) (checkWait, err
 		waitsOn += fmt.Sprintf(" (run %s)", report.run)
 	}
 	waitsOn += ". " + waitEndsOnce(fmt.Sprintf("%q passes", check))
-	return checkWait{waitsOn: waitsOn, underWay: report.state != checkMissing, failed: report.state == checkFailed}, nil
+	return checkWait{waitsOn: waitsOn, underWay: report.state != checkMissing, failed: report.state == checkFailed, queue: queue}, nil
 }
 
 // holdRank orders the states that hold a removal back, a higher rank named first in its wait.
@@ -118,7 +120,7 @@ func rankOf(s checkState) holdRank {
 	return holdsNothing
 }
 
-// removalUnderWay is what the subscription's open removal pull request waits on while a check main requires is queued, running or failed on it, or while a review main requires is missing, and empty otherwise.
+// removalUnderWay is what the subscription's open removal pull request waits on while a check main requires is queued, running or failed on it, while a review main requires is missing, or while a merge queue main's rulesets require holds or dropped it, and empty otherwise.
 func (a api) removalUnderWay(ctx context.Context, subscription string) (string, error) {
 	pr, found, err := a.openPullRequest(ctx, removalBranch(subscription))
 	if err != nil || !found {
@@ -128,11 +130,16 @@ func (a api) removalUnderWay(ctx context.Context, subscription string) (string, 
 	if err != nil || wait.underWay {
 		return wait.waitsOn, err
 	}
-	return a.reviewWait(ctx, pr)
+	review, err := a.reviewWait(ctx, pr)
+	if err != nil || review != "" {
+		return review, err
+	}
+	pr.queue = wait.queue
+	return a.readQueueWait(ctx, pr)
 }
 
-func (a api) requiredChecks(ctx context.Context, branch string) ([]string, error) {
-	name := url.PathEscape(branch)
+// requirements is every check branch's protection or a ruleset requires, and how a merge queue its rulesets require merges.
+func (a api) requirements(ctx context.Context, branch string) (checks []string, queue string, err error) {
 	var guarded struct {
 		Protection struct {
 			RequiredStatusChecks struct {
@@ -143,33 +150,53 @@ func (a api) requiredChecks(ctx context.Context, branch string) ([]string, error
 			} `json:"required_status_checks"`
 		} `json:"protection"`
 	}
-	if err := a.repos(ctx, http.MethodGet, "/branches/"+name, nil, &guarded); err != nil {
-		return nil, err
+	if err := a.repos(ctx, http.MethodGet, "/branches/"+url.PathEscape(branch), nil, &guarded); err != nil {
+		return nil, "", err
 	}
-	var rules []struct {
-		Type       string `json:"type"`
-		Parameters struct {
-			RequiredStatusChecks []struct {
-				Context string `json:"context"`
-			} `json:"required_status_checks"`
-		} `json:"parameters"`
+	rules, err := a.rulesOf(ctx, branch)
+	if err != nil {
+		return nil, "", err
 	}
-	if err := a.repos(ctx, http.MethodGet, "/rules/branches/"+name, nil, &rules); err != nil {
-		return nil, err
-	}
-	required := guarded.Protection.RequiredStatusChecks.Contexts
+	checks = guarded.Protection.RequiredStatusChecks.Contexts
 	for _, c := range guarded.Protection.RequiredStatusChecks.Checks {
-		required = append(required, c.Context)
+		checks = append(checks, c.Context)
 	}
 	for _, r := range rules {
 		if r.Type != "required_status_checks" {
 			continue
 		}
 		for _, c := range r.Parameters.RequiredStatusChecks {
-			required = append(required, c.Context)
+			checks = append(checks, c.Context)
 		}
 	}
-	return required, nil
+	return checks, queueMethod(rules), nil
+}
+
+// branchRule is one rule an active ruleset holds a branch to.
+type branchRule struct {
+	Type       string `json:"type"`
+	Parameters struct {
+		RequiredStatusChecks []struct {
+			Context string `json:"context"`
+		} `json:"required_status_checks"`
+		MergeMethod string `json:"merge_method"`
+	} `json:"parameters"`
+}
+
+func (a api) rulesOf(ctx context.Context, branch string) ([]branchRule, error) {
+	var rules []branchRule
+	err := a.repos(ctx, http.MethodGet, "/rules/branches/"+url.PathEscape(branch), nil, &rules)
+	return rules, err
+}
+
+// queueMethod is how the merge queue rules require merges, empty when they require none.
+func queueMethod(rules []branchRule) string {
+	for _, r := range rules {
+		if r.Type == "merge_queue" {
+			return r.Parameters.MergeMethod
+		}
+	}
+	return ""
 }
 
 // checkReports reads the check runs on commit, and its commit statuses only when a required check has not passed, tolerating a refused status read while a required check is queued or running.

@@ -15,8 +15,8 @@ import (
 // withdrawalName is the branch segment under the subscription's prefix, and the purpose a wait names the pull request by, of the one withdrawal a subscription has open in a repository.
 const withdrawalName = "withdrawal"
 
-// Withdraw takes every file a landing's Prior created and no landing's Files lists off main while main still carries it at its recorded blob, through one pull request merged once main's required checks pass and its required reviews are given, and returns each one the app changed as kept.
-// Pass every landing the subscription has in the repository in one call, since one branch there carries them all. While a check, a review or a read holds it, it returns a handler.Waiting that no one reads as an unsubscribe.
+// Withdraw takes every file a landing's Prior created and no landing's Files lists off main while main still carries it at its recorded blob, through one pull request merged, by main's merge queue where it has one, once main's required checks pass and its required reviews are given, and returns each one the app changed as kept.
+// Pass every landing the subscription has in the repository in one call, since one branch there carries them all. While a check, a review, the queue or a read holds it, it returns a handler.Waiting that no one reads as an unsubscribe.
 func Withdraw(ctx context.Context, c *ghapi.Client, subscription string, landings ...Landing) (Result, error) {
 	rec, err := droppedBy(subscription, landings)
 	if err != nil {
@@ -113,8 +113,14 @@ func (a api) readWithdrawal(ctx context.Context, subscription string, dropped Re
 		return w, w.unreadable(err)
 	}
 	message, onHead, err := a.commitOn(ctx, w.current, w.head)
-	if onHead && message == w.message() {
-		w.built = w.current
+	if err != nil || message != w.message() {
+		return w, w.unreadable(err)
 	}
-	return w, w.unreadable(err)
+	if !onHead {
+		if w.queued, err = a.queuedFrom(ctx, w.branch); err != nil || w.queued == "" {
+			return w, err
+		}
+	}
+	w.built = w.current
+	return w, nil
 }
