@@ -84,6 +84,14 @@ func TestReadMarks_AFailedReadIsAnErrorAndNeverAnOwnership(t *testing.T) {
 	})
 }
 
+func TestReadMarks_RefusesAnAnswerThatHoldsNoListOfTopics(t *testing.T) {
+	cases := []apiCase{}
+	for _, answer := range []string{`{}`, `{"names":null}`, `null`} {
+		cases = append(cases, apiCase{name: answer, routes: map[string][]reply{get(topicsPath): {{0, answer}}}, call: readMarks, want: ghapi.Marks{}, err: errAny, errHas: "GET /repos/acme/widget/topics", requests: []string{get(topicsPath)}})
+	}
+	runAPICases(t, cases)
+}
+
 func TestAddTopics_WritesTheWholeListOnceAndOnlyWhenATopicIsMissing(t *testing.T) {
 	stored := map[string][]reply{put(topicsPath): topicsAnswer()}
 	runAPICases(t, []apiCase{
