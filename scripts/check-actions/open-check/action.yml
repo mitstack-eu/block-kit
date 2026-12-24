@@ -1,0 +1,30 @@
+name: Open a check
+description: Opens a check on a commit, which GitHub shows as running until the close-check action closes it.
+inputs:
+  token:
+    description: A token that may write checks in the repository
+    required: true
+  repository:
+    description: The repository that holds the commit, as owner/name
+    required: true
+  commit:
+    description: The commit, by its 40 characters
+    required: true
+  name:
+    description: The check's name, as a pull request lists it
+    required: true
+outputs:
+  id:
+    description: The check's id, which the close-check action takes
+    value: ${{ steps.open.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - id: open
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        COMMIT: ${{ inputs.commit }}
+        NAME: ${{ inputs.name }}
+      run: bash "$GITHUB_ACTION_PATH/../open-check.sh"

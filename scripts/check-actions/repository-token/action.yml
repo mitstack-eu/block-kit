@@ -1,0 +1,30 @@
+name: Repository token
+description: Asks a CI dispatcher for a short-lived token to one repository, with the run's GitHub identity.
+inputs:
+  repository:
+    description: The repository the token is for, as owner/name
+    required: true
+  dispatcher:
+    description: The dispatcher's https base address, whose /repo-token route hands out the token
+    required: true
+  audience:
+    description: The audience the dispatcher expects in the run's GitHub identity token
+    required: true
+  when-refused:
+    description: A sentence that tells the reader of the log what to do when the dispatcher answers 403
+    required: true
+outputs:
+  token:
+    description: The token, masked in the log
+    value: ${{ steps.ask.outputs.token }}
+runs:
+  using: composite
+  steps:
+    - id: ask
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        DISPATCHER: ${{ inputs.dispatcher }}
+        AUDIENCE: ${{ inputs.audience }}
+        WHEN_REFUSED: ${{ inputs.when-refused }}
+      run: bash "$GITHUB_ACTION_PATH/../repository-token.sh"
