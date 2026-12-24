@@ -210,6 +210,8 @@ An API token is the one object a block may replace. A provider can show a
 token's value only once, so a second instance that cannot read the value
 anywhere has to create another. The check passes a replaced object when
 `Config.Types` gives its type the kind `api-token`, and logs the replacement.
+The identity you report must hold the token's id exactly as `ListTagged` gives
+it. Otherwise the check cannot match the two and fails the changed identity.
 
 Set `Overlap` for a block that must also hold when two instances receive the
 same subscribe at the same moment. The check then builds ten fakes through
@@ -261,13 +263,9 @@ as created by the block only when main lacked it or the `Prior` field of the
 `landing.Landing` you pass says so. `Prior` is a `landing.Record`, which lists
 each file's path and blob hash and whether the block created it. With no record
 of the first landing, the second one reports the files as not created, and an
-unsubscribe under that record leaves them on main. The `landing` package has no
-way yet to recognise the block's own earlier landing. So a block that keeps no
-record of its own cannot pass. A block can name the files it creates in the
-landing commit's message, which `Message` in the `landing.Landing` sets. A
-second instance can then read that commit back, for example with
-`NewestCommitMessage` of the client in `capabilities/github/ghapi`, and pass
-those files in `Prior`.
+unsubscribe under that record leaves them on main. The `landing` package cannot
+recognise the block's own earlier landing, and the fix belongs in that package
+and not in each block.
 
 ## Proving a block that lands files
 
