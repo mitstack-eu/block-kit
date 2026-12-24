@@ -926,12 +926,9 @@ must stay.
 When the repository is gone, `ghapi.ReadMarks` returns an error that wraps
 `ghapi.ErrRepoNotFound`. A removal that returns this error fails on every retry
 once the repository is deleted, so a removal has to handle it. GitHub gives the
-same answer for a repository your token may not see:
-
-- When your block can tell the two apart, count a deleted repository as removed
-  and fail on a hidden one.
-- When it cannot, it may count both as removed. Then say in your block's docs
-  that a hidden repository is left standing.
+same answer for a repository your token may not see. A removal that counts the
+answer as removed therefore leaves a hidden repository standing, so say that in
+your block's docs.
 
 The search for your block's commit reads at most the newest 1,000 commits. When
 it has read that many without finding it, `marks.OutOfReach` is true and the
