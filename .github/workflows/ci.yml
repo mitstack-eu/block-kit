@@ -53,6 +53,10 @@ jobs:
       # config the Collector would refuse fails here rather than on a host.
       - name: Run the telemetry Collector against a fake backend
         run: go test -tags telemetrycollector -count=1 -run '^TestTelemetryCollector_' ./helpers/dockerhost
+      # A block's CI job may run inside a user namespace, where k3s starts only
+      # with its cgroups prepared, so the cluster runs a pod on both engines.
+      - name: Run a pod in a k3s cluster on both kinds of Docker engine
+        run: go test -tags k3scluster -count=1 -run '^TestK3sCluster_' ./helpers/k3stest
       # The example block is a module of its own, which ./... leaves out, and
       # blockverify holds it to the same checks as any other block.
       - name: Test the example block and run blockverify on it

@@ -761,6 +761,77 @@ if res.ExitCode != 0 {
 }
 ```
 
+## Running a Kubernetes cluster in a test
+
+A block that installs something in Kubernetes is proven only by a real API
+server. `helpers/k3stest` gives your test one: k3s, a small Kubernetes, running
+as one node in a privileged Docker container.
+
+```go
+//go:build cluster
+
+package yourblock
+
+import (
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/helpers/k3stest"
+)
+
+const manifest = `
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: greeting
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: greeting
+          image: busybox:1.37.0
+          command: ["echo", "hello"]
+`
+
+func TestCluster_TheJobRuns(t *testing.T) {
+	cluster := k3stest.Start(t)
+
+	cluster.Kubectl([]byte(manifest), "apply", "-f", "-")
+	cluster.Kubectl(nil, "wait", "--for=condition=Complete", "job/greeting", "--timeout=3m")
+
+	if got := string(cluster.Kubectl(nil, "logs", "job/greeting")); got != "hello\n" {
+		t.Errorf("the job logged %q", got)
+	}
+}
+```
+
+`Start` returns once the cluster can take a pod. When k3s stops first, or the
+cluster is not ready three minutes after its container started, the test fails
+with the cause and the last 40 lines k3s logged. The container and its volumes
+are removed when the test ends, whether it passed or failed.
+
+`Kubectl` hands its first argument to kubectl as input, returns what kubectl
+wrote to its output, and fails the test with kubectl's own message. `TryKubectl`
+returns the message and the error instead, for a call you expect to be refused.
+Check the message for that refusal, since a stopped container is an error too.
+`cluster.Name` names both the container and the node, for a `docker` command of
+your own. `k3stest.Image` is the k3s image every cluster runs, pinned by digest.
+
+The cluster starts without the parts most blocks do not use: the traefik
+ingress controller and metrics-server. It also never evicts a pod or deletes a
+finished container because the machine's disk is nearly full, as Kubernetes
+does by default.
+
+The same call works on an ordinary Docker engine and on one inside a user
+namespace, which some CI runners use to keep a job away from the machine. A
+user namespace is a Linux feature that gives a process root rights inside its
+own container only. The kernel still refuses that root anything that touches
+the whole machine.
+
+Either engine must allow privileged containers. Keep such a test behind a build
+tag, as above, so `go test ./...` passes on a machine without Docker, and run it
+in a CI step of its own with `-tags cluster`.
+
 ## Proving enrolment and signed reports on a scratch server
 
 Some blocks make a server that enrols with the platform: at first boot it
