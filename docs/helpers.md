@@ -4657,11 +4657,13 @@ The search has these limits:
 A block that makes its own commit, or lands its files through a pull request of
 its own, can ask the same question with `landing.ReadBack`. Close the message of
 that commit with the line `observe.GitHubSubscriptionTrailer(d.SubscriptionID)`
-returns, `Mitstack-Subscription:` and the subscription's id. When your block
-merges its own pull request, close the merge's `commit_message` with the same
-line. When anyone else merges it, close the pull request's description with the
-line. The repository's squash setting then decides whether the commit carries
-it, and a commit without the line leaves `ReadBack` nothing to find.
+returns, `Mitstack-Subscription:` and the subscription's id. Close
+the pull request's description with the same line too. When your block merges the
+pull request directly, pass a `commit_message` that ends with it. A
+[merge queue](#where-main-has-a-merge-queue) takes no message and builds one from
+the repository's settings. A squash through it carries the line when the default
+squash message is the pull request's description. A commit without the line
+leaves `ReadBack` nothing to find.
 
 When a subscribe arrives with no record and main already holds the file, read
 the record back. `client` is the repository's `*ghapi.Client`:
@@ -4686,11 +4688,12 @@ Use it with care when you write or delete:
 
 - With that record as `Prior`, `Land` commits `Files` over whatever main holds,
   the app's change included, and a later `landing.Remove` then deletes the file.
-  So ask `ReadBack` about every path in `Files`, and compare each file on main,
-  through `landing.BlobHash`, with its recorded blob hash. Leave a path that
-  differs out of `Files`, and at each such landing add its entry from the
-  read-back record to the record `Land` returns. A later `landing.Remove` then
-  keeps that file and names it as changed. A `Land` that marks its commits needs no
+  So ask `ReadBack` about every path in `Files` that main holds, and compare each
+  file on main, through `landing.BlobHash`, with its recorded blob hash. Here and
+  at every later landing, leave a path that differs from its hash in `Prior` out
+  of `Files`, and append its entry from `Prior.Files` to the `Files` of the record
+  `Land` returns. A later `landing.Remove` then keeps that file and names it as
+  changed. A `Land` that marks its commits needs no
   `ReadBack`: with an empty `Prior` it keeps the app's change by itself.
 - `landing.Remove` keeps a file whose content differs from the record. A block
   that deletes files itself compares the blob hashes first.
