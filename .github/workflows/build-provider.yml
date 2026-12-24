@@ -48,7 +48,7 @@ on:
         type: string
         default: .terraform.lock.hcl
       runs-on:
-        description: The runner that compiles, as a JSON list. A provider as large as hashicorp/aws needs 12 GiB of memory
+        description: The runner that compiles, as a JSON list. A provider as large as hashicorp/aws is known to compile on 12 GiB of memory
         required: true
         type: string
       credential-runs-on:
@@ -115,9 +115,11 @@ jobs:
           overwrite: true
 
   # This job holds the credential that writes packages, so it checks out nothing
-  # and runs none of the code the build job ran.
+  # and runs none of the code the build job ran. GitHub gives Dependabot's pull
+  # request a token that may only read, so its run stops at the build.
   publish:
     needs: build
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ${{ fromJSON(inputs.credential-runs-on) }}
     timeout-minutes: 20
     permissions:
@@ -135,22 +137,23 @@ jobs:
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
 
       # The tag carries the archive's own checksum, so no later build takes a
-      # published tag over. A runner that keeps its images may hold the same
-      # provider under another repository's name, so the reference is picked by
-      # this package's.
+      # published tag over.
       - name: Publish the provider as an image and print its reference
         env:
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
           PROVIDER_REPOSITORY: ${{ inputs.repository }}
           PROVIDER_VERSION: ${{ inputs.version }}
         run: |
+          # Another job of the run could have replaced the artifact the build checked.
+          echo "$CHECKSUM  $RUNNER_TEMP/provider/provider.tar" | sha256sum --check
           package="ghcr.io/${GITHUB_REPOSITORY}-${PROVIDER_REPOSITORY#*/terraform-provider-}-provider"
-          checksum=$(sha256sum "$RUNNER_TEMP/provider/provider.tar")
-          image="${package,,}:${PROVIDER_VERSION}-${checksum:0:12}"
+          image="${package,,}:${PROVIDER_VERSION}-${CHECKSUM:0:12}"
           docker buildx build --load --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "$image" --file - "$RUNNER_TEMP/provider" <<'DOCKERFILE'
           FROM scratch
           ADD provider.tar /
           DOCKERFILE
           docker push "$image"
+          # A runner that keeps its images may hold this provider under another repository's name too.
           reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "${package,,}@")
           echo "Copy the provider from ${reference}" | tee -a "$GITHUB_STEP_SUMMARY"
 

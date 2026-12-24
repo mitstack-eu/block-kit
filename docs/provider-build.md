@@ -27,8 +27,13 @@ a flaw found in either stays in it. Only a new compile takes the fix in.
    `Dockerfile` copies the provider from there.
 
 The first job may only read your repository. The second may write packages, so
-it checks out no code and runs none of what the first one compiled. GitHub
-makes a new package private, and the workflow changes no package's visibility.
+it checks out no code and runs none of what the first one compiled. It also
+stops when the archive it was handed is another than the one the first job
+checked.
+
+The workflow never sets who may read the package. A private repository's
+package starts out private. After the first run of a public repository, look at
+the package's settings on GitHub, since its package may be public.
 
 ## Calling the workflow
 
@@ -64,26 +69,47 @@ jobs:
 | `modules` | The Go modules to raise first, one space apart. Leave it out when the release's own modules pass the scan. The build stops when a module you name would go down, because the release already requires a newer version |
 | `version-variable` | The Go variable the provider reads its version from, which its release build sets. Leave it out when the provider has none |
 | `lock-file` | The path of your lock file, `.terraform.lock.hcl` by default |
-| `runs-on` | The runner that compiles, as a JSON list. The AWS provider needs 12 GiB of memory, and a smaller provider needs less |
+| `runs-on` | The runner that compiles, as a JSON list. The AWS provider is known to compile on 12 GiB of memory |
 | `credential-runs-on` | The runner of the job that writes the package, as a JSON list, `["ubuntu-latest"]` by default |
 
 A pull request from a fork builds nothing, because its run may not write
-packages.
+packages. One that Dependabot opens compiles and checks the provider and
+publishes nothing, for the same reason.
+
+## Building the provider for the first time
+
+1. Require the provider's exact version in your `.tf` file and run `tofu init`
+   once. It writes `.terraform.lock.hcl` with the hashes of the registry's
+   package.
+2. Commit that file with the workflow above and open a pull request. The first
+   job stops and prints the hash of its own build, which starts with `h1:`.
+3. Replace every hash in the lock file with that one, so that OpenTofu accepts
+   your build and refuses the registry's package. Keep it on a line of its own,
+   as `tofu init` wrote it.
+4. Push. The run now publishes the image and prints its name for the
+   `Dockerfile`.
 
 ## Copying the provider into the image
 
 Name the image the summary printed in a stage of your `Dockerfile`, and copy it
 into the folder OpenTofu reads plugins from. The image holds the provider at
-the path OpenTofu expects below that folder:
+the path OpenTofu expects below that folder. The second `FROM` names the
+opentofu-operator image your block already builds on, which
+[Checks for an OpenTofu-only block](block-checks.md#checks-for-an-opentofu-only-block)
+describes:
 
 ```dockerfile
 FROM ghcr.io/your-org/your-block-aws-provider@sha256:<digest> AS provider
 
-FROM <the operator image>
-COPY --from=provider / /var/cache/tofu-plugins/
+FROM <the opentofu-operator image>
+COPY --from=provider --chown=<user>:<group> / /var/cache/tofu-plugins/
 ```
 
-The package is private, so the job that builds your image needs
+`<user>` and `<group>` are those the image runs `tofu init` as. They must own
+the copied folders, because OpenTofu writes any other provider of your module
+beside this one.
+
+To pull a private package, the job that builds your image needs
 `packages: read` and a login to `ghcr.io`. The kit's `publish-block.yml` does
 both for an OpenTofu-only block, so its caller grants no more than
 [Running the block checks](block-checks.md) says.

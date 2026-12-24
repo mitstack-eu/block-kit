@@ -57,31 +57,29 @@ raise_modules() {
   fi
 }
 
-# With one Go release, -trimpath and CGO off make the same inputs yield the same
-# bytes. -buildvcs=false keeps the main module at (devel), because a scanner
-# reads the pseudo-version of a shallow clone as an old release. GOGC=50 and
-# -p 3 hold the compiler to about 12 GiB on a provider as large as
-# hashicorp/aws. The module proxy drops a download now and then, so a failed one
-# is fetched from its source; go.sum and the checksum database vouch for it
-# either way.
 compile() (
   local ldflags="-s -w"
-  export CGO_ENABLED=0 GOGC=50 GOTOOLCHAIN=local GOPROXY='https://proxy.golang.org|direct'
+  # The runner's own settings would change the provider's bytes, and so its hash.
+  export GOOS=linux GOARCH=amd64 GOAMD64=v1 GOFLAGS='' GOEXPERIMENT=''
+  # The module proxy drops a download now and then, and a "|" sends Go on to the source after any error.
+  export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY='https://proxy.golang.org|direct'
   mkdir -p "$WORK/plugins/$PACKAGE"
   cd "$WORK/source"
   raise_modules
   if [ -n "${VERSION_VARIABLE:-}" ]; then
     ldflags+=" -X '${VERSION_VARIABLE}=${PROVIDER_VERSION}'"
   fi
-  go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags="$ldflags" -o "$WORK/plugins/$PACKAGE/$BINARY" .
+  # GOGC=50 and -p 3 let a provider as large as hashicorp/aws compile on 12 GiB of memory.
+  # -buildvcs=false keeps a scanner from reading a shallow clone's pseudo-version as an old release.
+  GOGC=50 go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags="$ldflags" -o "$WORK/plugins/$PACKAGE/$BINARY" .
 )
 
-# OpenTofu's h1 hash is the SHA-256 of the package's sha256sum listing. A hash
-# in a comment of the lock file vouches for nothing.
+# OpenTofu's h1 hash is the SHA-256 of the package's sha256sum listing.
 check_against_the_lock_file() {
   local built
   built="h1:$(cd "$WORK/plugins/$PACKAGE" && sha256sum "$BINARY" | openssl dgst -sha256 -binary | base64)"
-  if ! sed -E 's@(^|[[:space:]])(#|//).*@@' "$LOCK_FILE" | grep -F "\"${built}\"" >/dev/null; then
+  # A hash in a comment vouches for nothing, so only a line that is the hash alone counts.
+  if ! sed -e 's@/\*.*\*/@@g' -e '\@/\*@,\@\*/@d' "$LOCK_FILE" | tr -d ' \t\r,' | grep -xF "\"${built}\"" >/dev/null; then
     echo "::error::the provider built here has the hash ${built}, which ${LOCK_FILE} does not hold"
     exit 1
   fi
@@ -106,9 +104,10 @@ if [ ! -f "${LOCK_FILE:-}" ]; then
   exit 1
 fi
 
-readonly BINARY="${PROVIDER_REPOSITORY#*/}"
-address="${PROVIDER_REPOSITORY%%/*}/${BINARY#terraform-provider-}"
-readonly PACKAGE="registry.opentofu.org/${address,,}/${PROVIDER_VERSION}/linux_amd64"
+# OpenTofu looks a provider up in lower case, whatever GitHub shows.
+readonly LOWER="${PROVIDER_REPOSITORY,,}"
+readonly BINARY="${LOWER#*/}"
+readonly PACKAGE="registry.opentofu.org/${LOWER%%/*}/${BINARY#terraform-provider-}/${PROVIDER_VERSION}/linux_amd64"
 
 mkdir -p "$WORK"
 fetch_source
