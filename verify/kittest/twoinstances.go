@@ -77,7 +77,7 @@ func (c *blockCheck) createdOnce(typ string, before, after []string) []string {
 	return gone
 }
 
-// sameIdentities fails each resource the two answers name differently, or only one of them names, leaving out one whose object is among gone while the other answer reports its successor.
+// sameIdentities fails each resource the two answers name differently, or only one of them names, leaving out one whose object is among gone while the other answer still reports an identity for it.
 func (c *blockCheck) sameIdentities(first map[string]contract.RecordedResource, gone []string) {
 	for _, name := range unitNames(c.included(), bothRecords(first, c.desired.RecordedResources)) {
 		was, now := first[name].Identity, c.desired.RecordedResources[name].Identity
