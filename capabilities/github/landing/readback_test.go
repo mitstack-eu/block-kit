@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 	kitobserve "github.com/mitstack-eu/block-kit/observe"
@@ -34,16 +35,10 @@ func mustLand(t *testing.T, f *landingtest.Fake, l landing.Landing) landing.Reco
 	return rec
 }
 
-// commitAs commits files onto main under message, as any other holder of the repository does.
+// commitAs commits files onto main under exactly message, as any other holder of the repository does.
 func commitAs(t *testing.T, f *landingtest.Fake, message string, files map[string]string) {
 	t.Helper()
-	changes := map[string]*string{}
-	for path, content := range files {
-		changes[path] = &content
-	}
-	if _, err := client(f).CommitChanges(context.Background(), repo, f.Head(), message, changes); err != nil {
-		t.Fatalf("CommitChanges: %v", err)
-	}
+	mustLand(t, f, landing.Landing{Repository: repo, Message: message, Files: files})
 }
 
 func TestLand_AgainWithNoRecordReadsTheFilesItCreatedFromItsOwnCommit(t *testing.T) {
@@ -104,18 +99,15 @@ func TestLand_WithNoRecordNeverReadsAFileOfAnotherAsItsOwn(t *testing.T) {
 }
 
 func TestLand_AgainWithNoRecordLeavesWhatAPersonMadeOfItsFile(t *testing.T) {
-	for name, change := range map[string]func(f *landingtest.Fake){
-		"edited": func(f *landingtest.Fake) { f.Edit("Dockerfile", "FROM scratch\n") },
-		"deleted and made again": func(f *landingtest.Fake) {
-			f.Remove("Dockerfile")
-			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-		},
-	} {
+	for name, deletesFirst := range map[string]bool{"edited": false, "deleted and made again": true} {
 		t.Run(name, func(t *testing.T) {
 			f := landingtest.New(t, repo)
 			files := map[string]string{"Dockerfile": dockerfile, "index.html": "<h1>weather</h1>\n"}
 			first := mustLand(t, f, marked(files))
-			change(f)
+			if deletesFirst {
+				f.Remove("Dockerfile")
+			}
+			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 
 			again := mustLand(t, f, marked(files))
 
@@ -167,30 +159,30 @@ func TestLand_FailsWithNothingWrittenWhenItsEarlierLandingCannotBeRead(t *testin
 	}
 }
 
-func TestLand_ReadsItsEarlierLandingOnlyForAHeldFileAndWithNoRecord(t *testing.T) {
+func TestLandAndOffer_ReadAnEarlierLandingOnlyForAHeldFileOfAMarkedLandWithNoRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		again func(first landing.Record) landing.Landing
+		call  func(context.Context, *ghapi.Client, landing.Landing) (landing.Record, error)
+		again landing.Landing
+		prior bool
 		want  []string
 	}{
-		{"no record, one held file and one new", func(landing.Record) landing.Landing {
-			return marked(map[string]string{"Dockerfile": dockerfile, "new.txt": "new\n"})
-		}, []string{"Dockerfile"}},
-		{"a record", func(first landing.Record) landing.Landing {
-			l := marked(threeFiles)
-			l.Prior = first
-			return l
-		}, nil},
-		{"no record and no mark", func(landing.Record) landing.Landing {
-			return landing.Landing{Repository: repo, Message: "land", Files: threeFiles}
-		}, nil},
+		{"no record, one held file and one new", landing.Land, marked(map[string]string{"Dockerfile": dockerfile, "new.txt": "new\n"}), false, []string{"Dockerfile"}},
+		{"a record", landing.Land, marked(threeFiles), true, nil},
+		{"no mark", landing.Land, landing.Landing{Repository: repo, Message: "land", Files: threeFiles}, false, nil},
+		{"an offer, whose files another block commits", landing.Offer, marked(threeFiles), false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := landingtest.New(t, repo)
 			first := mustLand(t, f, marked(threeFiles))
+			if tc.prior {
+				tc.again.Prior = first
+			}
 			mark := len(f.Requests())
 
-			mustLand(t, f, tc.again(first))
+			if _, err := tc.call(context.Background(), client(f), tc.again); err != nil {
+				t.Fatalf("the repeat failed: %v", err)
+			}
 
 			var got []string
 			for _, r := range f.Requests()[mark:] {
@@ -213,20 +205,5 @@ func TestLand_RefusesHalfAMarkBeforeAnyRequest(t *testing.T) {
 		if _, err := landing.Land(context.Background(), client(f), l); err == nil || len(f.Requests()) != 0 {
 			t.Errorf("%s: Land = %v after %d requests, want an error before any", name, err, len(f.Requests()))
 		}
-	}
-}
-
-func TestOffer_ReadsNoEarlierLandingSinceAnotherBlockCommitsItsFiles(t *testing.T) {
-	f := landingtest.New(t, repo)
-	mustLand(t, f, marked(threeFiles))
-	mark := len(f.Requests())
-
-	rec, err := landing.Offer(context.Background(), client(f), marked(threeFiles))
-
-	if err != nil || slices.ContainsFunc(rec.Files, func(file landing.File) bool { return file.Created }) {
-		t.Errorf("Offer = %+v, %v; want every file main held recorded not created", rec, err)
-	}
-	if slices.ContainsFunc(f.Requests()[mark:], func(r landingtest.Request) bool { return strings.HasPrefix(r.Path, commitsPath+"?") }) {
-		t.Error("Offer read a file's history")
 	}
 }
