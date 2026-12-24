@@ -4656,10 +4656,12 @@ The search has these limits:
 
 A block that makes its own commit, or lands its files through a pull request of
 its own, can ask the same question with `landing.ReadBack`. Close the message of
-that commit with `observe.GitHubSubscriptionTrailer(d.SubscriptionID)`. A squash
-merge can write the pull request's description into the commit, so close the
-description with the same line. When a subscribe arrives with no record and main
-already holds the file, read the record back:
+that commit with the line `observe.GitHubSubscriptionTrailer(d.SubscriptionID)`
+returns, `Mitstack-Subscription:` and the subscription's id. A squash merge can
+write the pull request's description into the commit, so close the description
+with the same line. When a subscribe arrives with no record and main already
+holds the file, read the record back. `client` is the repository's
+`*ghapi.Client`:
 
 ```go
 prior, err := landing.ReadBack(ctx, client, landing.Landing{
@@ -4669,11 +4671,23 @@ prior, err := landing.ReadBack(ctx, client, landing.Landing{
 }, "main", "Dockerfile")
 ```
 
-`ReadBack` changes nothing. It returns a `landing.Record` of the paths you name
-that a commit of this subscription created on that branch, each at the blob hash
-the subscription's newest commit gave it. You can pass that record as `Prior`. A
-path is left out when the app had it before, when somebody else added it, or
-when this subscription's newest commit to it deleted it.
+`ReadBack` changes nothing. It returns a
+[`landing.Record`](#removing-the-files-a-block-landed) of the paths you name that
+a commit of this subscription created on that branch, each at the blob hash the
+subscription's newest commit gave it. A path is left out when no commit of this
+subscription created it, or when the subscription's newest commit to it deleted
+it.
+
+The record says what the block wrote, and the app may have changed a file since.
+Use it with care when you write or delete:
+
+- With that record as `Prior`, `Land` commits `Files` over whatever main holds,
+  the app's change included, and a later `landing.Remove` then deletes the file.
+  First compare each file on main with its recorded blob hash, and leave a path
+  that differs out of `Files`. A `Land` that marks its commits needs no
+  `ReadBack`: with an empty `Prior` it keeps the app's change by itself.
+- `landing.Remove` keeps a file whose content differs from the record. A block
+  that deletes files itself compares the blob hashes first.
 
 A commit is this subscription's when its trailers name the subscription. When it
 also carries a `Mitstack-Landing` line, that line decides which files it created,
@@ -4688,8 +4702,13 @@ it is an error too, so call `ReadBack` only for paths the branch holds.
 - It reads the newest 100 commits of each path, as `Land` does.
 - A commit without a `Mitstack-Landing` line does not name its resource. When two
   resources of one subscription commit the same path, each of them gets it back.
-- It does not notice that somebody else deleted the file and added it again after
-  this subscription created it. The file still counts as created.
+  A block that drops one of the two must not delete a path the other still
+  commits.
+- It does not notice that a person or another subscription deleted the file and
+  added it again after this subscription created it. The file still counts as
+  created, also when this subscription rewrote it afterwards.
+- A squash merge is one commit. What a person pushed to the pull request's branch
+  counts as the block's, and the recorded blob hash includes it.
 
 ## Withdrawing a file an upgrade drops
 

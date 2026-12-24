@@ -59,7 +59,7 @@ func (l Landing) message(rec Record) (string, error) {
 	return observe.AddGitHubTrailers(l.Message, observe.GitHubSubscriptionTrailer(l.Subscription), markTrailerKey+": "+string(encoded)), nil
 }
 
-// ReadBack is the record of each of paths that l's subscription created, as its newest commit on branch left it, for a block that commits its files itself under the subscription's trailer and has no record; it reads l's Repository, Subscription and Resource alone, and a commit with no mark counts for whichever resource asks.
+// ReadBack is the record of each of paths that l's subscription created, as its newest commit on branch left it, for a block that commits its files itself under the subscription's trailer and has no record; it uses l's Repository, Subscription and Resource, refuses a Message that names another subscription, and counts a commit with no mark for whichever resource asks.
 func ReadBack(ctx context.Context, c *ghapi.Client, l Landing, branch string, paths ...string) (Record, error) {
 	if l.Resource == "" || branch == "" {
 		return Record{}, fmt.Errorf("landing: a read-back names a resource and a branch, and this one names %q and %q", l.Resource, branch)
@@ -107,8 +107,8 @@ func (l Landing) createdOn(ctx context.Context, c *ghapi.Client, branch, path st
 			newest.Created = true
 			return newest, nil
 		}
-		// A mark already carries what earlier landings created, and a commit that deleted the path ends what they did.
-		if marked || f.Blob == "" {
+		// With no blob the commit deleted the path, or its mark, which carries earlier landings too, does not list it as created.
+		if f.Blob == "" {
 			return File{}, nil
 		}
 	}

@@ -105,13 +105,13 @@ func (l Landing) dropped() []File {
 	return files
 }
 
-func contentAt(ctx context.Context, c *ghapi.Client, repo, head, path string) (content []byte, held bool, err error) {
-	if head == "" {
+func contentAt(ctx context.Context, c *ghapi.Client, repo, commit, path string) (content []byte, held bool, err error) {
+	if commit == "" {
 		return nil, false, nil
 	}
-	content, held, err = c.ReadFileAt(ctx, repo, head, path)
+	content, held, err = c.ReadFileAt(ctx, repo, commit, path)
 	if err != nil {
-		return nil, false, fmt.Errorf("landing: read %s on main of %s: %w", path, repo, err)
+		return nil, false, fmt.Errorf("landing: read %s of %s at commit %s: %w", path, repo, commit, err)
 	}
 	return content, held, nil
 }
