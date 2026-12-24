@@ -884,6 +884,7 @@ case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
 	// write to it, and mark it as the next section shows
 case observe.GitHubUnmarked:
 	// nobody marked it, so take it or refuse, as your block's docs promise
+	// when marks.OutOfReach is true, refuse it unless your block recorded that this subscription created it
 default:
 	// refuse, naming the repository
 }
@@ -924,9 +925,13 @@ must stay.
 
 When the repository is gone, `ghapi.ReadMarks` returns an error that wraps
 `ghapi.ErrRepoNotFound`. A removal that returns this error fails on every retry
-once the repository is deleted. GitHub answers the same for a repository your
-token may not see, so count it as removed only when your block can tell the two
-apart, or its docs say that it does not.
+once the repository is deleted, so a removal has to handle it. GitHub gives the
+same answer for a repository your token may not see:
+
+- When your block can tell the two apart, count a deleted repository as removed
+  and fail on a hidden one.
+- When it cannot, it may count both as removed. Then say in your block's docs
+  that a hidden repository is left standing.
 
 The search for your block's commit reads at most the newest 1,000 commits. When
 it has read that many without finding it, `marks.OutOfReach` is true and the
