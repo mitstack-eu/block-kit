@@ -34,11 +34,13 @@ change rewrites its line. A line that opens with a comment marker, // or a
 shell #, runs nothing and is not judged. A quoted string that opens with sleep
 and a number is judged as a command, so word a message another way.
 
-A file .gitattributes marks linguist-vendored is left out, and the run names it
-with the number of lines it would have failed. The mark is for a file taken
-from an outside package, copied or rendered from its pinned release. The
-repository's CI proves the file equals a fresh copy or render. The reviewer of
-a new mark confirms that and names the CI step.
+A file the repository's own .gitattributes marks linguist-vendored is left out,
+and the run names it with the number of lines it would have failed. The mark
+belongs only on a file taken from an outside package that the repository's CI
+proves equal to a fresh copy or render of its pinned release. checkpolls cannot
+check that, so the reviewer reads every "left out" line of the run, confirms
+that CI proves that very file and names the CI step. A file that falls under a
+pattern .gitattributes already holds needs the same confirmation as a new mark.
 
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against

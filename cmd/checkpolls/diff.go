@@ -54,15 +54,13 @@ func vendored(top string, lines []addedLine) (map[string]bool, error) {
 		files = append(files, l.path)
 	}
 	slices.Sort(files)
-	out, err := gitdiff.Run(top, strings.Join(slices.Compact(files), "\x00"), "check-attr", "--stdin", "-z", "linguist-vendored")
+	values, err := gitdiff.Attributes(top, "linguist-vendored", slices.Compact(files))
 	if err != nil {
 		return nil, err
 	}
 	marked := map[string]bool{}
-	for answer := range slices.Chunk(gitdiff.SplitZ(out), 3) { // the file, the attribute and its value
-		if value := answer[2]; value == "set" || value == "true" {
-			marked[answer[0]] = true
-		}
+	for file, value := range values {
+		marked[file] = value == "set" || value == "true"
 	}
 	return marked, nil
 }

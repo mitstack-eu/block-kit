@@ -663,12 +663,25 @@ A file your own tools generate is no such file. `linguist-generated` alone
 changes nothing, so the check still judges it, since its waits are your own and
 its generator is the place to remove them.
 
-A file may carry the mark only where the repository's CI proves that it equals
-a fresh copy or render of its pinned release. That proof is what keeps a
-hand-written wait out of the file. The check cannot see whether CI holds such a
-proof, and a pull request can add a mark for its own file. So the reviewer of a
-new mark confirms the proof and names the CI step that holds it, and refuses
-the mark where there is none.
+Only the repository's own `.gitattributes` files count, so a mark in your own or
+your machine's git attributes file changes nothing. A mark in
+`.git/info/attributes` does count, but that file belongs to one clone and no
+pull request can change it.
+
+The mark belongs only on a file the repository's CI proves equal to a fresh
+copy or render of its pinned release. That proof is what keeps a hand-written
+wait out of the file. The check cannot see whether CI holds such a proof, so a
+reviewer confirms it for each file:
+
+1. Read every "left out" line of the run.
+2. For each one, find the CI step that proves that very file equal to a fresh
+   copy or render, and name the step in the review.
+3. Refuse the change where a file has no such step.
+
+A new mark is not the only case. A pattern such as `charts/** linguist-vendored`
+also covers each file a later pull request puts under `charts/`, a hand-written
+script included. Such a pull request changes no mark, so its "left out" line is
+the only sign of it.
 
 It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's
