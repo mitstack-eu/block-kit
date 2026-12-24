@@ -30,6 +30,10 @@ func readMarks(c *ghapi.Client) (any, error) {
 	return ghapi.ReadMarks(context.Background(), c, "acme/widget", firstClaim, "seed: ")
 }
 
+func readMarksWithNoHolder(c *ghapi.Client) (any, error) {
+	return ghapi.ReadMarks(context.Background(), c, "acme/widget", observe.GitHubClaim{SubscriptionID: "sub_first"}, "seed: ")
+}
+
 func addTopics(carried []string, wanted ...string) func(*ghapi.Client) (any, error) {
 	return func(c *ghapi.Client) (any, error) {
 		return ghapi.AddTopics(context.Background(), c, "acme/widget", carried, wanted...)
@@ -53,10 +57,11 @@ func TestReadMarks_AnswersTheOwnershipWithTheTopicsAndTheCommitItFollowsFrom(t *
 	read := []string{get(topicsPath), onMain}
 	own, others := firstClaim.Topics(), observe.GitHubClaim{SubscriptionID: "sub_second", HolderID: "app_two"}.Topics()
 	runAPICases(t, []apiCase{
-		{name: "the commit names the claim's holder", routes: map[string][]reply{get(topicsPath): topicsAnswer("go"), onMain: commit(byFirst)}, call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubOwn, Topics: []string{"go"}, Message: byFirst}, requests: read},
-		{name: "the commit names another holder and the topics this one", routes: map[string][]reply{get(topicsPath): topicsAnswer(own...), onMain: commit(bySecond)}, call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubOthers, Topics: own, Message: bySecond}, requests: read},
-		{name: "no commit of the subject, and another holder's topics", routes: map[string][]reply{get(topicsPath): topicsAnswer(others...), onMain: commit("by hand")}, call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubOthers, Topics: others}, requests: read},
-		{name: "nothing marks it", routes: map[string][]reply{get(topicsPath): topicsAnswer(), onMain: commit("by hand")}, call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubUnmarked, Topics: []string{}}, requests: read},
+		{name: "the commit names the claim's holder", routes: map[string][]reply{get(topicsPath): topicsAnswer("go"), onMain: commit(byFirst)}, call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubOwn, Topics: []string{"go"}, Message: byFirst}, requests: read},
+		{name: "the commit names another holder and the topics this one", routes: map[string][]reply{get(topicsPath): topicsAnswer(own...), onMain: commit(bySecond)}, call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubOthers, Topics: own, Message: bySecond}, requests: read},
+		{name: "no commit of the subject, and another holder's topics", routes: map[string][]reply{get(topicsPath): topicsAnswer(others...), onMain: commit("by hand")}, call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubOthers, Topics: others}, requests: read},
+		{name: "nothing marks it", routes: map[string][]reply{get(topicsPath): topicsAnswer(), onMain: commit("by hand")}, call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubUnmarked, Topics: []string{}}, requests: read},
+		{name: "a claim with no holder takes the one its subscription's commit names", routes: map[string][]reply{get(topicsPath): topicsAnswer(own...), onMain: commit(byFirst)}, call: readMarksWithNoHolder, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubOwn, Topics: own, Message: byFirst}, requests: read},
 	})
 }
 
@@ -69,8 +74,8 @@ func TestReadMarks_JudgesByTheTopicsAloneWhenTheCommitIsOutOfReach(t *testing.T)
 	}
 	read, own := append([]string{get(topicsPath)}, pages[:10]...), firstClaim.Topics()
 	runAPICases(t, []apiCase{
-		{name: "both of the claim's topics", routes: with(own...), call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubOwn, Topics: own, OutOfReach: true}, requests: read},
-		{name: "topics that name nobody leave it untold, not unmarked", routes: with("go"), call: readMarks, want: ghapi.Marks{Ownership: observe.GitHubUntold, Topics: []string{"go"}, OutOfReach: true}, requests: read},
+		{name: "both of the claim's topics", routes: with(own...), call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubOwn, Topics: own, OutOfReach: true}, requests: read},
+		{name: "topics that name nobody leave it untold, not unmarked", routes: with("go"), call: readMarks, want: ghapi.Marks{Claim: firstClaim, Ownership: observe.GitHubUntold, Topics: []string{"go"}, OutOfReach: true}, requests: read},
 	})
 }
 
