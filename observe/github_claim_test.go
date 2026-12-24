@@ -45,8 +45,8 @@ func TestGitHubClaim_OwnershipFollowsTheCommitAboveTheTopics(t *testing.T) {
 		{"this holder took over a repository another subscription still marks", firstClaim, []string{firstSubTopic, firstHolderTopic, secondSubTopic}, byFirst, observe.GitHubShared},
 		{"the commit names another holder", firstClaim, nil, bySecond, observe.GitHubOthers},
 		{"the commit names another holder and the topics this one", firstClaim, []string{firstSubTopic, firstHolderTopic}, bySecond, observe.GitHubOthers},
-		{"the commit names this holder and a topic another", firstClaim, []string{firstSubTopic, secondHolderTopic}, byFirst, observe.GitHubContradictory},
 		{"the commit names this subscription and a topic another holder", firstClaim, []string{secondHolderTopic}, byFirstUnnamed, observe.GitHubContradictory},
+		{"the commit names this holder through its other subscription and a topic another", firstClaim, []string{secondHolderTopic}, byFirstsOther, observe.GitHubContradictory},
 		{"the topics name this holder and another", firstClaim, []string{firstHolderTopic, secondHolderTopic}, "", observe.GitHubContradictory},
 		{"a topic names another holder", firstClaim, []string{secondHolderTopic}, "", observe.GitHubOthers},
 		{"the commit names this subscription and no holder", firstClaim, []string{firstSubTopic}, byFirstUnnamed, observe.GitHubOwn},
@@ -116,6 +116,14 @@ func TestGitHubClaimOf_TakesTheRequestsSubscriptionAndHolder(t *testing.T) {
 				t.Errorf("GitHubClaimOf(%+v) = %+v; want %+v", c.d, got, c.want)
 			}
 		})
+	}
+}
+
+func TestGitHubClaim_KeepingHolderTakesOnlyTheHolderItsOwnSubscriptionsCommitNames(t *testing.T) {
+	for message, want := range map[string]observe.GitHubClaim{"seed\n\nMitstack-Holder: app_one\nMitstack-Subscription: sub_first": firstClaim, "seed\n\nMitstack-Holder: app_two\nMitstack-Subscription: sub_second": noHolder} {
+		if got := noHolder.KeepingHolder(message); got != want {
+			t.Errorf("%+v.KeepingHolder(%q) = %+v; want %+v", noHolder, message, got, want)
+		}
 	}
 }
 
