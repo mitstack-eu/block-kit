@@ -49,7 +49,7 @@ func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedRe
 		gone = append(gone, c.createdOnce(typ, before[typ], after[typ])...)
 	}
 	if len(c.problems) == found {
-		c.sameIdentities(first, gone)
+		c.sameIdentities(c.excused(first), gone)
 	}
 	if firstComplete {
 		c.requiredOutputs(resp, "subscribe")
@@ -75,6 +75,26 @@ func (c *blockCheck) createdOnce(typ string, before, after []string) []string {
 		c.resourceProblem(strings.Join(gone, ", "), "%s, both %s; find and keep what already carries the subscription's id, since only a type of kind %s may be replaced", replaced, typ, tokenKind)
 	}
 	return gone
+}
+
+// excused is first with the second answer's identity for each resource IdentityMayChange names whose identity changed, noting why; one that either answer leaves out stays as first has it.
+func (c *blockCheck) excused(first map[string]contract.RecordedResource) map[string]contract.RecordedResource {
+	out := maps.Clone(first)
+	for _, entry := range c.included().Resources {
+		reason, listed := c.in.IdentityMayChange[entry.Name]
+		if !listed {
+			continue
+		}
+		for _, name := range entry.Names(sortedKeys(first)) {
+			was, now := first[name], c.desired.RecordedResources[name]
+			if len(was.Identity) == 0 || len(now.Identity) == 0 || maps.Equal(was.Identity, now.Identity) {
+				continue
+			}
+			out[name] = now
+			c.notes = append(c.notes, fmt.Sprintf("the identity of %s changed from %v to %v, which kittest.Block.IdentityMayChange allows: %s%s", name, was.Identity, now.Identity, reason, c.label))
+		}
+	}
+	return out
 }
 
 // sameIdentities fails each resource the two answers name differently, or only one of them names, leaving out one whose object is among gone while the other answer still reports an identity for it.

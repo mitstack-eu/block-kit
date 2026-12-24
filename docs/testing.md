@@ -60,6 +60,7 @@ func TestDeclaredResources(t *testing.T) {
 | `UnboundRefusals` | Optional, a `map[string]string` such as `{"registry": "missing-registry"}`. Each key is an optional requirement's reference: its `name` in the manifest, or its type when it has no name. Each value is the refusal class the block answers when that requirement is unbound and the inputs are those `Desired` carries. `AssertBlock` runs the block once more for each optional requirement with that requirement unbound, and the field changes only that run. Leave it unset unless the block refuses on purpose there, as [Writing a block's manifest](manifest.md) explains |
 | `Fresh` | A `func() (handler.Config, kittest.Provider)` that builds the same `Config` and `Provider` over a new fake. When it is set, each run of the block takes a fresh pair, so no run sees what an earlier run left in the fake. `Config` and `Provider` are still required beside it. A manifest with a requirement that is needed only for some input values, through [`when`](manifest.md#requirements-resources-and-what-a-block-provides), needs `Fresh`, since those runs set the input to different values. The check fails such a block without it |
 | `Overlap` | Optional, a `bool`. When it is true, the check also sends one subscribe to two instances of the block at once, ten times over, as [Proving a block that runs as several instances](#proving-a-block-that-runs-as-several-instances) explains. It needs `Fresh` |
+| `IdentityMayChange` | Optional, a `map[string]string` such as `{"manifests": "a new key seals the same content again"}`. Each key is a resource's name in the manifest whose identity changes when a subscribe is sent again. Each value is the reason that is no defect, which the log prints. [Proving a block that runs as several instances](#proving-a-block-that-runs-as-several-instances) says when to set it |
 
 A `kittest.Provider` has two methods:
 
@@ -205,6 +206,14 @@ files, and not main's newest commit, which may be somebody else's.
 one path. When the content comes from a random value, such as a key, keep
 that value where a second instance can read it, since a new one changes the
 files each time.
+
+Some blocks cannot keep such a value, and the second answer is still right. An
+example is a key that only the lost answer carried: the block seals the same
+content under a new key, commits again and reports the new `sha`. Name that
+resource in `IdentityMayChange` with the reason. The check then passes its
+changed identity and logs both identities and the reason. It still fails an
+object that was created twice, removed or replaced, and a resource left out of
+the second answer. The overlap guard ignores this field.
 
 An API token is the one object a block may replace. A provider can show a
 token's value only once, so a second instance that cannot read the value

@@ -82,6 +82,8 @@ type Block struct {
 	Fresh func() (handler.Config, Provider)
 	// Overlap also sends one subscribe to two instances at once, each time over a new fake from Fresh, which must then be safe for concurrent use; leave it unset only when calls for one subscription reach the block one at a time.
 	Overlap bool
+	// IdentityMayChange maps each resource whose identity changes when a subscribe is sent again, as when a block seals the same content under a new key, to the reason that is no defect, which AssertBlock logs; an object created twice, removed or replaced still fails.
+	IdentityMayChange map[string]string
 }
 
 func (in Block) fresh(label string) (Block, error) {
@@ -212,7 +214,21 @@ func blockSpec(in Block) (contract.ManifestSpec, []string) {
 			}
 		}
 	}
+	problems = append(problems, identityMayChangeProblems(m.Block.Spec, in.IdentityMayChange)...)
 	return m.Block.Spec, append(problems, unboundRefusalProblems(m.Block.Spec, in.UnboundRefusals)...)
+}
+
+func identityMayChangeProblems(spec contract.ManifestSpec, reasons map[string]string) []string {
+	var problems []string
+	for _, name := range sortedKeys(reasons) {
+		switch {
+		case !slices.ContainsFunc(spec.Resources, func(r contract.ManifestResource) bool { return r.Name == name }):
+			problems = append(problems, fmt.Sprintf("kittest.Block.IdentityMayChange names %s, but the manifest declares no %s", name, name))
+		case strings.TrimSpace(reasons[name]) == "":
+			problems = append(problems, fmt.Sprintf("kittest.Block.IdentityMayChange names %s with no reason, so the log could not say why its changed identity passes", name))
+		}
+	}
+	return problems
 }
 
 func unboundRefusalProblems(spec contract.ManifestSpec, refusals map[string]string) []string {
