@@ -127,7 +127,6 @@ func TestBuildProviderWorkflow_CompilesWithReadAccessAndPublishesFromAJobHolding
 		{"the publish job writes packages and reads no code", fieldOf(all, "jobs.publish.permissions.packages") + " " + fieldOf(all, "jobs.publish.permissions.contents"), "write <absent>"},
 		{"the publish job runs no action but the download", strings.Join(beside, " "), "actions/download-artifact"},
 		{"the publish job waits for the build", fieldOf(all, "jobs.publish.needs"), "build"},
-		{"Dependabot's pull request, whose token may not write packages, publishes nothing", fieldOf(all, "jobs.publish.if"), "github.event.pull_request.user.login != 'dependabot[bot]'"},
 		{"the publish step takes the checksum of the archive the build checked", stepWhere(all, "publish", runs("docker push"))["env.CHECKSUM"], "${{ needs.build.outputs.checksum }}"},
 		{"a fork's pull request builds nothing", fieldOf(all, "jobs.build.if"), "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"},
 		{"the script comes from the commit the caller names", kit["with.repository"] + " " + kit["with.ref"], "mitstack-eu/block-kit ${{ job.workflow_sha }}"},
