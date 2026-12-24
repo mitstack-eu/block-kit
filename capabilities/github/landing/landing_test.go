@@ -29,11 +29,7 @@ func client(f *landingtest.Fake) *ghapi.Client { return ghapi.NewClient(f.URL, t
 
 func land(t *testing.T, f *landingtest.Fake, files map[string]string, prior landing.Record) landing.Record {
 	t.Helper()
-	rec, err := landing.Land(context.Background(), client(f), landing.Landing{Repository: repo, Message: "mitstack: land the starter", Files: files, Prior: prior})
-	if err != nil {
-		t.Fatalf("Land: %v", err)
-	}
-	return rec
+	return mustLand(t, f, landing.Landing{Repository: repo, Message: "mitstack: land the starter", Files: files, Prior: prior})
 }
 
 func remove(c *ghapi.Client, recs ...landing.Record) (landing.Result, error) {
@@ -140,16 +136,6 @@ func TestLand_RecordsAPathMainHeldAsNotCreatedAndUnsubscribeLeavesIt(t *testing.
 	}
 }
 
-func TestLand_AgainKeepsAPathItCreatedRecordedCreated(t *testing.T) {
-	f := landingtest.New(t, repo)
-	first := land(t, f, threeFiles, landing.Record{})
-	again := land(t, f, threeFiles, first)
-
-	if !reflect.DeepEqual(again, first) {
-		t.Errorf("a repeated landing recorded %+v, want the first landing's record %+v, since the block created those paths", again, first)
-	}
-}
-
 func offer(t *testing.T, f *landingtest.Fake, files map[string]string, prior landing.Record) landing.Record {
 	t.Helper()
 	rec, err := landing.Offer(context.Background(), client(f), landing.Landing{Repository: repo, Files: files, Prior: prior})
@@ -184,34 +170,15 @@ func TestOffer_RecordsWhatALandingWouldWithoutWritingToTheRepository(t *testing.
 		{Path: "Dockerfile", Blob: landing.BlobHash([]byte(threeFiles["Dockerfile"])), Created: true},
 		{Path: "index.html", Blob: landing.BlobHash([]byte(threeFiles["index.html"])), Created: true},
 	}
-	if rec.Repository != repo || len(rec.Files) != len(want) {
-		t.Fatalf("Offer = %+v, want %s with files %+v", rec, repo, want)
-	}
-	for i := range want {
-		if rec.Files[i] != want[i] {
-			t.Errorf("file %d = %+v, want %+v", i, rec.Files[i], want[i])
-		}
+	if rec.Repository != repo || !slices.Equal(rec.Files, want) {
+		t.Errorf("Offer = %+v, want %s with files %+v", rec, repo, want)
 	}
 	if w := f.Writes(); len(w) != 0 {
 		t.Errorf("Offer sent writes %+v, want none, since another block commits the files", w)
 	}
 }
 
-func TestOffer_AgainOnceTheFilesAreOnMainKeepsThePathsItCreatedRecordedCreated(t *testing.T) {
-	f := landingtest.New(t, repo)
-	first := offer(t, f, threeFiles, landing.Record{})
-	f.Seed(threeFiles)
-
-	again := offer(t, f, threeFiles, first)
-
-	for _, file := range again.Files {
-		if !file.Created {
-			t.Errorf("file %s recorded not created after the files reached main, want created as the first offer recorded it", file.Path)
-		}
-	}
-}
-
-func TestLandAndOffer_ThatDropNoFileReadMainAndEachListedFileOnce(t *testing.T) {
+func TestLandAndOffer_AgainOnceTheFilesAreOnMainKeepTheRecordAndReadEachListedFileOnce(t *testing.T) {
 	reads := []string{"GET /git/ref/heads/main", "GET /contents/CLAUDE.md", "GET /contents/Dockerfile", "GET /contents/index.html"}
 	for _, tc := range []struct {
 		verb  string
@@ -226,7 +193,9 @@ func TestLandAndOffer_ThatDropNoFileReadMainAndEachListedFileOnce(t *testing.T) 
 			first := land(t, f, threeFiles, landing.Record{})
 			head, mark := f.Head(), len(f.Requests())
 
-			tc.again(t, f, threeFiles, first)
+			if again := tc.again(t, f, threeFiles, first); !reflect.DeepEqual(again, first) {
+				t.Errorf("recorded %+v, want the first record %+v, since the block created those paths", again, first)
+			}
 
 			var got []string
 			for _, r := range f.Requests()[mark:] {

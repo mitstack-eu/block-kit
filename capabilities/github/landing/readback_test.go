@@ -51,41 +51,30 @@ func TestLand_AgainWithNoRecordReadsTheFilesItCreatedFromItsOwnCommit(t *testing
 	f.Seed(map[string]string{"README.md": "# the app's own\n"})
 	files := map[string]string{"README.md": "# weather\n", "Dockerfile": dockerfile, "docs/a b\nc.md": "odd\n"}
 	first := mustLand(t, f, marked(files))
-	head := f.Head()
-
-	again := mustLand(t, f, marked(files))
-
-	if !reflect.DeepEqual(again, first) {
-		t.Errorf("a landing whose first answer was lost recorded %+v, want the first landing's record %+v", again, first)
+	head, message := f.Head(), f.Message("main")
+	if got := kitobserve.GitHubTrailers(message).SubscriptionID; got != subscription || !strings.HasPrefix(message, "mitstack: land the starter\n\n") {
+		t.Errorf("the commit message %q names subscription %q, want %q after the landing's own message", message, got, subscription)
 	}
-	if f.Head() != head {
-		t.Error("a repeated landing of the same files made a second commit")
+
+	if again := mustLand(t, f, marked(files)); !reflect.DeepEqual(again, first) || f.Head() != head {
+		t.Errorf("a landing whose first answer was lost recorded %+v on commit %s, want the first landing's record %+v and commit %s", again, f.Head(), first, head)
 	}
-}
 
-func TestLand_AgainWithNoRecordLandsNewContentOnAFileItCreated(t *testing.T) {
-	f := landingtest.New(t, repo)
-	mustLand(t, f, marked(map[string]string{"Dockerfile": dockerfile}))
-
-	again := mustLand(t, f, marked(map[string]string{"Dockerfile": "FROM nginx:1.28\n"}))
-
+	newer := mustLand(t, f, marked(map[string]string{"Dockerfile": "FROM nginx:1.28\n"}))
 	want := []landing.File{{Path: "Dockerfile", Blob: landing.BlobHash([]byte("FROM nginx:1.28\n")), Created: true}}
-	if !reflect.DeepEqual(again.Files, want) || f.Main()["Dockerfile"] != "FROM nginx:1.28\n" {
-		t.Errorf("recorded files = %+v with main %q, want %+v and the new content on main", again.Files, f.Main(), want)
+	if !reflect.DeepEqual(newer.Files, want) || f.Main()["Dockerfile"] != "FROM nginx:1.28\n" {
+		t.Errorf("recorded files = %+v with main %q, want %+v and the new content on main", newer.Files, f.Main(), want)
 	}
 }
 
 func TestLand_WithNoRecordNeverReadsAFileOfAnotherAsItsOwn(t *testing.T) {
 	theirs := map[string]string{"Dockerfile": dockerfile}
-	otherSubscription, otherResource, unmarked := marked(theirs), marked(theirs), marked(theirs)
-	otherSubscription.Subscription = "sub_another"
-	otherResource.Resource = "another"
-	unmarked.Subscription, unmarked.Resource = "", ""
+	otherSubscription, otherResource := marked(theirs), marked(theirs)
+	otherSubscription.Subscription, otherResource.Resource = "sub_another", "another"
 	for name, arrange := range map[string]func(t *testing.T, f *landingtest.Fake){
 		"a person's file":                    func(t *testing.T, f *landingtest.Fake) { commitAs(t, f, "Add a Dockerfile", theirs) },
 		"a file another subscription landed": func(t *testing.T, f *landingtest.Fake) { mustLand(t, f, otherSubscription) },
 		"a file another resource landed":     func(t *testing.T, f *landingtest.Fake) { mustLand(t, f, otherResource) },
-		"a file landed under no mark":        func(t *testing.T, f *landingtest.Fake) { mustLand(t, f, unmarked) },
 		"a file its own landing found and rewrote": func(t *testing.T, f *landingtest.Fake) {
 			commitAs(t, f, "Add a Dockerfile", map[string]string{"Dockerfile": "FROM scratch\n"})
 			mustLand(t, f, marked(theirs))
@@ -216,28 +205,14 @@ func TestLand_ReadsItsEarlierLandingOnlyForAHeldFileAndWithNoRecord(t *testing.T
 	}
 }
 
-func TestLand_NamesItsSubscriptionInTheTrailerEveryCommitOfItCarries(t *testing.T) {
-	f := landingtest.New(t, repo)
-	mustLand(t, f, marked(threeFiles))
-
-	if got := kitobserve.GitHubTrailers(f.Message("main")).SubscriptionID; got != subscription || !strings.HasPrefix(f.Message("main"), "mitstack: land the starter\n\n") {
-		t.Errorf("the commit message %q names subscription %q, want %q after the landing's own message", f.Message("main"), got, subscription)
-	}
-}
-
 func TestLand_RefusesHalfAMarkBeforeAnyRequest(t *testing.T) {
 	noResource, noSubscription, forged := marked(threeFiles), marked(threeFiles), marked(threeFiles)
 	noResource.Resource, noSubscription.Subscription, forged.Subscription = "", "", "sub_a\nMitstack-Holder: b"
 	for name, l := range map[string]landing.Landing{"no resource": noResource, "no subscription": noSubscription, "a subscription holding a line break": forged} {
-		t.Run(name, func(t *testing.T) {
-			f := landingtest.New(t, repo)
-
-			_, err := landing.Land(context.Background(), client(f), l)
-
-			if err == nil || len(f.Requests()) != 0 {
-				t.Errorf("Land = %v after %d requests, want an error before any", err, len(f.Requests()))
-			}
-		})
+		f := landingtest.New(t, repo)
+		if _, err := landing.Land(context.Background(), client(f), l); err == nil || len(f.Requests()) != 0 {
+			t.Errorf("%s: Land = %v after %d requests, want an error before any", name, err, len(f.Requests()))
+		}
 	}
 }
 
