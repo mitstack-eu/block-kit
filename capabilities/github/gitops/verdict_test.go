@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops"
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/calllog"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
@@ -392,13 +393,18 @@ func newLongHome(t *testing.T) longHome {
 	return h
 }
 
-// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy.
+// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy, and an error when the call's count misses a request GitHub got.
 func (h longHome) checkRunning(revision string) (gitops.Outcome, error) {
 	h.healthyAt(revision)
 	h.notify(revision, "Succeeded", "Healthy", "")
 	d := h.deployment()
 	d.Repository = h.github
-	return gitops.Check(reqcache.With(context.Background()), d, h.own)
+	ctx, before := calllog.Counting(reqcache.With(context.Background())), h.fake.requests
+	out, err := gitops.Check(ctx, d, h.own)
+	if line, _ := calllog.Counted(ctx, "validate"); !strings.HasSuffix(line, fmt.Sprintf("=%d", h.fake.requests-before)) {
+		err = errors.Join(err, fmt.Errorf("the call counts %q, while GitHub got %d requests", line, h.fake.requests-before))
+	}
+	return out, err
 }
 
 func TestCheck_OverALongGitHubHistory(t *testing.T) {

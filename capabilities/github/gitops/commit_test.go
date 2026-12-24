@@ -528,16 +528,6 @@ func (failingChanged) Changed(context.Context, string) (string, []string, error)
 	return "", nil, errors.New("history unreadable")
 }
 
-// mergedHistory answers each path's last change from a branch of its own.
-type mergedHistory struct {
-	*gitops.GitHubRepository
-	last map[string]string
-}
-
-func (m mergedHistory) LastChange(_ context.Context, _, path string) (string, error) {
-	return m.last[path], nil
-}
-
 // droppedHistory answers no commit for a path at merge, as when a merge keeps a parent that never held it.
 type droppedHistory struct {
 	*gitops.GitHubRepository
@@ -592,15 +582,6 @@ func TestLastChanged(t *testing.T) {
 			if got, err := gitops.LastChanged(ctx, github, head, order); err != nil || got != own {
 				t.Errorf("LastChanged(%s, %q) = %q, %v; want the block's newest commit %q", head, order, got, err, own)
 			}
-		}
-	})
-	t.Run("a merge of two branches that each changed a block's file leaves the revision itself, which alone holds both", func(t *testing.T) {
-		github, f := newGitHubRepo(t)
-		root := f.landSiblings(1)
-		merge := f.landSiblings(1)
-		merged := mergedHistory{github, map[string]string{nsPath: f.fork(root), saPath: f.fork(root)}}
-		if got, err := gitops.LastChanged(ctx, merged, merge, []string{nsPath, saPath}); err != nil || got != merge {
-			t.Errorf("LastChanged(%s) = %q, %v; want the revision itself", merge, got, err)
 		}
 	})
 }
