@@ -870,12 +870,12 @@ newest commit your block made on it. `ghapi.ReadMarks` reads both and asks the
 claim. It finds the commit by the subject your block gives its commits, so a
 newer commit a person made does not count.
 
-Here it runs before a write. `d` is the request your block's `Ensure` receives,
-and `client` is a [`ghapi` client](helpers.md#calling-the-github-api):
+Here `ghapi.ReadMarks` runs before a write. `d` is the request your block's
+`Ensure` receives, and `client` is a
+[`ghapi` client](helpers.md#calling-the-github-api):
 
 ```go
-claim := observe.GitHubClaimOf(d)
-marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", claim, "seed: first files")
+marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", observe.GitHubClaimOf(d), "seed: first files")
 if err != nil {
 	return err
 }
@@ -891,8 +891,8 @@ default:
 
 The answer is the first row of this table that fits, read from the top. In it,
 "the commit" is the one whose message `marks.Message` holds, and one that names
-nobody counts as no commit. "Another" holder or subscription is one that is not the
-claim's.
+nobody counts as no commit. "This claim" is `marks.Claim`, the claim that was
+judged, and "another" holder or subscription is one that is not its own.
 
 | Answer | What the marks say | What is safe |
 |---|---|---|
@@ -900,7 +900,7 @@ claim's.
 | `GitHubContradictory` | A topic names another holder, and this claim is named too: its holder or subscription by the commit, or its holder by a second topic | Nothing, until a person removes the wrong topic |
 | `GitHubOthers` | A topic names another holder | Nothing |
 | `GitHubOthers` | The commit or a topic names another subscription, while the commit names no holder and no topic names this claim's subscription | Nothing |
-| `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `claim.Topics()` lists off the repository and leave it standing |
+| `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `marks.Claim.Topics()` lists off the repository and leave it standing |
 | `GitHubOwn` | The commit names this claim's holder or subscription. Or there is no commit, and the topics name both | Write and delete |
 | `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
 | `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository |
@@ -932,23 +932,25 @@ answer proves less:
 
 ### Mark what you write
 
-Mark the repository with the same claim, in a commit and in its topics:
+Mark the repository with the claim that was judged, in a commit and in its
+topics:
 
 ```go
-claim = claim.KeepingHolder(marks.Message)
-trailers, err := claim.Trailers()
+trailers, err := marks.Claim.Trailers()
 if err != nil {
 	return err
 }
 commitMessage := "seed: first files\n\n" + trailers
 // commit your block's files with commitMessage, then add the topics
-if _, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, claim.Topics()...); err != nil {
+if _, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, marks.Claim.Topics()...); err != nil {
 	return err
 }
 ```
 
-`ghapi.AddTopics` keeps every topic already there and returns the list the
-repository then has. It sends nothing when no topic is missing.
+`ghapi.AddTopics` keeps every topic in the list you pass, here `marks.Topics`,
+and returns the list the repository then has. It sends nothing when no topic is
+missing. GitHub takes only a whole list, so a topic somebody added after
+`ghapi.ReadMarks` read the list is lost.
 
 For the subscription `sub_9e8d7c6b5a40` of the holder `app_webapp01`, the
 commit message then closes with these lines:
@@ -966,9 +968,10 @@ GitHub allows a topic 50 characters and no underscore.
 ### When the request names no holder
 
 A request can come without a holder, and its claim then has none.
-`KeepingHolder` fills in the holder that the commit names, when that commit is
-from the same subscription. Without it, the next commit would drop the holder
-while its topic stays, and your block would be refused on its own repository.
+`marks.Claim` takes the holder that the commit names, when that commit is from
+the same subscription. So use `marks.Claim` for every write and removal, and not
+the claim you passed. That one would drop the holder from the next commit while
+its topic stays, and your block would be refused on its own repository.
 
 When no commit of its subscription names a holder, the claim stays without one.
 Its marks name the subscription alone, and a holder's topic on the repository
