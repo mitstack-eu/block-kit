@@ -453,6 +453,13 @@ When no commit up to the revision changed the paths, `CommitManifests` and
 `LastChanged` answer the revision itself. The code is in
 `capabilities/github/gitops/history.go`.
 
+The kit asks for the last changes of four files at a time and judges the
+answers in the order of the paths. The verdict and the path it names are
+therefore the same whichever answer arrives first. The first answer that
+settles the question, or a failed one the kit reaches before that, ends the
+reads still open. A `History` of your own must take several `LastChange` calls
+at once.
+
 ### A repository with no `History`
 
 `History` is optional, so a `Repository` of your own needs only `Head`,

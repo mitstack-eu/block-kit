@@ -3,12 +3,17 @@ package gitops
 import (
 	"context"
 	"fmt"
+	"iter"
 	"slices"
+	"sync"
 )
+
+// filesAtOnce bounds how many of a block's files the kit asks a History about at once, since GitHub refuses a token that sends too many requests together.
+const filesAtOnce = 4
 
 // History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads by the number of the block's files and none by the distance.
 type History interface {
-	// LastChange returns the newest commit at or before revision that changed path, "" when none did.
+	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several calls at once.
 	LastChange(ctx context.Context, revision, path string) (string, error)
 
 	// Holds reads whether revision is commit or a later one, false when the repository does not know revision.
@@ -76,8 +81,10 @@ func lookUpOwn(ctx context.Context, repo Repository, history History, revision s
 		return revision, nil
 	}
 	own := ""
-	for _, path := range paths {
-		last, err := lastChange(ctx, history, revision, path)
+	lasts := sideBySide(ctx, paths, func(ctx context.Context, path string) (string, error) {
+		return lastChange(ctx, history, revision, path)
+	})
+	for last, err := range lasts {
 		if err != nil {
 			return "", err
 		}
@@ -120,28 +127,35 @@ func lookUpStanding(ctx context.Context, history History, commit, revision strin
 	if err != nil || !after {
 		return standing{}, err
 	}
-	for _, path := range paths {
-		last, err := lastChange(ctx, history, revision, path)
+	moves := sideBySide(ctx, paths, func(ctx context.Context, path string) (standing, error) {
+		return movedSince(ctx, history, commit, revision, path)
+	})
+	for s, err := range moves {
 		if err != nil {
 			return standing{}, err
 		}
-		if last == commit {
-			continue
+		if s.moved != "" {
+			return s, nil
 		}
-		before, err := lastChange(ctx, history, commit, path)
-		if err != nil {
-			return standing{}, err
-		}
-		if last == before {
-			continue
-		}
-		// A merge can drop a path by keeping a parent that never held it, and no commit is then listed for it, so revision itself is named.
-		if last == "" {
-			last = revision
-		}
-		return standing{after: true, moved: last, path: path}, nil
 	}
 	return standing{after: true}, nil
+}
+
+// movedSince is how revision, a commit after commit, stands to it by path alone.
+func movedSince(ctx context.Context, history History, commit, revision, path string) (standing, error) {
+	last, err := lastChange(ctx, history, revision, path)
+	if err != nil || last == commit {
+		return standing{after: true}, err
+	}
+	before, err := lastChange(ctx, history, commit, path)
+	if err != nil || last == before {
+		return standing{after: true}, err
+	}
+	// A merge can drop a path by keeping a parent that never held it, and no commit is then listed for it, so revision itself is named.
+	if last == "" {
+		last = revision
+	}
+	return standing{after: true, moved: last, path: path}, nil
 }
 
 // neverHeld reads whether no commit in the repository's whole history changed one of paths, false when repo has no History and its commits run past the walk's bound.
@@ -177,6 +191,40 @@ func LastChanged(ctx context.Context, repo Repository, revision string, paths []
 		return "", err
 	}
 	return w.ownRevision(revision), nil
+}
+
+// sideBySide reads filesAtOnce paths at a time and yields the answers in the order of paths, cancelling and awaiting the reads still open once its caller stops.
+func sideBySide[T any](ctx context.Context, paths []string, read func(ctx context.Context, path string) (T, error)) iter.Seq2[T, error] {
+	type answer struct {
+		got T
+		err error
+	}
+	return func(yield func(T, error) bool) {
+		ctx, stop := context.WithCancel(ctx)
+		var reads sync.WaitGroup
+		defer reads.Wait()
+		defer stop()
+		answers := make([]chan answer, len(paths))
+		start := func(i int) {
+			answers[i] = make(chan answer, 1)
+			reads.Go(func() {
+				got, err := read(ctx, paths[i])
+				answers[i] <- answer{got, err}
+			})
+		}
+		for i := range min(filesAtOnce, len(paths)) {
+			start(i)
+		}
+		for i := range paths {
+			a := <-answers[i]
+			if !yield(a.got, a.err) {
+				return
+			}
+			if next := i + filesAtOnce; next < len(paths) {
+				start(next)
+			}
+		}
+	}
 }
 
 func lastChange(ctx context.Context, history History, revision, path string) (string, error) {
