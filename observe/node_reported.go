@@ -51,6 +51,7 @@ type NewestNodeReportsAPI interface {
 
 // NewestClusterReportsAPI is a ClusterReportsAPI that can ask the platform for only a cluster's newest limit reports, beside the same enrolment.
 type NewestClusterReportsAPI interface {
+	ClusterReportsAPI
 	NewestClusterReports(ctx context.Context, d contract.Desired, subscriptionID string, limit int) (ClusterReports, error)
 }
 
@@ -153,7 +154,7 @@ func (c NodeReportsClient) readReports(ctx context.Context, base, token, subscri
 // An identity holding argocdApplication is matched instead against the objects that Argo CD Application applied, and an object it does not list is absent only when that report has a madeAt after the verb and shows the Application Synced.
 type NodeReported struct {
 	API NodeReportsAPI
-	// Newest is how many of the newest reports to ask an API that is also a NewestClusterReportsAPI for, and 0 asks for every one.
+	// Newest is how many of the last received reports, 1 to 50, to ask an API that is also a NewestClusterReportsAPI for, which judge as every report does while reports arrive in the order they were made; 0 asks for every one.
 	Newest int
 }
 
@@ -315,7 +316,7 @@ type newestKey struct {
 	limit   int
 }
 
-// newestOf reads the cluster's reports once in an observe pass, which judges one view of them, and on every call otherwise, since a wait polls for a report that has not arrived.
+// newestOf reads the cluster's reports once for each limit in an observe pass, so checks that share a limit judge one view of them, and on every call otherwise, since a wait polls for a report that has not arrived.
 func (o NodeReported) newestOf(ctx context.Context, d contract.Desired, cluster string) (*reportBody, string, error) {
 	got, err := reqcache.Viewed(ctx, newestKey{cluster, d.VerbAt, o.Newest}, func() (newestReport, error) {
 		body, why, err := o.readNewest(ctx, d, cluster)
