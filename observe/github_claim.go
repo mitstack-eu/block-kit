@@ -141,16 +141,22 @@ type topicMarks struct {
 }
 
 func (c GitHubClaim) read(topics []string) topicMarks {
-	var t topicMarks
+	t := topicMarks{otherSubscription: len(c.OtherSubscriptionTopics(topics)) > 0}
 	for _, topic := range topics {
 		switch own := slices.Contains(c.Topics(), topic); {
 		case strings.HasPrefix(topic, GitHubHolderTopicPrefix):
 			t.ownHolder, t.otherHolder = t.ownHolder || own, t.otherHolder || !own
 		case own && c.SubscriptionID != "":
 			t.ownSubscription = true
-		case strings.HasPrefix(topic, anySubscriptionTopicPrefix):
-			t.otherSubscription = true
 		}
 	}
 	return t
+}
+
+// OtherSubscriptionTopics returns those of topics that name a subscription other than the claim's, which leaves out the claim's own, every holder's and any that names no subscription.
+func (c GitHubClaim) OtherSubscriptionTopics(topics []string) []string {
+	own := GitHubSubscriptionTopic(c.SubscriptionID)
+	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+		return topic == own || !strings.HasPrefix(topic, anySubscriptionTopicPrefix)
+	})
 }

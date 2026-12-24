@@ -3,6 +3,7 @@ package ghapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -24,6 +25,12 @@ const maxCommitsPage = 100
 
 // maxCommitListBody bounds a commit listing, whose entries each carry a commit's message, author and parents.
 const maxCommitListBody = 8 << 20
+
+// maxCommitsSearched bounds how far back one search looks for a commit, at maxCommitsPage commits a call against the token's rate limit.
+const maxCommitsSearched = 1000
+
+// ErrCommitOutOfReach says a search stopped before it saw the history end, so the commit may still be there.
+var ErrCommitOutOfReach = fmt.Errorf("none of the newest %d commits opens with the subject searched for", maxCommitsSearched)
 
 var branchNameRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
@@ -107,6 +114,35 @@ func (c *Client) CommitMessages(ctx context.Context, repoFullName, branch string
 			}
 		}
 	}
+}
+
+// NewestCommitMessage returns the message of the newest commit that opens with subject on main, or on the default branch when GitHub answers 404 for main, and "" when that history ends without one; it wraps ErrRepoNotFound when both answer 404, and ErrCommitOutOfReach, which never means that there is no such commit, when the newest 1,000 hold none.
+func (c *Client) NewestCommitMessage(ctx context.Context, repoFullName, subject string) (string, error) {
+	if subject == "" {
+		return "", errors.New("ghapi: the newest commit was asked for with an empty subject, which every commit opens with")
+	}
+	message, err := c.newestOn(ctx, repoFullName, "main", subject)
+	if errors.Is(err, ErrRepoNotFound) {
+		// When main was the default branch, a person who renamed it left its history on the default branch.
+		return c.newestOn(ctx, repoFullName, "", subject)
+	}
+	return message, err
+}
+
+func (c *Client) newestOn(ctx context.Context, repoFullName, branch, subject string) (string, error) {
+	read := 0
+	for message, err := range c.CommitMessages(ctx, repoFullName, branch) {
+		if err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(message, subject) {
+			return message, nil
+		}
+		if read++; read == maxCommitsSearched {
+			return "", fmt.Errorf("ghapi: %s: %w", repoFullName, ErrCommitOutOfReach)
+		}
+	}
+	return "", nil
 }
 
 func (c *Client) commitMessagePage(ctx context.Context, repoFullName, branch string, page int) ([]string, error) {
