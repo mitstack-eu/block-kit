@@ -2,13 +2,15 @@
 # build-provider.sh: compiles an OpenTofu provider from its release commit and packs it for an image's plugin cache.
 #
 # Usage: PROVIDER_REPOSITORY=<owner>/terraform-provider-<name> PROVIDER_VERSION=<version> PROVIDER_COMMIT=<sha>
-#        LOCK_FILE=<path> [MODULES="<path>@<version> ..."] [VERSION_VARIABLE=<package>.<variable>] build-provider.sh <work-dir>
+#        GO_VERSION=<version> LOCK_FILE=<path> [MODULES="<path>@<version> ..."] [VERSION_VARIABLE=<package>.<variable>]
+#        build-provider.sh <work-dir>
 #
-# .github/workflows/build-provider.yml runs it. It writes <work-dir>/provider.tar,
-# which holds the provider at its path in OpenTofu's plugin cache. It exits 2 on
-# a value of the wrong form, and 1 when the lock file is missing, when the
-# release's tag names another commit, or when the lock file does not hold the
-# hash of the provider it compiled.
+# .github/workflows/build-provider.yml runs it, on the Go release GO_VERSION
+# names. It writes <work-dir>/provider.tar, which holds the provider at its path
+# in OpenTofu's plugin cache. It exits 2 on a value of the wrong form. It exits 1
+# when the lock file is missing or does not hold the hash of the provider it
+# compiled, when the release's tag names another commit, or when a module it was
+# told to raise would go down.
 #
 # It exists for a provider whose registry package fails an image scan on the Go
 # or the modules it was built with, which only a new build changes.
@@ -24,7 +26,8 @@ readonly MODULE='[A-Za-z0-9][A-Za-z0-9._~/-]*@v[A-Za-z0-9.+-]+'
 
 want_form() {
   if ! [[ "${!1:-}" =~ ^($2)$ ]]; then
-    echo "::error::$1 is '${!1:-}'; want $3"
+    local value="${!1:-}"
+    echo "::error::$1 is '${value//$'\n'/%0A}'; want $3"
     exit 2
   fi
 }
@@ -39,32 +42,46 @@ fetch_source() {
   fi
 }
 
-# -trimpath and CGO off make every build yield the same bytes. -buildvcs=false
-# keeps the main module at (devel), because a scanner reads the pseudo-version
-# of a shallow clone as an old release. GOGC=50 and -p 3 hold the compiler to
-# about 12 GiB on a provider as large as hashicorp/aws. The module proxy drops
-# a download now and then, so a failed one is fetched from its source; go.sum
-# and the checksum database vouch for it either way.
+# go get lowers a module the release requires at a newer version, and exits 0.
+raise_modules() {
+  local modules said
+  read -r -a modules <<<"${MODULES:-}"
+  if [ "${#modules[@]}" -eq 0 ]; then
+    return
+  fi
+  said="$WORK/go-get.log"
+  go get "${modules[@]}" 2>&1 | tee "$said"
+  if grep -q '^go: downgraded ' "$said"; then
+    echo "::error::MODULES lowers a module that v${PROVIDER_VERSION} of ${PROVIDER_REPOSITORY} requires at a newer version; the log above names it"
+    exit 1
+  fi
+}
+
+# With one Go release, -trimpath and CGO off make the same inputs yield the same
+# bytes. -buildvcs=false keeps the main module at (devel), because a scanner
+# reads the pseudo-version of a shallow clone as an old release. GOGC=50 and
+# -p 3 hold the compiler to about 12 GiB on a provider as large as
+# hashicorp/aws. The module proxy drops a download now and then, so a failed one
+# is fetched from its source; go.sum and the checksum database vouch for it
+# either way.
 compile() (
-  local modules ldflags="-s -w"
+  local ldflags="-s -w"
   export CGO_ENABLED=0 GOGC=50 GOTOOLCHAIN=local GOPROXY='https://proxy.golang.org|direct'
   mkdir -p "$WORK/plugins/$PACKAGE"
   cd "$WORK/source"
-  read -r -a modules <<<"${MODULES:-}"
-  if [ "${#modules[@]}" -gt 0 ]; then
-    go get "${modules[@]}"
-  fi
+  raise_modules
   if [ -n "${VERSION_VARIABLE:-}" ]; then
     ldflags+=" -X '${VERSION_VARIABLE}=${PROVIDER_VERSION}'"
   fi
   go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags="$ldflags" -o "$WORK/plugins/$PACKAGE/$BINARY" .
 )
 
-# OpenTofu's h1 hash is the SHA-256 of the package's sha256sum listing.
+# OpenTofu's h1 hash is the SHA-256 of the package's sha256sum listing. A hash
+# in a comment of the lock file vouches for nothing.
 check_against_the_lock_file() {
   local built
   built="h1:$(cd "$WORK/plugins/$PACKAGE" && sha256sum "$BINARY" | openssl dgst -sha256 -binary | base64)"
-  if ! grep -qF "\"${built}\"" "$LOCK_FILE"; then
+  if ! sed -E 's@(^|[[:space:]])(#|//).*@@' "$LOCK_FILE" | grep -F "\"${built}\"" >/dev/null; then
     echo "::error::the provider built here has the hash ${built}, which ${LOCK_FILE} does not hold"
     exit 1
   fi
@@ -81,6 +98,7 @@ pack() {
 want_form PROVIDER_REPOSITORY '[A-Za-z0-9-]+/terraform-provider-[A-Za-z0-9-]+' '<owner>/terraform-provider-<name>'
 want_form PROVIDER_VERSION '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' 'a release such as 1.2.3, without the v of its tag'
 want_form PROVIDER_COMMIT '[0-9a-f]{40}' 'the full commit the release tag names'
+want_form GO_VERSION '[0-9]+\.[0-9]+\.[0-9]+' 'a full Go release such as 1.27.5, since another one yields other bytes'
 want_form MODULES "|${MODULE}( ${MODULE})*" 'modules such as golang.org/x/net@v0.64.0, one space apart'
 want_form VERSION_VARIABLE '|[A-Za-z0-9._~/-]+\.[A-Za-z0-9_]+' 'a Go variable such as example.com/provider/version.Version'
 if [ ! -f "${LOCK_FILE:-}" ]; then

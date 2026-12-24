@@ -60,8 +60,8 @@ jobs:
 |---|---|
 | `repository` | The provider's GitHub repository, `<owner>/terraform-provider-<name>`. OpenTofu then knows the provider as `<owner>/<name>` |
 | `version` and `commit` | The release without the `v` of its tag, and the full commit that tag names |
-| `go-version` | The Go release that compiles the provider. The provider's `go.mod` must accept it, since the build downloads no other |
-| `modules` | The Go modules to raise first, one space apart. Leave it out when the release's own modules pass the scan |
+| `go-version` | The full Go release that compiles the provider, such as 1.27.5, since another one gives another hash. The provider's `go.mod` must accept it, since the build downloads no other |
+| `modules` | The Go modules to raise first, one space apart. Leave it out when the release's own modules pass the scan. The build stops when a module you name would go down, because the release already requires a newer version |
 | `version-variable` | The Go variable the provider reads its version from, which its release build sets. Leave it out when the provider has none |
 | `lock-file` | The path of your lock file, `.terraform.lock.hcl` by default |
 | `runs-on` | The runner that compiles, as a JSON list. The AWS provider needs 12 GiB of memory, and a smaller provider needs less |
