@@ -453,9 +453,9 @@ func TestReadBack_RecordsOnlyWhatItsOwnSubscriptionsCommitCreated(t *testing.T) 
 			commitAs(t, f, message, map[string]string{"Dockerfile": content})
 		}
 	}
-	mark := func(resource string) func(*testing.T, *landingtest.Fake) {
+	mark := func(resource, content string) func(*testing.T, *landingtest.Fake) {
 		return func(t *testing.T, f *landingtest.Fake) {
-			l := marked(map[string]string{"Dockerfile": dockerfile})
+			l := marked(map[string]string{"Dockerfile": content})
 			l.Resource = resource
 			mustLand(t, f, l)
 		}
@@ -473,16 +473,17 @@ func TestReadBack_RecordsOnlyWhatItsOwnSubscriptionsCommitCreated(t *testing.T) 
 	}{
 		"its commit names only the subscription":                      {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile)}, true},
 		"GitHub added co-authors after its line":                      {[]func(*testing.T, *landingtest.Fake){commit(own+"\n\nCo-authored-by: Ada <ada@example.com>", dockerfile)}, true},
-		"its commit also carries its mark":                            {[]func(*testing.T, *landingtest.Fake){mark("starter")}, true},
+		"its commit also carries its mark":                            {[]func(*testing.T, *landingtest.Fake){mark("starter", dockerfile)}, true},
+		"another of its resources rewrote the file since":             {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), mark("another", older)}, true},
 		"it rewrote what it created":                                  {[]func(*testing.T, *landingtest.Fake){commit(own, older), commit(own, dockerfile)}, true},
 		"a person changed the file since":                             {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), commit("Pin nginx", older)}, true},
 		"a person deleted the file since":                             {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), deleted}, true},
 		"a person's commit":                                           {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", dockerfile)}, false},
 		"a person's commit that quotes its line":                      {[]func(*testing.T, *landingtest.Fake){commit(own+"\n\nWe need it back.", dockerfile)}, false},
 		"another subscription's commit":                               {[]func(*testing.T, *landingtest.Fake){commit("land\n\n"+kitobserve.GitHubSubscriptionTrailer("sub_another"), dockerfile)}, false},
-		"a commit marked for another of its resources":                {[]func(*testing.T, *landingtest.Fake){mark("another")}, false},
+		"a commit marked for another of its resources":                {[]func(*testing.T, *landingtest.Fake){mark("another", dockerfile)}, false},
 		"it rewrote a person's file":                                  {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", older), commit(own, dockerfile)}, false},
-		"it rewrote a person's file and marked that":                  {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", older), mark("starter")}, false},
+		"it rewrote a person's file and marked that":                  {[]func(*testing.T, *landingtest.Fake){commit("Add a Dockerfile", older), mark("starter", dockerfile)}, false},
 		"its unsubscribe removed the file and a person made it again": {[]func(*testing.T, *landingtest.Fake){commit(own, dockerfile), removal, commit("Add a Dockerfile", dockerfile)}, false},
 	} {
 		for _, onto := range []string{"an empty repository", "a repository with files"} {
@@ -534,8 +535,8 @@ func TestReadBack_FailsRatherThanAnswerFromAReadThatFailed(t *testing.T) {
 				f.Answer(http.MethodGet, strings.NewReplacer("LANDED", f.Head(), "BEFORE", before).Replace(path), status)
 			}
 
-			if rec, err := landing.ReadBack(context.Background(), client(f), starter, "main", "Dockerfile"); err == nil || !strings.Contains(err.Error(), "Dockerfile") {
-				t.Errorf("ReadBack = %+v, %v; want an error naming Dockerfile", rec, err)
+			if rec, err := landing.ReadBack(context.Background(), client(f), starter, "main", "Dockerfile"); err == nil || !strings.Contains(err.Error(), "Dockerfile") || strings.Contains(err.Error(), "on main") {
+				t.Errorf("ReadBack = %+v, %v; want an error naming Dockerfile, and not main, since it reads the file at a commit", rec, err)
 			}
 		})
 	}
