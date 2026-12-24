@@ -166,6 +166,56 @@ func TestRun_StillJudgesAFileThatOnlyTheUsersOwnGitAttributesMarkVendored(t *tes
 	}
 }
 
+func TestRun_JudgesATextFileWhateverGitTakesItsContentFor(t *testing.T) {
+	const script = "#!/bin/sh\n" + shSleep + " 5\n"
+	for _, c := range []struct{ name, mark, body string }{
+		{"its diff switched off", "scripts/x.sh -diff", script},
+		{"marked binary", "scripts/x.sh binary", script},
+		{"kept as UTF-16 in the working tree alone", "scripts/x.sh working-tree-encoding=UTF-16", utf16Text(script)},
+		{"a zero byte past the start git looks for one in", "scripts/x.sh text", script + strings.Repeat("#", 8000) + "\x00\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{".gitattributes": c.mark + "\n", "scripts/x.sh": c.body})
+			commitAll(t, dir)
+
+			stdout, stderr, code := run("-base", base)
+
+			if want := "scripts/x.sh:2: adds a shell sleep"; code != 1 || !strings.Contains(stdout, want) {
+				t.Errorf("exit %d, want 1 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+			}
+		})
+	}
+}
+
+// utf16Text encodes ASCII text as little-endian UTF-16 with its byte order mark.
+func utf16Text(ascii string) string {
+	out := "\xff\xfe"
+	for _, c := range []byte(ascii) {
+		out += string([]byte{c, 0})
+	}
+	return out
+}
+
+func TestRun_JudgesNoLineOfABinaryFile(t *testing.T) {
+	const image = "\x89PNG\x00\n%s\nend\n"
+	waits := strings.Replace(image, "%s", shSleep+" 5", 1)
+	for _, mark := range []string{"", "*.png binary", "*.png linguist-vendored"} {
+		t.Run("marked "+mark, func(t *testing.T) {
+			dir, base := repoAt(t, map[string]string{".gitattributes": mark + "\n", "changed.png": image})
+			write(t, dir, map[string]string{"changed.png": waits, "added.png": waits})
+			commitAll(t, dir)
+			write(t, dir, map[string]string{"untracked.png": waits})
+
+			stdout, stderr, code := run("-base", base)
+
+			if want := "checkpolls: judged 0 added lines in 0 files, and none sleeps or polls on a timer\n"; code != 0 || stdout != want {
+				t.Errorf("exit %d, want 0 with only %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestRun_PassesAChangeThatAddsNoPollLine(t *testing.T) {
 	poll := "package x\n\n\t" + sleepCall + "time.Second)\nvar n = 1\n"
 	prose := strings.Join([]string{sleepCall, tickCall, tickerCall, interval, refetch, shSleep + " 10"}, "\n")
