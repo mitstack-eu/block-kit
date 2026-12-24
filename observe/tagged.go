@@ -464,19 +464,22 @@ func (l GitHubTagged) committed(repo string, commits []GitHubCommitPaths, traile
 	return out
 }
 
-// carriesTrailer reads only a closing paragraph after the subject, where git keeps trailers.
 func carriesTrailer(message, trailer string) bool {
+	return slices.Contains(closingParagraph(message), trailer)
+}
+
+// closingParagraph is the lines of a closing paragraph after the subject, where git keeps trailers.
+func closingParagraph(message string) []string {
 	msg := strings.TrimRight(message, "\r\n\t ")
 	i := strings.LastIndex(msg, "\n\n")
 	if i < 0 {
-		return false
+		return nil
 	}
-	for _, line := range strings.Split(msg[i+2:], "\n") {
-		if strings.TrimRight(line, "\r\t ") == trailer {
-			return true
-		}
+	lines := strings.Split(msg[i+2:], "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, "\r\t ")
 	}
-	return false
+	return lines
 }
 
 // boundRepositoryTypes are the requirement types whose bound repository a block may write to without having created it.

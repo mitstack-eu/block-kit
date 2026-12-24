@@ -4045,6 +4045,28 @@ answers 404, which a deleted repository and one the token cannot see both
 do. `client.ReadJSON(ctx, path, limit, v)` is the read both go through, for a
 route the client has no method for.
 
+`client.CommitMessages(ctx, repo, branch)` lists the message of each commit on
+a branch, newest first, so a block can find a commit it made. It reads 100
+commits at a time, and the next 100 only when your loop gets there, so leave
+the loop once you found the commit or looked far enough back:
+
+```go
+for message, err := range client.CommitMessages(ctx, "acme/widget", "main") {
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(message, "seed: ") {
+		return use(message)
+	}
+}
+```
+
+An empty `branch` lists the default branch, and a repository with no commit
+lists none. An error ends the list. It wraps `ghapi.ErrRepoNotFound` when
+GitHub answers 404, which here can also mean the branch is missing.
+[Telling whose a GitHub repository is](observe.md#telling-whose-a-github-repository-is)
+shows what a block reads from such a message.
+
 `ghapi.WaitOn(err, "%s cannot be read", repo)` turns a failed read into a
 wait that names what it holds, so the step answers `pending:true` and the
 engine asks again. It keeps a refusal the error already carries, such as the

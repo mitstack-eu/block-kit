@@ -617,7 +617,8 @@ A reason reads like the unknown answers on this page, such as
 
 ### A cluster that has sent no report
 
-A node spends its cluster's single-use enrolment token before it can send any
+A node's enrolment is the one call that registers it with the platform. The node
+spends its cluster's single-use enrolment token on it before it can send any
 report, so the enrolment reaches the platform first. The platform serves when
 that happened as `enrolledAt` beside the reports, or `null` while no node has
 enrolled. When no report counts, `NodeReported` answers unknown and adds what
@@ -852,3 +853,68 @@ A resource whose type carries no tag of its own still needs a listed object,
 so its lister finds it by whatever stands in for the tag.
 `mitstack.app-hostname` is one such type: a Route 53 record carries no tag, so
 the lister finds the record by its name, which no other app holds.
+
+## Telling whose a GitHub repository is
+
+A block that creates a GitHub repository by name can meet one that is already
+there. Another stack may have the same name, so its repository would be
+overwritten, or deleted on a removal. An `observe.GitHubClaim` marks what your
+block creates and tells whose an existing repository is. It holds the
+subscription's id and the id of [the stack's holder](handler.md#the-holder-of-a-stack),
+which is whatever the stack belongs to, such as an app.
+
+You mark a repository in two places:
+
+```go
+claim := observe.GitHubClaimOf(d)
+trailers, err := claim.Trailers()
+if err != nil {
+	return err
+}
+message := "seed: first files\n\n" + trailers
+topics := append(existingTopics, claim.Topics()...)
+```
+
+For the subscription `sub_9e8d7c6b5a40` of the holder `app_webapp01`, the
+commit message then closes with these lines:
+
+```text
+Mitstack-Holder: app_webapp01
+Mitstack-Subscription: sub_9e8d7c6b5a40
+```
+
+The commit carries the exact ids, and a person who edits the topics leaves it
+standing. The holder's topic is `mitstack-holder-` and a hash of its id,
+because GitHub allows a topic 50 characters and no underscore.
+
+Before you write to a repository or delete it, read its topics and the newest
+commit your block made on it, and ask the claim:
+
+```go
+switch claim.Ownership(topics, message) {
+case observe.GitHubOwn, observe.GitHubUnmarked, observe.GitHubShared, observe.GitHubTopicOnly:
+	// write to it, with the claim's topics and trailers
+default:
+	// refuse, naming the repository
+}
+```
+
+| Answer | Whose the repository is | What is safe |
+|---|---|---|
+| `GitHubOwn` | This claim's | Write and delete |
+| `GitHubUnmarked` | Nobody's as far as the marks say, such as one a person made. One of the claim's own topics alone is no proof either, since a person can add it by mistake | Your block decides whether to take it. Delete it only on other proof |
+| `GitHubShared` | No holder is named, and it carries the topics of this subscription and another | Write, which makes it this claim's. Never delete |
+| `GitHubTopicOnly` | No holder is named. The only subscription topic is this one's, and the commit names another | Write, which makes it this claim's. Ask a person before a delete, who may have removed the other topic by hand |
+| `GitHubContradictory` | The marks name two holders | Nothing, until a person removes the wrong topic |
+| `GitHubUntold` | The topics do not say, and the commit was out of reach | Nothing, until a person says whose it is |
+| `GitHubOthers` | Another holder's or another subscription's | Nothing |
+
+Pass an empty message when the repository holds no commit your block made. When
+you stopped looking before you found one, call
+`claim.OwnershipByTopics(topics)` instead, because the commit you did not reach
+may name another holder.
+
+A request without a holder makes a claim without one. It never matches a
+repository on that account, and goes by its subscription's id alone.
+`observe.GitHubTrailers(message)` reads the two ids back from a commit message,
+so such a request can keep the holder an earlier commit named.

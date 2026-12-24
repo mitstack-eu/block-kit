@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,8 +56,8 @@ func (c *Client) RecentCommits(ctx context.Context, repoFullName, branch string,
 	if n < 1 || n > maxCommitsPage {
 		return nil, fmt.Errorf("ghapi: %d commits is outside the 1 to %d one page holds", n, maxCommitsPage)
 	}
-	if !branchNameRE.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
-		return nil, fmt.Errorf("ghapi: invalid branch %q", branch)
+	if err := checkBranch(branch); err != nil {
+		return nil, err
 	}
 	query := url.Values{"sha": {branch}, "per_page": {strconv.Itoa(n)}}
 	path := "/repos/" + repo + "/commits?" + query.Encode()
@@ -80,6 +81,73 @@ func (c *Client) RecentCommits(ctx context.Context, repoFullName, branch string,
 	return shas, nil
 }
 
+func checkBranch(branch string) error {
+	if !branchNameRE.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
+		return fmt.Errorf("ghapi: invalid branch %q", branch)
+	}
+	return nil
+}
+
+// CommitMessages yields the message of each commit on branch, or on the default branch when branch is empty, newest first and none for a repository with no commit, reading a further page only as its caller gets there, so the caller bounds the listing by when it stops; an error ends it, wrapping ErrRepoNotFound when the repository or the branch answers 404.
+func (c *Client) CommitMessages(ctx context.Context, repoFullName, branch string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		for page := 1; ; page++ {
+			messages, err := c.commitMessagePage(ctx, repoFullName, branch, page)
+			if err != nil {
+				yield("", err)
+				return
+			}
+			for _, message := range messages {
+				if !yield(message, nil) {
+					return
+				}
+			}
+			if len(messages) < maxCommitsPage {
+				return
+			}
+		}
+	}
+}
+
+func (c *Client) commitMessagePage(ctx context.Context, repoFullName, branch string, page int) ([]string, error) {
+	repo, err := SafeRepo(repoFullName)
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{"per_page": {strconv.Itoa(maxCommitsPage)}, "page": {strconv.Itoa(page)}}
+	if branch != "" {
+		if err := checkBranch(branch); err != nil {
+			return nil, err
+		}
+		query.Set("sha", branch)
+	}
+	path := "/repos/" + repo + "/commits?" + query.Encode()
+	status, raw, header, err := c.getAccepting(ctx, path, "", maxCommitListBody)
+	if err != nil {
+		return nil, err
+	}
+	// GitHub answers 409 for a repository that holds no commit yet.
+	if status == http.StatusConflict {
+		return nil, nil
+	}
+	if raw, err = c.okBody(path, status, raw, header, ErrRepoNotFound); err != nil {
+		return nil, err
+	}
+	var answer []struct {
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, fmt.Errorf("ghapi: decode the answer to GET %s: %w", path, err)
+	}
+	messages := make([]string, 0, len(answer))
+	for _, commit := range answer {
+		messages = append(messages, commit.Commit.Message)
+	}
+	return messages, nil
+}
+
 // ReadJSON decodes the 200 answer to a GET of path, read up to limit bytes, into v, wrapping ErrRepoNotFound for a 404 and refusing any other answer with its token-scrubbed body.
 func (c *Client) ReadJSON(ctx context.Context, path string, limit int64, v any) error {
 	raw, err := c.readOK(ctx, path, "", limit, ErrRepoNotFound)
@@ -95,13 +163,19 @@ func (c *Client) ReadJSON(ctx context.Context, path string, limit int64, v any) 
 // readOK returns the body of a 200 answer to GET path, wrapping notFound on a 404 and passing any other answer through AnswerError.
 func (c *Client) readOK(ctx context.Context, path, accept string, limit int64, notFound error) ([]byte, error) {
 	status, raw, header, err := c.getAccepting(ctx, path, accept, limit)
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, err
-	case status == http.StatusNotFound:
-		return nil, fmt.Errorf("github GET %s answered 404: %w", path, notFound)
-	case status != http.StatusOK:
-		return nil, AnswerError("GET "+path, status, header, raw[:min(len(raw), 4<<10)], c.Token)
 	}
-	return raw, nil
+	return c.okBody(path, status, raw, header, notFound)
+}
+
+// okBody returns raw for a 200 answer to GET path and the error of any other, wrapping notFound for a 404.
+func (c *Client) okBody(path string, status int, raw []byte, header http.Header, notFound error) ([]byte, error) {
+	switch status {
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("github GET %s answered 404: %w", path, notFound)
+	case http.StatusOK:
+		return raw, nil
+	}
+	return nil, AnswerError("GET "+path, status, header, raw[:min(len(raw), 4<<10)], c.Token)
 }
