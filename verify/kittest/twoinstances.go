@@ -18,8 +18,8 @@ const overlapRounds = 10
 // tokenKind is the kind of the types a second instance may replace, since a provider can show a token's value only once.
 const tokenKind = "api-token"
 
-// repeatOnSecondInstance sends the subscribe that settled again, with the record it carried, to a second server of the same Config, as when only its answer never arrived, and leaves the run on that server and its answer.
-func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedResource) (contract.Response, bool) {
+// repeatOnSecondInstance sends the subscribe that settled again, with the record it carried, to a second server of the same Config, as when only its answer never arrived, and leaves the run on that server and its answer, whose required outputs it reads only when the first answer had them all.
+func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedResource, firstComplete bool) (contract.Response, bool) {
 	label, found := c.label, len(c.problems)
 	c.label += " (the subscribe sent again, as if its answer was lost, to a second instance)"
 	defer func() { c.label = label }()
@@ -34,6 +34,7 @@ func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedRe
 		return contract.Response{}, false
 	}
 	c.desired.RecordedResources = asked
+	c.ran[guardRepeat] = true
 	resp, ok := c.converge("subscribe")
 	if !ok {
 		return resp, false
@@ -43,13 +44,15 @@ func (c *blockCheck) repeatOnSecondInstance(asked map[string]contract.RecordedRe
 		c.problem("%v", err)
 		return resp, false
 	}
-	c.ran[guardRepeat] = true
 	var gone []string
 	for _, typ := range bothKeys(before, after) {
 		gone = append(gone, c.createdOnce(typ, before[typ], after[typ])...)
 	}
 	if len(c.problems) == found {
 		c.sameIdentities(first, gone)
+	}
+	if firstComplete {
+		c.requiredOutputs(resp, "subscribe")
 	}
 	return resp, len(c.problems) == found
 }

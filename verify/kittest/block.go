@@ -584,17 +584,13 @@ func (c *blockCheck) run() {
 	}
 	found := len(c.problems)
 	c.requiredOutputs(resp, "subscribe")
-	firstComplete := len(c.problems) == found
-	if resp, ok = c.repeatOnSecondInstance(c.askedWith); !ok {
+	if resp, ok = c.repeatOnSecondInstance(c.askedWith, len(c.problems) == found); !ok {
 		return
 	}
 	for _, name := range unitNames(c.included(), c.desired.RecordedResources) {
 		if len(c.desired.RecordedResources[name].Identity) == 0 {
 			c.resourceProblem(name, "observed present after subscribe with no identity, so the check cannot lose it from the provider; report each resource's identity through handler.ResourceReporter or the Observation its observer returns")
 		}
-	}
-	if firstComplete {
-		c.requiredOutputs(resp, "subscribe")
 	}
 	c.commitContributions(resp)
 	c.taggedMatchDeclared()

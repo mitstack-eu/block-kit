@@ -156,13 +156,14 @@ its answer away. It builds a second instance from the same `Config` and sends
 it the same subscribe, with the recorded resources that call carried. A block
 that settles in one call therefore gets no record of what it created. The rest
 of the check then runs on that instance and its answer. The guard fails a block
-in four cases:
+in five cases:
 
 | What the second subscribe did | Why it fails |
 |---|---|
 | It answered an error, even once | The check does not send this call again. A block that refuses what already exists cannot finish what it started |
 | It left more objects of a type than the first one did | The extra object is a duplicate. Look for what already carries the subscription's id before you create |
 | It replaced or removed an object the first subscribe made | What that object held is lost, or it stops answering for a while. Find the object and keep it |
+| It left out an output the resource's type marks required, though the first answer had it | The lost answer was the only one with the value, so nobody receives it. When a provider shows a value only once, keep it where a second instance can read it |
 | It left the object standing and reported another identity for it, or left the resource out of its answer | The engine records the second answer, and an unsubscribe that goes by it can miss what the first call made |
 
 A subscribe can also answer `pending`, report an identity beside it and ask to
@@ -178,7 +179,10 @@ then and does not look for it on the next call leaves a duplicate, and the
 A block that reports a commit's `sha` as an identity fails by the last row when
 the repeat commits again, even though each file still exists once. That second
 commit can also start a second deploy. Read what main holds and commit only
-what differs. When the content comes from a random value, such as a key, keep
+what differs. When nothing differs, report the commit that last changed the
+files, and not main's newest commit, which may be somebody else's.
+`LastCommitChanging` of the client in `capabilities/github/ghapi` finds it for
+one path. When the content comes from a random value, such as a key, keep
 that value where a second instance can read it, since a new one changes the
 files each time.
 
@@ -197,9 +201,11 @@ block. Your fake must be safe for concurrent use, or Go can stop the whole test
 with `concurrent map writes`.
 
 A token that one instance replaced fails under `Overlap`, because the other
-instance's answer then names a token that is gone. The kit has no helper for
-this. A block that creates a token passes only if the slower instance finds the
-token the other one made and reports that one.
+instance's answer then names a token that is gone. A block that creates a token
+passes only if the slower instance finds the token the other one made and
+reports that one. When the token's value is a required output, that instance
+must answer the value too. The faster one therefore has to store the value
+where the other can read it, and the kit has no helper for that.
 
 Set `Overlap` unless you know that calls for one subscription reach your block
 one at a time. The check cannot tell whether they do. While `Overlap` is unset,
@@ -231,8 +237,9 @@ as created by the block only when main lacked it or the `Prior` field of the
 each file's path and blob hash and whether the block created it. With no record
 of the first landing, the second one reports the files as not created, and an
 unsubscribe under that record leaves them on main. The `landing` package has no
-way yet to recognise the block's own earlier landing. The block has to find out
-itself which files it created, and pass them in `Prior`.
+way yet to recognise the block's own earlier landing. So a block that keeps no
+record of its own cannot pass. One that stores, outside the lost answer, which
+files it created can read that back and pass it in `Prior`.
 
 ## Proving a block that lands files
 
