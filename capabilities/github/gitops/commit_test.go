@@ -528,6 +528,16 @@ func (failingChanged) Changed(context.Context, string) (string, []string, error)
 	return "", nil, errors.New("history unreadable")
 }
 
+// mergedHistory answers each path's last change from a branch of its own.
+type mergedHistory struct {
+	*gitops.GitHubRepository
+	last map[string]string
+}
+
+func (m mergedHistory) LastChange(_ context.Context, _, path string) (string, error) {
+	return m.last[path], nil
+}
+
 func TestLastChanged(t *testing.T) {
 	ctx := context.Background()
 	foreign := map[string][]byte{betaPath: []byte("beta\n")}
@@ -558,6 +568,26 @@ func TestLastChanged(t *testing.T) {
 		own := mustCommit(t, repo, alphaFiles())
 		if got, err := gitops.LastChanged(ctx, failingChanged{repo}, own, paths); err == nil {
 			t.Errorf("LastChanged on an unreadable history = %q, nil; want an error", got)
+		}
+	})
+	t.Run("a block's files changed in different commits lead back over a long GitHub history to the newest of them", func(t *testing.T) {
+		github, f := newGitHubRepo(t)
+		landOn(t, github, f.landSiblings(1), map[string][]byte{nsPath: []byte("ns"), saPath: []byte("sa")})
+		own := landOn(t, github, f.landSiblings(100), map[string][]byte{saPath: []byte("sa2")})
+		head := f.landSiblings(200)
+		for _, order := range [][]string{{nsPath, saPath}, {saPath, nsPath}} {
+			if got, err := gitops.LastChanged(ctx, github, head, order); err != nil || got != own {
+				t.Errorf("LastChanged(%s, %q) = %q, %v; want the block's newest commit %q", head, order, got, err, own)
+			}
+		}
+	})
+	t.Run("a merge of two branches that each changed a block's file leaves the revision itself, which alone holds both", func(t *testing.T) {
+		github, f := newGitHubRepo(t)
+		root := f.landSiblings(1)
+		merge := f.landSiblings(1)
+		merged := mergedHistory{github, map[string]string{nsPath: f.fork(root), saPath: f.fork(root)}}
+		if got, err := gitops.LastChanged(ctx, merged, merge, []string{nsPath, saPath}); err != nil || got != merge {
+			t.Errorf("LastChanged(%s) = %q, %v; want the revision itself", merge, got, err)
 		}
 	})
 }

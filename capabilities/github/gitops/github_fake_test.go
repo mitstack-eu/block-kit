@@ -40,6 +40,9 @@ type fakeGitHub struct {
 	beforeRefUpdate func(f *fakeGitHub)
 	// failStatus answers every request with that status and a body echoing the Authorization header.
 	failStatus int
+	// failOn answers 500 to each request whose path and "?" below the repository start with it.
+	failOn   string
+	requests int
 }
 
 func gitBlob(content string) string { return ghapi.BlobSHA([]byte(content)) }
@@ -113,6 +116,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	f.requests++
 	if f.failStatus != 0 {
 		reply(w, f.failStatus, message("upstream failure for "+r.Header.Get("Authorization")))
 		return
@@ -129,6 +133,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, prefix)
+	if f.failOn != "" && strings.HasPrefix(rest+"?", f.failOn) {
+		reply(w, http.StatusInternalServerError, message("Server Error"))
+		return
+	}
 
 	switch {
 	case r.Method == http.MethodGet && (rest == "git/ref/heads/main" || rest == "git/refs/heads/main"):
@@ -164,6 +172,13 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "commits/"):
 		f.getCommit(w, strings.TrimPrefix(rest, "commits/"))
+
+	case r.Method == http.MethodGet && rest == "commits":
+		f.newestChanging(w, r.URL.Query().Get("sha"), r.URL.Query().Get("path"))
+
+	case r.Method == http.MethodGet && strings.HasPrefix(rest, "compare/"):
+		base, head, _ := strings.Cut(strings.TrimPrefix(rest, "compare/"), "...")
+		f.compare(w, base, head)
 
 	default:
 		f.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
@@ -394,4 +409,63 @@ func (f *fakeGitHub) getCommit(w http.ResponseWriter, sha string) {
 		}
 	}
 	reply(w, http.StatusOK, map[string]any{"sha": sha, "parents": parentsOf(c), "files": files})
+}
+
+// landSiblings lands n commits of another block's file and returns the last.
+func (f *fakeGitHub) landSiblings(n int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range n {
+		f.landLocked(map[string]string{apiPath: fmt.Sprintf("replicas: %d\n", i)}, "sibling")
+	}
+	return f.tip
+}
+
+// fork stores a commit of another block's file on parent and leaves main where it is.
+func (f *fakeGitHub) fork(parent string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.storeCommitLocked(parent, f.storeTreeLocked(map[string]string{apiPath: "forked"}), "fork")
+}
+
+// newestChanging lists the newest commit from sha back that changed path, as a page of one does.
+func (f *fakeGitHub) newestChanging(w http.ResponseWriter, sha, path string) {
+	if _, ok := f.commits[sha]; !ok || path == "" {
+		reply(w, http.StatusNotFound, message("Not Found"))
+		return
+	}
+	for ; sha != ""; sha = f.commits[sha].parent {
+		now, held := f.trees[f.commits[sha].tree][path]
+		before, had := f.trees[f.commits[f.commits[sha].parent].tree][path]
+		if now != before || held != had {
+			reply(w, http.StatusOK, []map[string]string{{"sha": sha}})
+			return
+		}
+	}
+	reply(w, http.StatusOK, []map[string]string{})
+}
+
+func (f *fakeGitHub) compare(w http.ResponseWriter, base, head string) {
+	_, knowsBase := f.commits[base]
+	_, knowsHead := f.commits[head]
+	status := "diverged"
+	switch {
+	case !knowsBase || !knowsHead:
+		reply(w, http.StatusNotFound, message("Not Found"))
+		return
+	case base == head:
+		status = "identical"
+	case f.reaches(head, base):
+		status = "ahead"
+	case f.reaches(base, head):
+		status = "behind"
+	}
+	reply(w, http.StatusOK, map[string]string{"status": status})
+}
+
+func (f *fakeGitHub) reaches(from, ancestor string) bool {
+	for from != "" && from != ancestor {
+		from = f.commits[from].parent
+	}
+	return from == ancestor
 }

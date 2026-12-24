@@ -139,6 +139,23 @@ func TestDeploy_ARemovalThatCommitsNothing(t *testing.T) {
 	}
 }
 
+func TestDeploy_ARemovalSucceedsAtOnceWhenNoCommitOnGitHubEverHeldTheFiles(t *testing.T) {
+	for _, commits := range []int{0, 200} {
+		repo, f := newGitHubRepo(t)
+		head := f.landSiblings(commits)
+		d := deployOfAlpha(gitopstest.NewRepository(), gitopstest.NewNotifications(), gitopstest.NewNodeReports())
+		d.Repository = repo
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+
+		got, err := gitops.Deploy(ctx, d, gitops.BlockDeploy{Files: map[string][]byte{nsPath: nil, saPath: nil}, Message: "remove app-alpha", Poll: time.Millisecond})
+
+		cancel()
+		if err != nil || got.Changed || got.Revision != head || got.Outcome.Verdict != gitops.VerdictSucceeded {
+			t.Errorf("Deploy after %d commits = %+v, %v; want %s at head %q with nothing committed", commits, got, err, gitops.VerdictSucceeded, head)
+		}
+	}
+}
+
 // argoAtHead stands in for Argo CD, which reports only the newest revision it synced, here a healthy head, and lands a sibling block's commit on its first read when one is armed.
 type argoAtHead struct {
 	repo    *gitopstest.Repository

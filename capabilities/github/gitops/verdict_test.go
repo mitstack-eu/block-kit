@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops"
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
 const (
@@ -344,6 +346,12 @@ func TestCheck_ANotificationAtAnAncestorOrNoneLeavesTheVerdictToTheNodeReport(t 
 			h.notify(h.sibling, "Failed", "Degraded", "one or more objects failed to apply")
 			h.report(h.own, gitopstest.Healthy(dbObj), state(cert, "OutOfSync", "Missing", ""))
 		}, gitops.VerdictPending, []string{"Certificate.cert-manager.io app-home-db/postgres-server reads sync OutOfSync", "its newest is at @sibling"}},
+		{"a report at the block's own commit counts 60 commits behind the head of a repository with no History", func(t *testing.T, h *home) {
+			for i := range 60 {
+				h.commit(t, map[string][]byte{apiPath: append(manifest(api), strings.Repeat("\n", i+1)...)})
+			}
+			h.healthyAt(h.own)
+		}, gitops.VerdictSucceeded, []string{homeApp + " at @own"}},
 		{"no notification at all leaves Synced and Healthy objects to succeed, naming that none exists", func(_ *testing.T, h *home) {
 			h.healthyAt(h.own)
 		}, gitops.VerdictSucceeded, []string{"Argo CD has sent no notification of " + homeApp}},
@@ -353,4 +361,106 @@ func TestCheck_ANotificationAtAnAncestorOrNoneLeavesTheVerdictToTheNodeReport(t 
 			h.report(h.later, gitopstest.Healthy(dbObj), state(cert, "OutOfSync", "Missing", ""))
 		}, gitops.VerdictFailed, []string{"sync at @later ended in phase Failed", "reads sync OutOfSync"}},
 	})
+}
+
+// longHome is home on GitHub, where siblings' commits follow the block's own.
+type longHome struct {
+	*home
+	github *gitops.GitHubRepository
+	fake   *fakeGitHub
+}
+
+func newLongHome(t *testing.T) longHome {
+	t.Helper()
+	github, fake := newGitHubRepo(t)
+	h := longHome{&home{notes: gitopstest.NewNotifications(), reports: gitopstest.NewNodeReports()}, github, fake}
+	h.notifications = h.notes
+	h.sibling = landOn(t, github, "", map[string][]byte{apiPath: manifest(api)})
+	h.own = landOn(t, github, h.sibling, map[string][]byte{dbPath: manifest(dbObj), certPath: manifest(cert)})
+	return h
+}
+
+// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy.
+func (h longHome) checkRunning(revision string) (gitops.Outcome, error) {
+	h.healthyAt(revision)
+	h.notify(revision, "Succeeded", "Healthy", "")
+	d := h.deployment()
+	d.Repository = h.github
+	return gitops.Check(reqcache.With(context.Background()), d, h.own)
+}
+
+func TestCheck_OverALongGitHubHistory(t *testing.T) {
+	changeDB := func(t *testing.T, h longHome, files map[string][]byte) string {
+		h.later = landOn(t, h.github, h.fake.head(), files)
+		return h.fake.landSiblings(200)
+	}
+	many := map[string][]byte{dbPath: []byte("{}")}
+	for i := range 300 {
+		many[fmt.Sprintf("a/%03d.json", i)] = []byte("{}")
+	}
+	notHeld, moved := "which does not hold the block's commit @own", "but commit @later after the block's own @own changed "+dbPath
+	for _, tc := range []struct {
+		name string
+		// running lands what follows the block's own commit and returns the revision Argo CD runs.
+		running func(t *testing.T, h longHome) string
+		want    gitops.Verdict
+		detail  string
+	}{
+		{"a revision 200 commits after the block's own succeeds", func(_ *testing.T, h longHome) string { return h.fake.landSiblings(200) }, gitops.VerdictSucceeded, "each of the 2 objects"},
+		{"a revision before the block's own commit does not hold it", func(_ *testing.T, h longHome) string { h.fake.landSiblings(200); return h.sibling }, gitops.VerdictPending, notHeld},
+		{"a revision on a fork without the block's own commit does not hold it", func(_ *testing.T, h longHome) string { h.fake.landSiblings(200); return h.fake.fork(h.sibling) }, gitops.VerdictPending, notHeld},
+		{"a revision GitHub does not know does not hold it", func(*testing.T, longHome) string { return strings.Repeat("a", 40) }, gitops.VerdictPending, notHeld},
+		{"a chart version, which is no commit, does not hold it", func(*testing.T, longHome) string { return "15.2.0" }, gitops.VerdictPending, notHeld},
+		{"a later change of the block's file 200 commits back is named", func(t *testing.T, h longHome) string { return changeDB(t, h, map[string][]byte{dbPath: []byte("{}")}) }, gitops.VerdictPending, moved},
+		{"a later change among 300 other files is named", func(t *testing.T, h longHome) string { return changeDB(t, h, many) }, gitops.VerdictPending, moved},
+		{"a later change a further commit took back is named by that commit", func(t *testing.T, h longHome) string {
+			changeDB(t, h, map[string][]byte{dbPath: []byte("{}")})
+			return changeDB(t, h, map[string][]byte{dbPath: manifest(dbObj)})
+		}, gitops.VerdictPending, moved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLongHome(t)
+			running := tc.running(t, h)
+
+			out, err := h.checkRunning(running)
+
+			if err != nil || out.Verdict != tc.want || out.Revision != h.own || !strings.Contains(out.Detail, h.named(tc.detail)) {
+				t.Errorf("Check(%s) with Argo CD at %s = %+v, %v; want %s naming %q", h.own, running, out, err, tc.want, h.named(tc.detail))
+			}
+		})
+	}
+}
+
+func TestCheck_ReadsGitHubAsOftenAt400CommitsAsAt200(t *testing.T) {
+	reads := map[int]int{}
+	for _, distance := range []int{200, 400} {
+		h := newLongHome(t)
+		tip := h.fake.landSiblings(distance)
+		before := h.fake.requests
+
+		out, err := h.checkRunning(tip)
+
+		if err != nil || out.Verdict != gitops.VerdictSucceeded {
+			t.Errorf("Check %d commits behind = %+v, %v; want %s", distance, out, err, gitops.VerdictSucceeded)
+		}
+		reads[distance] = h.fake.requests - before
+	}
+	t.Logf("requests to GitHub by distance: %v", reads)
+	if reads[200] != reads[400] {
+		t.Errorf("Check made %d requests at 200 commits and %d at 400, want as many", reads[200], reads[400])
+	}
+}
+
+func TestCheck_AFailedHistoryReadIsAnErrorAndNoVerdict(t *testing.T) {
+	for _, request := range []string{"compare/", "commits?"} {
+		h := newLongHome(t)
+		tip := h.fake.landSiblings(1)
+		h.fake.failOn = request
+
+		out, err := h.checkRunning(tip)
+
+		if err == nil || out.Verdict != gitops.VerdictPending {
+			t.Errorf("Check with GitHub failing %s = %+v, %v; want an error and a pending verdict", request, out, err)
+		}
+	}
 }
