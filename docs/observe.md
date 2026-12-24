@@ -917,6 +917,17 @@ repository before it wrote the holder on it, so only their subscriptions show.
 The first of them to commit its holder keeps the repository. The other then
 gets `GitHubOthers`, and a person decides what happens to the repository.
 
+To take this claim's topics off a shared repository, call
+`client.ReplaceTopics` with `marks.Topics` minus the ones
+`marks.Claim.Topics()` lists. It writes the whole list, so pass every topic that
+must stay.
+
+When the repository is gone, `ghapi.ReadMarks` returns an error that wraps
+`ghapi.ErrRepoNotFound`. A removal that returns this error fails on every retry
+once the repository is deleted. GitHub answers the same for a repository your
+token may not see, so count it as removed only when your block can tell the two
+apart, or its docs say that it does not.
+
 The search for your block's commit reads at most the newest 1,000 commits. When
 it has read that many without finding it, `marks.OutOfReach` is true and the
 topics alone decide. A commit further back may name another holder, so the

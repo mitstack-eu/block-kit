@@ -17,7 +17,7 @@ type MarksAPI interface {
 	NewestCommitMessage(ctx context.Context, repoFullName, subject string) (string, error)
 }
 
-// Marks is whose a repository is, by its Topics and by Message, empty for none, for Claim, which is the one to write and remove topics with, since it keeps the holder its own subscription's commit names.
+// Marks is whose a repository is, with the topics and commit message read to decide it and the claim to write and remove with.
 type Marks struct {
 	Claim     observe.GitHubClaim
 	Ownership observe.GitHubOwnership

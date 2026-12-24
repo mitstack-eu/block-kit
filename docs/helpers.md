@@ -4083,7 +4083,8 @@ leave out is gone. To add some and keep the rest, call `ghapi.AddTopics`.
 block's subject, and says whose the repository is.
 [Telling whose a GitHub repository is](observe.md#telling-whose-a-github-repository-is)
 shows `ghapi.ReadMarks` and `ghapi.AddTopics` in use. Both take a
-`ghapi.MarksAPI`. The client is one, and your block's tests can pass a fake.
+`ghapi.MarksAPI`. The client is one, and your block's tests can pass a fake with
+the three methods above: `Topics`, `ReplaceTopics` and `NewestCommitMessage`.
 
 `ghapi.WaitOn(err, "%s cannot be read", repo)` turns a failed read into a
 wait that names what it holds, so the step answers `pending:true` and the
