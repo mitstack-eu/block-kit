@@ -865,33 +865,35 @@ which is whatever the stack belongs to, such as an app.
 
 ### Ask before you write or delete
 
-First read two things from the repository:
+Two things on the repository say whose it is: its topics, and the message of the
+newest commit your block made on it. `ghapi.ReadMarks` reads both and asks the
+claim. It finds the commit by the subject your block gives its commits, so a
+newer commit a person made does not count.
 
-- its topics, which GitHub's `GET /repos/{owner}/{repo}/topics` lists;
-- the message of the newest commit your block made on it, or an empty text when
-  there is none. Find it by the subject your block gives its commits, in the
-  list [`client.CommitMessages`](helpers.md#calling-the-github-api) returns. A
-  newer commit a person made does not count.
-
-Then ask the claim, here before a write. `d` is the request your block's
-`Ensure` receives:
+Here `ghapi.ReadMarks` runs before a write. `d` is the request your block's
+`Ensure` receives, and `client` is a
+[`ghapi` client](helpers.md#calling-the-github-api):
 
 ```go
-claim := observe.GitHubClaimOf(d).KeepingHolder(message)
-switch claim.Ownership(topics, message) {
+marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", observe.GitHubClaimOf(d), "seed: first files")
+if err != nil {
+	return err
+}
+switch marks.Ownership {
 case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
 	// write to it, and mark it as the next section shows
 case observe.GitHubUnmarked:
 	// nobody marked it, so take it or refuse, as your block's docs promise
+	// when marks.OutOfReach is true, refuse it unless your block recorded that this subscription created it
 default:
 	// refuse, naming the repository
 }
 ```
 
 The answer is the first row of this table that fits, read from the top. In it,
-"the commit" is the one whose message you passed, and one that names nobody
-counts as no commit. "Another" holder or subscription is one that is not the
-claim's.
+"the commit" is the one whose message `marks.Message` holds, and one that names
+nobody counts as no commit. "This claim" is `marks.Claim`, the claim that was
+judged, and "another" holder or subscription is one that is not its own.
 
 | Answer | What the marks say | What is safe |
 |---|---|---|
@@ -899,7 +901,7 @@ claim's.
 | `GitHubContradictory` | A topic names another holder, and this claim is named too: its holder or subscription by the commit, or its holder by a second topic | Nothing, until a person removes the wrong topic |
 | `GitHubOthers` | A topic names another holder | Nothing |
 | `GitHubOthers` | The commit or a topic names another subscription, while the commit names no holder and no topic names this claim's subscription | Nothing |
-| `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `claim.Topics()` lists off the repository and leave it standing |
+| `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `marks.Claim.Topics()` lists off the repository and leave it standing |
 | `GitHubOwn` | The commit names this claim's holder or subscription. Or there is no commit, and the topics name both | Write and delete |
 | `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
 | `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository |
@@ -916,33 +918,52 @@ repository before it wrote the holder on it, so only their subscriptions show.
 The first of them to commit its holder keeps the repository. The other then
 gets `GitHubOthers`, and a person decides what happens to the repository.
 
-When your block stopped reading the list before it found its commit, call
-`claim.OwnershipByTopics(topics)` instead. The commit you did not reach may
-name another holder, so its answers prove less:
+To take this claim's topics off a shared repository, call
+`client.ReplaceTopics` with `marks.Topics` minus the ones
+`marks.Claim.Topics()` lists. It writes the whole list, so pass every topic that
+must stay.
 
-- It answers `GitHubUntold` first, when no topic names anyone or the claim has
-  no holder. Then nothing is safe until a person says whose the repository is.
-- Otherwise it reads the table as if there were no commit. `GitHubUnmarked` can
-  then still be another holder's repository, whose topics someone removed. Take
-  it only when your block recorded that this subscription created it, and
-  refuse it otherwise.
+When the repository is gone, `ghapi.ReadMarks` returns an error that wraps
+`ghapi.ErrRepoNotFound`. A removal that returns this error fails on every retry
+once the repository is deleted, so a removal has to handle it. GitHub gives the
+same answer for a repository your token may not see. A removal that counts the
+answer as removed therefore leaves a hidden repository standing, so say that in
+your block's docs.
+
+The search for your block's commit reads at most the newest 1,000 commits. When
+it has read that many without finding it, `marks.OutOfReach` is true and the
+topics alone decide. A commit further back may name another holder, so the
+answer proves less:
+
+- When no topic names anyone, or the claim has no holder, the answer is
+  `GitHubUntold`, which the table does not list. Nothing is safe then until a
+  person says whose the repository is.
+- In every other case the answer is the one the table gives when there is no
+  commit. `GitHubUnmarked` can then still be another holder's repository, whose
+  topics someone removed. Take it only when your block recorded that this
+  subscription created it, and refuse it otherwise.
 
 ### Mark what you write
 
-Mark the repository with the same claim, in a commit and in its topics:
+Mark the repository with the claim that was judged, in a commit and in its
+topics:
 
 ```go
-trailers, err := claim.Trailers()
+trailers, err := marks.Claim.Trailers()
 if err != nil {
 	return err
 }
 commitMessage := "seed: first files\n\n" + trailers
-for _, topic := range claim.Topics() {
-	if !slices.Contains(topics, topic) {
-		topics = append(topics, topic)
-	}
+// commit your block's files with commitMessage, then add the topics
+if _, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, marks.Claim.Topics()...); err != nil {
+	return err
 }
 ```
+
+`ghapi.AddTopics` keeps every topic in the list you pass, here `marks.Topics`,
+and returns the list the repository then has. It sends nothing when no topic is
+missing. GitHub takes only a whole list, so a topic somebody added after
+`ghapi.ReadMarks` read the list is lost.
 
 For the subscription `sub_9e8d7c6b5a40` of the holder `app_webapp01`, the
 commit message then closes with these lines:
@@ -960,9 +981,10 @@ GitHub allows a topic 50 characters and no underscore.
 ### When the request names no holder
 
 A request can come without a holder, and its claim then has none.
-`KeepingHolder` fills in the holder that the commit names, when that commit is
-from the same subscription. Without it, the next commit would drop the holder
-while its topic stays, and your block would be refused on its own repository.
+`marks.Claim` takes the holder that the commit names, when that commit is from
+the same subscription. So use `marks.Claim` for every write and removal, and not
+the claim you passed. That one would drop the holder from the next commit while
+its topic stays, and your block would be refused on its own repository.
 
 When no commit of its subscription names a holder, the claim stays without one.
 Its marks name the subscription alone, and a holder's topic on the repository
