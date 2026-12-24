@@ -17,8 +17,9 @@ type MarksAPI interface {
 	NewestCommitMessage(ctx context.Context, repoFullName, subject string) (string, error)
 }
 
-// Marks is whose a repository is for one claim, with the topics and the commit message, empty for none, that say so.
+// Marks is whose a repository is, by its Topics and by Message, empty for none, for Claim, which is the one to write and remove topics with, since it keeps the holder its own subscription's commit names.
 type Marks struct {
+	Claim     observe.GitHubClaim
 	Ownership observe.GitHubOwnership
 	Topics    []string
 	Message   string
@@ -34,12 +35,12 @@ func ReadMarks(ctx context.Context, api MarksAPI, repoFullName string, claim obs
 	}
 	message, err := api.NewestCommitMessage(ctx, repoFullName, subject)
 	if errors.Is(err, ErrCommitOutOfReach) {
-		return Marks{Ownership: claim.OwnershipByTopics(topics), Topics: topics, OutOfReach: true}, nil
+		return Marks{Claim: claim, Ownership: claim.OwnershipByTopics(topics), Topics: topics, OutOfReach: true}, nil
 	}
 	if err != nil {
 		return Marks{}, fmt.Errorf("reading the commit that says whose %s is: %w", repoFullName, err)
 	}
-	return Marks{Ownership: claim.Ownership(topics, message), Topics: topics, Message: message}, nil
+	return Marks{Claim: claim.KeepingHolder(message), Ownership: claim.Ownership(topics, message), Topics: topics, Message: message}, nil
 }
 
 // AddTopics adds the wanted topics missing from carried, the repository's topics as just read, and returns the whole list; it sends nothing when none is missing.
@@ -78,14 +79,12 @@ func (c *Client) Topics(ctx context.Context, repoFullName string) ([]string, err
 	return answer.Names, nil
 }
 
-// ReplaceTopics makes topics a repository's whole list, which drops every topic left out.
 func (c *Client) ReplaceTopics(ctx context.Context, repoFullName string, topics []string) error {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
 		return err
 	}
 	path := "/repos/" + repo + "/topics"
-	// A nil slice would encode as null, which is no list.
 	status, header, raw, err := c.sendJSON(ctx, http.MethodPut, path, map[string]any{"names": append([]string{}, topics...)})
 	if err != nil {
 		return err
