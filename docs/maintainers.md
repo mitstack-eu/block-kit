@@ -412,11 +412,13 @@ installed on:
    `kit-bump/block-kit-v0.104.0`. The commit runs `go get` and `go mod tidy`,
    and moves each workflow call into block-kit to v0.104.0. It moves the
    `kit-ref` beside each call with it, the input naming the kit release whose
-   tools the call builds. In a block, a repository with a root
-   `manifest.yaml`, it also raises the patch level of `spec.version`. It sets
-   `releaseClass`, the manifest field saying whether a version fixes, adds or
-   breaks behaviour, to `correctness-fix`, and writes a release note naming
-   the kit release.
+   tools the call builds. It also moves each action of block-kit that a
+   workflow file calls by commit, in
+   [a way of its own](#how-a-bump-moves-an-action-called-by-commit). In a
+   block, a repository with a root `manifest.yaml`, it also raises the patch
+   level of `spec.version`. It sets `releaseClass`, the manifest field saying
+   whether a version fixes, adds or breaks behaviour, to `correctness-fix`,
+   and writes a release note naming the kit release.
 4. It opens the pull request and arms auto-merge, so it merges once every
    check the repository requires passes. A red check keeps it open, and the
    red check is the signal a person reads.
@@ -437,6 +439,29 @@ ends with exit 0, since nothing failed. When the installation lists no
 repository at all, the plan fails with `the installation reaches no
 repository`, since an App removed from every repository would otherwise
 leave every release green and unbumped.
+
+#### How a bump moves an action called by commit
+
+A repository can call one of the kit's actions by the full commit of a
+release, with the release in a comment behind it. The bump replaces both, so
+the commit and the comment always name one release. This is such a call at
+v0.103.0 of the kit:
+
+```yaml
+uses: mitstack-eu/block-kit/scripts/check-actions/open-check@0123456789abcdef0123456789abcdef01234567 # v0.103.0
+```
+
+`raise_action_pins` finds these calls in every workflow file, whichever folder
+of the kit the action is in. It moves only a call whose comment opens with the
+release that `go.mod` required before the bump. An action of another
+repository stays as it is. So does a call whose comment names another release,
+or the tag of another Go module of the kit, such as `helpers/healthz/v0.1.0`.
+
+The commit comes from the new release's tag, which `tag_commit` reads from the
+kit's repository. When it cannot read one, the bump of that repository stops
+before anything is pushed, and the run names the repository as failed. The
+repository then stays whole on its older release. Re-run the failed `bump` job
+in that release's CI run, or leave it to the next kit release.
 
 #### Which repositories a release reaches
 

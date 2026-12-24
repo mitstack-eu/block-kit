@@ -144,6 +144,12 @@ func TestGitHubClaim_TopicsNameTheSubscriptionAndTheHolderWhenThereIsOne(t *test
 	}
 }
 
+func TestGitHubClaim_OtherSubscriptionTopicsLeaveOutItsOwnAndEveryHolders(t *testing.T) {
+	if got := firstClaim.OtherSubscriptionTopics([]string{"go", "mitstack", firstHolderTopic, secondSubTopic, firstSubTopic, secondHolderTopic, "mitstack-sub-third"}); !slices.Equal(got, []string{secondSubTopic, "mitstack-sub-third"}) {
+		t.Errorf("%+v.OtherSubscriptionTopics = %q; want the second and third subscription's topics alone", firstClaim, got)
+	}
+}
+
 func TestGitHubClaim_TrailersAreTheParagraphGitHubTrailersReadsBack(t *testing.T) {
 	for _, c := range []struct {
 		name  string

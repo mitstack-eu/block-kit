@@ -174,11 +174,18 @@ out, err := gitops.Check(ctx, gitops.Deployment{
 Deployment and Argo CD's message.
 
 A block that reads its repository through GitHub's API tests against a fake
-GitHub server, which the test starts with `net/http/httptest`. `Check` reads
-what each commit changed through GitHub's
-`GET /repos/{owner}/{repo}/commits/{sha}`, and `Repository.ServeGitHubCommit`
-answers that request from the fake repository. It answers 422 for a commit the
-repository never held, as GitHub does. `gitops.NewGitHubRepository` refuses a
+GitHub server, which the test starts with `net/http/httptest`. `Check` makes
+three kinds of request about the repository's history, and the fake repository
+answers each one:
+
+| `Check` asks GitHub | Handler that answers |
+|---|---|
+| What one commit changed | `Repository.ServeGitHubCommit` |
+| Which commit last changed a path | `Repository.ServeGitHubList` |
+| Whether one commit holds another | `Repository.ServeGitHubCompare` |
+
+For a commit the repository never held, the first answers 422 and the other two
+404, as GitHub does. `gitops.NewGitHubRepository` refuses a
 loopback host, so that a request can never point a block at its own machine,
 and the test therefore builds the `gitops.GitHubRepository` itself. Here
 `ghapi` is the kit's `capabilities/github/ghapi` package:
@@ -186,6 +193,8 @@ and the test therefore builds the `gitops.GitHubRepository` itself. Here
 ```go
 mux := http.NewServeMux()
 mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", repo.ServeGitHubCommit)
+mux.HandleFunc("GET /repos/{owner}/{repo}/commits", repo.ServeGitHubList)
+mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", repo.ServeGitHubCompare)
 srv := httptest.NewServer(mux)
 t.Cleanup(srv.Close)
 github := &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, "token", srv.Client()), Repo: "acme/gitops"}
@@ -195,8 +204,8 @@ The test's own handlers on `mux` answer the other requests the block makes,
 such as reading a file.
 
 The code is `NodeReports` in
-`capabilities/github/gitops/gitopstest/nodereports.go` and
-`ServeGitHubCommit` in `capabilities/github/gitops/gitopstest/github.go`.
+`capabilities/github/gitops/gitopstest/nodereports.go` and the three handlers in
+`capabilities/github/gitops/gitopstest/github.go`.
 
 ### Which node report counts
 
@@ -209,8 +218,9 @@ the revision handed to `Check` that changed one of `Paths`.
 In every other case the verdict is pending, and `Detail` says which case it
 is:
 
-- No report has arrived since the verb, with what the cluster's enrolment
-  shows, as in `no node report made since the verb has arrived`.
+- No report has arrived since the verb, with what the cluster's enrolment (the
+  call that registers a node with the platform) shows, as in
+  `no node report made since the verb has arrived`.
 - The report carries no revision, as a report from a talos-cluster-kit
   release before 0.50.0 does. Talos-cluster-kit is the Go module that
   cluster blocks use to set up Kubernetes, and it writes the report.
@@ -321,20 +331,19 @@ func (b *block) deploy(ctx context.Context, d contract.Desired, deployment gitop
 
 The block's `Delete`, the handler method that removes its resources, ships
 the removal the same way, handing `Deploy` each rendered path with no content.
-Paths already gone commit nothing. `Deploy` then reads back from head, the
-repository's newest commit, at most 50 commits:
+Paths already gone commit nothing. `Deploy` then asks the repository which
+commit last changed each of the block's files:
 
-- When it reaches the repository's first commit and no commit it read changed
-  one of the block's files, the removal has nothing to remove, and `Deploy`
-  returns a succeeded verdict at once.
-- When a commit it read changed one of them, `Deploy` waits for the verdict on
-  the newest such commit, which succeeds once none of the objects it removed is
-  still applied.
-- Otherwise none of the 50 commits changed the files and the history goes on
-  past them, so `Deploy` cannot tell whether an older commit held them. The
-  files may have left the repository longer ago, or never been there in a
-  longer history, as in a shared repository whose block never deployed. The
-  verdict then stays pending until the context ends.
+- When no commit ever changed any of them, the removal has nothing to remove,
+  and `Deploy` returns a succeeded verdict at once.
+- When a commit did, `Deploy` waits for the verdict on the newest such commit,
+  which succeeds once none of the objects it removed is still applied.
+
+A `Repository` with [no `History`](#a-repository-with-no-history) reads back
+at most 50 commits instead. When none of them changed the files and the history
+goes on past them, `Deploy` cannot tell whether an older commit held them. The
+verdict then stays pending until the context ends, and `Deploy` returns the
+context's error.
 
 ## Reverting a failed deploy
 
@@ -413,26 +422,61 @@ Several blocks can commit to one GitOps repository. Argo CD compares only the
 newest revision, so a sibling's later commit can be the only revision a report
 or a notification ever names.
 
-`Check` walks back from head to find the block's own commit, the newest at or
-before the revision you hand it that changed one of `Paths`. A revision a block
+`Check` finds the block's own commit, the newest at or before the revision you
+hand it that changed one of `Paths`. A revision a block
 recorded from a sibling's head therefore leads back to its own commit. A later
 revision counts for the block when every commit between its own commit and
 that revision left `Paths` alone. That revision then holds the block's files
 as its own commit does. When a commit in between changed one of them, the
 verdict stays pending, and `Detail` names that commit and the path.
 
-The walk reads at most 50 commits back from head, through `Repository.Changed`.
-`CommitManifests` uses the same walk to find the block's own last commit when
-nothing differs. `LastChanged` gives you that commit from any revision, such as
-when an observe has no recorded commit and must name the one head still
-holds. The walk is `walkLineage` in `capabilities/github/gitops/repository.go`.
+With a `GitHubRepository`, `Check` works however many commits other blocks
+landed since. That repository is also a `gitops.History`, which asks GitHub two
+things:
 
-`GitHubRepository` reads each file of a revision, and each revision's changed
-paths, once per request the platform sends the block. The passes a block makes
-over its files therefore cost one call to GitHub per distinct path, or two for
-an absent one. It reads the head once in a read-only `validate`, where the
-kit's GitHub client refuses every write, and on every call in any other request. That way a
-commit retried after the branch moved sees the new head.
+- `LastChange` asks which commit last changed a path, counting back from a
+  revision. `Check` asks it once from the block's own commit and once from the
+  later revision. When the two answers differ, the file changed in between and
+  the verdict is pending, even if a later commit took the change back. `Detail`
+  names the later answer, or the later revision itself when GitHub lists no
+  commit there, as can happen after a merge that dropped the file.
+- `Holds` asks whether a revision is a commit or a later one. It reads only how
+  the two stand to each other. GitHub's comparison also lists changed files, but
+  it stops at 300 of them, so the kit never decides anything by that list.
+
+One `Check` therefore makes a number of requests that depends on how many paths
+the block has and never on the distance. `CommitManifests` finds the block's own
+last commit the same way when nothing differs. The function `LastChanged` gives
+you that commit for all the block's paths together, from any revision, such as
+when an observe has no recorded commit and must name the one head still holds.
+When no commit up to the revision changed the paths, `CommitManifests` and
+`LastChanged` answer the revision itself. The code is in
+`capabilities/github/gitops/history.go`.
+
+### A repository with no `History`
+
+`History` is optional, so a `Repository` of your own needs only `Head`,
+`ReadFile`, `Commit` and `Changed`. For one without `History`, such as
+`gitopstest.Repository`, the kit walks back one commit at a time through
+`Changed`, and at most 50 commits. The walk is a supported fallback with a
+limit. When the block's own commit lies further back, `Check` stays pending on a
+later revision, because the walk stopped before it found the commit. `Revert`
+refuses a failed revision that far behind head.
+
+A type that embeds the `gitops.Repository` interface hides the `History` of the
+repository inside it. Embed `*gitops.GitHubRepository`, or add both methods, to
+keep it. The walk is `walkLineage` in
+`capabilities/github/gitops/repository.go`.
+
+### How often the kit asks GitHub
+
+`GitHubRepository` reads each file of a revision, each revision's changed paths
+and each answer about its history once per request the platform sends the block.
+The passes a block makes over its files therefore cost one call to GitHub per
+distinct path, or two for an absent one. It reads the head once in a read-only
+`validate`, where the kit's GitHub client refuses every write, and on every call
+in any other request. That way a commit retried after the branch moved sees the
+new head.
 [The optional helpers](helpers.md#reading-each-thing-once-in-a-request) say
 what a read-only `validate` is and what else is kept.
 
@@ -504,5 +548,5 @@ in-memory fakes of the repository and the notification source.
 its `Report` adds a report of a cluster made at a given time, holding the
 Applications you list.
 [How a block tests its verdict](#how-a-block-tests-its-verdict) describes the
-rest of that fake, and how `Repository.ServeGitHubCommit` answers a fake
-GitHub's request for what a commit changed.
+rest of that fake, and how the repository's three handlers answer a fake
+GitHub's requests about its history.

@@ -48,7 +48,7 @@ func CommitManifests(ctx context.Context, repo Repository, files map[string][]by
 // ErrHeadMoved is wrapped by Revert when a commit after the failed revision changed a file the block owns, since that commit waits for its own verdict.
 var ErrHeadMoved = errors.New("gitops: a commit after the failed revision changed the block's files")
 
-// maxRevertWalk bounds how many commits Revert reads back from head, and from the failed revision.
+// maxRevertWalk bounds how many commits Revert reads back from the failed revision, and from head in a Repository with no History.
 const maxRevertWalk = 50
 
 // Owned returns the paths a block owns at revision, "" being the empty repository.
@@ -122,8 +122,27 @@ func revertOnHead(ctx context.Context, repo Repository, src Notifications, b Blo
 	return out, nil
 }
 
-// refuseMovedHead walks from head back to failed and refuses a commit on the way that changed a file the block owns at either end.
+// refuseMovedHead refuses a head that does not hold the failed revision, or a commit after it that changed a file the block owns at either end.
 func refuseMovedHead(ctx context.Context, repo Repository, head, failed string, owned []string) error {
+	history, ok := repo.(History)
+	if !ok {
+		return walkMovedHead(ctx, repo, head, failed, owned)
+	}
+	slices.Sort(owned)
+	s, err := lookUpStanding(ctx, history, failed, head, slices.Compact(owned))
+	switch {
+	case err != nil:
+		return err
+	case !s.after:
+		return fmt.Errorf("gitops: %s is not an ancestor of head %s", failed, head)
+	case s.moved != "":
+		return fmt.Errorf("%w: %s changed %s after %s", ErrHeadMoved, s.moved, s.path, failed)
+	}
+	return nil
+}
+
+// walkMovedHead answers refuseMovedHead by a bounded walk from head back to failed.
+func walkMovedHead(ctx context.Context, repo Repository, head, failed string, owned []string) error {
 	var moved error
 	revision := head
 	for range maxRevertWalk {
@@ -320,11 +339,11 @@ func commitFiles(ctx context.Context, repo Repository, files map[string][]byte, 
 	return "", false, fmt.Errorf("gitops: the tip moved on each of %d tries: %w", maxCommitTries, err)
 }
 
-// maxLineageWalk bounds how many commits CommitManifests and Check read back from head.
+// maxLineageWalk bounds how many commits CommitManifests, Check and Deploy read back in a Repository with no History.
 const maxLineageWalk = 50
 
-// lineage is the first-parent chain from head down to the block's own commit, head first, with the block's paths each commit changed.
-type lineage struct {
+// walk is the first-parent chain from head down to the block's own commit, head first, with the block's paths each commit changed.
+type walk struct {
 	commits []string
 	owned   [][]string
 	// own indexes the block's own commit, -1 when the walk never reached the revision it started from.
@@ -333,14 +352,14 @@ type lineage struct {
 }
 
 // walkLineage reads back from head to the newest commit at or before revision that changed one of paths, or to the oldest commit within the bound when none did, since head then holds the block's files as that commit does.
-func walkLineage(ctx context.Context, repo Repository, head, revision string, paths []string) (lineage, error) {
-	l := lineage{own: -1}
+func walkLineage(ctx context.Context, repo Repository, head, revision string, paths []string) (walk, error) {
+	w := walk{own: -1}
 	reached := false
 	rev := head
-	for rev != "" && len(l.commits) < maxLineageWalk {
+	for rev != "" && len(w.commits) < maxLineageWalk {
 		parent, changed, err := repo.Changed(ctx, rev)
 		if err != nil {
-			return lineage{}, fmt.Errorf("gitops: reading what %s changed: %w", rev, err)
+			return walk{}, fmt.Errorf("gitops: reading what %s changed: %w", rev, err)
 		}
 		var owned []string
 		for _, path := range changed {
@@ -348,79 +367,44 @@ func walkLineage(ctx context.Context, repo Repository, head, revision string, pa
 				owned = append(owned, path)
 			}
 		}
-		l.commits, l.owned = append(l.commits, rev), append(l.owned, owned)
+		w.commits, w.owned = append(w.commits, rev), append(w.owned, owned)
 		reached = reached || rev == revision
 		if reached && len(owned) > 0 {
-			l.own = len(l.commits) - 1
-			return l, nil
+			w.own = len(w.commits) - 1
+			return w, nil
 		}
 		rev = parent
 	}
 	if reached {
-		l.own = len(l.commits) - 1
+		w.own = len(w.commits) - 1
 	}
-	l.untouched = rev == "" && !slices.ContainsFunc(l.owned, func(owned []string) bool { return len(owned) > 0 })
-	return l, nil
-}
-
-// neverHeld reads whether no commit in the repository's whole history changed one of paths, false when the history runs past the walk's bound.
-func neverHeld(ctx context.Context, repo Repository, paths []string) (bool, error) {
-	head, err := repo.Head(ctx)
-	if err != nil {
-		return false, fmt.Errorf("gitops: reading head: %w", err)
-	}
-	l, err := walkLineage(ctx, repo, head, head, paths)
-	return err == nil && l.untouched, err
+	w.untouched = rev == "" && !slices.ContainsFunc(w.owned, func(owned []string) bool { return len(owned) > 0 })
+	return w, nil
 }
 
 // ownRevision is the block's own commit, or revision itself when the walk never reached it.
-func (l lineage) ownRevision(revision string) string {
-	if l.own < 0 {
+func (w walk) ownRevision(revision string) string {
+	if w.own < 0 {
 		return revision
 	}
-	return l.commits[l.own]
+	return w.commits[w.own]
 }
 
-// at indexes revision when it is the block's own commit or a later one, and is -1 otherwise.
-func (l lineage) at(revision string) int {
-	if l.own < 0 {
-		return -1
+// standing names the oldest commit after the block's own, up to revision, that changed one of its paths, and the first such path.
+func (w walk) standing(revision string) standing {
+	if w.own < 0 {
+		return standing{after: false}
 	}
-	return slices.Index(l.commits[:l.own+1], revision)
-}
-
-// holding says why revision does not hold the block's files as its own commit own does, "" when it is that commit or a later one in which no commit changed them.
-func (l lineage) holding(revision, own string) string {
-	if revision == own {
-		return ""
-	}
-	i := l.at(revision)
+	i := slices.Index(w.commits[:w.own+1], revision)
 	if i < 0 {
-		return fmt.Sprintf("which does not hold the block's commit %s", own)
+		return standing{after: false}
 	}
-	if moved, path := l.changedAfterOwn(i); moved != "" {
-		return fmt.Sprintf("but commit %s after the block's own %s changed %s", moved, own, path)
-	}
-	return ""
-}
-
-// changedAfterOwn names the oldest commit after the block's own, up to the one at index i, that changed one of its paths, and the first such path.
-func (l lineage) changedAfterOwn(i int) (string, string) {
-	for j := l.own - 1; j >= i; j-- {
-		if len(l.owned[j]) > 0 {
-			return l.commits[j], l.owned[j][0]
+	for j := w.own - 1; j >= i; j-- {
+		if len(w.owned[j]) > 0 {
+			return standing{after: true, moved: w.commits[j], path: w.owned[j][0]}
 		}
 	}
-	return "", ""
-}
-
-// LastChanged returns the block's own commit, the newest at or before revision that changed one of paths, or the oldest within the bound when none did.
-func LastChanged(ctx context.Context, repo Repository, revision string, paths []string) (string, error) {
-	l, err := walkLineage(ctx, repo, revision, revision, paths)
-	if err != nil {
-		return "", err
-	}
-	return l.ownRevision(revision), nil
+	return standing{after: true}
 }
 
 func changesAt(ctx context.Context, repo Repository, revision string, files map[string][]byte) (map[string][]byte, error) {
