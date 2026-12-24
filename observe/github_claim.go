@@ -82,9 +82,9 @@ const (
 	GitHubOthers GitHubOwnership = iota
 	// GitHubUnmarked is a repository that no mark shows to be anyone's, one of the claim's own topics alone included, since a person can add a topic by mistake.
 	GitHubUnmarked
-	// GitHubShared names no other holder and carries the topics of the claim's subscription and another, so the first to commit a holder takes it and neither may delete it.
+	// GitHubShared is a repository the claim may update and may not delete, since a topic names another subscription, also once a commit names the claim's holder.
 	GitHubShared
-	// GitHubTopicOnly names no other holder and carries the claim's subscription topic and no other's, though its commit names another subscription, so the claim may update it and only a person knows whether it may go.
+	// GitHubTopicOnly names no holder but the claim's and carries its subscription's topic and no other's, though its commit names another subscription, so the claim may update it and only a person knows whether it may go.
 	GitHubTopicOnly
 	// GitHubContradictory carries another holder's topic while its commit names the claim or a topic the claim's holder, so nothing may be written or deleted until a person removes the wrong topic.
 	GitHubContradictory
@@ -102,20 +102,20 @@ func (c GitHubClaim) Ownership(topics []string, message string) GitHubOwnership 
 	if commit.HolderID != "" && commit.HolderID != c.HolderID {
 		return GitHubOthers
 	}
-	t, hasHolder := c.read(topics), c.HolderID != ""
-	otherSubscription := t.otherSubscription || commit.SubscriptionID != "" && !committed
+	t, holderCommitted := c.read(topics), commit.HolderID != ""
+	otherCommitted := commit.SubscriptionID != "" && !committed
 	switch {
-	case hasHolder && t.otherHolder && (commit.HolderID != "" || committed || t.ownHolder):
+	case t.otherHolder && (holderCommitted || committed || t.ownHolder):
 		return GitHubContradictory
-	case commit.HolderID != "":
-		return GitHubOwn
-	case t.otherHolder && (hasHolder || !committed || otherSubscription):
+	case t.otherHolder:
 		return GitHubOthers
-	case t.ownSubscription && t.otherSubscription:
+	case t.otherSubscription && (holderCommitted || t.ownSubscription):
 		return GitHubShared
-	case t.ownSubscription && otherSubscription:
+	case holderCommitted:
+		return GitHubOwn
+	case otherCommitted && t.ownSubscription:
 		return GitHubTopicOnly
-	case otherSubscription:
+	case otherCommitted, t.otherSubscription:
 		return GitHubOthers
 	case committed, t.ownSubscription && t.ownHolder:
 		return GitHubOwn
