@@ -917,16 +917,18 @@ repository before it wrote the holder on it, so only their subscriptions show.
 The first of them to commit its holder keeps the repository. The other then
 gets `GitHubOthers`, and a person decides what happens to the repository.
 
-The search for the commit stops after the newest 1,000. When the history goes on
-past them, `marks.OutOfReach` is true and the topics alone decide. The commit
-that was not reached may name another holder, so the answer proves less:
+The search for your block's commit reads at most the newest 1,000 commits. When
+it has read that many without finding it, `marks.OutOfReach` is true and the
+topics alone decide. A commit further back may name another holder, so the
+answer proves less:
 
-- It is `GitHubUntold` first, when no topic names anyone or the claim has no
-  holder. Then nothing is safe until a person says whose the repository is.
-- Otherwise it reads the table as if there were no commit. `GitHubUnmarked` can
-  then still be another holder's repository, whose topics someone removed. Take
-  it only when your block recorded that this subscription created it, and
-  refuse it otherwise.
+- When no topic names anyone, or the claim has no holder, the answer is
+  `GitHubUntold`, which the table does not list. Nothing is safe then until a
+  person says whose the repository is.
+- In every other case the answer is the one the table gives when there is no
+  commit. `GitHubUnmarked` can then still be another holder's repository, whose
+  topics someone removed. Take it only when your block recorded that this
+  subscription created it, and refuse it otherwise.
 
 ### Mark what you write
 
@@ -939,7 +941,10 @@ if err != nil {
 	return err
 }
 commitMessage := "seed: first files\n\n" + trailers
-topics, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, claim.Topics()...)
+// commit your block's files with commitMessage, then add the topics
+if _, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, claim.Topics()...); err != nil {
+	return err
+}
 ```
 
 `ghapi.AddTopics` keeps every topic already there and returns the list the

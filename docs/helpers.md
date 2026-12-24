@@ -4079,11 +4079,11 @@ commit may lie further back.
 `client.Topics(ctx, repo)` lists a repository's topics, and
 `client.ReplaceTopics(ctx, repo, topics)` writes the whole list, so a topic you
 leave out is gone. To add some and keep the rest, call `ghapi.AddTopics`.
-`ghapi.ReadMarks` reads the topics and the newest commit together and says whose
-the repository is.
+`ghapi.ReadMarks` reads the topics and the newest commit that opens with your
+block's subject, and says whose the repository is.
 [Telling whose a GitHub repository is](observe.md#telling-whose-a-github-repository-is)
-shows both. Each takes a `ghapi.MarksAPI`, which the client is, so your block's
-tests can pass a fake.
+shows `ghapi.ReadMarks` and `ghapi.AddTopics` in use. Both take a
+`ghapi.MarksAPI`. The client is one, and your block's tests can pass a fake.
 
 `ghapi.WaitOn(err, "%s cannot be read", repo)` turns a failed read into a
 wait that names what it holds, so the step answers `pending:true` and the
