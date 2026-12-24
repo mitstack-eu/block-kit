@@ -437,6 +437,8 @@ type forgetfulBlock struct {
 	*fakeBlock
 	forgets           string
 	replaces, renames bool
+	// failsOnce fails its second subscribe with no record and answers every later one.
+	failsOnce bool
 	// removes is an object it takes from the provider after every ensure from its second subscribe with no record on.
 	removes    string
 	subscribes int
@@ -445,6 +447,9 @@ type forgetfulBlock struct {
 func (b *forgetfulBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
 	if len(d.RecordedResources) == 0 {
 		b.subscribes++
+		if b.failsOnce && b.subscribes == 2 {
+			return nil, errors.New("the name is already taken")
+		}
 		if held, ok := b.created[b.forgets]; ok && !b.renames {
 			delete(b.created, b.forgets)
 			if b.replaces {
@@ -895,6 +900,15 @@ func TestAssertBlock_PassesAndLogsATokenARepeatedSubscribeReplaced(t *testing.T)
 	}
 	wantProblemNaming(t, got.logs, "guards ran:", "repeated-subscribe")
 	wantProblemNaming(t, got.logs, "replaced", "aws.ec2-instance-3")
+}
+
+func TestAssertBlock_LogsTheRedriveAnswerItThrewAway(t *testing.T) {
+	b, in := hostBlock(t)
+	in.Config.Resource = &recordFirstBlock{fakeBlock: b}
+
+	got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+	wantProblemNaming(t, got.logs, "the next subscribe creates it", "thrown away", "another instance")
 }
 
 // racingHostBlock leaves the first block Fresh builds unraced, since that run has one caller at a time and a racingBlock would wait forever for a second.
@@ -1873,6 +1887,8 @@ func TestCheckBlock(t *testing.T) {
 			b.parts = hostParts()
 			in.Config.Resource = &forgetfulBlock{fakeBlock: b, removes: "eipalloc-0host"}
 		}), [][]string{{"second instance", `resource "eipalloc-0host"`, "removed"}}, true},
+		{"a block whose second instance answers one error fails, though the next subscribe would pass", host(forgetful(forgetfulBlock{failsOnce: true})),
+			[][]string{{"subscribe answered 500", "second instance"}}, true},
 		{"a block whose second instance leaves out a required output the first one answered fails, naming the output and the instance", host(func(b *fakeBlock, in *kittest.Block) {
 			in.Config.Observers["aws.ec2-instance"] = amendedObserver{inner: providerObserver{p: b.p}, amend: func(o *contract.Observation) {
 				if len(b.ensured) == 2 {
