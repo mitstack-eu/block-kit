@@ -4107,6 +4107,10 @@ beside those in `With`:
 A JSON string is declared as a string and arrives with double quotes around it,
 so the workflow decodes it before use.
 
+[Reporting a check on an app's commit](check-actions.md) shows how a check with
+`NeedsAppRepo` gets a token to the app's repository and shows its result on the
+pull request.
+
 ## Following an open-source project
 
 `capabilities/github/upstream` serves a block whose app follows a public

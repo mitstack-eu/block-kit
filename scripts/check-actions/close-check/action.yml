@@ -1,0 +1,33 @@
+name: Close a check
+description: Closes a check the open-check action opened, with a result and a summary read from a file.
+inputs:
+  token:
+    description: A token that may write checks in the repository
+    required: true
+  repository:
+    description: The repository that holds the check, as owner/name
+    required: true
+  check:
+    description: The check's id, the open-check action's output
+    required: true
+  conclusion:
+    description: The result, which is the caller's job.status
+    required: true
+  title:
+    description: The title above the summary
+    required: true
+  report:
+    description: The file whose first 60000 characters are the summary. Without it, the summary points at the job's log
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        CHECK: ${{ inputs.check }}
+        CONCLUSION: ${{ inputs.conclusion }}
+        TITLE: ${{ inputs.title }}
+        REPORT: ${{ inputs.report }}
+      run: bash "$GITHUB_ACTION_PATH/../close-check.sh"
