@@ -945,6 +945,36 @@ func TestAssertBlock_SendsOneSubscribeToTwoInstancesAtOnceWhenOverlapIsSet(t *te
 	}
 }
 
+func TestCheckBlock_FailsARequiredOutputOneOfTwoCallersAtOnceIsNotAnswered(t *testing.T) {
+	in := racingHostBlock(t, func(b *fakeBlock) handler.Resource { return b })
+	fresh, built := in.Fresh, 0
+	in.Fresh = func() (handler.Config, kittest.Provider) {
+		config, provider := fresh()
+		if built++; built > 1 {
+			var observes atomic.Int32
+			config.Observers["aws.ec2-instance"] = amendedObserver{inner: config.Observers["aws.ec2-instance"], amend: func(o *contract.Observation) {
+				if observes.Add(1) == 2 {
+					delete(o.Outputs, "hostId")
+				}
+			}}
+		}
+		return config, provider
+	}
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "at once", "hostId")
+}
+
+func TestCheckBlock_ReadsAContributionsOfferAfterTwoSubscribesAtOnce(t *testing.T) {
+	in := landingBlockThat(t, landingType, "records one file", true)
+	in.Overlap = true
+	in.Fresh = func() (handler.Config, kittest.Provider) {
+		fresh := landingBlockThat(t, landingType, "records one file", true)
+		return fresh.Config, fresh.Provider
+	}
+
+	wantProblemNaming(t, kittest.CheckBlock(in), "at once", "Dockerfile", "landing record")
+}
+
 func TestAssertBlock_LogsThatItSentNoTwoSubscribesAtOnceWhenOverlapIsUnset(t *testing.T) {
 	_, in := hostBlock(t)
 
@@ -1843,6 +1873,13 @@ func TestCheckBlock(t *testing.T) {
 			b.parts = hostParts()
 			in.Config.Resource = &forgetfulBlock{fakeBlock: b, removes: "eipalloc-0host"}
 		}), [][]string{{"second instance", `resource "eipalloc-0host"`, "removed"}}, true},
+		{"a block whose second instance leaves out a required output the first one answered fails, naming the output and the instance", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Observers["aws.ec2-instance"] = amendedObserver{inner: providerObserver{p: b.p}, amend: func(o *contract.Observation) {
+				if len(b.ensured) == 2 {
+					delete(o.Outputs, "hostId")
+				}
+			}}
+		}), [][]string{{`resource "aws.ec2-instance"`, "second instance", "hostId"}}, true},
 		{"a block that has its server's id recorded before it creates the server passes, though it refuses a server no record names", host(func(b *fakeBlock, in *kittest.Block) {
 			in.Config.Resource = &recordFirstBlock{fakeBlock: b}
 		}), nil, true},
@@ -1897,7 +1934,9 @@ var starterFiles = map[string]string{"CLAUDE.md": "# weather\n", "Dockerfile": "
 type landingBlock struct {
 	repo          *landingtest.Fake
 	typ, teardown string
-	offer, lost   bool
+	offer         bool
+	lost          atomic.Bool
+	landing       sync.Mutex
 	// landed is the last record, which a subscribe carrying none lands under, so a file the block created stays recorded created.
 	landed landing.Record
 }
@@ -1905,13 +1944,15 @@ type landingBlock struct {
 func (b *landingBlock) client() *ghapi.Client { return ghapi.NewClient(b.repo.URL, "ghs_kittest", nil) }
 
 func (b *landingBlock) reachableClient(context.Context, contract.Desired) (*ghapi.Client, error) {
-	if b.lost {
+	if b.lost.Load() {
 		return nil, errors.New("the installation no longer reaches the repository")
 	}
 	return b.client(), nil
 }
 
 func (b *landingBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	b.landing.Lock()
+	defer b.landing.Unlock()
 	prior, err := landing.RecordFromIdentity(d.RecordedResources[b.typ].Identity)
 	if err != nil {
 		prior = b.landed
@@ -1933,7 +1974,7 @@ func (b *landingBlock) record(ctx context.Context, d contract.Desired, prior lan
 		}
 		return rec, err
 	}
-	b.lost = false
+	b.lost.Store(false)
 	files := b.offered()
 	if b.teardown == "records one file" {
 		delete(files, "Dockerfile")
@@ -2007,7 +2048,7 @@ func (p repositoryProvider) ListTagged(context.Context, string) ([]observe.Tagge
 
 func (p repositoryProvider) Lose(ctx context.Context, r contract.CreatedResource) error {
 	if p.b.offer {
-		p.b.lost = true
+		p.b.lost.Store(true)
 		return nil
 	}
 	rec, _ := landing.RecordFromIdentity(r.Identity)
