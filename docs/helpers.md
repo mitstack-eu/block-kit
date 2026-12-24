@@ -4606,16 +4606,25 @@ The platform then sends the subscribe again with no record, perhaps to another
 instance of the block. Main already holds the files, so from main alone they
 look like files the app had before, and an unsubscribe would leave them there.
 
-Set `Subscription` to `d.SubscriptionID` and `Resource` to the resource's name
-in the manifest, both or neither. `Land` then ends its commit message with two
-lines that name them and list, with its blob hash, each file the record holds
-as created, by this landing or by an earlier one.
-For the resource `starter` they look like this:
+Set two fields of the `landing.Landing`, both or neither. `Subscription` is
+`d.SubscriptionID`, where `d` is the `contract.Desired` the block was called
+with. `Resource` is the resource's name in the manifest. `Land` then marks its
+commit with two trailers, lines of the form `Name: value` that close a commit
+message. The first names the subscription. The second names the resource and
+lists, with its blob hash, each file the record holds as created, by this
+landing or by an earlier one. For the resource `starter` they look like this:
 
 ```text
 Mitstack-Subscription: sub_0a1b2c3d4e5f
 Mitstack-Landing: {"resource":"starter","created":{"Dockerfile":"c901703072104919a085c3bba881ebf634c4728c"}}
 ```
+
+Your `Message` may already close with trailers, such as those
+[`claim.Trailers()`](observe.md#mark-what-you-write) gives. `Land` then adds its
+own to that same paragraph and does not repeat the subscription's line, so the
+line that names the holder is still read. A last paragraph of `Co-authored-by:`
+lines alone stays last. When the trailers in `Message` name another
+subscription, `Land` returns an error and sends no request.
 
 When `Prior` is empty, `Land` asks GitHub for the commits that changed each
 listed file main already holds, one request per file, and looks for the newest
@@ -4634,14 +4643,14 @@ The search has these limits:
   it no longer finds its own.
 - It compares content and not who wrote it. When somebody deletes the file and
   adds it again with exactly the content the block landed, it counts as the
-  block's, and an unsubscribe removes it. It is the same when `Prior` names the
-  file.
+  block's, and an unsubscribe removes it. A file that `Prior` records as created
+  also counts as the block's then, whoever added it.
 - It searches only when `Prior` is empty. When an upgrade adds a file and that
   answer is lost, the next call carries the record from before the upgrade, and
   the file is recorded as not created.
-- `Offer` ignores both fields, because the commit that lands its files is
-  another block's. Called with an empty `Prior` after that commit, it records
-  the files as not created.
+- `Offer` ignores `Subscription` and `Resource`, because the commit that lands
+  its files is another block's. Called with an empty `Prior` after that commit,
+  it records the files as not created.
 
 ## Withdrawing a file an upgrade drops
 

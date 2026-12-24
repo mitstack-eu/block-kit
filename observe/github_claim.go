@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -64,15 +65,39 @@ func (c GitHubClaim) Trailers() (string, error) {
 }
 
 func GitHubTrailers(message string) GitHubClaim {
-	var named GitHubClaim
-	for _, line := range closingParagraph(message) {
-		if id, ok := strings.CutPrefix(line, GitHubSubscriptionTrailer("")); ok {
-			named.SubscriptionID = id
-		} else if id, ok := strings.CutPrefix(line, gitHubHolderTrailer("")); ok {
-			named.HolderID = id
+	return GitHubClaim{SubscriptionID: GitHubTrailer(message, GitHubSubscriptionTrailerKey), HolderID: GitHubTrailer(message, gitHubHolderTrailerKey)}
+}
+
+// GitHubTrailer is the value of the last trailer named key in the paragraph GitHubTrailers reads, and empty when it holds none.
+func GitHubTrailer(message, key string) string {
+	lines, _ := closingParagraph(message)
+	value := ""
+	for _, line := range lines {
+		if v, ok := strings.CutPrefix(line, key+": "); ok {
+			value = v
 		}
 	}
-	return named
+	return value
+}
+
+var trailerLine = regexp.MustCompile(`^[A-Za-z0-9-]+: `)
+
+// AddGitHubTrailers is message with each of trailers it lacks added to the paragraph GitHubTrailers reads, since a paragraph of their own would hide the trailers already there.
+func AddGitHubTrailers(message string, trailers ...string) string {
+	lines, end := closingParagraph(message)
+	isText := func(line string) bool { return !trailerLine.MatchString(line) }
+	separator := "\n\n"
+	if len(lines) > 0 && (GitHubTrailers(message) != GitHubClaim{} || !slices.ContainsFunc(lines, isText)) {
+		separator = "\n"
+	}
+	added := ""
+	for _, trailer := range trailers {
+		if !slices.Contains(lines, trailer) {
+			added += separator + trailer
+			separator = "\n"
+		}
+	}
+	return message[:end] + added + message[end:]
 }
 
 type GitHubOwnership int
