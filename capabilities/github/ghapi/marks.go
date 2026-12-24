@@ -10,6 +10,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
+// MarksAPI is what ReadMarks and AddTopics ask of GitHub, which Client answers.
 type MarksAPI interface {
 	Topics(ctx context.Context, repoFullName string) ([]string, error)
 	ReplaceTopics(ctx context.Context, repoFullName string, topics []string) error
@@ -58,16 +59,21 @@ func AddTopics(ctx context.Context, api MarksAPI, repoFullName string, carried [
 	return topics, nil
 }
 
+// Topics lists a repository's topics, and errors on an answer with no list, since GitHub sends an empty one for none.
 func (c *Client) Topics(ctx context.Context, repoFullName string) ([]string, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
 		return nil, err
 	}
+	path := "/repos/" + repo + "/topics"
 	var answer struct {
 		Names []string `json:"names"`
 	}
-	if err := c.ReadJSON(ctx, "/repos/"+repo+"/topics", maxRepoBody, &answer); err != nil {
+	if err := c.ReadJSON(ctx, path, maxRepoBody, &answer); err != nil {
 		return nil, err
+	}
+	if answer.Names == nil {
+		return nil, fmt.Errorf("ghapi: GET %s answered no list of topics", path)
 	}
 	return answer.Names, nil
 }
