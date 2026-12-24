@@ -45,11 +45,13 @@ func write(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// repoAt commits files as the base of a new repository, enters it, and returns the base commit.
+// repoAt commits files as the base of a new repository, enters it, and returns the base commit, with git kept from the settings and attributes of this machine and its user.
 func repoAt(t *testing.T, files map[string]string) (dir, base string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ATTR_NOSYSTEM", "1")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir = t.TempDir()
 	gitIn(t, dir, "init", "-q")
 	write(t, dir, files)
@@ -148,6 +150,19 @@ func TestRun_StillFailsOnAHandWrittenFileBesideLeftOutOnes(t *testing.T) {
 		if code != 1 || !strings.Contains(stdout, want) {
 			t.Errorf("exit %d, want 1 with %q\n%s", code, want, stdout)
 		}
+	}
+}
+
+func TestRun_StillJudgesAFileThatOnlyTheUsersOwnGitAttributesMarkVendored(t *testing.T) {
+	dir, base := repoAt(t, nil)
+	write(t, os.Getenv("XDG_CONFIG_HOME"), map[string]string{"git/attributes": "*.sh linguist-vendored\n"})
+	write(t, dir, map[string]string{"scripts/wait.sh": shSleep + " 5\n"})
+	commitAll(t, dir)
+
+	stdout, stderr, code := run("-base", base)
+
+	if want := "scripts/wait.sh:1: adds a shell sleep"; code != 1 || !strings.Contains(stdout, want) {
+		t.Errorf("exit %d, want 1 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
 	}
 }
 
