@@ -21,7 +21,7 @@ const (
 	providerCommit = "1f0c5b7e9a3d4c2b8e6f1a0d9c8b7a6f5e4d3c2b"
 	otherCommit    = "2f0c5b7e9a3d4c2b8e6f1a0d9c8b7a6f5e4d3c2b"
 	providerGit    = "#!/usr/bin/env bash\necho \"git $*\" >> \"$CALLS\"\n[ \"$1\" != clone ] || { mkdir -p \"${!#}\"; exit 0; }\necho \"$TAG_COMMIT\"\n"
-	providerGo     = "#!/usr/bin/env bash\necho \"$GOOS/$GOARCH/$GOAMD64 cgo=$CGO_ENABLED toolchain=$GOTOOLCHAIN flags=$GOFLAGS$GOEXPERIMENT go $*\" >> \"$CALLS\"\n[ \"$1\" != get ] || echo \"$GO_GET_SAYS\" >&2\n[ \"$1\" = build ] || exit 0\nwhile [ \"$1\" != -o ]; do shift; done\nprintf compiled > \"$2\"\nchmod 755 \"$2\"\n"
+	providerGo     = "#!/usr/bin/env bash\necho \"$GOOS/$GOARCH/$GOAMD64 cgo=$CGO_ENABLED toolchain=$GOTOOLCHAIN flags=$GOFLAGS$GOEXPERIMENT env=$GOENV fips=$GOFIPS140 work=$GOWORK go $*\" >> \"$CALLS\"\n[ \"$1\" != get ] || echo \"$GO_GET_SAYS\" >&2\n[ \"$1\" = build ] || exit 0\nwhile [ \"$1\" != -o ]; do shift; done\nprintf compiled > \"$2\"\nchmod 755 \"$2\"\n"
 )
 
 // lockHash is OpenTofu's h1 hash of a package holding one file.
@@ -38,7 +38,7 @@ func buildProvider(t *testing.T, locked string, env ...string) (out string, exit
 	writeFile(t, dir+"/bin/go", providerGo)
 	writeFile(t, dir+"/calls", "")
 	comment := `"` + lockHash("terraform-provider-cloud", "compiled") + `",`
-	writeFile(t, dir+"/lock.hcl", "/*\n"+comment+"\n*/\n  hashes = [\n    # "+comment+"\n    /* "+comment+" */\n    \"h1:other\",// "+comment+"\n    \"h1:other\",# "+comment+"\n    \""+lockHash("terraform-provider-cloud", locked)+"\",\n  ]\n")
+	writeFile(t, dir+"/lock.hcl", "  hashes = [\n    # "+comment+"\n    \"h1:other\",// "+comment+"\n    \"h1:other\",# "+comment+"\n    \""+lockHash("terraform-provider-cloud", locked)+"\",\n  ]\n")
 	out, exit = runBash(t, append([]string{"PATH=" + dir + "/bin:" + os.Getenv("PATH"), "CALLS=" + dir + "/calls", "TAG_COMMIT=" + providerCommit,
 		"GOOS=darwin", "GOARCH=arm64", "GOAMD64=v3", "GOFLAGS=-mod=mod", "GOEXPERIMENT=loopvar", "PROVIDER_REPOSITORY=Example/terraform-provider-Cloud", "PROVIDER_VERSION=1.2.3", "PROVIDER_COMMIT=" + providerCommit, "GO_VERSION=1.27.5", "LOCK_FILE=" + dir + "/lock.hcl",
 		"MODULES=golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0", "VERSION_VARIABLE=example.com/cloud/version.Version"}, env...), "build-provider.sh", dir+"/work")
@@ -51,8 +51,8 @@ func TestBuildProvider_PacksTheProviderTheLockFileHoldsAtItsPluginCachePathWithN
 	wantNaming(t, "build-provider.sh", out, exit, 0, lockHash("terraform-provider-cloud", "compiled"))
 	wantNaming(t, "the build's git and go calls", calls, 0, 0,
 		"--branch v1.2.3 https://github.com/Example/terraform-provider-Cloud.git",
-		"linux/amd64/v1 cgo=0 toolchain=local flags= go get golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0\n",
-		"linux/amd64/v1 cgo=0 toolchain=local flags= go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags=-s -w -X 'example.com/cloud/version.Version=1.2.3' ")
+		"linux/amd64/v1 cgo=0 toolchain=local flags= env=off fips=off work=off go get golang.org/x/net@v0.64.0 golang.org/x/text@v0.31.0\n",
+		"linux/amd64/v1 cgo=0 toolchain=local flags= env=off fips=off work=off go build -p 3 -mod=readonly -trimpath -buildvcs=false -ldflags=-s -w -X 'example.com/cloud/version.Version=1.2.3' ")
 	f, err := os.Open(archive)
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +81,8 @@ func TestBuildProvider_PacksTheProviderTheLockFileHoldsAtItsPluginCachePathWithN
 }
 
 func TestBuildProvider_RefusesWhatNobodyVouchedForAndPacksNothing(t *testing.T) {
+	blockComment := t.TempDir() + "/lock.hcl"
+	writeFile(t, blockComment, "/* old\n*/ /* older\n\""+lockHash("terraform-provider-cloud", "compiled")+"\",\n*/\n")
 	for _, c := range []struct {
 		name, locked, env string
 		exit              int
@@ -89,6 +91,7 @@ func TestBuildProvider_RefusesWhatNobodyVouchedForAndPacksNothing(t *testing.T) 
 		{"a result the lock file does not hold, naming its hash", "another build", "MODULES=", 1, lockHash("terraform-provider-cloud", "compiled"), "go get"},
 		{"the same with no version variable to set", "another build", "VERSION_VARIABLE=", 1, lockHash("terraform-provider-cloud", "compiled"), "-X"},
 		{"a missing lock file", "compiled", "LOCK_FILE=/nowhere/lock.hcl", 1, "/nowhere/lock.hcl", "git "},
+		{"a lock file with a block comment, which could hold a hash nobody accepts", "compiled", "LOCK_FILE=" + blockComment, 1, "block comment", "git "},
 		{"a tag at another commit, before anything compiles", "compiled", "TAG_COMMIT=" + otherCommit, 1, otherCommit, "go "},
 		{"a repository that is no provider's", "compiled", "PROVIDER_REPOSITORY=example/cloud", 2, "PROVIDER_REPOSITORY", "git "},
 		{"a version that is no release", "compiled", "PROVIDER_VERSION=main", 2, "PROVIDER_VERSION", "git "},
@@ -170,5 +173,5 @@ func TestBuildProviderWorkflow_TagsTheImageByItsArchiveAndPrintsTheReferenceTheR
 
 	wantNaming(t, "the publish step", got.Stdout+got.Stderr, got.ExitCode, 0, "Copy the provider from ghcr.io/example/app-cloud-provider@sha256:2\n")
 	wantNaming(t, "the run's summary", readFile(t, dir+"/summary"), 0, 0, "Copy the provider from ghcr.io/example/app-cloud-provider@sha256:2\n")
-	wantNaming(t, "the publish step's docker calls", readFile(t, dir+"/calls"), 0, 0, "--provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "+image+" ", "FROM scratch\nADD provider.tar /\n", "push "+image+"\n")
+	wantNaming(t, "the publish step's docker calls", readFile(t, dir+"/calls"), 0, 0, "--platform linux/amd64 --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --tag "+image+" ", "FROM scratch\nADD provider.tar /\n", "push "+image+"\n")
 }
