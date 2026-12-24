@@ -41,7 +41,7 @@ func ReadMarks(ctx context.Context, api MarksAPI, repoFullName string, claim obs
 	return Marks{Ownership: claim.Ownership(topics, message), Topics: topics, Message: message}, nil
 }
 
-// AddTopics adds those of wanted that carried, the repository's topics as just read, lacks, and returns the list the repository then has, sending nothing when it lacks none.
+// AddTopics adds the wanted topics missing from carried, the repository's topics as just read, and returns the whole list; it sends nothing when none is missing.
 func AddTopics(ctx context.Context, api MarksAPI, repoFullName string, carried []string, wanted ...string) ([]string, error) {
 	topics := slices.Clone(carried)
 	for _, topic := range wanted {
