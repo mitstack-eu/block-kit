@@ -902,6 +902,50 @@ func TestAssertBlock_PassesAndLogsATokenARepeatedSubscribeReplaced(t *testing.T)
 	wantProblemNaming(t, got.logs, "replaced", "aws.ec2-instance-3")
 }
 
+func TestAssertBlock_PassesAnIdentityTheTestSaysMayChangeAndLogsWhy(t *testing.T) {
+	const reason = "a new key seals the same content again"
+	for _, tc := range []struct {
+		name     string
+		as       forgetfulBlock
+		mayBe    string
+		excused  bool
+		problems []string
+	}{
+		{"the named resource's identity changed", forgetfulBlock{forgets: "aws.ec2-instance", renames: true}, "aws.ec2-instance", true, nil},
+		{"the named resource's identity stayed", forgetfulBlock{}, "aws.ec2-instance", false, nil},
+		{"another resource's identity changed", forgetfulBlock{forgets: "aws.ec2-instance", renames: true}, "aws.ebs-volume", false, []string{`resource "aws.ec2-instance"`, "identity"}},
+		{"the named resource was created twice", forgetfulBlock{forgets: "aws.ec2-instance"}, "aws.ec2-instance", false, []string{"aws.ec2-instance-3", "another"}},
+		{"the named resource was replaced", forgetfulBlock{forgets: "aws.ec2-instance", replaces: true}, "aws.ec2-instance", false, []string{`resource "aws.ec2-instance`, "replaced by"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, in := hostBlock(t)
+			tc.as.fakeBlock = b
+			in.Config.Resource = &tc.as
+			in.IdentityMayChange = map[string]string{tc.mayBe: reason}
+
+			got := runAndCollect(func(tb testing.TB) { kittest.AssertBlock(tb, in) })
+
+			if got.failed != (tc.problems != nil) {
+				t.Fatalf("AssertBlock failed = %v; want %v, naming %q: %q", got.failed, tc.problems != nil, tc.problems, got.logs)
+			}
+			wantProblemNaming(t, got.logs, tc.problems...)
+			if logged := slices.ContainsFunc(got.logs, func(l string) bool { return strings.Contains(l, reason) && strings.Contains(l, "aws.ec2-instance") }); logged != tc.excused {
+				t.Errorf("logged the reason = %v; want %v: %q", logged, tc.excused, got.logs)
+			}
+		})
+	}
+}
+
+func TestCheckBlock_FailsAnIdentityMayChangeThatNamesNoResourceOrNoReason(t *testing.T) {
+	_, in := hostBlock(t)
+	in.IdentityMayChange = map[string]string{"aws.ec2-instnace": "a typing error", "aws.ebs-volume": " "}
+
+	problems := kittest.CheckBlock(in)
+
+	wantProblemNaming(t, problems, "IdentityMayChange", "aws.ec2-instnace", "declares no")
+	wantProblemNaming(t, problems, "IdentityMayChange", "aws.ebs-volume", "no reason")
+}
+
 func TestAssertBlock_LogsTheRedriveAnswerItThrewAway(t *testing.T) {
 	b, in := hostBlock(t)
 	in.Config.Resource = &recordFirstBlock{fakeBlock: b}
@@ -1189,6 +1233,30 @@ func TestCheckBlock_FailsAMemberTheSecondInstanceLeavesOutOrRenames(t *testing.T
 
 			problems := kittest.CheckBlock(in)
 
+			wantProblemNaming(t, problems, `resource "cloud-worker/2"`, "second instance", "identity")
+		})
+	}
+}
+
+func TestCheckBlock_ExcusesAMembersChangedIdentityButNotOneLeftOut(t *testing.T) {
+	for _, leftOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("left out %v", leftOut), func(t *testing.T) {
+			in, p, _ := poolCheck(t, "2", "2", false)
+			in.Upgrade, in.IdentityMayChange = nil, map[string]string{"cloud-worker": "each answer counts its subscribes"}
+			in.Config.Resource = &repeatedPool{poolBlock: &poolBlock{p: p}, amend: func(_ *fakeProvider, made []contract.CreatedResource) []contract.CreatedResource {
+				if leftOut {
+					return made[:1]
+				}
+				made[1].Identity = map[string]string{"id": "server-2", "subscribe": "2"}
+				return made
+			}}
+
+			problems := kittest.CheckBlock(in)
+
+			if !leftOut {
+				wantNoProblems(t, problems)
+				return
+			}
 			wantProblemNaming(t, problems, `resource "cloud-worker/2"`, "second instance", "identity")
 		})
 	}
