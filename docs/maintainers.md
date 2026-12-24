@@ -683,10 +683,11 @@ also covers each file a later pull request puts under `charts/`, a hand-written
 script included. Such a pull request changes no mark, so its "left out" line is
 the only sign of it.
 
-No other attribute leaves a file out. A text file marked `-diff` or `binary`,
-which `git diff` shows no lines of, is judged like any other. A binary file is
-not judged and not named. The check takes a file for binary when one of its
-first 8000 bytes is zero, the same test git uses.
+A text file marked `-diff` or `binary`, which `git diff` shows no lines of, is
+judged like any other. A file whose `.gitattributes` line names a `filter`, as
+Git LFS uses, is judged as that filter writes it, so the reviewer looks at such
+a line. A binary file is not judged and not named. The check takes a file for
+binary when one of its first 8000 bytes is zero, the same test git uses.
 
 It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's
