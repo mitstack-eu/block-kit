@@ -896,14 +896,19 @@ curl -sSf https://api.mitstack.dev/v1/resource-types/snapshots/latest \
   -H "Authorization: Bearer $MITSTACK_TOKEN" -o type-snapshot.json
 ```
 
-A `resources.json` for a block that declares two resources looks like this:
+This `resources.json` is for a block that keeps backups on Scaleway. Its
+manifest declares the bucket OpenTofu's state lives in, and a backup bucket of
+the type `scaleway.backup-bucket`:
 
 ```json
 {
   "resources": [
     { "name": "tofu-state", "backend": true },
     { "name": "backup-bucket", "output": "bucket_name", "identity": "bucket",
-      "outputs": { "accessKey": "access_key" } }
+      "outputs": {
+        "bucket": "bucket_name", "bucketRegion": "bucket_region",
+        "bucketEndpoint": "bucket_endpoint",
+        "accessKey": "access_key", "secretKey": "secret_key" } }
   ]
 }
 ```
@@ -914,8 +919,8 @@ declares, under the same `name`.
 | Field | What it holds |
 |---|---|
 | `output` | The module output whose value identifies the resource |
-| `identity` | The name that value is recorded under, which is the type's `observeSpec.find.identity` in `type-snapshot.json`. Left out, it is the output's name |
-| `outputs` | Each output of the resource's type, with the module output that carries its value |
+| `identity` | The name that value is recorded under. When the type has an `observeSpec` in `type-snapshot.json`, use its `find.identity`. Left out, it is the output's name |
+| `outputs` | The outputs of the resource's type, each with the module output that carries its value. Map at least every output the type marks `"required": true` |
 | `backend` | `true` on the bucket that holds OpenTofu's state. The operator creates that bucket itself, so its entry names no output |
 
 The command then writes `zz_outputs_override.tf.json` into the module. For
@@ -931,17 +936,19 @@ the output. Delete that line, since the override sets it.
 
 The command needs opentofu-operator 0.5.9 or later. An older one does not
 know it and stops, so the check fails. Your `Dockerfile` already names the
-operator image by digest, and that digest is the one you replace. Each push to
-`main` in mitstack-eu/opentofu-operator tags the image `v` plus its version,
-such as `v0.5.9`. The last line of its step "Push the operator image to ECR"
-reads `pushed: <registry host>/mitstack-opentofu-operator@sha256:<digest>`.
-Take the digest from the run that pushed 0.5.9 or a later version.
+operator image by digest, and that digest is the one you replace. A push to
+`main` in mitstack-eu/opentofu-operator that raises its version tags the image
+`v` plus that version, such as `v0.5.9`. The last line of its step "Push the
+operator image to ECR" reads
+`pushed: <registry host>/mitstack-opentofu-operator@sha256:<digest>`. Take the
+digest from the run that pushed 0.5.9 or a later version.
 
 The registry host stays the one your `Dockerfile` already names. In a new
-block, write it as `<account>.dkr.ecr.<region>.amazonaws.com`. `<account>` is
-the 12-digit number in your repository's `AWS_BLOCK_VERIFY_ROLE_ARN` variable,
-and `<region>` is the `aws-region` your workflow passes to `publish-block.yml`,
-`eu-central-1` by default.
+block, write it as `<account>.dkr.ecr.eu-central-1.amazonaws.com`, where
+`<account>` is the 12-digit number in your repository's
+`AWS_BLOCK_VERIFY_ROLE_ARN` variable. The operator image is published in that
+region alone, so leave the `aws-region` input of `publish-block.yml` at its
+default, which is the same region.
 
 block-verify judges an OpenTofu-only block's module as blockverify's Go
 operator suites judge a Go block's code. It comes from the operator image,
