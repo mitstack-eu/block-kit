@@ -82,23 +82,27 @@ const (
 	GitHubOthers GitHubOwnership = iota
 	// GitHubUnmarked is a repository that no mark shows to be anyone's, one of the claim's own topics alone included, since a person can add a topic by mistake.
 	GitHubUnmarked
-	// GitHubShared names no holder and carries the topics of the claim's subscription and another, so the first to update it may take it and neither may delete it.
+	// GitHubShared names no other holder and carries the topics of the claim's subscription and another, so the first to commit a holder takes it and neither may delete it.
 	GitHubShared
-	// GitHubTopicOnly names no holder and carries the claim's subscription topic and no other's, though its commit names another subscription, so the claim may update it and only a person knows whether it may go.
+	// GitHubTopicOnly names no other holder and carries the claim's subscription topic and no other's, though its commit names another subscription, so the claim may update it and only a person knows whether it may go.
 	GitHubTopicOnly
-	// GitHubContradictory names two holders, so nothing may be written or deleted until a person removes the wrong topic.
+	// GitHubContradictory carries another holder's topic while its commit names the claim or a topic the claim's holder, so nothing may be written or deleted until a person removes the wrong topic.
 	GitHubContradictory
 	GitHubUntold
 	GitHubOwn
 )
 
-// Ownership says whose a repository is from its topics and from message, the newest commit the block made on it or empty for none, whose holder counts above any topic, since a person can edit a topic.
+// Ownership says whose a repository is from its topics and from message, the newest commit the block made on it or empty for none; a claim with no holder takes the one its own subscription's commit names.
 func (c GitHubClaim) Ownership(topics []string, message string) GitHubOwnership {
-	t, commit, hasHolder := c.read(topics), GitHubTrailers(message), c.HolderID != ""
+	commit := GitHubTrailers(message)
 	committed := commit.SubscriptionID != "" && commit.SubscriptionID == c.SubscriptionID
-	if commit.HolderID != "" && (hasHolder && commit.HolderID != c.HolderID || !hasHolder && !committed) {
+	if c.HolderID == "" && committed {
+		c.HolderID = commit.HolderID
+	}
+	if commit.HolderID != "" && commit.HolderID != c.HolderID {
 		return GitHubOthers
 	}
+	t, hasHolder := c.read(topics), c.HolderID != ""
 	otherSubscription := t.otherSubscription || commit.SubscriptionID != "" && !committed
 	switch {
 	case hasHolder && t.otherHolder && (commit.HolderID != "" || committed || t.ownHolder):
