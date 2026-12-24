@@ -865,20 +865,21 @@ which is whatever the stack belongs to, such as an app.
 
 ### Ask before you write or delete
 
-First read two things from the repository:
+Two things on the repository say whose it is: its topics, and the message of the
+newest commit your block made on it. `ghapi.ReadMarks` reads both and asks the
+claim. It finds the commit by the subject your block gives its commits, so a
+newer commit a person made does not count.
 
-- its topics, which GitHub's `GET /repos/{owner}/{repo}/topics` lists;
-- the message of the newest commit your block made on it, or an empty text when
-  there is none. Find it by the subject your block gives its commits, in the
-  list [`client.CommitMessages`](helpers.md#calling-the-github-api) returns. A
-  newer commit a person made does not count.
-
-Then ask the claim, here before a write. `d` is the request your block's
-`Ensure` receives:
+Here it runs before a write. `d` is the request your block's `Ensure` receives,
+and `client` is a [`ghapi` client](helpers.md#calling-the-github-api):
 
 ```go
-claim := observe.GitHubClaimOf(d).KeepingHolder(message)
-switch claim.Ownership(topics, message) {
+claim := observe.GitHubClaimOf(d)
+marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", claim, "seed: first files")
+if err != nil {
+	return err
+}
+switch marks.Ownership {
 case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
 	// write to it, and mark it as the next section shows
 case observe.GitHubUnmarked:
@@ -889,8 +890,8 @@ default:
 ```
 
 The answer is the first row of this table that fits, read from the top. In it,
-"the commit" is the one whose message you passed, and one that names nobody
-counts as no commit. "Another" holder or subscription is one that is not the
+"the commit" is the one whose message `marks.Message` holds, and one that names
+nobody counts as no commit. "Another" holder or subscription is one that is not the
 claim's.
 
 | Answer | What the marks say | What is safe |
@@ -916,12 +917,12 @@ repository before it wrote the holder on it, so only their subscriptions show.
 The first of them to commit its holder keeps the repository. The other then
 gets `GitHubOthers`, and a person decides what happens to the repository.
 
-When your block stopped reading the list before it found its commit, call
-`claim.OwnershipByTopics(topics)` instead. The commit you did not reach may
-name another holder, so its answers prove less:
+The search for the commit stops after the newest 1,000. When the history goes on
+past them, `marks.OutOfReach` is true and the topics alone decide. The commit
+that was not reached may name another holder, so the answer proves less:
 
-- It answers `GitHubUntold` first, when no topic names anyone or the claim has
-  no holder. Then nothing is safe until a person says whose the repository is.
+- It is `GitHubUntold` first, when no topic names anyone or the claim has no
+  holder. Then nothing is safe until a person says whose the repository is.
 - Otherwise it reads the table as if there were no commit. `GitHubUnmarked` can
   then still be another holder's repository, whose topics someone removed. Take
   it only when your block recorded that this subscription created it, and
@@ -932,17 +933,17 @@ name another holder, so its answers prove less:
 Mark the repository with the same claim, in a commit and in its topics:
 
 ```go
+claim = claim.KeepingHolder(marks.Message)
 trailers, err := claim.Trailers()
 if err != nil {
 	return err
 }
 commitMessage := "seed: first files\n\n" + trailers
-for _, topic := range claim.Topics() {
-	if !slices.Contains(topics, topic) {
-		topics = append(topics, topic)
-	}
-}
+topics, err := ghapi.AddTopics(ctx, client, "acme/widget", marks.Topics, claim.Topics()...)
 ```
+
+`ghapi.AddTopics` keeps every topic already there and returns the list the
+repository then has. It sends nothing when no topic is missing.
 
 For the subscription `sub_9e8d7c6b5a40` of the holder `app_webapp01`, the
 commit message then closes with these lines:

@@ -4069,8 +4069,21 @@ for message, err := range client.CommitMessages(ctx, "acme/widget", "main") {
 An empty `branch` lists the default branch, and a repository with no commit
 lists none. An error ends the list. It wraps `ghapi.ErrRepoNotFound` when
 GitHub answers 404, which here can also mean the branch is missing.
+
+`client.NewestCommitMessage(ctx, repo, subject)` runs that search for you. It
+returns the message of the newest commit that opens with `subject` on `main`,
+or on the default branch once `main` is gone, and an empty text when there is
+none. After 1,000 commits it stops with `ghapi.ErrCommitOutOfReach`, because the
+commit may lie further back.
+
+`client.Topics(ctx, repo)` lists a repository's topics, and
+`client.ReplaceTopics(ctx, repo, topics)` writes the whole list, so a topic you
+leave out is gone. To add some and keep the rest, call `ghapi.AddTopics`.
+`ghapi.ReadMarks` reads the topics and the newest commit together and says whose
+the repository is.
 [Telling whose a GitHub repository is](observe.md#telling-whose-a-github-repository-is)
-shows what a block reads from such a message.
+shows both. Each takes a `ghapi.MarksAPI`, which the client is, so your block's
+tests can pass a fake.
 
 `ghapi.WaitOn(err, "%s cannot be read", repo)` turns a failed read into a
 wait that names what it holds, so the step answers `pending:true` and the
