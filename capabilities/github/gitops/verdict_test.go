@@ -443,6 +443,26 @@ func TestCheck_OverALongGitHubHistory(t *testing.T) {
 	}
 }
 
+func TestARevisionWhoseHistoryNamesNoCommitForTheBlocksFileIsNamedItself(t *testing.T) {
+	ctx, h := context.Background(), newLongHome(t)
+	merge := h.fake.landSiblings(1)
+	h.healthyAt(merge)
+	h.notify(h.sibling, "Succeeded", "Healthy", "")
+	d := h.deployment()
+	d.Repository = droppedHistory{h.github, merge}
+	owned := func(context.Context, string) ([]string, error) { return d.Paths, nil }
+
+	out, err := gitops.Check(ctx, d, h.own)
+	_, revertErr := gitops.Revert(ctx, d.Repository, h.notes, gitops.BlockRevert{App: homeApp, Failed: h.own, Owned: owned, Message: "revert"})
+
+	if want := "but commit " + merge + " after the block's own"; err != nil || out.Verdict != gitops.VerdictPending || !strings.Contains(out.Detail, want) {
+		t.Errorf("Check = %+v, %v; want %s naming %q", out, err, gitops.VerdictPending, want)
+	}
+	if !errors.Is(revertErr, gitops.ErrHeadMoved) || h.fake.head() != merge {
+		t.Errorf("Revert error = %v with head %s; want ErrHeadMoved and head still %s", revertErr, h.fake.head(), merge)
+	}
+}
+
 func TestCheck_ReadsGitHubAsOftenAt400CommitsAsAt200(t *testing.T) {
 	reads := map[int]int{}
 	for _, distance := range []int{200, 400} {

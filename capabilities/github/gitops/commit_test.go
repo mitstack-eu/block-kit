@@ -538,6 +538,19 @@ func (m mergedHistory) LastChange(_ context.Context, _, path string) (string, er
 	return m.last[path], nil
 }
 
+// droppedHistory answers no commit for a path at merge, as when a merge keeps a parent that never held it.
+type droppedHistory struct {
+	*gitops.GitHubRepository
+	merge string
+}
+
+func (d droppedHistory) LastChange(ctx context.Context, revision, path string) (string, error) {
+	if revision == d.merge {
+		return "", nil
+	}
+	return d.GitHubRepository.LastChange(ctx, revision, path)
+}
+
 func TestLastChanged(t *testing.T) {
 	ctx := context.Background()
 	foreign := map[string][]byte{betaPath: []byte("beta\n")}
