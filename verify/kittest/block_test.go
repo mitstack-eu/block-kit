@@ -464,6 +464,34 @@ func (b *forgetfulBlock) EnsureResources(ctx context.Context, d contract.Desired
 	return created, err
 }
 
+// recordFirstBlock names its server in the record and asks to be sent the subscribe again before it creates it, refusing a server no record names; with createsFirst it creates the server before it asks.
+type recordFirstBlock struct {
+	*fakeBlock
+	createsFirst bool
+}
+
+func (b *recordFirstBlock) EnsureResources(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, error) {
+	const server = "aws.ec2-instance"
+	named := contract.CreatedResource{Name: server, Type: server, Identity: map[string]string{"id": d.RecordedResources[server].Identity["id"]}}
+	if id := named.Identity["id"]; id != "" {
+		b.p.put(id, server, d.SubscriptionID)
+		b.created = map[string]contract.CreatedResource{server: named, "aws.ebs-volume": b.created["aws.ebs-volume"]}
+		return b.fakeBlock.EnsureResources(ctx, d)
+	}
+	held, err := b.p.ListTagged(ctx, d.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(held) > 0 && !b.createsFirst {
+		return nil, handler.Refuse("server-in-use", "a server stands that no record names")
+	}
+	named.Identity["id"] = b.newID(server)
+	if b.createsFirst {
+		b.p.put(named.Identity["id"], server, d.SubscriptionID)
+	}
+	return []contract.CreatedResource{named}, handler.WaitForSignal("the server is named, and the next subscribe creates it")
+}
+
 // racingBlock holds each of two callers until both have found nothing, and then lets each act on that, one after the other: each creates its own, or with refusesLoser the later one fails until it is asked again, or with renames both share what the earlier one made and are told identities of their own.
 type racingBlock struct {
 	*fakeBlock
@@ -1815,6 +1843,12 @@ func TestCheckBlock(t *testing.T) {
 			b.parts = hostParts()
 			in.Config.Resource = &forgetfulBlock{fakeBlock: b, removes: "eipalloc-0host"}
 		}), [][]string{{"second instance", `resource "eipalloc-0host"`, "removed"}}, true},
+		{"a block that has its server's id recorded before it creates the server passes, though it refuses a server no record names", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Resource = &recordFirstBlock{fakeBlock: b}
+		}), nil, true},
+		{"a block that creates its server before it has the id recorded fails, since a lost answer leaves two servers", host(func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Resource = &recordFirstBlock{fakeBlock: b, createsFirst: true}
+		}), [][]string{{`resource "aws.ec2-instance-2"`, "account for another of that type"}}, true},
 		{"a block that reports a required output only once the resource already stands fails, naming the output", host(func(b *fakeBlock, in *kittest.Block) {
 			in.Config.Observers["aws.ec2-instance"] = amendedObserver{inner: providerObserver{p: b.p}, amend: func(o *contract.Observation) {
 				if len(b.ensured) == 1 {
