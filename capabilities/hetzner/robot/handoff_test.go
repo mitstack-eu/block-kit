@@ -419,22 +419,20 @@ func TestRead_ReportsTheHardwareVLANAndLocationAndBootsTheServerBackIntoItsDiskW
 
 func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *testing.T) {
 	const standing = 42
-	for _, tc := range []struct{ name, writeErr string }{
-		{"the write succeeds", ""},
-		{"the write fails", "the image server at 10.0.1.3 gave no answer"},
+	for name, writeErr := range map[string]error{
+		"the write succeeds": nil,
+		"the write fails":    errors.New("the image server at 10.0.1.3 gave no answer"),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			h := newHandOff(t, "FSN1-DC14")
-			if tc.writeErr != "" {
-				h.rescue.writeErr = errors.New(tc.writeErr)
-			}
+			h.rescue.writeErr = writeErr
 
 			err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) {
 				return robot.HandOff{Standing: standing, Port: 8443, Pin: handOffPin}, nil
 			})
 
-			if !errors.Is(err, h.rescue.writeErr) {
-				t.Fatalf("Install = %v, want the rescue script's %q", err, tc.writeErr)
+			if !errors.Is(err, writeErr) {
+				t.Fatalf("Install = %v, want the rescue script's %v", err, writeErr)
 			}
 			if len(h.cloud.created) != 0 || !slices.Equal(h.cloud.addressed, []int64{standing}) {
 				t.Errorf("the Cloud created %v and was asked the address of %v, want no server created and the standing %d's address read", h.cloud.created, h.cloud.addressed, standing)
