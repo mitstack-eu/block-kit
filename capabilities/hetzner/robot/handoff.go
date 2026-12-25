@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 )
 
 // Locations are where a Robot server's vSwitch reaches a Cloud network.
@@ -242,9 +243,9 @@ func (j *install) run(ctx context.Context) error {
 }
 
 // cleanUp runs after every run, handed off or failed: it deletes the short-lived server and the rescue key, restores
-// the firewall and, once the rescue boot began, resets the server so it boots its disk.
+// the firewall and, once the rescue boot began, resets the server so it boots its disk, all only while the copy holds its claim.
 func (j *install) cleanUp(ctx context.Context, restore func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handOffCleanupTimeout)
+	ctx, cancel := claim.CleanUp(ctx, handOffCleanupTimeout)
 	defer cancel()
 	var errs []error
 	if j.serverID != 0 {
