@@ -15,6 +15,7 @@ package has [a page of its own](gitops.md).
 | `helpers/callhold` | Calls a service that refuses calls sent too fast, and must hold every call made with that API token or key pair until the pause ends |
 | `helpers/guardedhttp` | Is a capability operator that calls its vendor with an org's credential |
 | `helpers/events` | Reports progress during long work, or reads a platform route |
+| `helpers/claim` | Runs a clean-up that goes on after its call ended, as [Cleaning up after a call ended](#cleaning-up-after-a-call-ended) describes |
 | `helpers/reqcache` | Wants a read repeated within one request to cost one call, for a source of its own that cannot change under the request |
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
@@ -600,17 +601,45 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    was the third claim on it that lapsed, or when the job hands out a
    credential, which the stopped copy may have created already. Pass that
    context to every call your handler makes, since a call without it runs on.
-   A few clean-ups in the kit leave the context on purpose, so that a stopped
-   job leaves nothing half done. The one in `capabilities/hetzner/robot`, after
-   the installation of a dedicated server, may call the provider for ten more
-   minutes. With `hostexec.WithDetachedPoll`, the wait for a command that
-   already runs on a host goes on as long as that command's timeouts allow.
+   A few clean-ups in the kit leave the context on purpose, so that a failed
+   job leaves nothing half done. The clean-up of `robot.Helper` ends with the
+   claim all the same, as
+   [Cleaning up after a call ended](#cleaning-up-after-a-call-ended)
+   describes. The others do not yet. The one of `robot.Installer` may call the
+   provider for ten more minutes. With `hostexec.WithDetachedPoll`, the wait
+   for a command that already runs on a host goes on as long as that command's
+   timeouts allow.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
 
 A copy holds at most eight jobs, `sender.MaxJobs`, and asks for no other until
 it answers one.
+
+### Cleaning up after a call ended
+
+A call that fails because its context ended may still have to undo what it
+began, so its clean-up needs a context that goes on. A plain
+`context.WithoutCancel` goes on too long. Once the copy's claim on the job has
+ended, another copy may work on the same resources, and a late clean-up would
+delete what that copy uses. `claim.CleanUp` from `helpers/claim` gives a
+context that ends then:
+
+```go
+cleanUp, end := claim.CleanUp(ctx, 5*time.Minute)
+defer end()
+err := deleteServer(cleanUp, id)
+```
+
+`ctx` is the handler's context or one made from it, and `deleteServer` is the
+block's own. The clean-up goes on after `ctx` ended, for five minutes at most.
+It ends earlier when the copy stops the job, when the platform answers that
+the claim is gone, or when the handler's call limit passes. In a call the
+platform makes over HTTP there is no claim, so only the five minutes count.
+
+A clean-up that ended early leaves its resources standing. The platform hands
+the job out again, so the block has to find those resources in its next call
+and go on from there.
 
 ### What a copy sends while a job runs
 
@@ -5729,6 +5758,40 @@ the clean-up deletes only its own key and leaves that server's boot and
 firewall alone. When the account no longer holds the server, nothing is left
 to clean there. A `Begin` whose clean-up failed returns `Left` as its
 `Pending`, and `Finish` still returns what the step printed.
+
+A copy that loses its claim on the job in the middle of a step sends Robot and
+the Cloud nothing more, so that it never disturbs the copy that gets the job
+next. That clean-up is then left to the next call. `Begin` needs nothing from
+it. It deletes the old key, clears the old rescue activation, writes the
+target's firewall and starts the step again. The block first deletes the
+helper it lost track of. The same holds for a step that runs into its call
+limit.
+
+The list below says what the user finds until that next call. It comes from
+reading the kit's code and Hetzner's documentation. The tests show the calls
+the kit sends to a fake of Robot and the Cloud. No install on a real server was
+cut off to try it.
+
+- A server that was already reset stays in the rescue system, so what runs on
+  its disk is down. Hetzner's documentation says an activation counts for one
+  boot, so a reset by hand starts the disk again. A server that was not reset
+  yet runs on, and a restart within 60 minutes boots the rescue system.
+- The helper powers itself off after 20 minutes at most, and is not deleted.
+  Hetzner charges for it until it is.
+- The server's firewall keeps the rule of the step, which admits port 22 from
+  the helper's IPv4 address alone. The target's own rules and Hetzner's own
+  services are admitted beside it, as before the step. No other address
+  reaches the login. This lasts until the next call writes the firewall.
+- The rescue system takes a login with the step's one-time key, whose private
+  half exists only on the helper and in the start-up script the Cloud keeps
+  for it. Robot also names a root password for the rescue system, which the
+  kit neither reads nor keeps. Hetzner's documentation does not say whether
+  it works beside a key.
+- Once the helper is deleted, Hetzner may give its address to somebody else.
+  From then until Robot has applied the next firewall, that person could
+  reach the login, and would still need the key or the password. A clean-up
+  that runs to its end has the same short gap, since it deletes the helper
+  before it writes the firewall back.
 
 The helper holds the one-time key for at most 20 minutes, since it powers
 itself off then whatever its script does. The platform issues the mailbox's

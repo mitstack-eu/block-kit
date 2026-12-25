@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
 
@@ -116,7 +117,7 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 		c.renew(ctx, r)
 	}()
 
-	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j, handlerCall{limit: limit, secrets: secrets})
+	status, body := c.call(events.WithSink(claim.With(ctx), c.sink(r, cut)), h, j, handlerCall{limit: limit, secrets: secrets})
 	cancel(nil)
 	renewing.Wait()
 	if errors.Is(context.Cause(ctx), errOutOfTime) {
