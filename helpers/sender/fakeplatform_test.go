@@ -55,7 +55,7 @@ type fakePlatform struct {
 	// answeringAtOnce, when set, runs as a fetch or an enrolment is answered one of those statuses, before the copy reads the answer.
 	answeringAtOnce func()
 	refuse          map[string][]int
-	// renewHold, when set, holds each renewal until the test closes it, telling renewsHeld as one arrives.
+	// renewHold, when set, holds each renewal until the test sends on it or closes it, telling renewsHeld as one arrives.
 	renewHold, renewsHeld chan struct{}
 	moved                 string
 	held                  int
@@ -328,19 +328,43 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	return tm.fire
 }
 
+// fire takes a timer within half a second of d, since the time left to a deadline is measured on a clock that runs on.
 func (c *fakeClock) fire(t *testing.T, d time.Duration) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
 		case tm := <-c.asked:
-			if tm.d == d {
+			if (tm.d - d).Abs() < 500*time.Millisecond {
 				c.offset.Add(int64(d))
 				tm.fire <- c.Now()
 				return
 			}
 		case <-deadline:
 			t.Fatalf("no timer of %v was asked for within five seconds", d)
+		}
+	}
+}
+
+// awaitRenewed wakes the copy while the time stands still, until the claim's end it waits for shows that it has read the answer to its last renewal.
+func (c *fakeClock) awaitRenewed(t *testing.T) {
+	t.Helper()
+	const whole = sender.ClaimLifetime - 5*time.Second
+	var next fakeTimer
+	for deadline := time.After(5 * time.Second); ; {
+		select {
+		case tm := <-c.asked:
+			switch {
+			case tm.d == sender.RenewEvery:
+				next = tm
+			case tm.d < whole-sender.RenewEvery/2:
+				tm.fire <- c.Now()
+			case next.fire != nil && tm.d <= whole:
+				c.asked <- next
+				return
+			}
+		case <-deadline:
+			t.Fatalf("the copy waited for no claim's end %v away within five seconds", whole)
 		}
 	}
 }
