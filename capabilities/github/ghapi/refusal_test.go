@@ -19,6 +19,7 @@ const (
 	planAnswer    = `{"message":"` + planMessage + `","documentation_url":"https://docs.github.com/rest/repos/rules#create-a-repository-ruleset","status":"403"}`
 	nameTaken     = "name already exists on this account"
 	nameAnswer    = `{"message":"Repository creation failed.","errors":[{"resource":"Repository","code":"custom","field":"name","message":"` + nameTaken + `"}]}`
+	invalidAnswer = `{"message":"Validation Failed"}`
 	createRepos   = "/orgs/acme/repos"
 	rulesetRoute  = "POST /repos/acme/widget/rulesets"
 	secondaryRate = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
@@ -101,9 +102,27 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingOurs}, get(ours): {held(func(r map[string]any) { r["enforcement"] = "disabled" })},
 				"PUT " + ours: {{http.StatusForbidden, planAnswer}}},
 			call: ensure, want: "", err: errAny, refused: true, errHas: planMessage, requests: []string{get(widget), get(listed), get(ours), "PUT " + ours}},
-		{name: "a repository create refused as invalid fails at once with GitHub's message",
+		{name: "a repository create refused as invalid fails with GitHub's message",
+			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, invalidAnswer}}},
+			call:   ensure, want: "", err: errAny, refused: true, errHas: "Validation Failed", requests: []string{get(widget), post(createRepos), get(widget)}},
+		{name: "a repository another call created in the meantime is used as if found",
+			routes: map[string][]reply{get(widget): {notFound, {}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}, get(listed): {listingOurs}, get(ours): {held(nil)}},
+			call:   ensure, want: "acme/widget", requests: []string{get(widget), post(createRepos), get(widget), get(listed), get(ours)}},
+		{name: "a name GitHub calls taken for a repository that still reads missing stays retryable",
 			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}},
-			call:   ensure, want: "", err: errAny, refused: true, errHas: nameTaken, requests: []string{get(widget), post(createRepos)}},
+			call:   ensure, want: "", err: errAny, retryable: true, errHas: nameTaken, requests: []string{get(widget), post(createRepos), get(widget)}},
+		{name: "a taken name whose repository cannot be read stays retryable",
+			routes: map[string][]reply{get(widget): {notFound, {http.StatusBadGateway, "bad gateway"}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}},
+			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 502", requests: []string{get(widget), post(createRepos), get(widget)}},
+		{name: "a ruleset another call created in the meantime is used as if found",
+			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, listingOurs}, post(rulesets): {{http.StatusUnprocessableEntity, invalidAnswer}}, get(ours): {held(nil)}},
+			call:   ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(ours)}},
+		{name: "a ruleset create refused as invalid fails with GitHub's message",
+			routes: with(existing, post(rulesets), reply{http.StatusUnprocessableEntity, invalidAnswer}),
+			call:   ensure, want: "", err: errAny, refused: true, errHas: "Validation Failed", requests: []string{get(widget), get(listed), post(rulesets), get(listed)}},
+		{name: "a refused ruleset whose second listing fails stays retryable",
+			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, {http.StatusBadGateway, "bad gateway"}}, post(rulesets): {{http.StatusUnprocessableEntity, invalidAnswer}}},
+			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 502", requests: []string{get(widget), get(listed), post(rulesets), get(listed)}},
 		{name: "a repository create answered 429 stays retryable",
 			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusTooManyRequests, `{"message":"API rate limit exceeded"}`}}},
 			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 429", requests: []string{get(widget), post(createRepos)}},
