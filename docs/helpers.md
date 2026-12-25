@@ -3804,6 +3804,28 @@ branch or bypass list changed, and leaves a matching one alone. An empty
 `appID` fails with `ghapi.ErrNoAppID` before any request. An org owner can
 still delete the ruleset, and the next call restores it.
 
+Two calls for one repository can run at the same moment, and both can find it
+missing. When GitHub refuses to create the repository with a 422, the call
+reads the repository again, and carries on if it is there now. If GitHub calls
+the name taken but the repository still reads missing, the call fails with a
+plain error, after which the engine sends the request again. It is not a
+refusal, which the engine never sends again.
+
+The ruleset works the same way. The call first looks for a ruleset of the kit's
+name in GitHub's list, and creates one when there is none. When that create
+fails, the call lists the rulesets again, and carries on with a ruleset of that
+name that another call created. It lists up to four times, with waits of 1, 2
+and 4 seconds between, and stops earlier when the next wait would pass the
+call's deadline.
+
+- If no list shows the ruleset, the call fails with GitHub's answer to the
+  create. A create that GitHub refuses for good is therefore reported about
+  seven seconds later.
+- If a list fails, or the call ends during a wait, the call fails with that
+  error. Its message names GitHub's answer to the create too.
+- If GitHub turns the create away for a rate limit, the call returns that
+  answer at once, without another list.
+
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
 in that tree with `TreePaths`, which refuses a listing GitHub cut short because

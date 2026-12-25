@@ -258,7 +258,7 @@ func runAPICases(t *testing.T, cases []apiCase) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeGitHub{routes: tc.routes, headers: tc.headers}
-			c := serve(t, f)
+			c := pacedOn(serve(t, f), &fakeClock{now: time.Now()})
 
 			got, err := tc.call(c)
 
