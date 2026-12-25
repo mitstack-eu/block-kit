@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
+	"github.com/mitstack-eu/block-kit/observe"
 )
 
 const (
@@ -306,6 +308,40 @@ func TestCheck_RefusesADeploymentMissingASourceOrItsPathsOrARevision(t *testing.
 				t.Errorf("Check = %+v, %v; want pending with an error", out, err)
 			}
 		})
+	}
+}
+
+// limitless is a platform from before the limit: it answers every report, whatever number it is asked for.
+type limitless struct {
+	observe.NodeReportsAPI
+	limits []int
+}
+
+func (l *limitless) ClusterReports(ctx context.Context, d contract.Desired, cluster string) (observe.ClusterReports, error) {
+	return l.NewestClusterReports(ctx, d, cluster, 0)
+}
+
+func (l *limitless) NewestClusterReports(ctx context.Context, d contract.Desired, cluster string, limit int) (observe.ClusterReports, error) {
+	l.limits = append(l.limits, limit)
+	reports, err := l.NodeReports(ctx, d, cluster)
+	return observe.ClusterReports{Reports: reports}, err
+}
+
+func TestCheck_AsksThePlatformOnceForTheTwoNewestReportsAndJudgesTheNewestOfAllAPlatformWithoutTheLimitAnswers(t *testing.T) {
+	h := newHome(t)
+	h.report(h.own, state(dbObj, "Synced", "Degraded", "old"))
+	h.reports.Report(homeCluster, verbAt.Add(2*time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+	h.report(h.own, state(dbObj, "Synced", "Degraded", "old"))
+	d, platform := h.deployment(), &limitless{NodeReportsAPI: h.reports}
+	d.NodeReports = platform
+
+	out, err := gitops.Check(context.Background(), d, h.own)
+
+	if err != nil || out.Verdict != gitops.VerdictSucceeded {
+		t.Errorf("Check = %+v, %v; want %s from the report made last", out, err, gitops.VerdictSucceeded)
+	}
+	if !slices.Equal(platform.limits, []int{2}) {
+		t.Errorf("Check asked for the newest %v reports, 0 being every one; want the newest 2, once", platform.limits)
 	}
 }
 
