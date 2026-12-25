@@ -265,6 +265,22 @@ Each passes the same image gates as the block's own image, and none is ever
 pushed. The run fails when the input is no JSON list, or when it repeats a
 name or reuses the name of the block's own image.
 
+`test-shards` is optional and splits a Go block's tests across that many of
+the runners `runs-on` names. Set it, as `test-shards: 3`, when the tests run
+into Go's ten-minute limit on one runner. The default is `1`, and an
+OpenTofu-only block ignores it. One test always runs whole on one runner, so a
+single test over the limit still fails. The template's guide explains the split
+and how to choose the number, under
+[Splitting slow tests across runners](ci-template.md#splitting-slow-tests-across-runners).
+
+With one runner and a calling job named `block`, the check that builds and
+tests your block is `block / go / build and test`. With three it becomes
+`block / go / build and test 1` to `block / go / build and test 3`. The
+`secrets` check passes only when every Go check passed, so it fails when any of
+them fails, and nothing is published then. A branch rule that names
+`block / conformance`, `block / secrets` and `block / scripts` therefore needs
+no change when you change the number.
+
 `ecr-repository` names the repository in Amazon Elastic Container Registry
 (ECR), AWS's image registry, that receives the image, and `kit-ref` the
 block-kit tag the workflow builds blockverify and `blockprov` from. The scans

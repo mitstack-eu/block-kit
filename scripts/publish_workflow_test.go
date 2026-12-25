@@ -119,20 +119,19 @@ func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPasse
 	}
 }
 
+func keysUnder(all map[string]string, prefix string) string {
+	under := slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, prefix) })
+	return strings.ReplaceAll(strings.Join(under, " "), prefix, "")
+}
+
 // A Go block's build, tests, scans, image gates, push and signing are the Go template's at the release the caller names, which pushes only once every gate and every block-only check passed.
 func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
-	var with []string
-	for _, key := range slices.Sorted(maps.Keys(all)) {
-		if name, ok := strings.CutPrefix(key, "jobs.go.with."); ok {
-			with = append(with, name)
-		}
-	}
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
 		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' && " + offTestRuns + " }}"},
 		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, credential-runner, conformance, scripts]"},
 		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
-		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.Join(with, " "), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on"},
+		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", keysUnder(all, "jobs.go.with."), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on test-shards"},
 		{"the template builds the images the inputs job names and pushes to the registry of the publish role's account", fieldOf(all, "jobs.go.with.images") + " " + fieldOf(all, "jobs.go.with.registry"),
 			"${{ needs.template-inputs.outputs.images }} ${{ needs.template-inputs.outputs.registry }}"},
 		{"the template logs in to ECR with the publish role through the run's identity", fieldOf(all, "jobs.go.with.login") + " " + fieldOf(all, "jobs.go.with.aws-role") + " " + fieldOf(all, "jobs.go.with.aws-region"), "ecr ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }} ${{ inputs.aws-region }}"},
@@ -140,7 +139,8 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		{"the template pushes only on a push to main of a caller naming a registry, once the block-only checks passed", fieldOf(all, "jobs.go.with.push"),
 			"${{ inputs.ecr-repository != '' && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
 		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only && " + offTestRuns + " }} {}"},
-		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.type") + " " + fieldOf(all, "on.workflow_call.inputs.extra-images.default"), "false string '[]'"},
+		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + inputOf(all, "extra-images"), "false string '[]'"},
+		{"test-shards is optional, reaches the template and has the template's own type and default", fieldOf(all, "on.workflow_call.inputs.test-shards.required") + " " + fieldOf(all, "jobs.go.with.test-shards") + " " + inputOf(all, "test-shards"), "false ${{ inputs.test-shards }} " + inputOf(templateFields(t, "ci-go.yml"), "test-shards")},
 	})
 }
 
@@ -847,8 +847,8 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 	input := "on.workflow_call.inputs.credential-runs-on."
 	cases := []struct{ name, got, want string }{
 		{"credential-runs-on is optional and has no default, so a caller passing runs-on alone calls the workflow as before", fieldOf(all, input+"required") + " " + fieldOf(all, input+"default"), "false <absent>"},
-		{"the gate runs on every event but a test run, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + strings.Join(slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(k string) bool { return !strings.HasPrefix(k, "jobs."+gate+".permissions.") }), " ") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
-			"${{ " + offTestRuns + " }} jobs.credential-runner.permissions.contents read"},
+		{"the gate runs on every event but a test run, granted only the read its checkout needs", fieldOf(all, "jobs."+gate+".if") + " " + keysUnder(all, "jobs."+gate+".permissions.") + " " + fieldOf(all, "jobs."+gate+".permissions.contents"),
+			"${{ " + offTestRuns + " }} contents read"},
 		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not JSON fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
 			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
 		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},

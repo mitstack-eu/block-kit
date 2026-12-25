@@ -4,14 +4,19 @@ package landingtest_test
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -270,6 +275,108 @@ func TestFake_AnswersEveryCallWithGitHubsRateLimitUntilItsReset(t *testing.T) {
 	}
 }
 
+// The ids are git's own for each content, and the tree id is a fixed value, so a change to how the fake keeps them cannot change one.
+func TestFake_AnswersTheSameIDsHoweverOftenAFileIsReadOrChangedBack(t *testing.T) {
+	const host, empty, edited = "c70dc2dfaf07d9ed71d94a4895c3bdd145331a7a", "0967ef424bce6791893e9a57bb952f80fd536e93", "00519b2d65c4bc4698c4f394c86810deaad1acce"
+	const firstTree = "1b360ec83ca6b6937be59ee162c5f0d0920c76b9"
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n", "shop/compose.yaml": "{}\n", "blog/compose.yaml": "{}\n"})
+	first := map[string]string{"README.md": host, "shop/compose.yaml": empty, "blog/compose.yaml": empty}
+
+	for _, step := range []struct {
+		name, content string
+		want          map[string]string
+	}{
+		{"the first read", "{}\n", first},
+		{"a second read of the same files", "{}\n", first},
+		{"a read after one of two equal files changed", `{"image":"b"}` + "\n", map[string]string{"README.md": host, "shop/compose.yaml": edited, "blog/compose.yaml": empty}},
+		{"a read after that file changed back", "{}\n", first},
+	} {
+		f.Edit("shop/compose.yaml", step.content)
+
+		tree, listed, contents := readIDs(t, f)
+
+		if !maps.Equal(listed, step.want) || !maps.Equal(contents, step.want) {
+			t.Errorf("%s: the tree lists %v and the contents answer %v; want %v", step.name, listed, contents, step.want)
+		}
+		if same := maps.Equal(step.want, first); same != (tree == firstTree) {
+			t.Errorf("%s: the tree is %s; want %s only for the first files", step.name, tree, firstTree)
+		}
+	}
+}
+
+// Hashing a file copies it, so reads that allocate less than one copy of it between them hash nothing again.
+func TestFake_ReadingAnUnchangedCommitAndTreeHashesNoFileAgain(t *testing.T) {
+	const reads = 10
+	large := strings.Repeat("a report line\n", 1<<19)
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"report.json": large})
+	readCommitTree(t, f)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range reads {
+		readCommitTree(t, f)
+	}
+	runtime.ReadMemStats(&after)
+
+	if got := after.TotalAlloc - before.TotalAlloc; got >= uint64(len(large)) {
+		t.Errorf("%d reads of an unchanged commit and its tree allocated %d bytes; want less than the %d bytes of its one file", reads, got, len(large))
+	}
+}
+
+func TestFake_AnswersEachContentsOwnIDWhileMainChanges(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"VERSION": "0"})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			for range 25 {
+				var file struct{ SHA, Content string }
+				if _, err := readJSON(f, "/repos/"+repo+"/contents/VERSION?ref="+f.Head(), &file); err != nil {
+					t.Error(err)
+					return
+				}
+				content, err := base64.StdEncoding.DecodeString(file.Content)
+				if want := fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content))); err != nil || file.SHA != want {
+					t.Errorf("VERSION holding %q, %v, answers the id %s; want %s", content, err, file.SHA, want)
+				}
+			}
+		})
+	}
+
+	for n := range 100 {
+		f.Edit("VERSION", strconv.Itoa(n))
+	}
+	readers.Wait()
+}
+
+// readCommitTree reads no file's contents, so the allocation bound on an unchanged read covers the commit and its tree alone.
+func readCommitTree(t *testing.T, f *landingtest.Fake) (string, map[string]string) {
+	t.Helper()
+	var commit struct{ Tree struct{ SHA string } }
+	getJSON(t, f, "/repos/"+repo+"/git/commits/"+f.Head(), &commit)
+	var listing struct{ Tree []struct{ Path, SHA string } }
+	getJSON(t, f, "/repos/"+repo+"/git/trees/"+commit.Tree.SHA+"?recursive=1", &listing)
+	listed := map[string]string{}
+	for _, entry := range listing.Tree {
+		listed[entry.Path] = entry.SHA
+	}
+	return commit.Tree.SHA, listed
+}
+
+func readIDs(t *testing.T, f *landingtest.Fake) (tree string, listed, contents map[string]string) {
+	t.Helper()
+	tree, listed = readCommitTree(t, f)
+	contents = map[string]string{}
+	for path := range listed {
+		var file struct{ SHA string }
+		getJSON(t, f, "/repos/"+repo+"/contents/"+path+"?ref="+f.Head(), &file)
+		contents[path] = file.SHA
+	}
+	return tree, listed, contents
+}
+
 // goldenRunFields are the fields a reader decodes that every run of the upstream golden carries.
 func goldenRunFields(t *testing.T) []string {
 	t.Helper()
@@ -294,13 +401,22 @@ func goldenRunFields(t *testing.T) []string {
 
 func getJSON(t *testing.T, f *landingtest.Fake, path string, out any) int {
 	t.Helper()
+	status, err := readJSON(f, path, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+// readJSON is getJSON for a goroutine of a test, where Go allows no t.Fatal.
+func readJSON(f *landingtest.Fake, path string, out any) (int, error) {
 	resp, err := f.Client().Get(f.URL + path)
 	if err != nil {
-		t.Fatalf("GET %s: %v", path, err)
+		return 0, fmt.Errorf("GET %s: %w", path, err)
 	}
 	defer resp.Body.Close()
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		t.Fatalf("decoding GET %s: %v", path, err)
+		return 0, fmt.Errorf("decoding GET %s: %w", path, err)
 	}
-	return resp.StatusCode
+	return resp.StatusCode, nil
 }

@@ -167,6 +167,12 @@ on:
         required: false
         type: string
         default: '[]'
+      # How many runners a Go block's tests are split across, each one that
+      # runs-on names. More than one numbers the build job's checks.
+      test-shards:
+        required: false
+        type: number
+        default: 1
       # The runner of every job holding no credential, as a JSON list of
       # labels such as '["ubuntu-latest"]', with no default, so no caller
       # lands on a paid runner it never chose.
@@ -722,6 +728,7 @@ jobs:
       aws-region: ${{ inputs.aws-region }}
       push: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}
       refuse-fixable-exceptions: true
+      test-shards: ${{ inputs.test-shards }}
       runs-on: ${{ inputs.runs-on }}
       credential-runs-on: ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}
 
