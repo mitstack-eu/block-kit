@@ -139,31 +139,15 @@ func TestGitHubRepository_ResolvesAnEmptyIdentityBesideAContributionItCannotRead
 
 // listsWithoutMainFile lists topic repositories and trailer commits but reads no file on main, as a repository or commit observer's API may.
 type listsWithoutMainFile struct {
-	observe.GitHubRepositoryAPI
-	observe.GitHubCommitAPI
-	f *owned
-}
-
-func (w listsWithoutMainFile) RepositoriesWithTopic(ctx context.Context, d contract.Desired, topic string) ([]observe.GitHubRepositoryTopics, error) {
-	return w.f.RepositoriesWithTopic(ctx, d, topic)
-}
-func (w listsWithoutMainFile) Webhooks(ctx context.Context, d contract.Desired, repo string) ([]observe.GitHubWebhook, error) {
-	return w.f.Webhooks(ctx, d, repo)
-}
-func (w listsWithoutMainFile) ActionsSecretNames(ctx context.Context, d contract.Desired, repo string) ([]string, error) {
-	return w.f.ActionsSecretNames(ctx, d, repo)
-}
-func (w listsWithoutMainFile) ActionsVariableNames(ctx context.Context, d contract.Desired, repo string) ([]string, error) {
-	return w.f.ActionsVariableNames(ctx, d, repo)
-}
-func (w listsWithoutMainFile) Commits(ctx context.Context, d contract.Desired, repo string) ([]observe.GitHubCommitPaths, error) {
-	return w.f.Commits(ctx, d, repo)
+	*owned
+	// MainFile is a field so that it hides the method of owned.
+	MainFile struct{}
 }
 
 // The repository and commit observers resolve an empty identity while unsubscribing from listing alone, so an API that cannot read main keeps that.
 func TestGitHubRepositoryAndCommit_ResolveAnEmptyIdentityWithAnAPIThatReadsNoFile(t *testing.T) {
 	trailer := "\n\n" + observe.GitHubSubscriptionTrailer("sub-1")
-	api := listsWithoutMainFile{f: &owned{
+	api := listsWithoutMainFile{owned: &owned{
 		held:    map[string][]string{observe.GitHubSubscriptionTopic("sub-1"): {"acme/app"}},
 		commits: []observe.GitHubCommitPaths{{SHA: "new1", Message: "Add" + trailer}},
 	}}
