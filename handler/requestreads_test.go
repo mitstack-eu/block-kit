@@ -165,8 +165,8 @@ func TestValidate_ReadsEachFileOfACommitAndTheClusterReportsOnceHoweverOftenABlo
 			if status != http.StatusOK || resp.Error != "" {
 				t.Fatalf("validate answered %d (%s)", status, resp.Error)
 			}
-			if got, want := github.total(), 3*files+2; got != want {
-				t.Errorf("%d held and %d missing files, the commit and the head read five times in a validate that settles no verb made %d GitHub requests (%v), want %d: a held file once, a missing file's read and its revision check once, the commit once, the head once", files, files, got, github.routes, want)
+			if got, want := github.total(), 2*files+3; got != want {
+				t.Errorf("%d held and %d missing files, the commit and the head read five times in a validate that settles no verb made %d GitHub requests (%v), want %d: each file once, the missing files' revision check once, the commit once, the head once", files, files, got, github.routes, want)
 			}
 			if got := cluster.calls.Load(); got != 1 {
 				t.Errorf("the node reports were read %d times, want once", got)
