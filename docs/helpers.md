@@ -641,10 +641,11 @@ only the five minutes count.
 
 A clean-up that ended early leaves its resources standing, so the block has to
 find them in its next call and go on from there. That call comes when the
-platform puts the job back in line, or when somebody sends the request again,
-such as with Retry. Until then the resources stay. The platform does not put
-the job back after its third lapsed claim, after the first one of a job that
-hands out a credential, or after the call limit passed.
+platform puts the job back in line, or when the engine or a person, such as
+with Retry, sends the request again. Until then the resources stay. The
+platform does not put the job back after its third lapsed claim, after the
+first one of a job that hands out a credential, or after the call limit
+passed.
 
 ### What a copy sends while a job runs
 
