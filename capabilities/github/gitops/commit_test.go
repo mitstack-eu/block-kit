@@ -620,6 +620,8 @@ func TestTheLastChangesOfABlocksFilesAreReadFourAtATimeAndJudgedInOrder(t *testi
 		{"a cancelled search for a moved file asks for no further file", moved, nil, 4, " gitops: reading the last change of f0 at c9: context canceled"},
 		{"a read that panics does so where the caller can recover it", own, []lastChange{{of: 1, end: func() { panic("the read's own value") }}, {of: 0}, {of: 2}, {of: 3}}, 4, "no answer the read's own value"},
 		{"a read that ends its goroutine ends the caller's too", own, []lastChange{{of: 1, end: runtime.Goexit}, {of: 0}, {of: 2}, {of: 3}}, 4, "no answer"},
+		{"a panic reaches the caller though an earlier file's read failed", own, []lastChange{{of: 1, end: func() { panic("the read's own value") }}, {of: 0, err: errors.New("earlier")}, {of: 2}, {of: 3}}, 4, "no answer the read's own value"},
+		{"an ended goroutine ends the caller's though an earlier file moved", moved, []lastChange{{of: 1, end: runtime.Goexit}, {of: 0, last: "c7"}, {of: 0}, {of: 2}, {of: 2}, {of: 3}, {of: 3}}, 7, "no answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

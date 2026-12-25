@@ -393,7 +393,7 @@ func newLongHome(t *testing.T) longHome {
 	return h
 }
 
-// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy, and fails t when the call's count misses a request GitHub got.
+// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy, and fails t when the call's count differs from the requests GitHub got.
 func (h longHome) checkRunning(t *testing.T, revision string) (gitops.Outcome, error) {
 	t.Helper()
 	h.healthyAt(revision)
