@@ -233,6 +233,16 @@ is:
 - The report names no such Application, or carries no list of its objects, as
   a report cut to fit its size does.
 
+`Check` asks the platform for the two newest reports. It reads every report
+only when it got fewer than two, or when a report left out may have been made
+later than those two, as
+[`Newest` in observe.md](observe.md#a-cluster-that-has-sent-no-report)
+describes. For this, `Deployment.NodeReports` must implement
+`observe.NewestClusterReportsAPI`, as `observe.NodeReportsClient` does. Any
+other one is asked for every report. A type of your own that embeds
+`NodeReportsClient` to leave out some reports must leave them out in both its
+`NewestClusterReports` and its `ClusterReports`, since `Check` calls either.
+
 ### What each verdict means
 
 | What the counting report shows | Verdict | What `Detail` names |
