@@ -26,7 +26,7 @@ func newGitHubRepo(t *testing.T) (*gitops.GitHubRepository, *fakeGitHub) {
 	return &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, githubToken, srv.Client()), Repo: fakeRepo}, f
 }
 
-func landOn(t *testing.T, repo *gitops.GitHubRepository, parent string, changes map[string][]byte) string {
+func landOn(t *testing.T, repo gitops.Repository, parent string, changes map[string][]byte) string {
 	t.Helper()
 	rev, err := repo.Commit(context.Background(), parent, changes, "seed")
 	if err != nil {

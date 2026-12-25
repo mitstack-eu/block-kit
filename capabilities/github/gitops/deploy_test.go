@@ -224,10 +224,7 @@ func TestDeploy_SharedRepository(t *testing.T) {
 		repo := gitopstest.NewRepository()
 		argo := &argoAtHead{repo: repo}
 		first := deployBriefly(t, repo, argo, alphaDeploy())
-		sibling, err := repo.Commit(context.Background(), first.Revision, betaFiles(), "deploy app-beta")
-		if err != nil {
-			t.Fatal(err)
-		}
+		sibling := landOn(t, repo, first.Revision, betaFiles())
 
 		again := deployBriefly(t, repo, argo, alphaDeploy())
 
