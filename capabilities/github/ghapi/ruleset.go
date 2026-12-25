@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
 )
 
 // ErrNoAppID is returned by EnsureRepo given no GitHub App id, before it sends any request.
@@ -110,8 +112,8 @@ func ruleTypes(rules []rule) []string {
 	return types
 }
 
-// listAgainAfter holds the waits between the listings that follow a failed create, kept to seconds because a create GitHub refuses for good waits through them all before its message is reported.
-var listAgainAfter = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+// listAgainWaits is how many waits the listings after a failed create have between them, few because a create GitHub refuses for good waits through them all before its message is reported.
+const listAgainWaits = 3
 
 // ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, writes nothing when it matches, and takes a failed create for another call's success once a listing shows the ruleset.
 func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) error {
@@ -123,11 +125,11 @@ func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) er
 	}
 	if id == 0 {
 		status, failed := c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
-		if failed == nil || limitsRate(status, failed) {
+		if failed == nil || limitsRate(status, failed) || errors.Is(failed, contract.ErrReadOnly) {
 			return failed
 		}
 		if id, err = c.rulesetAfterFailedCreate(ctx, path); err != nil {
-			return err
+			return fmt.Errorf("%w; looked again because the ruleset's create failed: %v", err, failed)
 		}
 		if id == 0 {
 			return failed
@@ -153,15 +155,16 @@ func limitsRate(status int, err error) bool {
 // rulesetAfterFailedCreate lists until the main ruleset shows, and is 0 when no listing shows it or the next wait would pass ctx's deadline.
 func (c *Client) rulesetAfterFailedCreate(ctx context.Context, path string) (int64, error) {
 	pace := c.pace()
-	for _, wait := range listAgainAfter {
+	for n := range listAgainWaits {
 		if id, err := c.mainRulesetID(ctx, path); err != nil || id != 0 {
 			return id, err
 		}
+		wait := callhold.Grow(time.Second, 4*time.Second, n)
 		if deadline, ok := ctx.Deadline(); ok && deadline.Before(pace.now().Add(wait)) {
 			return 0, nil
 		}
 		if err := pace.sleep(ctx, wait); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("ghapi: waiting %v to list the rulesets again: %w", wait, err)
 		}
 	}
 	return c.mainRulesetID(ctx, path)
