@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 )
 
@@ -163,7 +165,54 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 			routes: map[string][]reply{"DELETE " + widget: {{http.StatusServiceUnavailable, "unavailable"}}},
 			call:   func(c *ghapi.Client) (any, error) { return nil, c.DeleteRepo(context.Background(), "acme", "widget") },
 			err:    errAny, retryable: true, errHas: "returned 503", requests: []string{"DELETE " + widget}},
+		{name: "a ruleset create answered 429 is returned at once",
+			routes: with(existing, post(rulesets), reply{http.StatusTooManyRequests, `{"message":"API rate limit exceeded"}`}),
+			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 429", requests: []string{get(widget), get(listed), post(rulesets)}},
+		{name: "a ruleset create the kit withholds from a read-only call is returned at once",
+			routes: with(existing, post(rulesets), empty500),
+			call: func(c *ghapi.Client) (any, error) {
+				return c.EnsureRepo(contract.WithReadOnly(context.Background()), "acme", "widget", appID)
+			},
+			want: "", err: contract.ErrReadOnly, requests: []string{get(widget), get(listed)}},
 	})
+}
+
+func TestEnsureRepo_KeepsGitHubsFirstAnswerWhenListingAgainFails(t *testing.T) {
+	ended := errors.New("the caller hung up")
+	badGateway := reply{http.StatusBadGateway, "bad gateway"}
+	for _, tc := range []struct {
+		name     string
+		listings []reply
+		sleep    error
+		errHas   string
+		waits    []time.Duration
+	}{
+		{"the ruleset never shows", []reply{listingNothing}, nil, "Validation Failed", []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}},
+		{"a listing fails", []reply{listingNothing, badGateway}, nil, "returned 502", nil},
+		{"the call ends during a wait", []reply{listingNothing}, ended, ended.Error(), []time.Duration{time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{routes: map[string][]reply{get(widget): {{}}, get(listed): tc.listings, post(rulesets): {{http.StatusUnprocessableEntity, invalidAnswer}}}}
+			c := serve(t, f)
+			var waits []time.Duration
+			c.Pace = ghapi.NewContentPace(time.Now, func(_ context.Context, d time.Duration) error {
+				waits = append(waits, d)
+				return tc.sleep
+			})
+
+			_, err := c.EnsureRepo(context.Background(), "acme", "widget", appID)
+
+			if err == nil || !strings.Contains(err.Error(), "Validation Failed") || !strings.Contains(err.Error(), tc.errHas) {
+				t.Errorf("error = %v, want it to say %q and GitHub's first answer", err, tc.errHas)
+			}
+			if final := len(waits) == 3; errors.As(err, new(*handler.Refused)) != final {
+				t.Errorf("error = %#v, want a refusal %v: only listings that all answer prove the ruleset missing", err, final)
+			}
+			if !slices.Equal(waits, tc.waits) {
+				t.Errorf("waits = %v, want %v", waits, tc.waits)
+			}
+		})
+	}
 }
 
 func TestWaitOn_KeepsARefusalAndAHoldsResetAndWaitsOnAnyOtherFailedRead(t *testing.T) {
