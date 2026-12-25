@@ -57,9 +57,7 @@ func newTestOperator(t *testing.T, r handler.Resource, observer handler.Observer
 		m(&cfg)
 	}
 	h, err := handler.New(cfg)
-	if err != nil {
-		t.Fatalf("handler.New: %v", err)
-	}
+	require(t, err == nil, "handler.New: %v", err)
 	at := time.Now()
 	if cfg.Now != nil {
 		at = cfg.Now()
@@ -71,9 +69,7 @@ func (o *testOperator) obo(subscriptionID, orgID, appID string) string {
 	o.t.Helper()
 	tok, err := webhook.MintOBO(o.signer.Private, o.signer.Kid,
 		webhook.OBOClaims{Audience: "test-block", OrgID: orgID, AppID: appID, SubscriptionID: subscriptionID}, time.Hour, o.at)
-	if err != nil {
-		o.t.Fatalf("minting an OBO token: %v", err)
-	}
+	require(o.t, err == nil, "minting an OBO token: %v", err)
 	return tok
 }
 
@@ -143,9 +139,7 @@ func resultOf(t *testing.T, msg map[string]any) (int, []byte) {
 	status, _ := msg["status"].(float64)
 	encoded, _ := msg["body"].(string)
 	body, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatalf("the result's body %q is not base64: %v", encoded, err)
-	}
+	require(t, err == nil, "the result's body %q is not base64: %v", encoded, err)
 	return int(status), body
 }
 
@@ -483,9 +477,7 @@ func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(string(body), "line one") {
 		t.Errorf("the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
 	}
-	if !hasDeadline || left <= 0 || left > sender.LogsDeadline {
-		t.Errorf("the logs handler ran with deadline set %v and %v left; want at most %v", hasDeadline, left, sender.LogsDeadline)
-	}
+	require(t, hasDeadline && left > 0 && left <= sender.LogsDeadline, "the logs handler ran with deadline set %v and %v left; want at most %v", hasDeadline, left, sender.LogsDeadline)
 }
 
 func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
@@ -508,9 +500,7 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 
 	platform.mu.Lock()
 	defer platform.mu.Unlock()
-	if platform.fetchedWhileFull {
-		t.Errorf("the copy fetched while it held %d unanswered jobs; want no fetch until it answers one", sender.MaxJobs)
-	}
+	require(t, !platform.fetchedWhileFull, "the copy fetched while it held %d unanswered jobs; want no fetch until it answers one", sender.MaxJobs)
 }
 
 func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAndItsRefusedResultSentAgain(t *testing.T) {
