@@ -602,8 +602,8 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    credential, which the stopped copy may have created already. Pass that
    context to every call your handler makes, since a call without it runs on.
    A few clean-ups in the kit leave the context on purpose, so that a failed
-   job leaves nothing half done. The clean-up of `robot.Helper` ends with the
-   claim all the same, as
+   job leaves nothing half done. The clean-up of `robot.Helper` still ends
+   with the claim, because it uses `claim.CleanUp`, which
    [Cleaning up after a call ended](#cleaning-up-after-a-call-ended)
    describes. The others do not yet. The one of `robot.Installer` may call the
    provider for ten more minutes. With `hostexec.WithDetachedPoll`, the wait
@@ -632,14 +632,19 @@ err := deleteServer(cleanUp, id)
 ```
 
 `ctx` is the handler's context or one made from it, and `deleteServer` is the
-block's own. The clean-up goes on after `ctx` ended, for five minutes at most.
-It ends earlier when the copy stops the job, when the platform answers that
-the claim is gone, or when the handler's call limit passes. In a call the
-platform makes over HTTP there is no claim, so only the five minutes count.
+block's own. When the block ends `ctx` itself, for example with a shorter time
+limit for one step, the clean-up goes on, for five minutes at most. When the
+whole job ends, the clean-up ends too. That happens when the copy stops the
+job, when the platform answers that the claim is gone, and when the handler's
+call limit passes. In a call the platform makes over HTTP there is no claim, so
+only the five minutes count.
 
-A clean-up that ended early leaves its resources standing. The platform hands
-the job out again, so the block has to find those resources in its next call
-and go on from there.
+A clean-up that ended early leaves its resources standing, so the block has to
+find them in its next call and go on from there. That call comes when the
+platform puts the job back in line, or when somebody sends the request again,
+such as with Retry. Until then the resources stay. The platform does not put
+the job back after its third lapsed claim, after the first one of a job that
+hands out a credential, or after the call limit passed.
 
 ### What a copy sends while a job runs
 
@@ -5761,11 +5766,21 @@ to clean there. A `Begin` whose clean-up failed returns `Left` as its
 
 A copy that loses its claim on the job in the middle of a step sends Robot and
 the Cloud nothing more, so that it never disturbs the copy that gets the job
-next. That clean-up is then left to the next call. `Begin` needs nothing from
-it. It deletes the old key, clears the old rescue activation, writes the
-target's firewall and starts the step again. The block first deletes the
-helper it lost track of. The same holds for a step that runs into its call
-limit.
+next. That clean-up is then left to the next call. The same holds for a step
+that runs into its call limit. What the next call does depends on where the
+step was cut off:
+
+- During `Begin`, the block has no `Pending` of the step. It first deletes the
+  helper that `Begin` left, which it finds by the labels it gave its helpers.
+  Then it calls `Begin` again, which needs nothing from the cut-off one.
+  `Begin` deletes the old key, clears the old rescue activation, writes the
+  target's firewall and starts the step again. If this `Begin` fails before its
+  own reset, a server that the first one had reset stays in the rescue system.
+  `Abandon` with `Prepared` and `Booted` set puts it back on its disk.
+- During the clean-up of `Finish` or `Abandon`, the block still has the
+  `Pending` it recorded, and calls `Abandon` with it. `Finish` has taken the
+  step's output out of the mailbox by then, and the copy sent no answer, so
+  that output is lost. A block that needs it begins the step again.
 
 The list below says what the user finds until that next call. It comes from
 reading the kit's code and Hetzner's documentation. The tests show the calls
@@ -5778,10 +5793,12 @@ cut off to try it.
   yet runs on, and a restart within 60 minutes boots the rescue system.
 - The helper powers itself off after 20 minutes at most, and is not deleted.
   Hetzner charges for it until it is.
-- The server's firewall keeps the rule of the step, which admits port 22 from
-  the helper's IPv4 address alone. The target's own rules and Hetzner's own
-  services are admitted beside it, as before the step. No other address
-  reaches the login. This lasts until the next call writes the firewall.
+- The server's firewall holds the target's rules, and Hetzner's own services
+  are admitted if the target admits them. A step cut off after its last write
+  also left a rule that admits port 22 from the helper's IPv4 address alone. It
+  stays until the next call writes the firewall. No other address reaches the
+  login if the target's own rules admit no port 22 and it filters IPv6. The
+  kit does not check either.
 - The rescue system takes a login with the step's one-time key, whose private
   half exists only on the helper and in the start-up script the Cloud keeps
   for it. Robot also names a root password for the rescue system, which the
