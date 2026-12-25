@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops"
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/calllog"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
@@ -392,13 +393,20 @@ func newLongHome(t *testing.T) longHome {
 	return h
 }
 
-// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy.
-func (h longHome) checkRunning(revision string) (gitops.Outcome, error) {
+// checkRunning is Check's answer for the block's own commit while Argo CD runs revision with each object Healthy, and fails t when the call's count differs from the requests GitHub got.
+func (h longHome) checkRunning(t *testing.T, revision string) (gitops.Outcome, error) {
+	t.Helper()
 	h.healthyAt(revision)
 	h.notify(revision, "Succeeded", "Healthy", "")
 	d := h.deployment()
 	d.Repository = h.github
-	return gitops.Check(reqcache.With(context.Background()), d, h.own)
+	ctx, before := calllog.Counting(reqcache.With(context.Background())), h.fake.received()
+	out, err := gitops.Check(ctx, d, h.own)
+	got := h.fake.received() - before
+	if line, _ := calllog.Counted(ctx, "validate"); !strings.HasSuffix(line, fmt.Sprintf("=%d", got)) {
+		t.Errorf("the call counts %q, while GitHub got %d requests", line, got)
+	}
+	return out, err
 }
 
 func TestCheck_OverALongGitHubHistory(t *testing.T) {
@@ -434,7 +442,7 @@ func TestCheck_OverALongGitHubHistory(t *testing.T) {
 			h := newLongHome(t)
 			running := tc.running(t, h)
 
-			out, err := h.checkRunning(running)
+			out, err := h.checkRunning(t, running)
 
 			if err != nil || out.Verdict != tc.want || out.Revision != h.own || !strings.Contains(out.Detail, h.named(tc.detail)) {
 				t.Errorf("Check(%s) with Argo CD at %s = %+v, %v; want %s naming %q", h.own, running, out, err, tc.want, h.named(tc.detail))
@@ -468,14 +476,14 @@ func TestCheck_ReadsGitHubAsOftenAt400CommitsAsAt200(t *testing.T) {
 	for _, distance := range []int{200, 400} {
 		h := newLongHome(t)
 		tip := h.fake.landSiblings(distance)
-		before := h.fake.requests
+		before := h.fake.received()
 
-		out, err := h.checkRunning(tip)
+		out, err := h.checkRunning(t, tip)
 
 		if err != nil || out.Verdict != gitops.VerdictSucceeded {
 			t.Errorf("Check %d commits behind = %+v, %v; want %s", distance, out, err, gitops.VerdictSucceeded)
 		}
-		reads[distance] = h.fake.requests - before
+		reads[distance] = h.fake.received() - before
 	}
 	t.Logf("requests to GitHub by distance: %v", reads)
 	if reads[200] != reads[400] {
@@ -489,7 +497,7 @@ func TestCheck_AFailedHistoryReadIsAnErrorAndNoVerdict(t *testing.T) {
 		tip := h.fake.landSiblings(1)
 		h.fake.failOn = request
 
-		out, err := h.checkRunning(tip)
+		out, err := h.checkRunning(t, tip)
 
 		if err == nil || out.Verdict != gitops.VerdictPending {
 			t.Errorf("Check with GitHub failing %s = %+v, %v; want an error and a pending verdict", request, out, err)

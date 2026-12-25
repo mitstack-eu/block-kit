@@ -98,6 +98,12 @@ func (f *fakeGitHub) head() string {
 	return f.tip
 }
 
+func (f *fakeGitHub) received() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
 func (f *fakeGitHub) refusals() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
