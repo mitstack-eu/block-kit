@@ -37,7 +37,7 @@ type running struct {
 	// answered is set once the handler has answered: the platform then refuses a late event of a job whose answer it took, so from there only the answer's own fate tells whether the claim is gone.
 	answered atomic.Bool
 	mu       sync.Mutex
-	renewed time.Time
+	renewed  time.Time
 }
 
 // renewedAt keeps the latest time, since renewals overlap and an earlier one may be answered last.

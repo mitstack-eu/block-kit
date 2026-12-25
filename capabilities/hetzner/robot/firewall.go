@@ -273,7 +273,7 @@ func (c *Client) OpenRescueWindow(ctx context.Context, number int64, installer n
 	window := rescueWindow(found, server.IP, installer)
 	restore = func(ctx context.Context) error { return c.WriteFirewall(ctx, number, found) }
 	if err := c.WriteFirewall(ctx, number, window); err != nil {
-		// A write Robot took may still apply, so the rules found go back even once ctx ended.
+		// A write Robot took may still apply, so the rules found go back even once ctx ended, unless the claim did.
 		rctx, cancel := claim.CleanUp(ctx, firewallSettleTimeout)
 		defer cancel()
 		return nil, errors.Join(fmt.Errorf("opening port 22 for the rescue session: %w", err), restore(rctx))

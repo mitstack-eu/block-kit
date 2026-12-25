@@ -636,11 +636,18 @@ block's own. When the block ends `ctx` itself, for example with a shorter time
 limit for one step, the clean-up goes on, for five minutes at most. When the
 copy loses the job, the clean-up ends too. That happens when the copy stops the
 job, when the platform answers that the claim is gone, when the handler's call
-limit passes, and when the platform does not take the handler's answer. Once
-the platform took the answer, no other copy gets that job. Work the handler
-left running, under a context from `context.WithoutCancel(ctx)`, then keeps its
-whole clean-up. In a call the platform makes over HTTP there is no claim, so
-only the five minutes count.
+limit passes, and when the platform refuses the handler's answer or has not
+taken it five seconds before the claim lapses. Once the platform took the
+answer, no other copy gets that job. The clean-up of work the handler left
+running then goes on, even though the platform refuses that work's later
+events. In a call the platform makes over HTTP there is no claim, so only the
+five minutes count.
+
+Work that a handler leaves running after its answer needs such a context for
+itself, not only for its clean-up. Under a plain
+`context.WithoutCancel(ctx)` it goes on when the copy lost the job. Start it
+under `claim.CleanUp(ctx, limit)` instead, with a limit long enough for the
+whole of it, and call the `end` it returns when the work is done.
 
 A clean-up that ended early leaves its resources standing, so the block has to
 find them in its next call and go on from there. That call comes when the
@@ -5507,9 +5514,15 @@ supplies, creates it on the vSwitch. Whether the hand-off succeeds or fails,
 the install deletes the short-lived server and the rescue key, restores the
 firewall and resets the server into its disk.
 
-A copy that loses its claim on the job in the middle of an install sends Robot
-and the Cloud nothing more, since another copy may already work on the same
-server. It leaves what stood at that moment:
+An install takes longer than a subscribe waits, so a block runs it in the
+background. Give it the context of
+[`claim.CleanUp(ctx, limit)`](#cleaning-up-after-a-call-ended), where `ctx` is
+the handler's context and `limit` is longer than an install. A copy that loses
+its claim on the job in the middle of such an install sends Robot and the Cloud
+nothing more, since another copy may already work on the same server. Under a
+plain `context.WithoutCancel(ctx)` the install itself would go on, and only its
+clean-up would end with the claim. A copy that lost its claim leaves what stood
+at that moment:
 
 - The dedicated server may still run the rescue system, with SSH open to the
   installer's address. The next `Install` call deletes the old rescue key,
