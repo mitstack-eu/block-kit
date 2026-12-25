@@ -25,6 +25,8 @@ const (
 	secondaryRate = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
 )
 
+var empty500 = reply{status: http.StatusInternalServerError}
+
 func TestAnswerError(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -91,10 +93,10 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 	}
 	existing := map[string][]reply{get(widget): {{}}, get(listed): {listingNothing}}
 	runAPICases(t, []apiCase{
-		{name: "a ruleset create refused for the plan fails at once with GitHub's message",
+		{name: "a ruleset create refused for the plan fails with GitHub's message once the listings show none",
 			routes: with(newRepo, post(rulesets), reply{http.StatusForbidden, planAnswer}),
 			call:   ensure, want: "", err: errAny, refused: true, errHas: planMessage,
-			requests: []string{get(widget), post(createRepos), get(listed), post(rulesets)}},
+			requests: createFails(get(widget), post(createRepos), get(listed))},
 		{name: "a rulesets listing refused for the plan fails at once with GitHub's message",
 			routes: with(existing, get(listed), reply{http.StatusForbidden, planAnswer}),
 			call:   ensure, want: "", err: errAny, refused: true, errHas: planMessage, requests: []string{get(widget), get(listed)}},
@@ -108,18 +110,37 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 		{name: "a repository another call created in the meantime is used as if found",
 			routes: map[string][]reply{get(widget): {notFound, {}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}, get(listed): {listingOurs}, get(ours): {held(nil)}},
 			call:   ensure, want: "acme/widget", requests: []string{get(widget), post(createRepos), get(widget), get(listed), get(ours)}},
-		{name: "a name GitHub calls taken for a repository that still reads missing stays retryable",
-			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}},
+		{name: "a name GitHub calls taken for a repository that still reads missing stays retryable without carrying the token",
+			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, `{"message":"` + nameTaken + ` for {auth}"}`}}},
 			call:   ensure, want: "", err: errAny, retryable: true, errHas: nameTaken, requests: []string{get(widget), post(createRepos), get(widget)}},
 		{name: "a taken name whose repository cannot be read stays retryable",
 			routes: map[string][]reply{get(widget): {notFound, {http.StatusBadGateway, "bad gateway"}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}},
 			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 502", requests: []string{get(widget), post(createRepos), get(widget)}},
-		{name: "a ruleset another call created in the meantime is used as if found",
+		{name: "a ruleset another call created in the meantime is used as if found after a 422",
 			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, listingOurs}, post(rulesets): {{http.StatusUnprocessableEntity, invalidAnswer}}, get(ours): {held(nil)}},
 			call:   ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(ours)}},
-		{name: "a ruleset create refused as invalid fails with GitHub's message",
+		{name: "a ruleset another call created in the meantime is used as if found after the empty 500 GitHub sends",
+			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, listingOurs}, post(rulesets): {empty500}, get(ours): {held(nil)}},
+			call:   ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(ours)}},
+		{name: "a ruleset another call created shows in a later listing and is used",
+			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, listingNothing, listingNothing, listingOurs}, post(rulesets): {empty500}, get(ours): {held(nil)}},
+			call:   ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(listed), get(listed), get(ours)}},
+		{name: "a ruleset another call created with other rules is repaired",
+			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, listingOurs}, post(rulesets): {empty500},
+				get(ours): {held(func(r map[string]any) { r["enforcement"] = "disabled" })}, "PUT " + ours: {{}}},
+			call: ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(ours), "PUT " + ours}, check: sent("PUT "+ours, appID)},
+		{name: "a ruleset create refused as invalid fails with GitHub's message once the listings show none",
 			routes: with(existing, post(rulesets), reply{http.StatusUnprocessableEntity, invalidAnswer}),
-			call:   ensure, want: "", err: errAny, refused: true, errHas: "Validation Failed", requests: []string{get(widget), get(listed), post(rulesets), get(listed)}},
+			call:   ensure, want: "", err: errAny, refused: true, errHas: "Validation Failed", requests: createFails(get(widget), get(listed))},
+		{name: "a failed ruleset create whose next wait would pass the call's deadline fails with GitHub's answer",
+			routes: with(existing, post(rulesets), empty500),
+			call: func(c *ghapi.Client) (any, error) {
+				clock := &fakeClock{now: time.Now().Add(time.Hour)}
+				ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(2*time.Second))
+				defer cancel()
+				return pacedOn(c, clock).EnsureRepo(ctx, "acme", "widget", appID)
+			},
+			want: "", err: errAny, retryable: true, errHas: "returned 500", requests: []string{get(widget), get(listed), post(rulesets), get(listed), get(listed)}},
 		{name: "a refused ruleset whose second listing fails stays retryable",
 			routes: map[string][]reply{get(widget): {{}}, get(listed): {listingNothing, {http.StatusBadGateway, "bad gateway"}}, post(rulesets): {{http.StatusUnprocessableEntity, invalidAnswer}}},
 			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 502", requests: []string{get(widget), get(listed), post(rulesets), get(listed)}},
@@ -131,10 +152,10 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 			headers: map[string]http.Header{post(rulesets): {"X-Ratelimit-Remaining": {"0"}}},
 			call:    ensure, want: "", err: errAny, retryable: true, errHas: "returned 403",
 			requests: []string{get(widget), post(createRepos), get(listed), post(rulesets)}},
-		{name: "a ruleset create answered 502 after the repository exists is retried, never refused",
-			routes: with(newRepo, post(rulesets), reply{http.StatusBadGateway, "bad gateway"}),
-			call:   ensure, want: "", err: errAny, retryable: true, errHas: "returned 502",
-			requests: []string{get(widget), post(createRepos), get(listed), post(rulesets)}},
+		{name: "a ruleset create answered 500 whose ruleset never shows is retried, never refused",
+			routes: with(newRepo, post(rulesets), empty500),
+			call:   ensure, want: "", err: errAny, retryable: true, errHas: "POST /repos/acme/widget/rulesets returned 500",
+			requests: createFails(get(widget), post(createRepos), get(listed))},
 		{name: "a re-run once the cause is fixed reuses the repository and adds the ruleset",
 			routes: with(existing, post(rulesets), reply{http.StatusCreated, `{"id":42}`}),
 			call:   ensure, want: "acme/widget", requests: []string{get(widget), get(listed), post(rulesets)}, check: sent(post(rulesets), appID)},
