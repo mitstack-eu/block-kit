@@ -456,12 +456,13 @@ When no commit up to the revision changed the paths, `CommitManifests` and
 To find the block's own commit, or a later one that changed its files, the kit
 asks for the last changes of four files at a time. It waits for all four answers
 and then judges them in the order of the paths, so the verdict and the path it
-names are the same whichever answer arrives first. A removal asks about one file
-at a time. Once the files judged
-so far decide the result, or one of their reads has failed, the kit asks about
-no further file. A `History` of your own must take several `LastChange` calls at
-once. Within one call to the kit, all of them have ended before it calls
-`Holds`.
+names are the same whichever answer arrives first. Once the files judged so far
+decide the result, or one of their reads has failed, the kit asks about no
+further file. A removal that commits nothing also asks whether any commit ever
+changed its files, one file at a time.
+
+A `History` of your own must take several `LastChange` calls at once. Within one
+call to the kit, all of them have ended before it calls `Holds`.
 
 ### A repository with no `History`
 
