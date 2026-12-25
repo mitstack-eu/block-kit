@@ -513,8 +513,9 @@ func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 	}
 }
 
-func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSentAgain(t *testing.T) {
+func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAndItsRefusedResultSentAgain(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
+	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
 	platform.refuse, platform.retryAfter = map[string][]int{"result": {http.StatusServiceUnavailable, http.StatusTooManyRequests}}, "7"
 	held := newHeldResource()
 	op := newTestOperator(t, held, held.FakeResource)
@@ -523,43 +524,83 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsAndItsRefusedResultSent
 
 	startSender(t, op.h, cfg)
 	await(t, held.started, 1, "jobs reached the operator")
-	var renewals []map[string]any
-	for range 4 {
+	for range 2 {
 		clock.fire(t, sender.RenewEvery)
-		renewals = append(renewals, platform.nextMessage("renew"))
+		await(t, platform.renewsHeld, 1, "renewals reached the platform while none was answered")
+	}
+	close(platform.renewHold)
+	clock.awaitRenewed(t)
+	for range 2 {
+		clock.fire(t, sender.RenewEvery)
+	}
+	for i := range 4 {
+		if r := platform.nextMessage("renew"); r["job"] != "job_1" || r["claim"] != 1.0 {
+			t.Errorf("renewal %d was %v; want job_1 under claim 1", i+1, r)
+		}
 	}
 	held.release <- struct{}{}
 	clock.fire(t, sender.FirstBackOff)
 	clock.fire(t, 7*time.Second)
 	result := platform.nextMessage("result")
 
-	for i, r := range renewals {
-		if r["job"] != "job_1" || r["claim"] != 1.0 {
-			t.Errorf("renewal %d was %v; want job_1 under claim 1", i+1, r)
-		}
-	}
 	require(t, result["job"] == "job_1", "the long job's result was %v; want job_1's, sent again after its refusal", result)
 }
 
-func TestRun_AJobWhoseClaimLapsesOrIsAnswered409IsStopped(t *testing.T) {
-	for name, renewals := range map[string][]int{"no renewal taken for a minute": {503, 503, 503}, "a renewal answered 409": {409}} {
-		t.Run(name, func(t *testing.T) {
-			platform := newFakePlatform(t, "code-1")
-			platform.refuse = map[string][]int{"renew": renewals}
-			held := newHeldResource()
-			op := newTestOperator(t, held, held.FakeResource)
-			cfg, clock := platform.clockedConfig(t, "code-1")
-			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+func TestRun_AJobWhoseRenewalIsAnswered409IsStopped(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	platform.refuse = map[string][]int{"renew": {http.StatusConflict}}
+	held := newHeldResource()
+	op := newTestOperator(t, held, held.FakeResource)
+	cfg, clock := platform.clockedConfig(t, "code-1")
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
-			startSender(t, op.h, cfg)
-			await(t, held.started, 1, "jobs reached the operator")
-			for range renewals {
-				clock.fire(t, sender.RenewEvery)
-			}
+	startSender(t, op.h, cfg)
+	await(t, held.started, 1, "jobs reached the operator")
+	clock.fire(t, sender.RenewEvery)
 
-			require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
-		})
-	}
+	require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
+}
+
+func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingProviderCallAndSendsNoResult(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
+	proceed, called, cut := make(chan struct{}), make(chan struct{}, 1), make(chan struct{}, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		called <- struct{}{}
+		<-r.Context().Done()
+		cut <- struct{}{}
+	}))
+	t.Cleanup(provider.Close)
+	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+	cfg, clock := platform.clockedConfig(t, "code-1")
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+
+	startSender(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Mitstack-Idempotency-Key") == "idem-2" {
+			return
+		}
+		<-proceed
+		_ = events.EmitProgress(r.Context(), "calling the provider")
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, provider.URL, nil)
+		_, _ = http.DefaultClient.Do(req)
+	}), cfg)
+	clock.fire(t, sender.RenewEvery)
+	await(t, platform.renewsHeld, 1, "renewals reached the platform")
+	clock.offset.Add(int64(2 * time.Second))
+	close(proceed)
+	await(t, called, 1, "calls reached the provider")
+	clock.offset.Add(int64(5 * time.Second))
+	platform.renewHold <- struct{}{}
+	platform.nextMessage("renew")
+	clock.fire(t, sender.RenewEvery)
+	await(t, platform.renewsHeld, 1, "renewals reached the platform")
+	// The event sent at 22 seconds counts, not the renewal sent at 20 and answered at 27, so at 47 the copy has 30 left to 77.
+	clock.fire(t, 30*time.Second)
+	await(t, cut, 1, "provider calls were cut off")
+
+	platform.place(op.job("job_2", op.body(map[string]any{"subscriptionId": "sub-2", "idempotencyKey": "idem-2"})))
+	result := platform.nextMessage("result")
+	require(t, result["job"] == "job_2", "the copy sent %v; want no result for the job it stopped, which the platform hands on", result)
 }
 
 func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(t *testing.T) {
@@ -708,34 +749,6 @@ func TestRun_AFetchAnswered403EndsTheRunWithErrReleaseNotAdmittedAndLogsWhy(t *t
 	fetches := len(platform.requests("/v1/agent/fetch"))
 	require(t, errors.Is(err, sender.ErrReleaseNotAdmitted) && fetches == 1, "Run = %v after %d fetches; want ErrReleaseNotAdmitted after the one fetch", err, fetches)
 	require(t, logged.has("release", "verified"), "the copy logged %q; want a line saying the platform refuses its release as not verified", logged.all())
-}
-
-func TestRun_ARenewalThePlatformIsSlowToTakeDelaysNotTheNextOneTwentySecondsLater(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
-	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
-	held := newHeldResource()
-	op := newTestOperator(t, held, held.FakeResource)
-	cfg, clock := platform.clockedConfig(t, "code-1")
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
-	renewalArrives := func(which string) {
-		t.Helper()
-		select {
-		case <-platform.renewsHeld:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("the %s renewal did not reach the platform within five seconds", which)
-		}
-	}
-
-	startSender(t, op.h, cfg)
-	await(t, held.started, 1, "jobs reached the operator")
-	clock.fire(t, sender.RenewEvery)
-	renewalArrives("first")
-	clock.fire(t, sender.RenewEvery)
-	renewalArrives("second, sent while the first was still held,")
-	close(platform.renewHold)
-	held.release <- struct{}{}
-
-	require(t, platform.nextMessage("result")["job"] == "job_1", "the result was not job_1's")
 }
 
 func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimitAndItsSlotTakesTheNextJob(t *testing.T) {
