@@ -32,8 +32,8 @@ type job struct {
 // running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.
 type running struct {
 	job
-	cancel  context.CancelCauseFunc
-	mu      sync.Mutex
+	lose    context.CancelCauseFunc
+	mu     sync.Mutex
 	renewed time.Time
 }
 
@@ -93,9 +93,12 @@ func (c *copyClient) fetch(ctx context.Context) (*job, error) {
 
 // serve runs j through the operator's handler, renewing its claim until it answers; a copy stopping lets the claim lapse, which returns j to its line.
 func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
-	ctx, cancel := context.WithCancelCause(runCtx)
+	// Taking the job's answer ends ctx but not held, since no other copy gets that job, so work the handler left running may still clean up.
+	held, lose := context.WithCancelCause(context.WithoutCancel(runCtx))
+	defer context.AfterFunc(runCtx, func() { lose(context.Cause(runCtx)) })()
+	ctx, cancel := context.WithCancelCause(claim.With(held))
 	defer cancel(nil)
-	r := &running{job: j, cancel: cancel, renewed: c.cfg.Clock.Now()}
+	r := &running{job: j, lose: lose, renewed: c.cfg.Clock.Now()}
 	req, err := contract.DecodeRequest(j.Body)
 	var secrets []string
 	cut := func(msg *contract.Message) { events.CutWhole(msg) }
@@ -117,7 +120,7 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 		c.renew(ctx, r)
 	}()
 
-	status, body := c.call(events.WithSink(claim.With(ctx), c.sink(r, cut)), h, j, handlerCall{limit: limit, secrets: secrets})
+	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, r, handlerCall{limit: limit, secrets: secrets})
 	cancel(nil)
 	renewing.Wait()
 	if errors.Is(context.Cause(ctx), errOutOfTime) {
@@ -135,7 +138,7 @@ type handlerCall struct {
 }
 
 // call answers what the handler answers within its limit, 504 once the limit passes, since the platform stops waiting then, and 500 for a handler that panics, as net/http's server answers one.
-func (c *copyClient) call(ctx context.Context, h http.Handler, j job, opts handlerCall) (int, []byte) {
+func (c *copyClient) call(ctx context.Context, h http.Handler, j *running, opts handlerCall) (int, []byte) {
 	ctx, cancel := context.WithTimeoutCause(ctx, opts.limit, errPastLimit)
 	defer cancel()
 	path := "/hook"
@@ -166,20 +169,22 @@ func (c *copyClient) call(ctx context.Context, h http.Handler, j job, opts handl
 	select {
 	case rec := <-answered:
 		if errors.Is(context.Cause(ctx), errPastLimit) {
-			return pastLimit(opts.limit)
+			return j.pastLimit(opts.limit)
 		}
 		return rec.status, rec.body.Bytes()
 	case <-c.cfg.Clock.After(opts.limit):
 		close(late)
 		c.cfg.Logf("sender: job %s: its handler did not answer within %v, so this copy answers 504 and leaves it running", j.Job, opts.limit)
-		return pastLimit(opts.limit)
+		return j.pastLimit(opts.limit)
 	}
 }
 
 // errPastLimit ends a handler's context at its call limit, so an answer it gives as that context ends is still answered 504.
 var errPastLimit = errors.New("the call limit passed")
 
-func pastLimit(limit time.Duration) (int, []byte) {
+// pastLimit gives up the claim too, since the platform may send the same call again.
+func (r *running) pastLimit(limit time.Duration) (int, []byte) {
+	r.lose(errPastLimit)
 	body, _ := json.Marshal(contract.Response{Error: fmt.Sprintf("the operator did not answer within %v", limit)})
 	return http.StatusGatewayTimeout, body
 }
@@ -246,7 +251,7 @@ func (c *copyClient) renew(ctx context.Context, r *running) {
 		left := c.claimLeft(r) - stopBefore
 		if left <= 0 {
 			c.cfg.Logf("sender: job %s: no message renewed its claim for %v, so this copy stops it before the platform hands it to another", r.Job, ClaimLifetime-stopBefore)
-			r.cancel(errOutOfTime)
+			r.lose(errOutOfTime)
 			return
 		}
 		select {
@@ -288,7 +293,7 @@ func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
 		return nil
 	case a.status == http.StatusConflict:
 		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
-		r.cancel(errClaimGone)
+		r.lose(errClaimGone)
 		return errClaimGone
 	case a.status == http.StatusTooManyRequests:
 		return busy{retryAfter: a.retryAfter, detail: fmt.Sprintf("%v: %s", errRetry, describe(a.status, a.raw, nil))}
@@ -322,6 +327,7 @@ func (c *copyClient) sendResult(ctx context.Context, r *running, status int, bod
 		}
 		if !errors.Is(err, errRetry) || c.claimLeft(r) <= 0 {
 			c.cfg.Logf("sender: job %s: its result was not sent: %v", r.Job, err)
+			r.lose(err)
 			return
 		}
 		c.cfg.Logf("sender: job %s: sending its result: %v", r.Job, err)
