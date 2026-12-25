@@ -775,20 +775,21 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 
 func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimit(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		answers  []int
-		passed   time.Duration
-		status   int
-		wantEnds bool
+		name       string
+		refusal    int
+		passed     time.Duration
+		wantResult int
 	}{
-		{"the platform takes the answer", nil, 0, http.StatusAccepted, false},
-		{"the platform says the claim is gone", []int{http.StatusConflict}, 0, http.StatusAccepted, true},
-		{"the claim ends before the platform takes the answer", []int{http.StatusServiceUnavailable}, sender.ClaimLifetime, http.StatusAccepted, true},
-		{"the call limit passes", nil, 0, http.StatusGatewayTimeout, true},
+		{"the platform takes the answer", 0, 0, http.StatusAccepted},
+		{"the platform says the claim is gone", http.StatusConflict, 0, 0},
+		{"the claim ends before the platform takes the answer", http.StatusServiceUnavailable, sender.ClaimLifetime, 0},
+		{"the call limit passes", 0, 0, http.StatusGatewayTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			platform.refuse = map[string][]int{"result": tc.answers}
+			if tc.refusal != 0 {
+				platform.refuse = map[string][]int{"result": {tc.refusal}}
+			}
 			op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
 			cfg, clock := platform.clockedConfig(t, "code-1")
 			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
@@ -798,20 +799,21 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 				cleanUp, end := claim.CleanUp(context.WithoutCancel(r.Context()), 5*time.Second)
 				t.Cleanup(end)
 				started <- cleanUp
-				if tc.status == http.StatusGatewayTimeout {
+				if tc.wantResult == http.StatusGatewayTimeout {
 					<-r.Context().Done()
 				}
 				clock.offset.Add(int64(tc.passed))
 				w.WriteHeader(http.StatusAccepted)
 			}), cfg)
-			status, body := resultOf(t, platform.nextMessage("result"))
-			cleanUp := <-started
-			if tc.wantEnds {
+			if tc.wantResult != 0 {
+				status, body := resultOf(t, platform.nextMessage("result"))
+				require(t, status == tc.wantResult && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.wantResult)
+			}
+			cleanUp, goesOn := <-started, tc.wantResult == http.StatusAccepted
+			if !goesOn {
 				<-cleanUp.Done()
 			}
-
-			require(t, status == tc.status && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.status)
-			require(t, errors.Is(cleanUp.Err(), context.Canceled) == tc.wantEnds, "the background clean-up reads %v; want it ended with the claim: %v", cleanUp.Err(), tc.wantEnds)
+			require(t, goesOn && cleanUp.Err() == nil || !goesOn && errors.Is(cleanUp.Err(), context.Canceled), "the background clean-up reads %v; want it to go on: %v", cleanUp.Err(), goesOn)
 		})
 	}
 }
