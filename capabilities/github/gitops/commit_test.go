@@ -545,7 +545,7 @@ func (d droppedHistory) LastChange(ctx context.Context, revision, path string) (
 	return d.GitHubRepository.LastChange(ctx, revision, path)
 }
 
-// lastChange is the answer to one read of file of's last change, or end run in its place.
+// lastChange is what the test sends the open read of paths[of]: an answer, or end for the read to run instead.
 type lastChange struct {
 	of   int
 	last string
