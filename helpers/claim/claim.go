@@ -1,4 +1,4 @@
-// Package claim, an optional helper tied to no provider, ends a clean-up that outlives its call once this copy of the operator no longer holds the job.
+// Package claim, an optional helper tied to no provider, ends a clean-up that outlives its call once this copy no longer holds the job, which it learns from the context given to With: that one must end as soon as the claim does.
 package claim
 
 import (
@@ -8,12 +8,11 @@ import (
 
 type claimKey struct{}
 
-// With returns ctx for the handler of a job, where ctx itself ends as soon as this copy no longer holds that job.
 func With(ctx context.Context) context.Context {
 	return context.WithValue(ctx, claimKey{}, ctx)
 }
 
-// CleanUp returns a context for a clean-up that goes on after ctx ended, for limit at most, and ends with the claim With recorded, since another copy may then work on the same resources.
+// CleanUp returns a context for a clean-up that goes on after ctx ended, for limit at most, and ends with the claim With recorded, since another copy may then work on the same resources; after a claim already gone it starts ended, so not even its first call goes out.
 func CleanUp(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	cleanUp, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	claim, held := ctx.Value(claimKey{}).(context.Context)
@@ -21,7 +20,6 @@ func CleanUp(ctx context.Context, limit time.Duration) (context.Context, context
 		return cleanUp, cancel
 	}
 	if claim.Err() != nil {
-		// AfterFunc alone would end it only a moment after the clean-up's first call.
 		cancel()
 	}
 	stop := context.AfterFunc(claim, cancel)
