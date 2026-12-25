@@ -5041,7 +5041,9 @@ this rule.
 
 `capabilities/hetzner/cloud/cloudtest` holds a fake of the API's servers,
 firewalls and primary IPs for your block's tests. `cloudtest.New(t, token)`
-returns a `Fake` that keeps state and refuses what Hetzner refuses. `Fake.Drop`
+returns a `Fake` that keeps state and refuses what Hetzner refuses. That
+includes a second server, firewall or primary IP under a name the project
+already holds, which it answers with 409 `uniqueness_error`. `Fake.Drop`
 deletes a server behind your block's back, so a test can watch the next
 `EnsureResources` bring it back on the same address. `cloud.NewAt(fake.URL(),
 token)` points the client at the fake. Set `Fake.Hook`, a

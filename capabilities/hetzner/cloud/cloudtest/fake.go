@@ -275,10 +275,27 @@ func (f *Fake) remove(kind string, id int64) {
 	}
 }
 
+// nameTaken leaves SSH keys out, since Hetzner's API reference asks for a name of its own from every other kind here and not from them.
+func (f *Fake) nameTaken(kind string, name any) bool {
+	if kind == SSHKeys || name == nil {
+		return false
+	}
+	for _, held := range f.kinds[kind] {
+		if held["name"] == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Fake) create(w http.ResponseWriter, kind string, body map[string]any) {
 	labels, _ := body["labels"].(map[string]any)
 	if labels == nil {
 		labels = map[string]any{}
+	}
+	if f.nameTaken(kind, body["name"]) {
+		Refuse(w, http.StatusConflict, "uniqueness_error", fmt.Sprintf("the project already holds a %s named %q", singular[kind], body["name"]))
+		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	switch kind {
