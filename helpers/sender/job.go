@@ -33,7 +33,7 @@ type job struct {
 type running struct {
 	job
 	lose    context.CancelCauseFunc
-	mu     sync.Mutex
+	mu      sync.Mutex
 	renewed time.Time
 }
 
