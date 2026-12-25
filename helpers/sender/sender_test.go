@@ -21,6 +21,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/sender"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
@@ -554,7 +555,7 @@ func TestRun_AJobWhoseRenewalIsAnswered409IsStopped(t *testing.T) {
 func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingProviderCallAndSendsNoResult(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
-	proceed, called, cut := make(chan struct{}), make(chan struct{}, 1), make(chan struct{}, 1)
+	proceed, called, cut, cleaning := make(chan struct{}), make(chan struct{}, 1), make(chan struct{}, 1), make(chan error, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called <- struct{}{}
 		<-r.Context().Done()
@@ -573,6 +574,9 @@ func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingPr
 		_ = events.EmitProgress(r.Context(), "calling the provider")
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, provider.URL, nil)
 		_, _ = http.DefaultClient.Do(req)
+		cleanUp, end := claim.CleanUp(r.Context(), time.Minute)
+		defer end()
+		cleaning <- cleanUp.Err()
 	}), cfg)
 	clock.fire(t, sender.RenewEvery)
 	await(t, platform.renewsHeld, 1, "renewals reached the platform")
@@ -587,6 +591,7 @@ func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingPr
 	// The event sent at 22 seconds counts, not the renewal sent at 20 and answered at 27, so at 47 the copy has 30 left to 77.
 	clock.fire(t, 30*time.Second)
 	await(t, cut, 1, "provider calls were cut off")
+	require(t, <-cleaning != nil, "the handler's clean-up may still call the provider; want it ended with the claim")
 
 	platform.place(op.job("job_2", op.body(map[string]any{"subscriptionId": "sub-2", "idempotencyKey": "idem-2"})))
 	result := platform.nextMessage("result")
