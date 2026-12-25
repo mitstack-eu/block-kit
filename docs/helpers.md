@@ -596,11 +596,14 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    message the platform took, or after the job arrived when the platform has
    taken none yet. The handler's context ends then, which cuts off a provider
    call that carries it, and the copy sends no result. The platform then puts
-   the job back in line, or fails it where running it again is not safe. Pass
-   that context to every call your handler makes, since a call without it runs
-   on. A few clean-ups in the kit leave the context on purpose, so that a
-   stopped job leaves nothing half done. The longest follows the installation
-   of a dedicated server, and it may call the provider for ten more minutes.
+   the job back in line for another copy. It fails the job instead when this
+   was the third claim on it that ended this way, or when the job hands out a
+   credential, which the stopped copy may have created already. Pass that
+   context to every call your handler makes, since a call without it runs on.
+   A few clean-ups in the kit leave the context on purpose, so that a stopped
+   job leaves nothing half done. The one after the installation of a dedicated
+   server may call the provider for ten more minutes. A command sent with
+   `hostexec.WithDetachedPoll` is waited for as long as its timeouts allow.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.

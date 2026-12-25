@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -32,11 +31,9 @@ type job struct {
 // running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.
 type running struct {
 	job
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 	mu      sync.Mutex
 	renewed time.Time
-	// lapsing marks a job this copy stopped before its claim ended, whose result would be a cancelled handler's.
-	lapsing atomic.Bool
 }
 
 // renewedAt keeps the latest time, since renewals overlap and an earlier one may be answered last.
@@ -95,8 +92,8 @@ func (c *copyClient) fetch(ctx context.Context) (*job, error) {
 
 // serve runs j through the operator's handler, renewing its claim until it answers; a copy stopping lets the claim lapse, which returns j to its line.
 func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
-	ctx, cancel := context.WithCancel(runCtx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(runCtx)
+	defer cancel(nil)
 	r := &running{job: j, cancel: cancel, renewed: c.cfg.Clock.Now()}
 	req, err := contract.DecodeRequest(j.Body)
 	var secrets []string
@@ -120,9 +117,9 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 	}()
 
 	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j, handlerCall{limit: limit, secrets: secrets})
-	cancel()
+	cancel(nil)
 	renewing.Wait()
-	if r.lapsing.Load() {
+	if errors.Is(context.Cause(ctx), errOutOfTime) {
 		return
 	}
 	c.sendResult(runCtx, r, status, cutResult(body, secrets))
@@ -248,8 +245,7 @@ func (c *copyClient) renew(ctx context.Context, r *running) {
 		left := c.claimLeft(r) - stopBefore
 		if left <= 0 {
 			c.cfg.Logf("sender: job %s: no message renewed its claim for %v, so this copy stops it before the platform hands it to another", r.Job, ClaimLifetime-stopBefore)
-			r.lapsing.Store(true)
-			r.cancel()
+			r.cancel(errOutOfTime)
 			return
 		}
 		select {
@@ -262,6 +258,9 @@ func (c *copyClient) renew(ctx context.Context, r *running) {
 		}
 	}
 }
+
+// errOutOfTime ends a job stopBefore its claim does, so what its cut-off handler answers is no result; a handler that answered first ended the job's context already, and its result is sent.
+var errOutOfTime = errors.New("no message renewed the job's claim in time")
 
 func (c *copyClient) renewOnce(ctx context.Context, r *running, body []byte) {
 	if err := c.send(ctx, r, body); err != nil && ctx.Err() == nil {
@@ -288,7 +287,7 @@ func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
 		return nil
 	case a.status == http.StatusConflict:
 		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
-		r.cancel()
+		r.cancel(errClaimGone)
 		return errClaimGone
 	case a.status == http.StatusTooManyRequests:
 		return busy{retryAfter: a.retryAfter, detail: fmt.Sprintf("%v: %s", errRetry, describe(a.status, a.raw, nil))}
