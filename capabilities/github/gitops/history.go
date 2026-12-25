@@ -223,6 +223,8 @@ func sideBySide[T any](paths []string, read func(path string) (T, error)) iter.S
 				if !a.returned {
 					runtime.Goexit()
 				}
+			}
+			for _, a := range answers {
 				if !yield(a.got, a.err) {
 					return
 				}
