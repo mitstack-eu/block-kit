@@ -14,7 +14,7 @@ const filesAtOnce = 4
 
 // History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads by the number of the block's files and none by the distance.
 type History interface {
-	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several LastChange calls at once, all of which end before the kit calls Holds.
+	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several LastChange calls at once, all of which end before the same call to the kit asks Holds.
 	LastChange(ctx context.Context, revision, path string) (string, error)
 
 	// Holds reads whether revision is commit or a later one, false when the repository does not know revision.
