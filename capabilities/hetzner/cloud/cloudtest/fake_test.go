@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -124,6 +125,27 @@ func TestByID_Answers400ToAnIDThatIsNotANumber(t *testing.T) {
 
 			if status != http.StatusBadRequest || code != "invalid_input" || len(rec.failures()) != 0 {
 				t.Errorf("%s %s = %d %q, failing the test %d times; want 400 invalid_input, as Hetzner answers, without failing the test", method, path, status, code, len(rec.failures()))
+			}
+		})
+	}
+}
+
+func TestCreate_Answers409ToANameTheProjectHoldsUntilItIsDropped(t *testing.T) {
+	for _, kind := range []string{cloudtest.Servers, cloudtest.Firewalls, cloudtest.PrimaryIPs} {
+		t.Run(kind, func(t *testing.T) {
+			f, rec := newRecordedFake(t)
+			create := func(name string) string {
+				status, code := call(t, f, http.MethodPost, "/"+kind, fmt.Sprintf(`{"name": %q, "location": "place-a"}`, name))
+				return strings.TrimSpace(fmt.Sprintf("%d %s", status, code))
+			}
+
+			got := []string{create("name-a"), create("name-a"), create("name-b")}
+			held := f.Held("")[kind]
+			f.Drop(kind, slices.Min(held))
+			got = append(got, create("name-a"))
+
+			if want := []string{"201", "409 uniqueness_error", "201", "201"}; !slices.Equal(got, want) || len(held) != 2 || len(rec.failures()) != 0 {
+				t.Errorf("creating name-a twice, name-b, and name-a after its first was dropped answered %q with %d held before the drop, failing the test %d times; want %q with 2 held, as Hetzner answers, without failing the test", got, len(held), len(rec.failures()), want)
 			}
 		})
 	}
