@@ -25,6 +25,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 )
 
 const (
@@ -483,21 +484,37 @@ func TestOpenRescueWindow_AdmitsSSHOnlyFromTheInstallerAndRestoreBringsBackTheRu
 	}
 }
 
-func TestOpenRescueWindow_RestoresTheRulesWhenTheWindowNeverReadsApplied(t *testing.T) {
-	f, c := newFake(t)
-	worker := robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()}
-	if err := c.WriteFirewall(context.Background(), number, worker); err != nil {
-		t.Fatal(err)
-	}
-	f.SettleReads = 100
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
+func TestOpenRescueWindow_AWindowThatNeverReadsAppliedIsTakenBackOnlyWhileItsCopyHoldsTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		claim      time.Duration
+		wantWrites int
+	}{
+		{"the claim holds", time.Hour, 2},
+		// Robot reads the window in process a hundred times, a millisecond apart, so the restore still waits when the claim ends.
+		{"the claim ends during the restore", 40 * time.Millisecond, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t)
+			worker := robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()}
+			if err := c.WriteFirewall(context.Background(), number, worker); err != nil {
+				t.Fatal(err)
+			}
+			f.SettleReads = 100
+			before := len(f.Writes())
+			job, lose := context.WithTimeout(context.Background(), tc.claim)
+			defer lose()
+			ctx, cancel := context.WithTimeout(claim.With(job), 20*time.Millisecond)
+			defer cancel()
 
-	if _, err := c.OpenRescueWindow(ctx, number, netip.MustParseAddr("203.0.113.9")); err == nil {
-		t.Fatal("OpenRescueWindow succeeded on a window Robot never read applied")
-	}
-	if got := f.Firewall(number); !slices.Equal(got.Input, worker.Input) {
-		t.Errorf("after the failed window the input rules read %v, want the worker's %v", got.Input, worker.Input)
+			if _, err := c.OpenRescueWindow(ctx, number, netip.MustParseAddr("203.0.113.9")); err == nil {
+				t.Fatal("OpenRescueWindow succeeded on a window Robot never read applied")
+			}
+			back := slices.Equal(f.Firewall(number).Input, worker.Input)
+			if writes := f.Writes()[before:]; len(writes) != tc.wantWrites || back != (tc.wantWrites == 2) {
+				t.Errorf("the failed window wrote %+v and the worker's rules are back: %v, want %d writes", writes, back, tc.wantWrites)
+			}
+		})
 	}
 }
 

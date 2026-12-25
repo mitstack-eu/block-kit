@@ -14,6 +14,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 )
 
 const (
@@ -29,6 +30,7 @@ type fakeCloud struct {
 	created   []robot.ShortLivedServer
 	addressed []int64
 	deleted   []int64
+	onDelete  func()
 }
 
 func (c *fakeCloud) CreateServer(_ context.Context, s robot.ShortLivedServer) (int64, error) {
@@ -41,7 +43,13 @@ func (c *fakeCloud) ServerAddress(_ context.Context, id int64) (netip.Addr, erro
 	return shortLivedAddress, nil
 }
 
-func (c *fakeCloud) DeleteServer(_ context.Context, id int64) error {
+func (c *fakeCloud) DeleteServer(ctx context.Context, id int64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if c.onDelete != nil {
+		c.onDelete()
+	}
 	c.deleted = append(c.deleted, id)
 	return nil
 }
@@ -53,6 +61,7 @@ type fakeRescue struct {
 	failOutput        string
 	runs              [][]string
 	closed            bool
+	onWrite           func()
 }
 
 func (r *fakeRescue) Run(_ context.Context, args ...string) (string, error) {
@@ -62,6 +71,9 @@ func (r *fakeRescue) Run(_ context.Context, args ...string) (string, error) {
 	}
 	if args[0] == "read" {
 		return r.failOutput, r.readErr
+	}
+	if r.onWrite != nil {
+		r.onWrite()
 	}
 	return r.failOutput, r.writeErr
 }
@@ -113,9 +125,10 @@ func (h *handOffHarness) handOff(hw robot.Hardware, vlan int, location string) (
 	}, nil
 }
 
+// install runs under the claim its copy holds to the end.
 func (h *handOffHarness) install(t *testing.T) error {
 	t.Helper()
-	return h.installer.Install(context.Background(), h.target, h.handOff)
+	return h.installer.Install(claim.With(context.Background()), h.target, h.handOff)
 }
 
 func ruleNames(rules []robot.Rule) []string {
@@ -202,16 +215,52 @@ func TestInstall_SendsNoSecretOverTheRescueSession(t *testing.T) {
 	}
 }
 
-func TestInstall_RefusesALocationOutsideTheThreeAndChangesNothing(t *testing.T) {
+func TestInstallAndRead_RefuseALocationOutsideTheThreeAndChangeNothing(t *testing.T) {
 	h := newHandOff(t, "ASH-DC1")
+	_, readErr := h.installer.Read(context.Background(), h.target)
 
-	err := h.install(t)
-
-	if refusedClass(err) != "location-unsupported" || !strings.Contains(err.Error(), "fsn1, nbg1 or hel1") {
-		t.Fatalf("Install = %v, want the location-unsupported refusal naming fsn1, nbg1 or hel1", err)
+	for _, err := range []error{h.install(t), readErr} {
+		if refusedClass(err) != "location-unsupported" || !strings.Contains(err.Error(), "fsn1, nbg1 or hel1") {
+			t.Fatalf("Install and Read = %v, want the location-unsupported refusal naming fsn1, nbg1 or hel1", err)
+		}
 	}
 	if writes := h.robot.Writes(); len(writes) != 0 || len(h.cloud.created) != 0 || len(h.dialed) != 0 {
-		t.Errorf("the refused install wrote %v to Robot, created %v and dialled %v, want nothing", writes, h.cloud.created, h.dialed)
+		t.Errorf("the refused calls wrote %v to Robot, created %v and dialled %v, want nothing", writes, h.cloud.created, h.dialed)
+	}
+}
+
+func TestInstall_ACopyThatLosesItsClaimSendsNothingMoreAndTheNextCopyCompletesTheInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		when        func(h *handOffHarness, lost func())
+		wantDeleted []int64
+	}{
+		{"while the disk is written", func(h *handOffHarness, lost func()) { h.rescue.onWrite = lost }, nil},
+		{"during its clean-up", func(h *handOffHarness, lost func()) { h.cloud.onDelete = lost }, []int64{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandOff(t, "FSN1-DC14")
+			job, lose := context.WithCancel(context.Background())
+			writes := 0
+			tc.when(h, func() { writes = len(h.robot.Writes()); lose() })
+
+			err := h.installer.Install(claim.With(job), h.target, h.handOff)
+
+			if late := h.robot.Writes()[writes:]; !errors.Is(err, context.Canceled) || writes == 0 || len(late) != 0 {
+				t.Errorf("Install answered %v and wrote %+v to Robot after its claim ended, want the ended claim and no write", err, late)
+			}
+			if !slices.Equal(h.cloud.deleted, tc.wantDeleted) || len(h.robot.Keys()) != 1 {
+				t.Errorf("the Cloud deleted %v and the keys %v stand, want %v deleted and the one key left", h.cloud.deleted, h.robot.Keys(), tc.wantDeleted)
+			}
+			h.rescue.onWrite, h.cloud.onDelete = nil, nil
+			if err := h.install(t); err != nil {
+				t.Fatalf("the next copy's Install: %v", err)
+			}
+			if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) || h.cloud.deleted[len(h.cloud.deleted)-1] != 2 {
+				t.Errorf("the next copy left the firewall %v and deleted %v, want the target's %v and its own server 2 deleted", got, h.cloud.deleted, want)
+			}
+			assertCleanedUp(t, h)
+		})
 	}
 }
 
@@ -353,19 +402,24 @@ func TestInstall_ReadsTheHardwareTheRescueSystemReports(t *testing.T) {
 	}
 }
 
-func TestInstall_ReturnsTheCallersRefusalAndCreatesNoServer(t *testing.T) {
-	h := newHandOff(t, "FSN1-DC14")
-	notUEFI := errors.New("the server did not boot by UEFI")
+func TestInstall_ReturnsTheHandOffsRefusalAndDeletesOnlyTheStandingServerItNames(t *testing.T) {
+	for _, tc := range []struct {
+		offer       robot.HandOff
+		wantDeleted []int64
+	}{{robot.HandOff{}, nil}, {robot.HandOff{Standing: 42}, []int64{42}}} {
+		h := newHandOff(t, "FSN1-DC14")
+		refused := errors.New("the server is not the one the image was rendered for")
 
-	err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) { return robot.HandOff{}, notUEFI })
+		err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) { return tc.offer, refused })
 
-	if !errors.Is(err, notUEFI) {
-		t.Fatalf("Install = %v, want the caller's refusal", err)
+		if !errors.Is(err, refused) {
+			t.Fatalf("Install = %v, want the hand-off's refusal", err)
+		}
+		if len(h.cloud.created) != 0 || !slices.Equal(h.cloud.deleted, tc.wantDeleted) || len(h.rescue.runs) != 1 {
+			t.Errorf("the Cloud created %v and deleted %v and the session ran %q, want none created, %v deleted and only the read run", h.cloud.created, h.cloud.deleted, h.rescue.runs, tc.wantDeleted)
+		}
+		assertCleanedUp(t, h)
 	}
-	if len(h.cloud.created) != 0 {
-		t.Errorf("the Cloud created %v, want nothing", h.cloud.created)
-	}
-	assertCleanedUp(t, h)
 }
 
 func TestRead_ReportsTheHardwareVLANAndLocationAndBootsTheServerBackIntoItsDiskWithNoWrite(t *testing.T) {
@@ -390,19 +444,6 @@ func TestRead_ReportsTheHardwareVLANAndLocationAndBootsTheServerBackIntoItsDiskW
 		t.Errorf("the firewall after the read holds %v, want the target's %v", got, want)
 	}
 	assertCleanedUp(t, h)
-}
-
-func TestRead_RefusesALocationOutsideTheThreeAndChangesNothing(t *testing.T) {
-	h := newHandOff(t, "ASH-DC1")
-
-	_, err := h.installer.Read(context.Background(), h.target)
-
-	if refusedClass(err) != "location-unsupported" {
-		t.Fatalf("Read = %v, want the location-unsupported refusal", err)
-	}
-	if writes := h.robot.Writes(); len(writes) != 0 || len(h.dialed) != 0 {
-		t.Errorf("the refused read wrote %v to Robot and dialled %v, want nothing", writes, h.dialed)
-	}
 }
 
 func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *testing.T) {
@@ -440,23 +481,6 @@ func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *tes
 			assertCleanedUp(t, h)
 		})
 	}
-}
-
-func TestInstall_DeletesTheStandingServerAHandOffNamesBesideItsError(t *testing.T) {
-	h := newHandOff(t, "FSN1-DC14")
-	refused := errors.New("the card the server read is not the one the image was rendered for")
-
-	err := h.installer.Install(context.Background(), h.target, func(robot.Hardware, int, string) (robot.HandOff, error) {
-		return robot.HandOff{Standing: 42}, refused
-	})
-
-	if !errors.Is(err, refused) {
-		t.Fatalf("Install = %v, want the hand-off's error", err)
-	}
-	if !slices.Equal(h.cloud.deleted, []int64{42}) || len(h.rescue.runs) != 1 {
-		t.Errorf("the Cloud deleted %v and the session ran %q, want the standing server 42 deleted and only the read run", h.cloud.deleted, h.rescue.runs)
-	}
-	assertCleanedUp(t, h)
 }
 
 func TestInstall_RefusesANilHandOffBeforeAnyRobotCall(t *testing.T) {
