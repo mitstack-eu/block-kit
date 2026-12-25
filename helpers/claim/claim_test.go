@@ -10,17 +10,20 @@ import (
 
 func TestCleanUp_GoesOnAfterItsCallEndedAndStopsWhenTheClaimDoes(t *testing.T) {
 	job, lose := context.WithCancel(context.Background())
-	call, endCall := context.WithCancel(claim.With(job))
+	type key struct{}
+	call, endCall := context.WithCancel(context.WithValue(claim.With(job), key{}, "the call's"))
 
 	cleanUp, cancel := claim.CleanUp(call, time.Hour)
 	defer cancel()
 	endCall()
 
-	if err := cleanUp.Err(); err != nil {
-		t.Fatalf("the clean-up ended with its call (%v), want it to go on while the claim holds", err)
+	if err := context.Cause(cleanUp); err != nil || cleanUp.Err() != nil || cleanUp.Value(key{}) != "the call's" {
+		t.Fatalf("the clean-up reads ended (%v) and the value %v, want it to go on with the call's values while the claim holds", err, cleanUp.Value(key{}))
 	}
 	lose()
-	<-cleanUp.Done()
+	if cleanUp.Err() == nil {
+		t.Error("the clean-up still runs as the claim has ended, want no moment in which it may start another call")
+	}
 	late, cancelLate := claim.CleanUp(call, time.Hour)
 	defer cancelLate()
 	if late.Err() == nil {
