@@ -5780,8 +5780,8 @@ step was cut off:
   `Abandon` with `Prepared` and `Booted` set puts it back on its disk.
 - During the clean-up of `Finish` or `Abandon`, the block still has the
   `Pending` it recorded, and calls `Abandon` with it. `Finish` has taken the
-  step's output out of the mailbox by then, and the copy sent no answer, so
-  that output is lost. A block that needs it begins the step again.
+  step's output out of the mailbox by then, and no answer of the copy carried
+  it, so that output is lost. A block that needs it begins the step again.
 
 The list below says what the user finds until that next call. It comes from
 reading the kit's code and Hetzner's documentation. The tests show the calls
@@ -5796,10 +5796,11 @@ cut off to try it.
   Hetzner charges for it until it is.
 - The server's firewall holds the target's rules, and Hetzner's own services
   are admitted if the target admits them. A step cut off after its last write
-  also left a rule that admits port 22 from the helper's IPv4 address alone. It
-  stays until the next call writes the firewall. No other address reaches the
-  login if the target's own rules admit no port 22 and it filters IPv6. The
-  kit does not check either.
+  also left a rule that admits port 22 from the helper's IPv4 address alone,
+  and admits Hetzner's own services whatever the target says. Both stay until
+  the next call writes the firewall. Apart from those services, no other
+  address reaches the login if the target's own rules admit no port 22 and it
+  filters IPv6. The kit does not check either.
 - The rescue system takes a login with the step's one-time key, whose private
   half exists only on the helper and in the start-up script the Cloud keeps
   for it. Robot also names a root password for the rescue system, which the
