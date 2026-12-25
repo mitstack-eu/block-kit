@@ -18,7 +18,7 @@ const (
 	MaxJobs = 8
 	// RenewEvery leaves a second renewal to keep a job's claim when the first after an accepted message fails.
 	RenewEvery = 20 * time.Second
-	// ClaimLifetime is how long the platform holds a claim unrenewed, which no answer of its names, so how long a result is worth sending again.
+	// ClaimLifetime is how long the platform holds a claim unrenewed, kept here because no answer of the platform names it, and so also how long a result is worth sending again.
 	ClaimLifetime  = 60 * time.Second
 	LogsDeadline   = 10 * time.Second
 	TokenLifetime  = 10 * time.Minute

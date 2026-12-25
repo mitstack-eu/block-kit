@@ -259,7 +259,7 @@ func (c *copyClient) renew(ctx context.Context, r *running) {
 	}
 }
 
-// errOutOfTime ends a job stopBefore its claim does, so what its cut-off handler answers is no result; a handler that answered first ended the job's context already, and its result is sent.
+// errOutOfTime ends a job stopBefore its claim does, so what its cut-off handler answers is no result; an answer serve took first has ended the job's context already, and its result is sent.
 var errOutOfTime = errors.New("no message renewed the job's claim in time")
 
 func (c *copyClient) renewOnce(ctx context.Context, r *running, body []byte) {
