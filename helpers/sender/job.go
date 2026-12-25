@@ -15,6 +15,9 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
 
+// stopBefore is what a stopped job gets to end the call it has open before another copy may start the job.
+const stopBefore = 5 * time.Second
+
 // job is one job a fetch hands out, signed by the platform as the webhook delivers it.
 type job struct {
 	Job            string `json:"job"`
@@ -26,15 +29,29 @@ type job struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-// running is a job this copy serves; any message the platform accepts about it renews its claim, so accepted marks when the claim was last renewed.
+// running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.
 type running struct {
 	job
-	cancel   context.CancelFunc
-	accepted atomic.Int64
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	renewed time.Time
+	// lapsing marks a job this copy stopped before its claim ended, whose result would be a cancelled handler's.
+	lapsing atomic.Bool
 }
 
-func (c *copyClient) claimHeld(r *running) bool {
-	return c.cfg.Clock.Now().Before(time.Unix(0, r.accepted.Load()).Add(ClaimLifetime))
+// renewedAt keeps the latest time, since renewals overlap and an earlier one may be answered last.
+func (r *running) renewedAt(sent time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sent.After(r.renewed) {
+		r.renewed = sent
+	}
+}
+
+func (c *copyClient) claimLeft(r *running) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.renewed.Add(ClaimLifetime).Sub(c.cfg.Clock.Now())
 }
 
 // fetch carries nothing but the copy's token, so the platform alone decides which line the copy reaches; it answers nil when the hold ends empty.
@@ -80,8 +97,7 @@ func (c *copyClient) fetch(ctx context.Context) (*job, error) {
 func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 	ctx, cancel := context.WithCancel(runCtx)
 	defer cancel()
-	r := &running{job: j, cancel: cancel}
-	r.accepted.Store(c.cfg.Clock.Now().UnixNano())
+	r := &running{job: j, cancel: cancel, renewed: c.cfg.Clock.Now()}
 	req, err := contract.DecodeRequest(j.Body)
 	var secrets []string
 	cut := func(msg *contract.Message) { events.CutWhole(msg) }
@@ -106,6 +122,9 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, j, handlerCall{limit: limit, secrets: secrets})
 	cancel()
 	renewing.Wait()
+	if r.lapsing.Load() {
+		return
+	}
 	c.sendResult(runCtx, r, status, cutResult(body, secrets))
 }
 
@@ -219,30 +238,33 @@ func (c *copyClient) sink(r *running, cut func(*contract.Message)) events.Sink {
 	}
 }
 
-// renew starts a renewal of r's claim every RenewEvery until ctx ends, each on its own, so a renewal the platform is slow to take never delays the next past RenewEvery.
+// renew starts a renewal of r's claim every RenewEvery until ctx ends, each on its own, so a renewal the platform is slow to take never delays the next past RenewEvery, and stops r stopBefore its claim ends, whether or not a renewal has been answered.
 func (c *copyClient) renew(ctx context.Context, r *running) {
 	body, _ := json.Marshal(map[string]any{"job": r.Job, "claim": r.Claim, "kind": "renew"})
 	var sending sync.WaitGroup
 	defer sending.Wait()
+	next := c.cfg.Clock.After(RenewEvery)
 	for {
+		left := c.claimLeft(r) - stopBefore
+		if left <= 0 {
+			c.cfg.Logf("sender: job %s: no message renewed its claim for %v, so this copy stops it before the platform hands it to another", r.Job, ClaimLifetime-stopBefore)
+			r.lapsing.Store(true)
+			r.cancel()
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-c.cfg.Clock.After(RenewEvery):
+		case <-next:
+			next = c.cfg.Clock.After(RenewEvery)
+			sending.Go(func() { c.renewOnce(ctx, r, body) })
+		case <-c.cfg.Clock.After(left):
 		}
-		sending.Go(func() { c.renewOnce(ctx, r, body) })
 	}
 }
 
-// renewOnce stops r once no message has renewed its claim for ClaimLifetime, since the platform then hands it to another copy.
 func (c *copyClient) renewOnce(ctx context.Context, r *running, body []byte) {
-	err := c.send(ctx, r, body)
-	switch {
-	case err == nil || ctx.Err() != nil:
-	case !c.claimHeld(r):
-		c.cfg.Logf("sender: job %s: no message renewed its claim for %v, so this copy stops it: %v", r.Job, ClaimLifetime, err)
-		r.cancel()
-	default:
+	if err := c.send(ctx, r, body); err != nil && ctx.Err() == nil {
 		c.cfg.Logf("sender: renewing job %s: %v", r.Job, err)
 	}
 }
@@ -256,12 +278,13 @@ func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
 	if err != nil {
 		return err
 	}
+	sent := c.cfg.Clock.Now()
 	a, err := c.post(ctx, "/v1/agent/send", token, body, callTimeout)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %v", errRetry, err)
 	case a.status == http.StatusNoContent:
-		r.accepted.Store(c.cfg.Clock.Now().UnixNano())
+		r.renewedAt(sent)
 		return nil
 	case a.status == http.StatusConflict:
 		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
@@ -297,7 +320,7 @@ func (c *copyClient) sendResult(ctx context.Context, r *running, status int, bod
 		if err == nil {
 			return
 		}
-		if !errors.Is(err, errRetry) || !c.claimHeld(r) {
+		if !errors.Is(err, errRetry) || c.claimLeft(r) <= 0 {
 			c.cfg.Logf("sender: job %s: its result was not sent: %v", r.Job, err)
 			return
 		}

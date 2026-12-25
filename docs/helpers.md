@@ -592,8 +592,15 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    seconds, each on its own, so a renewal the platform is slow to take never
    delays the next one. A claim lasts 60 seconds from the last message the
    platform took, so a copy that dies returns its jobs to the line within a
-   minute. A copy whose messages the platform has taken none of for 60 seconds
-   stops the job, since the platform hands it to another copy.
+   minute. A copy stops a job by its own timer 55 seconds after it sent the last
+   message the platform took, or after the job arrived when the platform has
+   taken none yet. The handler's context ends then, which cuts off a provider
+   call that carries it, and the copy sends no result. The platform then puts
+   the job back in line, or fails it where running it again is not safe. Pass
+   that context to every call your handler makes, since a call without it runs
+   on. A few clean-ups in the kit leave the context on purpose, so that a
+   stopped job leaves nothing half done. The longest follows the installation
+   of a dedicated server, and it may call the provider for ten more minutes.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
