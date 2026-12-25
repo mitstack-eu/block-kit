@@ -345,6 +345,59 @@ goes on past them, `Deploy` cannot tell whether an older commit held them. The
 verdict then stays pending until the context ends, and `Deploy` returns the
 context's error.
 
+## Committing files planned from an earlier read
+
+Some blocks read their files from the repository first and work out the new
+ones from what they find. An example is a block that keeps the number of
+instances the repository holds. The platform may send one call to two instances
+of such a block, and both then plan from the same revision.
+`gitops.CommitManifests` looks only at the newest revision when it commits, so
+the slower instance would write its outdated files over those of the faster one.
+
+`gitops.CommitPlanned` refuses that. You hand it a `gitops.PlannedCommit`,
+whose fields are:
+
+| Field | What it holds |
+|---|---|
+| `From` | The revision you read, or `""` when the repository was empty |
+| `Read` | The files your plan depends on and does not write, whether they were there or not |
+| `Files` | The files to commit, where a `nil` content removes the file |
+| `Message` | The commit message |
+| `Secrets` | The values no file may carry, from `gitops.SecretValues(d)` |
+
+The answer depends on what the newest revision holds:
+
+- When it already holds every file in `Files` as planned, nothing is committed.
+  You get the commit that last changed them, as `CommitManifests` returns it.
+- When it holds every file in `Read` and `Files` as `From` does, the files are
+  committed on it. Another block's commit in between stays as it is. A file
+  that was changed and put back since `From` counts as unchanged.
+- When it holds one of them otherwise, nothing is committed. The error wraps
+  `gitops.ErrPlanOutdated` and names the first such file.
+
+After `ErrPlanOutdated`, read the repository again and plan from the new
+revision:
+
+```go
+func (b *block) place(ctx context.Context, d contract.Desired) (revision string, err error) {
+	for range 3 {
+		var plan gitops.PlannedCommit
+		if plan, err = b.plan(ctx, d); err != nil {
+			return "", err
+		}
+		revision, _, err = gitops.CommitPlanned(ctx, b.repo, plan)
+		if !errors.Is(err, gitops.ErrPlanOutdated) {
+			return revision, err
+		}
+	}
+	return "", err
+}
+```
+
+`gitops.MovedPath` answers the same question without a commit. It returns the
+first of the paths you name that two revisions hold differently, or `""`. The
+code is in `capabilities/github/gitops/planned.go`.
+
 ## Reverting a failed deploy
 
 When a revision fails, `gitops.Revert` puts the block's files back as they
@@ -508,10 +561,10 @@ does not provide. A notification looks like this:
 
 ## Keeping secrets out of the repository
 
-`gitops.CommitManifests`, and `gitops.Deploy` through it, refuses a file that
-carries any of the request's secrets, verbatim or base64-encoded on its own,
-with `gitops.ErrSecretInManifest` before anything is written. That check is a
-backstop. A secret encoded inside a larger value, such as the token in a
+`gitops.CommitManifests`, `gitops.Deploy` through it, and `gitops.CommitPlanned`
+refuse a file that carries any of the request's secrets, verbatim or
+base64-encoded on its own, with `gitops.ErrSecretInManifest` before anything is
+written. That check is a backstop. A secret encoded inside a larger value, such as the token in a
 `.dockerconfigjson` auth field, passes it, and so does a secret in raw or
 URL-safe base64 or any other encoding. A block therefore never renders secret
 material into a file it commits. A secret reaches the app's workloads through
@@ -543,14 +596,15 @@ and anything else is refused before a request goes out. A SHA read from
 GitHub's answer must have the same form, so a call whose answer does not
 decode or carries any other SHA fails and names the request it sent. File
 content must be UTF-8, because the Git Data API carries it as a JSON string. A
-commit whose parent is no longer the tip lands nothing, so `CommitManifests`
-and `Revert` retry it on a fresh head a bounded number of times.
+commit whose parent is no longer the tip lands nothing, so `CommitManifests`,
+`CommitPlanned` and `Revert` retry it on a fresh head a bounded number of times.
 
 Called with a context the handler marked read-only, the repository still
 reads, and its `Commit` lands nothing and returns an error wrapping
-`contract.ErrReadOnly`. `CommitManifests`, which `Deploy` commits through, and
-`Revert` return that error when they reach a commit, and `CommitManifests`
-returns none when the files already stand as asked. [A validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
+`contract.ErrReadOnly`. `CommitManifests`, which `Deploy` commits through,
+`CommitPlanned` and `Revert` return that error when they reach a commit.
+`CommitManifests` and `CommitPlanned` return none when the files already stand
+as asked. [A validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
 says which requests are read-only and what your block checks itself.
 
 In tests, `gitopstest.NewRepository` and `gitopstest.NewNotifications` give
