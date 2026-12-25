@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/handler"
 )
 
 // ErrNoAppID is returned by EnsureRepo given no GitHub App id, before it sends any request.
@@ -107,7 +110,10 @@ func ruleTypes(rules []rule) []string {
 	return types
 }
 
-// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, and writes nothing when it matches. After a 422 it lists again, since another call may have created the ruleset first.
+// listAgainAfter holds the waits between the listings that follow a failed create, kept to seconds because a create GitHub refuses for good waits through them all before its message is reported.
+var listAgainAfter = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, writes nothing when it matches, and takes a failed create for another call's success once a listing shows the ruleset.
 func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) error {
 	want := mainRuleset(appID)
 	path := "/repos/" + repo + "/rulesets"
@@ -116,15 +122,15 @@ func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) er
 		return err
 	}
 	if id == 0 {
-		status, refused := c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
-		if status != http.StatusUnprocessableEntity {
-			return refused
+		status, failed := c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
+		if failed == nil || limitsRate(status, failed) {
+			return failed
 		}
-		if id, err = c.mainRulesetID(ctx, path); err != nil {
+		if id, err = c.rulesetAfterFailedCreate(ctx, path); err != nil {
 			return err
 		}
 		if id == 0 {
-			return refused
+			return failed
 		}
 	}
 	path += "/" + strconv.FormatInt(id, 10)
@@ -137,6 +143,28 @@ func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) er
 	}
 	_, err = c.sendRuleset(ctx, http.MethodPut, path, want, http.StatusOK)
 	return err
+}
+
+// limitsRate reads a create GitHub turned away for its rate limit, after which more requests would only spend more of it.
+func limitsRate(status int, err error) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusForbidden && !errors.As(err, new(*handler.Refused))
+}
+
+// rulesetAfterFailedCreate lists until the main ruleset shows, and is 0 when no listing shows it or the next wait would pass ctx's deadline.
+func (c *Client) rulesetAfterFailedCreate(ctx context.Context, path string) (int64, error) {
+	pace := c.pace()
+	for _, wait := range listAgainAfter {
+		if id, err := c.mainRulesetID(ctx, path); err != nil || id != 0 {
+			return id, err
+		}
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(pace.now().Add(wait)) {
+			return 0, nil
+		}
+		if err := pace.sleep(ctx, wait); err != nil {
+			return 0, err
+		}
+	}
+	return c.mainRulesetID(ctx, path)
 }
 
 // mainRulesetID is the id of the ruleset EnsureRepo keeps, and 0 when the repository has none.

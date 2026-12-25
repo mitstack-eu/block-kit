@@ -26,7 +26,7 @@ type Client struct {
 	Token string
 	// Holds, when set, answers every call on a token GitHub rate-limited with a RateLimited error, unsent, until the hold ends; nil sends every call.
 	Holds *Holds
-	// Pace, when set, paces the git objects c creates in place of the pace every other client in the process shares.
+	// Pace, when set, gives c its clock and paces the git objects c creates in place of the pace every other client in the process shares.
 	Pace *ContentPace
 }
 
@@ -135,7 +135,7 @@ func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 	return resp.StatusCode == http.StatusOK, nil
 }
 
-// createRepo reads the repository again after a 422, since GitHub refuses the name so when another call created it first, and keeps a taken name that still reads missing retryable.
+// createRepo reads the repository again after a 422, which GitHub also sends when another call created it first, and returns a retryable error when the name is taken but the repository still reads missing.
 func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string, error) {
 	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", map[string]any{
 		"name":      name,

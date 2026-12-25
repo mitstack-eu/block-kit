@@ -3748,12 +3748,19 @@ branch or bypass list changed, and leaves a matching one alone. An empty
 `appID` fails with `ghapi.ErrNoAppID` before any request. An org owner can
 still delete the ruleset, and the next call restores it.
 
-Two calls for one repository can run at the same moment, and GitHub then
-answers one of them that the name already exists. That call reads the
-repository again and carries on with the one the other call created. If the
-repository still reads missing, the call fails with an error the engine tries
-again, not with a refusal. A ruleset that another call created first is found
-the same way.
+Two calls for one repository can run at the same moment. When GitHub refuses a
+create with a 422, the call reads the repository again, and carries on if it is
+there now. If GitHub calls the name taken but the repository still reads
+missing, the call fails with an error the engine tries again, not with a
+refusal.
+
+When GitHub refuses or fails to create the ruleset, whatever the status, the
+call lists the rulesets again and carries on with the one another call
+created. It lists up to four times, with waits of 1, 2 and 4 seconds between,
+and stops earlier when the next wait would pass the call's deadline. If the
+ruleset never shows, the call fails with GitHub's first answer, so a create
+that GitHub refuses for good is reported about seven seconds later. An answer
+that names a rate limit is returned at once.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
