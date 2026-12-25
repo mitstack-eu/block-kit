@@ -773,19 +773,47 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
 
-func TestRun_AHandlerThatReturnsAsItsContextEndsAtItsCallLimitIsAnswered504(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
-	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
-	cfg, _ := platform.clockedConfig(t, "code-1")
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		answers  []int
+		passed   time.Duration
+		status   int
+		wantEnds bool
+	}{
+		{"the platform takes the answer", nil, 0, http.StatusAccepted, false},
+		{"the platform says the claim is gone", []int{http.StatusConflict}, 0, http.StatusAccepted, true},
+		{"the claim ends before the platform takes the answer", []int{http.StatusServiceUnavailable}, sender.ClaimLifetime, http.StatusAccepted, true},
+		{"the call limit passes", nil, 0, http.StatusGatewayTimeout, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := newFakePlatform(t, "code-1")
+			platform.refuse = map[string][]int{"result": tc.answers}
+			op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
+			cfg, clock := platform.clockedConfig(t, "code-1")
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+			started := make(chan context.Context, 1)
 
-	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-		http.Error(w, r.Context().Err().Error(), http.StatusInternalServerError)
-	}), cfg)
-	status, body := resultOf(t, platform.nextMessage("result"))
+			startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cleanUp, end := claim.CleanUp(context.WithoutCancel(r.Context()), 5*time.Second)
+				t.Cleanup(end)
+				started <- cleanUp
+				if tc.status == http.StatusGatewayTimeout {
+					<-r.Context().Done()
+				}
+				clock.offset.Add(int64(tc.passed))
+				w.WriteHeader(http.StatusAccepted)
+			}), cfg)
+			status, body := resultOf(t, platform.nextMessage("result"))
+			cleanUp := <-started
+			if tc.wantEnds {
+				<-cleanUp.Done()
+			}
 
-	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), "1s"), "the handler that returned as its 1s limit ended was answered %d %s; want 504 naming the limit", status, body)
+			require(t, status == tc.status && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.status)
+			require(t, errors.Is(cleanUp.Err(), context.Canceled) == tc.wantEnds, "the background clean-up reads %v; want it ended with the claim: %v", cleanUp.Err(), tc.wantEnds)
+		})
+	}
 }
 
 func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCallback(t *testing.T) {
