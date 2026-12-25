@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -32,8 +33,10 @@ type job struct {
 // running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.
 type running struct {
 	job
-	lose    context.CancelCauseFunc
-	mu      sync.Mutex
+	lose context.CancelCauseFunc
+	// answered is set once the handler has answered: the platform then refuses a late event of a job whose answer it took, so from there only the answer's own fate tells whether the claim is gone.
+	answered atomic.Bool
+	mu       sync.Mutex
 	renewed time.Time
 }
 
@@ -121,6 +124,7 @@ func (c *copyClient) serve(runCtx context.Context, h http.Handler, j job) {
 	}()
 
 	status, body := c.call(events.WithSink(ctx, c.sink(r, cut)), h, r, handlerCall{limit: limit, secrets: secrets})
+	r.answered.Store(true)
 	cancel(nil)
 	renewing.Wait()
 	if errors.Is(context.Cause(ctx), errOutOfTime) {
@@ -241,12 +245,19 @@ func (c *copyClient) sink(r *running, cut func(*contract.Message)) events.Sink {
 	}
 }
 
-// renew starts a renewal of r's claim every RenewEvery until ctx ends, each on its own, so a renewal the platform is slow to take never delays the next past RenewEvery, and stops r stopBefore its claim ends, whether or not a renewal has been answered.
+// renew starts a renewal of r's claim every RenewEvery until ctx ends, each on its own, so a renewal the platform is slow to take never delays the next past RenewEvery, and stops r before its claim ends, whether or not a renewal has been answered.
 func (c *copyClient) renew(ctx context.Context, r *running) {
 	body, _ := json.Marshal(map[string]any{"job": r.Job, "claim": r.Claim, "kind": "renew"})
 	var sending sync.WaitGroup
 	defer sending.Wait()
-	next := c.cfg.Clock.After(RenewEvery)
+	c.stopInTime(ctx, r, c.cfg.Clock.After(RenewEvery), func() <-chan time.Time {
+		sending.Go(func() { c.renewOnce(ctx, r, body) })
+		return c.cfg.Clock.After(RenewEvery)
+	})
+}
+
+// stopInTime takes r's claim from this copy stopBefore it lapses, unless ctx ends first, and calls renew each time next fires, for the next one.
+func (c *copyClient) stopInTime(ctx context.Context, r *running, next <-chan time.Time, renew func() <-chan time.Time) {
 	for {
 		left := c.claimLeft(r) - stopBefore
 		if left <= 0 {
@@ -258,8 +269,7 @@ func (c *copyClient) renew(ctx context.Context, r *running) {
 		case <-ctx.Done():
 			return
 		case <-next:
-			next = c.cfg.Clock.After(RenewEvery)
-			sending.Go(func() { c.renewOnce(ctx, r, body) })
+			next = renew()
 		case <-c.cfg.Clock.After(left):
 		}
 	}
@@ -291,7 +301,7 @@ func (c *copyClient) send(ctx context.Context, r *running, body []byte) error {
 	case a.status == http.StatusNoContent:
 		r.renewedAt(sent)
 		return nil
-	case a.status == http.StatusConflict:
+	case a.status == http.StatusConflict && !r.answered.Load():
 		c.cfg.Logf("sender: job %s: %v, so this copy stops it", r.Job, errClaimGone)
 		r.lose(errClaimGone)
 		return errClaimGone
@@ -312,13 +322,18 @@ type resultMessage struct {
 	Body   []byte `json:"body"`
 }
 
-// sendResult tries again while the claim may still hold, after which the platform hands the job to another copy.
+// sendResult tries again while the claim may still hold, after which the platform hands the job to another copy, and until then stops what the handler left running as renew does.
 func (c *copyClient) sendResult(ctx context.Context, r *running, status int, body []byte) {
 	raw, err := json.Marshal(resultMessage{Job: r.Job, Claim: r.Claim, Kind: "result", Status: status, Body: body})
 	if err != nil {
 		c.cfg.Logf("sender: job %s: encoding its result: %v", r.Job, err)
 		return
 	}
+	sending, sent := context.WithCancel(ctx)
+	var watching sync.WaitGroup
+	defer watching.Wait()
+	defer sent()
+	watching.Go(func() { c.stopInTime(sending, r, nil, nil) })
 	backOff := backOff{clock: c.cfg.Clock}
 	for {
 		err := c.send(ctx, r, raw)
