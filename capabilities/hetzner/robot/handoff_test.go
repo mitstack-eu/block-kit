@@ -264,30 +264,8 @@ func TestInstall_ACopyThatLosesItsClaimSendsNothingMoreAndTheNextCopyCompletesTh
 	}
 }
 
-func TestInstall_DeletesTheShortLivedServerWhenTheHandOffFails(t *testing.T) {
-	for _, tc := range []struct{ name, writeErr string }{
-		{"it presents another key", "the image server presented a TLS key other than the pinned one"},
-		{"it never answers", "the image server at 10.0.1.3 gave no answer"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHandOff(t, "NBG1-DC3")
-			h.rescue.writeErr = errors.New(tc.writeErr)
-
-			err := h.install(t)
-
-			if err == nil || !strings.Contains(err.Error(), tc.writeErr) {
-				t.Fatalf("Install = %v, want the rescue script's %q", err, tc.writeErr)
-			}
-			if !slices.Equal(h.cloud.deleted, []int64{1}) {
-				t.Errorf("the Cloud deleted %v, want the short-lived server 1 deleted", h.cloud.deleted)
-			}
-			assertCleanedUp(t, h)
-		})
-	}
-}
-
 // The hand-off sends the rescue session no secret, so its scripts' output may stand in the error.
-func TestInstall_AFailedRescueStepNamesTheScriptsOutputWhenItPrintedAny(t *testing.T) {
+func TestInstall_AFailedRescueStepNamesTheScriptsOutputAndDeletesTheShortLivedServer(t *testing.T) {
 	for _, step := range []string{"read", "write"} {
 		for _, output := range []string{"mkfs: /dev/nvme0n1 is apparently in use by the system\n", ""} {
 			t.Run(fmt.Sprintf("%s printing %q", step, output), func(t *testing.T) {
@@ -308,6 +286,9 @@ func TestInstall_AFailedRescueStepNamesTheScriptsOutputWhenItPrintedAny(t *testi
 				}
 				if !errors.Is(err, failed) || !strings.HasSuffix(err.Error(), want) {
 					t.Fatalf("Install = %v, want it to end with %q", err, want)
+				}
+				if made := len(h.cloud.created); (made == 1) != (step == "write") || len(h.cloud.deleted) != made {
+					t.Errorf("the Cloud created %v and deleted %v, want the write's one server created and deleted", h.cloud.created, h.cloud.deleted)
 				}
 				assertCleanedUp(t, h)
 			})
@@ -366,39 +347,29 @@ func TestInstall_RefusesToSendAPinOrAddressMatchingNoPattern(t *testing.T) {
 	}
 }
 
-func TestInstall_ReadsTheHardwareTheRescueSystemReports(t *testing.T) {
-	for _, tc := range []struct{ name, read, wantErr, wantClass string }{
-		{"a disk without a serial pattern is skipped", "efi no\nmac 02:00:00:00:00:01\ndisk sda bad/serial 1\ndisk sdb S1 1\n", "", ""},
-		{"no MAC", "efi yes\ndisk sda S1 1\n", "named no MAC", ""},
-		{"no disk", "efi yes\nmac 02:00:00:00:00:01\n", "", "no-disk"},
+func TestInstall_SkipsADiskWhoseSerialMatchesNoPattern(t *testing.T) {
+	h := newHandOff(t, "HEL1-DC1")
+	h.rescue.hardware = "efi no\nmac 02:00:00:00:00:01\ndisk sda bad/serial 1\ndisk sdb S1 1\n"
+
+	if err := h.install(t); err != nil || len(h.seen) != 1 || h.seen[0].EFI || h.seen[0].Disk != "S1" {
+		t.Fatalf("Install = %v with hardware %+v, want a BIOS boot onto disk S1 handed to the caller", err, h.seen)
+	}
+}
+
+func TestInstallAndRead_AHardwareReadWithoutAMACOrADiskFailsAndBootsTheServerBackIntoItsDisk(t *testing.T) {
+	for _, tc := range []struct{ read, wantErr, wantClass string }{
+		{"efi yes\ndisk sda S1 1\n", "named no MAC", ""},
+		{"efi yes\nmac 02:00:00:00:00:01\n", "found no NVMe or SATA disk", "no-disk"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHandOff(t, "HEL1-DC1")
-			h.rescue.hardware = tc.read
-
-			err := h.install(t)
-
-			switch {
-			case tc.wantClass != "":
-				if refusedClass(err) != tc.wantClass {
-					t.Fatalf("Install = %v, want the %s refusal", err, tc.wantClass)
-				}
-			case tc.wantErr != "":
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("Install = %v, want an error naming %q", err, tc.wantErr)
-				}
-			default:
-				if err != nil || len(h.seen) != 1 || h.seen[0].EFI || h.seen[0].Disk != "S1" {
-					t.Fatalf("Install = %v with hardware %+v, want a BIOS boot onto disk S1 handed to the caller", err, h.seen)
-				}
+		h := newHandOff(t, "HEL1-DC1")
+		h.rescue.hardware = tc.read
+		read := func(t *testing.T) error { _, err := h.installer.Read(context.Background(), h.target); return err }
+		for _, call := range []func(*testing.T) error{h.install, read} {
+			if err := call(t); err == nil || !strings.Contains(err.Error(), tc.wantErr) || refusedClass(err) != tc.wantClass || len(h.cloud.created) != 0 {
+				t.Errorf("the call = %v and created %v, want an error of class %q naming %q and no server", err, h.cloud.created, tc.wantClass, tc.wantErr)
 			}
-			if tc.wantErr != "" || tc.wantClass != "" {
-				if len(h.cloud.created) != 0 {
-					t.Errorf("the Cloud created %v, want no short-lived server for hardware it cannot write", h.cloud.created)
-				}
-				assertCleanedUp(t, h)
-			}
-		})
+			assertCleanedUp(t, h)
+		}
 	}
 }
 
@@ -462,10 +433,7 @@ func TestInstall_HandsOffThroughAStandingServerItDidNotCreateAndDeletesIt(t *tes
 				return robot.HandOff{Standing: standing, Port: 8443, Pin: handOffPin}, nil
 			})
 
-			if tc.writeErr == "" && err != nil {
-				t.Fatalf("Install: %v", err)
-			}
-			if tc.writeErr != "" && (err == nil || !strings.Contains(err.Error(), tc.writeErr)) {
+			if !errors.Is(err, h.rescue.writeErr) {
 				t.Fatalf("Install = %v, want the rescue script's %q", err, tc.writeErr)
 			}
 			if len(h.cloud.created) != 0 || !slices.Equal(h.cloud.addressed, []int64{standing}) {
@@ -494,16 +462,4 @@ func TestInstall_RefusesANilHandOffBeforeAnyRobotCall(t *testing.T) {
 	if requests := h.robot.Requests(); len(requests) != 0 || len(h.dialed) != 0 {
 		t.Errorf("Install sent Robot %v and dialled %v, want nothing", requests, h.dialed)
 	}
-}
-
-func TestRead_WhoseRescueReadFailsStillBootsTheServerBackIntoItsDisk(t *testing.T) {
-	h := newHandOff(t, "HEL1-DC1")
-	h.rescue.hardware = "efi yes\ndisk sda S1 1\n"
-
-	_, err := h.installer.Read(context.Background(), h.target)
-
-	if err == nil || !strings.Contains(err.Error(), "named no MAC") {
-		t.Fatalf("Read = %v, want the read's error naming the missing MAC", err)
-	}
-	assertCleanedUp(t, h)
 }

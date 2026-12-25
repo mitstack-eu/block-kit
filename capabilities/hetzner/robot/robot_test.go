@@ -458,16 +458,21 @@ func TestFakeClientAt_ReachesTheFakeThroughAnotherAddressAndPollsWithoutWaiting(
 	}
 }
 
-func TestOpenRescueWindow_AdmitsSSHOnlyFromTheInstallerAndRestoreBringsBackTheRules(t *testing.T) {
+func newWorker(t *testing.T) (*robottest.Fake, *robot.Client, robot.Firewall) {
+	t.Helper()
 	f, c := newFake(t)
-	ctx := context.Background()
 	worker := robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()}
-	if err := c.WriteFirewall(ctx, number, worker); err != nil {
+	if err := c.WriteFirewall(context.Background(), number, worker); err != nil {
 		t.Fatal(err)
 	}
-	installer := netip.MustParseAddr("203.0.113.9")
+	return f, c, worker
+}
 
-	restore, err := c.OpenRescueWindow(ctx, number, installer)
+func TestOpenRescueWindow_AdmitsSSHOnlyFromTheInstallerAndRestoreBringsBackTheRules(t *testing.T) {
+	f, c, worker := newWorker(t)
+	ctx := context.Background()
+
+	restore, err := c.OpenRescueWindow(ctx, number, netip.MustParseAddr("203.0.113.9"))
 	if err != nil {
 		t.Fatalf("OpenRescueWindow: %v", err)
 	}
@@ -495,11 +500,7 @@ func TestOpenRescueWindow_AWindowThatNeverReadsAppliedIsTakenBackOnlyWhileItsCop
 		{"the claim ends during the restore", 40 * time.Millisecond, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, c := newFake(t)
-			worker := robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: robot.ReplyRules()}
-			if err := c.WriteFirewall(context.Background(), number, worker); err != nil {
-				t.Fatal(err)
-			}
+			f, c, worker := newWorker(t)
 			f.SettleReads = 100
 			before := len(f.Writes())
 			job, lose := context.WithTimeout(context.Background(), tc.claim)
@@ -518,21 +519,35 @@ func TestOpenRescueWindow_AWindowThatNeverReadsAppliedIsTakenBackOnlyWhileItsCop
 	}
 }
 
-func TestRelease_ResetsAServerItNamedAndLeavesAnotherSubscriptionsServerAlone(t *testing.T) {
+// newAdopted is a server the subscription adopted, behind a firewall Robot applies after settleReads reads of it.
+func newAdopted(t *testing.T, settleReads int) (*robottest.Fake, *robot.Client) {
+	t.Helper()
 	f, c := newFake(t)
-	ctx := context.Background()
-	if _, err := c.Adopt(ctx, number, name); err != nil {
+	f.SettleReads = settleReads
+	if _, err := c.Adopt(context.Background(), number, name); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.SetFirewall(context.Background(), number, robot.Firewall{Status: "active", WhitelistHOS: true, Input: robot.ReplyRules()}); err != nil {
+		t.Fatal(err)
+	}
+	return f, c
+}
+
+func assertAdmitsEverything(t *testing.T, fw robot.Firewall) {
+	t.Helper()
+	if len(fw.Input) != 1 || fw.Input[0].Action != "accept" || fw.Input[0].SrcIP != "" {
+		t.Errorf("after Release the input rules read %v, want one that admits everything", fw.Input)
+	}
+}
+
+func TestRelease_ResetsAServerItNamedAndLeavesAnotherSubscriptionsServerAlone(t *testing.T) {
+	f, c := newAdopted(t, 0)
+	ctx := context.Background()
 	key, _ := robot.NewRescueKey()
 	if _, err := c.BootRescue(ctx, number, name+"-install", key); err != nil {
 		t.Fatal(err)
 	}
 	f.EditServer(number, func(_ *robottest.Server, s *robottest.State) { s.RescueActive = true })
-	worker := robot.Firewall{Status: "active", WhitelistHOS: true, Input: robot.ReplyRules()}
-	if err := c.SetFirewall(ctx, number, worker); err != nil {
-		t.Fatal(err)
-	}
 	f.Settle()
 
 	if err := c.Release(ctx, number, "mitstack-sub_other"); err != nil || f.State(number).Name != name {
@@ -556,22 +571,12 @@ func TestRelease_ResetsAServerItNamedAndLeavesAnotherSubscriptionsServerAlone(t 
 	if got.Name != "" || got.RescueActive || len(f.Keys()) != 0 {
 		t.Errorf("after Release the server is named %q with rescue active %v and keys %v, want no name, no rescue, no key", got.Name, got.RescueActive, f.Keys())
 	}
-	if fw := f.Firewall(number); len(fw.Input) != 1 || fw.Input[0].Action != "accept" || fw.Input[0].SrcIP != "" {
-		t.Errorf("after Release the input rules read %v, want one that admits everything", fw.Input)
-	}
+	assertAdmitsEverything(t, f.Firewall(number))
 }
 
 func TestRelease_OfAServerWhoseFirewallRobotStillAppliesAnswersSettlingWithNoWriteAndNoPollAndALaterCallFinishesIt(t *testing.T) {
-	f, c := newFake(t)
+	f, c := newAdopted(t, 3)
 	ctx := context.Background()
-	if _, err := c.Adopt(ctx, number, name); err != nil {
-		t.Fatal(err)
-	}
-	f.SettleReads = 3
-	worker := robot.Firewall{Status: "active", WhitelistHOS: true, Input: robot.ReplyRules()}
-	if err := c.SetFirewall(ctx, number, worker); err != nil {
-		t.Fatal(err)
-	}
 	f.NewCall()
 	writes := len(f.Writes())
 
@@ -601,9 +606,7 @@ func TestRelease_OfAServerWhoseFirewallRobotStillAppliesAnswersSettlingWithNoWri
 	if got := f.State(number); got.Name != "" || f.Polls() != 0 {
 		t.Errorf("the later Release left the name %q and polled %d times, want the name cleared and no poll", got.Name, f.Polls())
 	}
-	if fw := f.Firewall(number); len(fw.Input) != 1 || fw.Input[0].Action != "accept" || fw.Input[0].SrcIP != "" {
-		t.Errorf("after Release the input rules read %v, want one that admits everything", fw.Input)
-	}
+	assertAdmitsEverything(t, f.Firewall(number))
 }
 
 func TestClient_KeepsTheLoginOutOfEveryError(t *testing.T) {
