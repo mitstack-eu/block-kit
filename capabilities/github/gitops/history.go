@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// filesAtOnce bounds how many of a block's files the kit asks a History about at once, since GitHub refuses a token that sends too many requests together.
+// filesAtOnce bounds how many of a block's files the kit reads, or asks a History about, at once, since GitHub refuses a token that sends too many requests together.
 const filesAtOnce = 4
 
 // History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads by the number of the block's files and none by the distance.

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"sort"
 
@@ -34,6 +35,24 @@ type Repository interface {
 
 	// Changed returns revision's parent, "" for the first commit, and the sorted paths it changed.
 	Changed(ctx context.Context, revision string) (string, []string, error)
+}
+
+// File is one path as a revision holds it, where Held is false for a path it does not hold.
+type File struct {
+	Path    string
+	Content []byte
+	Held    bool
+}
+
+// ReadFiles reads at most four of paths at once from a repo that is safe for it, and yields them in the order given, a failed read with its Path and ReadFile's own error.
+func ReadFiles(ctx context.Context, repo Repository, revision string, paths []string) iter.Seq2[File, error] {
+	return sideBySide(paths, func(path string) (File, error) {
+		if revision == "" {
+			return File{Path: path}, nil
+		}
+		content, held, err := repo.ReadFile(ctx, revision, path)
+		return File{Path: path, Content: content, Held: held}, err
+	})
 }
 
 // CommitManifests refuses a file carrying a secret, then commits the files that differ from head, retrying a moved tip a bounded number of times, and returns the block's own last commit when none differ.

@@ -355,6 +355,44 @@ goes on past them, `Deploy` cannot tell whether an older commit held them. The
 verdict then stays pending until the context ends, and `Deploy` returns the
 context's error.
 
+## Reading several files at one revision
+
+The platform's dry run stops waiting for a block's `validate`
+[after 5 seconds by default](handler.md#the-line-of-a-validate-whose-request-ended),
+and the dry run then has no answer from that block. A block that reads its
+files one after another waits for GitHub once per file, and twice for a file
+that is not there. `gitops.ReadFiles` reads the files in groups of four, and
+the files of a group at the same moment, so a group takes about as long as its
+slowest file:
+
+```go
+head, err := repo.Head(ctx)
+if err != nil {
+	return nil, err
+}
+held := map[string][]byte{}
+for file, err := range gitops.ReadFiles(ctx, repo, head, paths) {
+	if err != nil {
+		return nil, fmt.Errorf("reading %s at %s: %w", file.Path, head, err)
+	}
+	if file.Held {
+		held[file.Path] = file.Content
+	}
+}
+```
+
+- The files arrive in the order of `paths`, whichever read ends first.
+- `Held` is `false` for a file the revision does not hold. With the revision
+  `""`, which `Head` returns for an empty repository, no file is held and
+  nothing is read.
+- A failed read arrives with its `Path` and the repository's own error, so you
+  word the message yourself. When you leave the loop there, the rest of that
+  file's group was already read, and no further group is.
+
+A `Repository` of your own must take several `ReadFile` calls at once, as
+`GitHubRepository` and `gitopstest.Repository` do. The code is in
+`capabilities/github/gitops/repository.go`.
+
 ## Committing files planned from an earlier read
 
 Some blocks read their files from the repository first and work out the new
