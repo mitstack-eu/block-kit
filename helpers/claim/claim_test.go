@@ -23,13 +23,10 @@ func TestCleanUp_GoesOnAfterItsCallEndedAndStopsWhenTheClaimDoes(t *testing.T) {
 		t.Fatalf("a step of the clean-up reads ended (%v) and the value %v, want it to go on with the call's values while the claim holds", step.Err(), step.Value(key{}))
 	}
 	lose()
-	if cleanUp.Err() == nil || step.Err() == nil {
-		t.Errorf("as the claim ended the clean-up reads %v and a step of it %v, want no moment in which either may start another call", cleanUp.Err(), step.Err())
-	}
 	late, cancelLate := claim.CleanUp(call, time.Hour)
 	defer cancelLate()
-	if late.Err() == nil {
-		t.Error("a clean-up begun after the claim ended may go on, want it ended from the start")
+	if cleanUp.Err() == nil || step.Err() == nil || late.Err() == nil {
+		t.Errorf("as the claim ended the clean-up reads %v, a step of it %v and one begun later %v, want no moment in which one of them may start another call", cleanUp.Err(), step.Err(), late.Err())
 	}
 }
 

@@ -456,24 +456,22 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 
 func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	var left time.Duration
+	var deadline time.Time
 	var hasDeadline bool
 	op := newPlainOperator(t, func(c *handler.Config) {
 		c.Manifest = []byte(logsManifest)
 		c.SubscriptionLogs = func(ctx context.Context, _ contract.Desired) ([]string, error) {
-			var deadline time.Time
 			deadline, hasDeadline = ctx.Deadline()
-			left = time.Until(deadline)
 			return []string{"line one"}, nil
 		}
 	})
-	platform.place(op.job("job_1", op.body(map[string]any{"operation": "logs", "idempotencyKey": "idem-logs",
-		"filters": map[string]any{"limit": 10}})))
+	platform.place(op.job("job_1", op.body(map[string]any{"operation": "logs", "idempotencyKey": "idem-logs", "filters": map[string]any{"limit": 10}})))
 
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	status, body := resultOf(t, platform.nextMessage("result"))
 
 	require(t, status == http.StatusOK && strings.Contains(string(body), "line one"), "the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
+	left := time.Until(deadline)
 	require(t, hasDeadline && left > 0 && left <= sender.LogsDeadline, "the logs handler ran with deadline set %v and %v left; want at most %v", hasDeadline, left, sender.LogsDeadline)
 }
 
@@ -521,9 +519,8 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAnd
 		clock.fire(t, sender.RenewEvery)
 	}
 	for i := range 4 {
-		if r := platform.nextMessage("renew"); r["job"] != "job_1" || r["claim"] != 1.0 {
-			t.Errorf("renewal %d was %v; want job_1 under claim 1", i+1, r)
-		}
+		r := platform.nextMessage("renew")
+		require(t, r["job"] == "job_1" && r["claim"] == 1.0, "renewal %d was %v; want job_1 under claim 1", i+1, r)
 	}
 	held.release <- struct{}{}
 	clock.fire(t, sender.FirstBackOff)
@@ -763,8 +760,7 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	next := platform.nextMessage("result")
 	nextStatus, _ := resultOf(t, next)
 
-	var resp contract.Response
-	require(t, status == http.StatusGatewayTimeout && json.Unmarshal(body, &resp) == nil && strings.Contains(resp.Error, "30s"),
+	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), `"error":"the operator did not answer within 30s"`),
 		"the job whose handler never answered was answered %d %s; want 504 with an error naming its 30s limit", status, body)
 	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
@@ -780,7 +776,6 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 			platform := newFakePlatform(t, "code-1")
 			platform.refuse = map[string][]int{"result": {tc.refusal}}
 			op := newPlainOperator(t)
-			cfg, _ := platform.clockedConfig(t, "code-1")
 			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
 			started := make(chan context.Context, 1)
 
@@ -792,7 +787,7 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 					<-r.Context().Done()
 				}
 				w.WriteHeader(http.StatusAccepted)
-			}), cfg)
+			}), platform.config("code-1", keyFile(t)))
 			if tc.wantResult != 0 {
 				status, body := resultOf(t, platform.nextMessage("result"))
 				require(t, status == tc.wantResult && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.wantResult)
