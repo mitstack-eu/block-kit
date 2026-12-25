@@ -392,6 +392,35 @@ func TestNodeReported_NamesWhetherAClusterWithNoReportSinceTheVerbEnrolledANodeW
 	}
 }
 
+func TestNodeReported_AskingForTwoReadsEveryReportOnlyWhenOneMadeLaterMayHaveArrivedBeforeThem(t *testing.T) {
+	report := func(received, made time.Duration, items ...map[string]string) observe.NodeReport {
+		return nodeReport{received: received * time.Minute, made: at(made * time.Minute), complete: flag(true), items: list(items...)}.build(t)
+	}
+	for _, tc := range []struct {
+		label            string
+		newest, answered int
+		reports          []observe.NodeReport
+		want             []string
+	}{
+		{"the newest was made after the one before it arrived", 2, 2, []observe.NodeReport{report(12, 11, appNamespace), report(10, 9), report(8, 7)}, []string{"limit=2"}},
+		{"the two newest were both late", 2, 2, []observe.NodeReport{report(12, 1), report(11, 2), report(10, 9, appNamespace)}, []string{"limit=2", ""}},
+		{"the API left out one of the two and the other was late", 2, 1, []observe.NodeReport{report(11, 2), report(10, 9, appNamespace)}, []string{"limit=2", ""}},
+		{"one report is asked for and judged alone", 1, 1, []observe.NodeReport{report(12, 11, appNamespace), report(10, 9)}, []string{"limit=1"}},
+	} {
+		var queries []string
+		client, ctx := clientOf(t, func(w http.ResponseWriter, r *http.Request) {
+			queries = append(queries, r.URL.RawQuery)
+			_ = json.NewEncoder(w).Encode(map[string]any{"reports": map[bool][]observe.NodeReport{true: tc.reports, false: tc.reports[:tc.answered]}[r.URL.RawQuery == ""]})
+		})
+
+		got, err := observe.NodeReported{API: client, Newest: tc.newest}.ObserveResource(ctx, namespaceRef())
+
+		if err != nil || got.State != contract.Present || !reflect.DeepEqual(queries, tc.want) {
+			t.Errorf("%s: observed %+v, %v with the queries %q; want present, as in the report made last, with %q", tc.label, got, err, queries, tc.want)
+		}
+	}
+}
+
 func argoReport(made *time.Duration, apps ...map[string]any) map[string]any {
 	body := map[string]any{"argocd": map[string]any{"applications": apps}}
 	if made != nil {
