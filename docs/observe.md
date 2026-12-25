@@ -642,22 +642,30 @@ only that many of the newest reports. The check still reads the enrolment
 beside them:
 
 ```go
-observe.NodeReported{API: observe.NodeReportsClient{}, Newest: 1}
+observe.NodeReported{API: observe.NodeReportsClient{}, Newest: 2}
 ```
 
 The platform picks the newest by when it received them, and the check judges by
-when they were made. So one report is enough only while a cluster's reports
-arrive in the order it makes them. `Newest` needs an API
-that implements `observe.NewestClusterReportsAPI`, as `NodeReportsClient`
-does, and any other API is asked for every report it holds. A block that
-judges the reports itself calls
+when they were made. With `Newest` at 2 or more, the check compares the two
+times. If the newest report it got was made before the oldest one it got had
+arrived, a report the platform left out may have been made later. The check
+then reads every report, and it does the same when it got fewer than it asked
+for. The result is the same as with every report, as long as the cluster's
+clock does not run ahead of the platform's.
+
+With `Newest: 1` there is no second report to compare with. One report is
+enough only while a cluster's reports arrive in the order it makes them.
+
+`Newest` needs an API that implements `observe.NewestClusterReportsAPI`, as
+`NodeReportsClient` does, and any other API is asked for every report it holds.
+A block that judges the reports itself calls
 `NodeReportsClient.NewestClusterReports(ctx, d, subscriptionID, limit)`, which
 returns those newest reports and the enrolment as an `observe.ClusterReports`.
 
 An API that embeds `NodeReportsClient` to leave out some reports, such as
-unsigned ones, must do so in its own `NewestClusterReports` too. With `Newest`
-set, the check calls that method alone, and the embedded one leaves nothing
-out.
+unsigned ones, must do so in both its own `NewestClusterReports` and its own
+`ClusterReports`. With `Newest` set, the check calls the first, and it calls
+the second when it reads every report. The embedded methods leave nothing out.
 
 ### The state member of a report
 

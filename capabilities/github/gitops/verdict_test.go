@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/calllog"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
+	"github.com/mitstack-eu/block-kit/observe"
 )
 
 const (
@@ -68,11 +70,7 @@ func newHome(t *testing.T) *home {
 func (h *home) commit(t *testing.T, files map[string][]byte) string {
 	t.Helper()
 	head, _ := h.repo.Head(context.Background())
-	rev, err := h.repo.Commit(context.Background(), head, files, "commit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rev
+	return landOn(t, h.repo, head, files)
 }
 
 func (h *home) notify(revision, phase, health, message string) {
@@ -187,54 +185,50 @@ func TestCheck_JudgesOnlyTheObjectsTheBlocksFilesDeclare(t *testing.T) {
 }
 
 func TestCheck_CountsOnlyAReportMadeSinceTheVerbShowingARevisionThatHoldsTheCommit(t *testing.T) {
-	runVerdicts(t, []verdictCase{
+	healthy := []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}
+	after := verbAt.Add(time.Minute)
+	cases := []verdictCase{
 		{"a node report older than the verb is pending, naming the missing report", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.reports.Report(homeCluster, verbAt.Add(-time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+			h.reports.Report(homeCluster, verbAt.Add(-time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: healthy})
 		}, gitops.VerdictPending, []string{homeCluster, "no node report made since the verb has arrived"}},
 		{"a newer report made after the verb then decides", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
 			h.reports.Report(homeCluster, verbAt.Add(-time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: []gitopstest.Object{state(dbObj, "Synced", "Degraded", "old")}})
 			h.healthyAt(h.own)
 		}, gitops.VerdictSucceeded, nil},
 		{"a report from a kit release that carries no revision is pending, naming the missing revision", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.reports.Report(homeCluster, verbAt.Add(time.Minute), gitopstest.Application{Name: homeApp, RevisionLeftOut: true, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+			h.reports.Report(homeCluster, after, gitopstest.Application{Name: homeApp, RevisionLeftOut: true, Objects: healthy})
 		}, gitops.VerdictPending, []string{"carries no revision of Argo CD Application " + homeApp}},
-		{"a report holding a null revision, as before Argo CD's first comparison or for an Application with several sources, is pending, naming no revision to judge", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.report("", gitopstest.Healthy(dbObj), gitopstest.Healthy(cert))
-		}, gitops.VerdictPending, []string{"gives Argo CD Application " + homeApp + " no revision to judge", "first comparison", "several sources"}},
-		{"a report at an earlier revision is pending, naming that revision", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.report(h.sibling, state(api, "Synced", "Healthy", ""))
-		}, gitops.VerdictPending, []string{"at @sibling, which does not hold the block's commit @own"}},
+		{"a report holding a null revision, as before Argo CD's first comparison or for an Application with several sources, is pending, naming no revision to judge",
+			func(_ *testing.T, h *home) { h.report("", healthy...) },
+			gitops.VerdictPending, []string{"gives Argo CD Application " + homeApp + " no revision to judge", "first comparison", "several sources"}},
+		{"a report at an earlier revision is pending, naming that revision", func(_ *testing.T, h *home) { h.report(h.sibling, gitopstest.Healthy(api)) },
+			gitops.VerdictPending, []string{"at @sibling, which does not hold the block's commit @own"}},
 		{"a report at a sibling's later commit holding the block's files counts", func(t *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
 			h.later = h.commit(t, map[string][]byte{apiPath: append(manifest(api), '\n')})
 			h.healthyAt(h.later)
 		}, gitops.VerdictSucceeded, []string{homeApp + " at @later"}},
-		{"a report at a later commit that changed the block's file is pending, naming the commit and the file", func(t *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.healthyAt(h.commit(t, map[string][]byte{certPath: nil}))
-		}, gitops.VerdictPending, []string{"after the block's own @own changed " + certPath}},
+		{"a report at a later commit that changed the block's file is pending, naming the commit and the file",
+			func(t *testing.T, h *home) { h.healthyAt(h.commit(t, map[string][]byte{certPath: nil})) },
+			gitops.VerdictPending, []string{"after the block's own @own changed " + certPath}},
 		{"a report from a kit release that carries no health is pending, naming the missing health", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
 			h.report(h.own, gitopstest.Object{Object: dbObj, Sync: "Synced", HealthLeftOut: true}, gitopstest.Healthy(cert))
 		}, gitops.VerdictPending, []string{"Cluster.postgresql.cnpg.io app-home-db/postgres carries no health"}},
-		{"a report whose list of applied objects was cut to fit its size is pending, naming the missing list", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.report(h.own)
-		}, gitops.VerdictPending, []string{"carries no list of the objects Argo CD Application " + homeApp + " applied"}},
+		{"a report whose list of applied objects was cut to fit its size is pending, naming the missing list", func(_ *testing.T, h *home) { h.report(h.own) },
+			gitops.VerdictPending, []string{"carries no list of the objects Argo CD Application " + homeApp + " applied"}},
 		{"a report naming no such Application is pending, naming it", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.reports.Report(homeCluster, verbAt.Add(time.Minute), gitopstest.Application{Name: "cluster-root", Revision: h.own, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+			h.reports.Report(homeCluster, after, gitopstest.Application{Name: "cluster-root", Revision: h.own, Objects: healthy})
 		}, gitops.VerdictPending, []string{`names no Argo CD Application "` + homeApp + `"`}},
 		{"the reports of another cluster are never read", func(_ *testing.T, h *home) {
-			h.notify(h.own, "Succeeded", "Healthy", "")
-			h.reports.Report("sub-other", verbAt.Add(time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+			h.reports.Report("sub-other", after, gitopstest.Application{Name: homeApp, Revision: h.own, Objects: healthy})
 		}, gitops.VerdictPending, []string{"no node report made since the verb has arrived"}},
-	})
+	}
+	for i, tc := range cases {
+		cases[i].arrange = func(t *testing.T, h *home) {
+			h.notify(h.own, "Succeeded", "Healthy", "")
+			tc.arrange(t, h)
+		}
+	}
+	runVerdicts(t, cases)
 }
 
 func TestCheck_ARemovalSucceedsOnceTheApplicationNoLongerListsTheObjectsItRemoved(t *testing.T) {
@@ -314,6 +308,40 @@ func TestCheck_RefusesADeploymentMissingASourceOrItsPathsOrARevision(t *testing.
 				t.Errorf("Check = %+v, %v; want pending with an error", out, err)
 			}
 		})
+	}
+}
+
+// limitless is a platform from before the limit: it answers every report, whatever number it is asked for.
+type limitless struct {
+	observe.NodeReportsAPI
+	limits []int
+}
+
+func (l *limitless) ClusterReports(ctx context.Context, d contract.Desired, cluster string) (observe.ClusterReports, error) {
+	return l.NewestClusterReports(ctx, d, cluster, 0)
+}
+
+func (l *limitless) NewestClusterReports(ctx context.Context, d contract.Desired, cluster string, limit int) (observe.ClusterReports, error) {
+	l.limits = append(l.limits, limit)
+	reports, err := l.NodeReports(ctx, d, cluster)
+	return observe.ClusterReports{Reports: reports}, err
+}
+
+func TestCheck_AsksThePlatformOnceForTheTwoNewestReportsAndJudgesTheNewestOfAllAPlatformWithoutTheLimitAnswers(t *testing.T) {
+	h := newHome(t)
+	h.report(h.own, state(dbObj, "Synced", "Degraded", "old"))
+	h.reports.Report(homeCluster, verbAt.Add(2*time.Minute), gitopstest.Application{Name: homeApp, Revision: h.own, Objects: []gitopstest.Object{gitopstest.Healthy(dbObj), gitopstest.Healthy(cert)}})
+	h.report(h.own, state(dbObj, "Synced", "Degraded", "old"))
+	d, platform := h.deployment(), &limitless{NodeReportsAPI: h.reports}
+	d.NodeReports = platform
+
+	out, err := gitops.Check(context.Background(), d, h.own)
+
+	if err != nil || out.Verdict != gitops.VerdictSucceeded {
+		t.Errorf("Check = %+v, %v; want %s from the report made last", out, err, gitops.VerdictSucceeded)
+	}
+	if !slices.Equal(platform.limits, []int{2}) {
+		t.Errorf("Check asked for the newest %v reports, 0 being every one; want the newest 2, once", platform.limits)
 	}
 }
 

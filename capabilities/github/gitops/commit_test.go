@@ -89,9 +89,7 @@ func TestCommitManifests(t *testing.T) {
 			}},
 		{"files already at head, where head is a sibling's commit, return the block's own last commit and not head", func(t *testing.T, repo *gitopstest.Repository) string {
 			own := mustCommit(t, repo, alphaFiles())
-			if _, err := repo.Commit(ctx, own, foreign, "app-beta"); err != nil {
-				t.Fatal(err)
-			}
+			landOn(t, repo, own, foreign)
 			return own
 		}, alphaFiles(), nil, false, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -101,13 +99,8 @@ func TestCommitManifests(t *testing.T) {
 				}
 			}},
 		{"a removal of files no commit ever held returns the oldest commit read, from which head holds them as they are", func(t *testing.T, repo *gitopstest.Repository) string {
-			first, err := repo.Commit(ctx, "", foreign, "app-beta")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := repo.Commit(ctx, first, map[string][]byte{betaPath: []byte("beta 2\n")}, "app-beta again"); err != nil {
-				t.Fatal(err)
-			}
+			first := landOn(t, repo, "", foreign)
+			landOn(t, repo, first, map[string][]byte{betaPath: []byte("beta 2\n")})
 			return first
 		}, map[string][]byte{nsPath: nil}, nil, false, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -116,9 +109,7 @@ func TestCommitManifests(t *testing.T) {
 				}
 			}},
 		{"one changed file commits on top of head and keeps every other path", func(t *testing.T, repo *gitopstest.Repository) string {
-			if _, err := repo.Commit(ctx, "", foreign, "app-beta"); err != nil {
-				t.Fatal(err)
-			}
+			landOn(t, repo, "", foreign)
 			return mustCommit(t, repo, alphaFiles())
 		}, with(alphaFiles(), saPath, []byte("kind: ServiceAccount\nlabels: {tier: web}\n")), nil, true, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -248,11 +239,7 @@ type revertHistory struct {
 func (h *revertHistory) commit(changes map[string][]byte) string {
 	h.t.Helper()
 	head, _ := h.repo.Head(context.Background())
-	rev, err := h.repo.Commit(context.Background(), head, changes, "seed")
-	if err != nil {
-		h.t.Fatalf("seeding a commit: %v", err)
-	}
-	return rev
+	return landOn(h.t, h.repo, head, changes)
 }
 
 func (h *revertHistory) judgedHealthy(rev string) string {
@@ -659,19 +646,14 @@ func TestLastChanged(t *testing.T) {
 	t.Run("a sibling's commit at head leads back to the block's own commit", func(t *testing.T) {
 		repo := gitopstest.NewRepository()
 		own := mustCommit(t, repo, alphaFiles())
-		head, err := repo.Commit(ctx, own, foreign, "app-beta")
-		if err != nil {
-			t.Fatal(err)
-		}
+		head := landOn(t, repo, own, foreign)
 		if got, err := gitops.LastChanged(ctx, repo, head, paths); err != nil || got != own {
 			t.Errorf("LastChanged(%s) = %q, %v; want the block's own commit %q", head, got, err, own)
 		}
 	})
 	t.Run("the block's own commit at head is head", func(t *testing.T) {
 		repo := gitopstest.NewRepository()
-		if _, err := repo.Commit(ctx, "", foreign, "app-beta"); err != nil {
-			t.Fatal(err)
-		}
+		landOn(t, repo, "", foreign)
 		own := mustCommit(t, repo, alphaFiles())
 		if got, err := gitops.LastChanged(ctx, repo, own, paths); err != nil || got != own {
 			t.Errorf("LastChanged(%s) = %q, %v; want head", own, got, err)
