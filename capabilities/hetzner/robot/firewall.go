@@ -110,7 +110,7 @@ func (c *Client) SetFirewall(ctx context.Context, number int64, fw Firewall) err
 }
 
 // WriteFirewall writes want once an earlier change settles and returns once Robot reads every field as written, each
-// wait ending within firewallSettleTimeout, so a restore may pass context.WithoutCancel of its context.
+// wait ending within firewallSettleTimeout, so a restore may outlive its call.
 func (c *Client) WriteFirewall(ctx context.Context, number int64, want Firewall) error {
 	ctx = afresh(ctx)
 	current, err := c.settledFirewall(ctx, number)
