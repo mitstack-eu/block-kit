@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"runtime"
 	"slices"
 	"sync"
 )
@@ -13,7 +14,7 @@ const filesAtOnce = 4
 
 // History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads by the number of the block's files and none by the distance.
 type History interface {
-	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several calls at once.
+	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several LastChange calls at once, all of which end before the kit calls Holds.
 	LastChange(ctx context.Context, revision, path string) (string, error)
 
 	// Holds reads whether revision is commit or a later one, false when the repository does not know revision.
@@ -81,7 +82,7 @@ func lookUpOwn(ctx context.Context, repo Repository, history History, revision s
 		return revision, nil
 	}
 	own := ""
-	lasts := sideBySide(ctx, paths, func(ctx context.Context, path string) (string, error) {
+	lasts := sideBySide(paths, func(path string) (string, error) {
 		return lastChange(ctx, history, revision, path)
 	})
 	for last, err := range lasts {
@@ -127,7 +128,7 @@ func lookUpStanding(ctx context.Context, history History, commit, revision strin
 	if err != nil || !after {
 		return standing{}, err
 	}
-	moves := sideBySide(ctx, paths, func(ctx context.Context, path string) (standing, error) {
+	moves := sideBySide(paths, func(path string) (standing, error) {
 		return movedSince(ctx, history, commit, revision, path)
 	})
 	for s, err := range moves {
@@ -193,35 +194,38 @@ func LastChanged(ctx context.Context, repo Repository, revision string, paths []
 	return w.ownRevision(revision), nil
 }
 
-// sideBySide reads filesAtOnce paths at a time and yields the answers in the order of paths, cancelling and awaiting the reads still open once its caller stops.
-func sideBySide[T any](ctx context.Context, paths []string, read func(ctx context.Context, path string) (T, error)) iter.Seq2[T, error] {
+// sideBySide reads filesAtOnce paths at a time and yields their answers in the order of paths once all of them ended, so no read is open while its caller judges.
+func sideBySide[T any](paths []string, read func(path string) (T, error)) iter.Seq2[T, error] {
 	type answer struct {
-		got T
-		err error
+		got      T
+		err      error
+		returned bool
+		panicked any
 	}
 	return func(yield func(T, error) bool) {
-		ctx, stop := context.WithCancel(ctx)
-		var reads sync.WaitGroup
-		defer reads.Wait()
-		defer stop()
-		answers := make([]chan answer, len(paths))
-		start := func(i int) {
-			answers[i] = make(chan answer, 1)
-			reads.Go(func() {
-				got, err := read(ctx, paths[i])
-				answers[i] <- answer{got, err}
-			})
-		}
-		for i := range min(filesAtOnce, len(paths)) {
-			start(i)
-		}
-		for i := range paths {
-			a := <-answers[i]
-			if !yield(a.got, a.err) {
-				return
+		for together := range slices.Chunk(paths, filesAtOnce) {
+			answers := make([]answer, len(together))
+			var reads sync.WaitGroup
+			for i, path := range together {
+				a := &answers[i]
+				reads.Go(func() {
+					defer func() { a.panicked = recover() }()
+					a.got, a.err = read(path)
+					a.returned = true
+				})
 			}
-			if next := i + filesAtOnce; next < len(paths) {
-				start(next)
+			reads.Wait()
+			for _, a := range answers {
+				// Only the caller's goroutine has the recover that answers a block's panic without its secrets.
+				if a.panicked != nil {
+					panic(a.panicked)
+				}
+				if !a.returned {
+					runtime.Goexit()
+				}
+				if !yield(a.got, a.err) {
+					return
+				}
 			}
 		}
 	}
