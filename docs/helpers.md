@@ -602,13 +602,13 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    credential, which the stopped copy may have created already. Pass that
    context to every call your handler makes, since a call without it runs on.
    A few clean-ups in the kit leave the context on purpose, so that a failed
-   job leaves nothing half done. The clean-up of `robot.Helper` still ends
-   with the claim, because it uses `claim.CleanUp`, which
+   job leaves nothing half done. The clean-ups of `robot.Helper`,
+   `robot.Installer` and `OpenRescueWindow` still end with the claim, because
+   they use `claim.CleanUp`, which
    [Cleaning up after a call ended](#cleaning-up-after-a-call-ended)
-   describes. The others do not yet. The one of `robot.Installer` may call the
-   provider for ten more minutes. With `hostexec.WithDetachedPoll`, the wait
-   for a command that already runs on a host goes on as long as that command's
-   timeouts allow.
+   describes. With `hostexec.WithDetachedPoll`, the wait for a command that
+   already runs on a host does not end with the claim. It goes on as long as
+   that command's timeouts allow.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
@@ -634,9 +634,12 @@ err := deleteServer(cleanUp, id)
 `ctx` is the handler's context or one made from it, and `deleteServer` is the
 block's own. When the block ends `ctx` itself, for example with a shorter time
 limit for one step, the clean-up goes on, for five minutes at most. When the
-whole job ends, the clean-up ends too. That happens when the copy stops the
-job, when the platform answers that the claim is gone, and when the handler's
-call limit passes. In a call the platform makes over HTTP there is no claim, so
+copy loses the job, the clean-up ends too. That happens when the copy stops the
+job, when the platform answers that the claim is gone, when the handler's call
+limit passes, and when the platform does not take the handler's answer. Once
+the platform took the answer, no other copy gets that job. Work the handler
+left running, under a context from `context.WithoutCancel(ctx)`, then keeps its
+whole clean-up. In a call the platform makes over HTTP there is no claim, so
 only the five minutes count.
 
 A clean-up that ended early leaves its resources standing, so the block has to
@@ -5463,7 +5466,7 @@ recorded in the workspace note
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
 | `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once, whether Robot reads it `ready` or `failed`, and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds. While Robot refuses the change with `VSWITCH_IN_PROCESS`, because it still applies another update of the vSwitch, it returns a `*robot.Settling` too. The block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
-| `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found |
+| `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found, under the context you give it. Take that context from [`claim.CleanUp`](#cleaning-up-after-a-call-ended), so that a copy that lost its claim writes nothing back |
 | `NewRescueKey()` and `BootRescue(ctx, number, keyName, key)` | Mints a one-time ed25519 key, registers it and resets the server into a rescue system that admits that key alone |
 | `ArmRescue(ctx, number, keyName, key)` | Registers the key and activates the rescue system for it, as `BootRescue` does, but resets nothing, so the server boots that system only at its next reset |
 | `LeaveRescue(ctx, session)` | Clears any activation Robot still holds and deletes the key, so the next reset boots the disk |
@@ -5503,6 +5506,18 @@ reported, and the installer's `Cloud`, the Hetzner Cloud calls the block
 supplies, creates it on the vSwitch. Whether the hand-off succeeds or fails,
 the install deletes the short-lived server and the rescue key, restores the
 firewall and resets the server into its disk.
+
+A copy that loses its claim on the job in the middle of an install sends Robot
+and the Cloud nothing more, since another copy may already work on the same
+server. It leaves what stood at that moment:
+
+- The dedicated server may still run the rescue system, with SSH open to the
+  installer's address. The next `Install` call deletes the old rescue key,
+  writes the target's firewall and boots the rescue system again.
+- The short-lived server may still run, and it holds the secret. No kit code
+  finds it again. Give it a name your block can work out from the
+  subscription, and delete a server of that name before `handOff` returns a
+  new one, and when the subscription is deleted.
 
 Sometimes the block's own process must never hold the secret the short-lived
 server serves. A cluster's join keys are one such secret, since they stay on
