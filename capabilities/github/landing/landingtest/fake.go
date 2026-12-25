@@ -42,6 +42,7 @@ type review struct {
 
 type commit struct {
 	tree   map[string]string
+	treeID string
 	parent string
 	at     time.Time
 }
@@ -56,7 +57,9 @@ type Fake struct {
 	messages map[string]string
 	trees    map[string]map[string]string
 	// blobs holds each blob's content by its SHA, whether uploaded or held in a stored tree.
-	blobs     map[string]string
+	blobs map[string]string
+	// blobIDs holds the blob ID of each content the fake was asked about, so it hashes a content once.
+	blobIDs   map[string]string
 	refs      map[string]string
 	pulls     []*Pull
 	required  []string
@@ -120,6 +123,7 @@ func New(t testing.TB, repo string) *Fake {
 		messages:  map[string]string{},
 		trees:     map[string]map[string]string{},
 		blobs:     map[string]string{},
+		blobIDs:   map[string]string{},
 		refs:      map[string]string{},
 		checks:    map[string]string{},
 		running:   map[string]string{},
@@ -693,7 +697,7 @@ func (f *Fake) readCommit(sha string) (int, any) {
 	if c.parent != "" {
 		parents = append(parents, map[string]any{"sha": c.parent})
 	}
-	return http.StatusOK, map[string]any{"sha": sha, "tree": map[string]any{"sha": f.treeID(c.tree)}, "parents": parents,
+	return http.StatusOK, map[string]any{"sha": sha, "tree": map[string]any{"sha": c.treeID}, "parents": parents,
 		"message": f.messages[sha], "committer": map[string]any{"date": c.at.Format(time.RFC3339)}}
 }
 
@@ -705,7 +709,7 @@ func (f *Fake) listTree(id string) (int, any) {
 	}
 	entries := []any{}
 	for _, path := range slices.Sorted(maps.Keys(tree)) {
-		entries = append(entries, map[string]any{"path": path, "mode": "100644", "type": "blob", "sha": blob(tree[path])})
+		entries = append(entries, map[string]any{"path": path, "mode": "100644", "type": "blob", "sha": f.blobID(tree[path])})
 	}
 	return http.StatusOK, map[string]any{"sha": id, "truncated": false, "tree": entries}
 }
@@ -715,7 +719,7 @@ func (f *Fake) readContents(path, ref string) (int, any) {
 	if !ok {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
-	return http.StatusOK, map[string]any{"type": "file", "encoding": "base64", "path": path, "sha": blob(content), "content": base64.StdEncoding.EncodeToString([]byte(content))}
+	return http.StatusOK, map[string]any{"type": "file", "encoding": "base64", "path": path, "sha": f.blobID(content), "content": base64.StdEncoding.EncodeToString([]byte(content))}
 }
 
 func (f *Fake) createTree(body map[string]any) (int, any) {
@@ -753,7 +757,7 @@ func (f *Fake) createBlob(body map[string]any) (int, any) {
 		}
 		content = string(decoded)
 	}
-	sha := blob(content)
+	sha := f.blobID(content)
 	f.blobs[sha] = content
 	return http.StatusCreated, map[string]any{"sha": sha, "url": "https://api.github.com/repos/" + f.Repo + "/git/blobs/" + sha}
 }
@@ -1079,7 +1083,7 @@ func (f *Fake) storeTree(tree map[string]string) string {
 	id := f.treeID(tree)
 	f.trees[id] = maps.Clone(tree)
 	for _, content := range tree {
-		f.blobs[blob(content)] = content
+		f.blobs[f.blobID(content)] = content
 	}
 	return id
 }
@@ -1087,7 +1091,7 @@ func (f *Fake) storeTree(tree map[string]string) string {
 func (f *Fake) treeID(tree map[string]string) string {
 	h := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(tree)) {
-		fmt.Fprintf(h, "%s\x00%s\x00", path, blob(tree[path]))
+		fmt.Fprintf(h, "%s\x00%s\x00", path, f.blobID(tree[path]))
 	}
 	return objectID(h.Sum(nil))
 }
@@ -1095,7 +1099,9 @@ func (f *Fake) treeID(tree map[string]string) string {
 func (f *Fake) commit(treeID, parent string) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s %s %d", treeID, parent, len(f.commits))))
 	sha := objectID(sum[:])
-	f.commits[sha] = commit{tree: maps.Clone(f.trees[treeID]), parent: parent, at: time.Now().UTC().Truncate(time.Second)}
+	tree := maps.Clone(f.trees[treeID])
+	// A commit may name a tree the fake holds none of, and it then answers the empty tree's ID.
+	f.commits[sha] = commit{tree: tree, treeID: f.treeID(tree), parent: parent, at: time.Now().UTC().Truncate(time.Second)}
 	return sha
 }
 
@@ -1112,9 +1118,15 @@ func objectID(sum []byte) string {
 	return hex.EncodeToString(sum[:20])
 }
 
-func blob(content string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
-	return hex.EncodeToString(sum[:])
+// blobID answers a content's git blob ID; every caller holds f.mu.
+func (f *Fake) blobID(content string) string {
+	id, known := f.blobIDs[content]
+	if !known {
+		sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
+		id = hex.EncodeToString(sum[:])
+		f.blobIDs[content] = id
+	}
+	return id
 }
 
 func str(v any) string {
