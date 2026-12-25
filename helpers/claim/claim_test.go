@@ -15,14 +15,16 @@ func TestCleanUp_GoesOnAfterItsCallEndedAndStopsWhenTheClaimDoes(t *testing.T) {
 
 	cleanUp, cancel := claim.CleanUp(call, time.Hour)
 	defer cancel()
+	step, endStep := context.WithTimeout(cleanUp, time.Minute)
+	defer endStep()
 	endCall()
 
-	if err := context.Cause(cleanUp); err != nil || cleanUp.Err() != nil || cleanUp.Value(key{}) != "the call's" {
-		t.Fatalf("the clean-up reads ended (%v) and the value %v, want it to go on with the call's values while the claim holds", err, cleanUp.Value(key{}))
+	if step.Err() != nil || step.Value(key{}) != "the call's" {
+		t.Fatalf("a step of the clean-up reads ended (%v) and the value %v, want it to go on with the call's values while the claim holds", step.Err(), step.Value(key{}))
 	}
 	lose()
-	if cleanUp.Err() == nil {
-		t.Error("the clean-up still runs as the claim has ended, want no moment in which it may start another call")
+	if cleanUp.Err() == nil || step.Err() == nil {
+		t.Errorf("as the claim ended the clean-up reads %v and a step of it %v, want no moment in which either may start another call", cleanUp.Err(), step.Err())
 	}
 	late, cancelLate := claim.CleanUp(call, time.Hour)
 	defer cancelLate()

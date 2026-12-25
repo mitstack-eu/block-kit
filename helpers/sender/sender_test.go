@@ -448,9 +448,7 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	progress := platform.nextMessage("progress")
 
-	if progress["text"] != chattyCut || progress["job"] != "job_1" || progress["claim"] != 1.0 {
-		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
-	}
+	require(t, progress["text"] == chattyCut && progress["job"] == "job_1" && progress["claim"] == 1.0, "the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
 	for _, r := range platform.requests("/v1/agent/send") {
 		kittest.AssertNoSecret(t, "a message the copy sent", string(r.raw), secret)
 	}
@@ -475,9 +473,7 @@ func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	status, body := resultOf(t, platform.nextMessage("result"))
 
-	if status != http.StatusOK || !strings.Contains(string(body), "line one") {
-		t.Errorf("the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
-	}
+	require(t, status == http.StatusOK && strings.Contains(string(body), "line one"), "the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
 	require(t, hasDeadline && left > 0 && left <= sender.LogsDeadline, "the logs handler ran with deadline set %v and %v left; want at most %v", hasDeadline, left, sender.LogsDeadline)
 }
 
@@ -774,24 +770,17 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 }
 
 func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		refusal    int
-		passed     time.Duration
-		wantResult int
-	}{
-		{"the platform takes the answer", 0, 0, http.StatusAccepted},
-		{"the platform says the claim is gone", http.StatusConflict, 0, 0},
-		{"the claim ends before the platform takes the answer", http.StatusServiceUnavailable, sender.ClaimLifetime, 0},
-		{"the call limit passes", 0, 0, http.StatusGatewayTimeout},
+	for name, tc := range map[string]struct{ refusal, wantResult int }{
+		"the platform takes the answer":       {0, http.StatusAccepted},
+		"the platform says the claim is gone": {http.StatusConflict, 0},
+		"the platform refuses the answer":     {http.StatusBadRequest, 0},
+		"the call limit passes":               {0, http.StatusGatewayTimeout},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			if tc.refusal != 0 {
-				platform.refuse = map[string][]int{"result": {tc.refusal}}
-			}
-			op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
-			cfg, clock := platform.clockedConfig(t, "code-1")
+			platform.refuse = map[string][]int{"result": {tc.refusal}}
+			op := newPlainOperator(t)
+			cfg, _ := platform.clockedConfig(t, "code-1")
 			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
 			started := make(chan context.Context, 1)
 
@@ -802,7 +791,6 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 				if tc.wantResult == http.StatusGatewayTimeout {
 					<-r.Context().Done()
 				}
-				clock.offset.Add(int64(tc.passed))
 				w.WriteHeader(http.StatusAccepted)
 			}), cfg)
 			if tc.wantResult != 0 {
@@ -834,11 +822,8 @@ func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCal
 	op.call(op.body(map[string]any{"secretInputs": map[string]any{"dbPassword": secret},
 		"eventsCallback": map[string]any{"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
 
-	var got string
-	select {
-	case got = <-details:
-	default:
-	}
+	close(details)
+	got := <-details
 	require(t, got == chattyCut, "today's callback took progress %q; want %q", got, chattyCut)
 }
 
