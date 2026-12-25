@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,6 +121,38 @@ func TestRateLimit_AHeldCallToCreateDeleteOrSetAVariableNamesTheHoldAndNeverRead
 		if !errors.Is(err, ghapi.ErrRateLimited) || strings.Contains(err.Error(), "unreachable") || strings.Contains(err.Error(), "call failed") {
 			t.Errorf("%s on the held token = %v; want the rate-limit hold named, never GitHub unreachable or a failed call", call, err)
 		}
+	}
+}
+
+func TestRateLimit_ARefusalMetWhileLookingAgainForARulesetKeepsItsResetAndSendsNothingMore(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	limited, untilReset := reply{http.StatusTooManyRequests, `{"message":"API rate limit exceeded"}`}, http.Header{"Retry-After": {"30"}}
+	for _, tc := range []struct {
+		name     string
+		create   reply
+		listings []reply
+		refused  string
+		requests []string
+	}{
+		{"the second listing is refused", empty500, []reply{listingNothing, limited}, get(listed), []string{get(widget), get(listed), post(rulesets), get(listed)}},
+		{"the create is refused, which holds the second listing", limited, []reply{listingNothing}, post(rulesets), []string{get(widget), get(listed), post(rulesets)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitHub{
+				routes:  map[string][]reply{get(widget): {{}}, get(listed): tc.listings, post(rulesets): {tc.create}},
+				headers: map[string]http.Header{tc.refused: untilReset},
+			}
+
+			_, err := heldClient(t, f, token, func() time.Time { return now }).EnsureRepo(context.Background(), "acme", "widget", appID)
+
+			var w *handler.Waiting
+			if !errors.Is(err, ghapi.ErrRateLimited) || !errors.As(err, &w) || !w.LookAgainAt.Equal(now.Add(30*time.Second)) {
+				t.Errorf("error = %v; want it to match ghapi.ErrRateLimited and look again at the reset", err)
+			}
+			if !slices.Equal(f.keys(), tc.requests) {
+				t.Errorf("requests = %q; want %q", f.keys(), tc.requests)
+			}
+		})
 	}
 }
 

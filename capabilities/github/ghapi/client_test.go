@@ -38,7 +38,7 @@ func TestEnsureRepo_AndDeleteRepo(t *testing.T) {
 			call: ensure, want: "", err: errAny, errHas: "POST /orgs/acme/repos", requests: []string{get(widget), post("/orgs/acme/repos")}},
 		{name: "a create refused with a body echoing the token fails without carrying it",
 			routes: map[string][]reply{get(widget): {notFound}, post("/orgs/acme/repos"): {{http.StatusUnprocessableEntity, `{"message":"bad credentials","auth":"{auth}"}`}}},
-			call:   ensure, want: "", err: errAny, errHas: "returned 422", requests: []string{get(widget), post("/orgs/acme/repos")}},
+			call:   ensure, want: "", err: errAny, errHas: "returned 422", requests: []string{get(widget), post("/orgs/acme/repos"), get(widget)}},
 		{name: "deleting an absent repo succeeds, since a 404 is a finished teardown", routes: map[string][]reply{"DELETE " + widget: {notFound}},
 			call: remove, requests: []string{"DELETE " + widget}},
 		{name: "a real delete failure is surfaced, never swallowed as a teardown",

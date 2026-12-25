@@ -51,6 +51,11 @@ func ensureWith(app string) func(c *ghapi.Client) (any, error) {
 	return func(c *ghapi.Client) (any, error) { return c.EnsureRepo(context.Background(), "acme", "widget", app) }
 }
 
+// createFails is before, a ruleset create that fails, and the four listings that never show the ruleset.
+func createFails(before ...string) []string {
+	return append(before, post(rulesets), get(listed), get(listed), get(listed), get(listed))
+}
+
 // sent checks that the one request to key carried wantRuleset for app.
 func sent(key, app string) func(t *testing.T, f *fakeGitHub) {
 	return func(t *testing.T, f *fakeGitHub) {
@@ -118,7 +123,7 @@ func TestEnsureRepo_KeepsTheRulesetOnMain(t *testing.T) {
 		{name: "a negative App id fails naming it before any request", call: ensureWith("-1234567"), want: "", err: errAny, errHas: `"-1234567"`},
 		{name: "a ruleset create refused with a body echoing the token fails naming its route without carrying it",
 			routes: with(existing, map[string][]reply{get(listed): {listingNothing}, post(rulesets): {{http.StatusForbidden, `{"message":"Resource not accessible by integration","auth":"{auth}"}`}}}),
-			call:   ensureWith(appID), want: "", err: errAny, errHas: "POST /repos/acme/widget/rulesets returned 403", requests: []string{get(widget), get(listed), post(rulesets)}},
+			call:   ensureWith(appID), want: "", err: errAny, errHas: "POST /repos/acme/widget/rulesets returned 403", requests: createFails(get(widget), get(listed))},
 		{name: "a ruleset repair refused fails naming its route",
 			routes: with(existing, map[string][]reply{get(listed): {listingOurs}, get(ours): {held(func(r map[string]any) { r["enforcement"] = "evaluate" })},
 				"PUT " + ours: {{http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`}}}),

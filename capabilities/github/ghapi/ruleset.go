@@ -9,6 +9,11 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
 )
 
 // ErrNoAppID is returned by EnsureRepo given no GitHub App id, before it sends any request.
@@ -107,19 +112,30 @@ func ruleTypes(rules []rule) []string {
 	return types
 }
 
-// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, and writes nothing when it matches.
+// listAgainWaits is how many waits the listings after a failed create have between them, few because a create GitHub refuses for good waits through them all before its message is reported.
+const listAgainWaits = 3
+
+// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, writes nothing when it matches, and takes a failed create for another call's success once a listing shows the ruleset.
 func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) error {
 	want := mainRuleset(appID)
 	path := "/repos/" + repo + "/rulesets"
-	var listed []ruleset
-	if err := c.getJSON(ctx, path+"?includes_parents=false&per_page=100", maxRulesetsBody, &listed); err != nil {
+	id, err := c.mainRulesetID(ctx, path)
+	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(listed, func(r ruleset) bool { return r.Name == want.Name })
-	if i < 0 {
-		return c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
+	if id == 0 {
+		status, failed := c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
+		if failed == nil || limitsRate(status, failed) || errors.Is(failed, contract.ErrReadOnly) {
+			return failed
+		}
+		if id, err = c.rulesetAfterFailedCreate(ctx, path); err != nil {
+			return fmt.Errorf("%w; looked again because the ruleset's create failed: %v", err, failed)
+		}
+		if id == 0 {
+			return failed
+		}
 	}
-	path += "/" + strconv.FormatInt(listed[i].ID, 10)
+	path += "/" + strconv.FormatInt(id, 10)
 	var held ruleset
 	if err := c.getJSON(ctx, path, maxRulesetBody, &held); err != nil {
 		return err
@@ -127,20 +143,58 @@ func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) er
 	if held.matches(want) {
 		return nil
 	}
-	return c.sendRuleset(ctx, http.MethodPut, path, want, http.StatusOK)
+	_, err = c.sendRuleset(ctx, http.MethodPut, path, want, http.StatusOK)
+	return err
 }
 
-func (c *Client) sendRuleset(ctx context.Context, method, path string, r ruleset, want int) error {
+// limitsRate reads a create GitHub turned away for its rate limit, after which more requests would only spend more of it.
+func limitsRate(status int, err error) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusForbidden && !errors.As(err, new(*handler.Refused))
+}
+
+// rulesetAfterFailedCreate lists until the main ruleset shows, and is 0 when no listing shows it or the next wait would pass ctx's deadline.
+func (c *Client) rulesetAfterFailedCreate(ctx context.Context, path string) (int64, error) {
+	pace := c.pace()
+	for n := range listAgainWaits {
+		if id, err := c.mainRulesetID(ctx, path); err != nil || id != 0 {
+			return id, err
+		}
+		wait := callhold.Grow(time.Second, 4*time.Second, n)
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(pace.now().Add(wait)) {
+			return 0, nil
+		}
+		if err := pace.sleep(ctx, wait); err != nil {
+			return 0, fmt.Errorf("ghapi: waiting %v to list the rulesets again: %w", wait, err)
+		}
+	}
+	return c.mainRulesetID(ctx, path)
+}
+
+// mainRulesetID is the id of the ruleset EnsureRepo keeps, and 0 when the repository has none.
+func (c *Client) mainRulesetID(ctx context.Context, path string) (int64, error) {
+	var listed []ruleset
+	if err := c.getJSON(ctx, path+"?includes_parents=false&per_page=100", maxRulesetsBody, &listed); err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(listed, func(r ruleset) bool { return r.Name == rulesetName })
+	if i < 0 {
+		return 0, nil
+	}
+	return listed[i].ID, nil
+}
+
+// sendRuleset returns the status GitHub answered, and 0 when it answered none.
+func (c *Client) sendRuleset(ctx context.Context, method, path string, r ruleset, want int) (int, error) {
 	resp, err := c.doJSON(ctx, method, path, r)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != want {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return AnswerError(method+" "+path, resp.StatusCode, resp.Header, raw, c.Token)
+		return resp.StatusCode, AnswerError(method+" "+path, resp.StatusCode, resp.Header, raw, c.Token)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // getJSON decodes a 200 answer into v, failing on any other status, and get refuses one longer than limit.
