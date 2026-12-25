@@ -360,8 +360,9 @@ context's error.
 The platform's dry run stops waiting for a block's `validate`
 [after 5 seconds by default](handler.md#the-line-of-a-validate-whose-request-ended),
 and the dry run then has no answer from that block. A block that reads its
-files one after another waits for GitHub once per file, and twice for a file
-that is not there. `gitops.ReadFiles` reads the files in groups of four, and
+files one after another waits for GitHub once per file. The first file that is
+not there costs one more wait, in which `GitHubRepository` asks whether the
+revision itself exists. `gitops.ReadFiles` reads the files in groups of four, and
 the files of a group at the same moment, so a group takes about as long as its
 slowest file:
 
@@ -383,11 +384,12 @@ for file, err := range gitops.ReadFiles(ctx, repo, head, paths) {
 
 - The files arrive in the order of `paths`, whichever read ends first.
 - `Held` is `false` for a file the revision does not hold. With the revision
-  `""`, which `Head` returns for an empty repository, no file is held and
-  nothing is read.
+  `""`, which `Head` returns for an empty repository, every path still arrives,
+  with `Held` false, and nothing is read.
 - A failed read arrives with its `Path` and the repository's own error, so you
-  word the message yourself. When you leave the loop there, the rest of that
-  file's group was already read, and no further group is.
+  word the message yourself. The other files still arrive if you stay in the
+  loop. When you leave it, the rest of that file's group was already read, and
+  no further group is.
 
 A `Repository` of your own must take several `ReadFile` calls at once, as
 `GitHubRepository` and `gitopstest.Repository` do. The code is in
@@ -585,7 +587,8 @@ keep it. The walk is `walkLineage` in
 `GitHubRepository` reads each file of a revision, each revision's changed paths
 and each answer about its history once per request the platform sends the block.
 The passes a block makes over its files therefore cost one call to GitHub per
-distinct path, or two for an absent one. It reads the head once in a read-only
+distinct path, and one more per revision that lacks a path, to confirm that
+GitHub knows the revision. It reads the head once in a read-only
 `validate`, where the kit's GitHub client refuses every write, and on every call
 in any other request. That way a commit retried after the branch moved sees the
 new head.

@@ -3,8 +3,10 @@ package reqcache_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
@@ -13,15 +15,17 @@ func counted(calls *atomic.Int64) func() (int, error) {
 	return func() (int, error) { return int(calls.Add(1)), nil }
 }
 
-func TestImmutable_ReadsOnceInARequestAndEveryTimeOutsideOne(t *testing.T) {
+func TestImmutable_ReadsOnceInARequestEvenOnceItsContextEndedAndEveryTimeOutsideOne(t *testing.T) {
 	var inRequest, bare atomic.Int64
-	ctx := reqcache.With(context.Background())
-	for range 3 {
+	ctx, cancel := context.WithCancel(reqcache.With(context.Background()))
+	defer cancel()
+	for range 100 {
 		_, _ = reqcache.Immutable(ctx, "k", counted(&inRequest))
 		_, _ = reqcache.Immutable(context.Background(), "k", counted(&bare))
+		cancel()
 	}
-	if inRequest.Load() != 1 || bare.Load() != 3 {
-		t.Errorf("three reads made %d reads in a request and %d outside one, want 1 and 3", inRequest.Load(), bare.Load())
+	if inRequest.Load() != 1 || bare.Load() != 100 {
+		t.Errorf("a hundred reads made %d reads in a request and %d outside one, want 1 and 100", inRequest.Load(), bare.Load())
 	}
 }
 
@@ -36,6 +40,43 @@ func TestImmutable_KeepsNoFailureAndKeepsEachKeyApart(t *testing.T) {
 	}
 	if got, _ := reqcache.Immutable(ctx, "other", func() (int, error) { return 8, nil }); got != 8 {
 		t.Errorf("another key = %d, want its own read 8", got)
+	}
+}
+
+func TestImmutable_CallersAtTheSameMomentShareOneReadAndNoneGetsAnothersFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first         func() (int, error)
+		reads, served int64
+	}{
+		"succeeds":           {func() (int, error) { return 7, nil }, 1, 4},
+		"fails":              {func() (int, error) { return 0, errors.New("cancelled") }, 2, 3},
+		"ends its goroutine": {func() (int, error) { runtime.Goexit(); return 0, nil }, 2, 3},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			var reads, served atomic.Int64
+			ctx, answered := reqcache.With(t.Context()), make(chan struct{})
+			for range 4 {
+				go func() {
+					got, _ := reqcache.Immutable(ctx, "k", func() (int, error) {
+						if reads.Add(1) > 1 {
+							return 7, nil
+						}
+						<-answered
+						return tc.first()
+					})
+					served.Add(int64(got / 7))
+				}()
+			}
+			synctest.Wait()
+			ended, cancel := context.WithCancel(ctx)
+			cancel()
+			_, own := reqcache.Immutable(ended, "k", func() (int, error) { return 0, ended.Err() })
+			close(answered)
+			synctest.Wait()
+			if reads.Load() != tc.reads || served.Load() != tc.served || !errors.Is(own, context.Canceled) {
+				t.Errorf("when the first read %s, four callers made %d reads and %d got the answer, want %d and %d; one whose context had ended meanwhile got %v, want its own read's error", name, reads.Load(), served.Load(), tc.reads, tc.served, own)
+			}
+		})
 	}
 }
 
