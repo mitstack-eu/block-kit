@@ -103,26 +103,40 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 		return "", err
 	}
 
+	exists, err := c.repoExists(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		if fullName, err = c.createRepo(ctx, org, name, repo); err != nil {
+			return "", err
+		}
+	}
+	if err := c.ensureRuleset(ctx, repo, app); err != nil {
+		return "", err
+	}
+	return fullName, nil
+}
+
+func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+"/repos/"+repo, nil)
 	if err != nil {
-		return "", fmt.Errorf("ghapi: build request: %w", err)
+		return false, fmt.Errorf("ghapi: build request: %w", err)
 	}
 	c.headers(req)
 	resp, err := c.HTTPClient().Do(req)
 	if err != nil {
-		return "", SendError(http.MethodGet, "/repos/"+repo, err)
+		return false, SendError(http.MethodGet, "/repos/"+repo, err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		if err := c.ensureRuleset(ctx, repo, app); err != nil {
-			return "", err
-		}
-		return fullName, nil
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		return false, fmt.Errorf("ghapi: github GET /repos/%s returned %d", repo, resp.StatusCode)
 	}
-	if resp.StatusCode != http.StatusNotFound {
-		return "", fmt.Errorf("ghapi: github GET /repos/%s returned %d", repo, resp.StatusCode)
-	}
+	return resp.StatusCode == http.StatusOK, nil
+}
 
+// createRepo reads the repository again after a 422, since GitHub refuses the name so when another call created it first, and keeps a taken name that still reads missing retryable.
+func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string, error) {
 	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", map[string]any{
 		"name":      name,
 		"private":   true,
@@ -135,6 +149,14 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 	route := "POST /orgs/" + org + "/repos"
 	if cresp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4<<10))
+		if cresp.StatusCode == http.StatusUnprocessableEntity {
+			if exists, err := c.repoExists(ctx, repo); err != nil || exists {
+				return org + "/" + name, err
+			}
+			if text := safe.LogSafe(answerMessage(raw), c.Token); strings.Contains(strings.ToLower(text), "already exists") {
+				return "", fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, cresp.StatusCode, repo, text)
+			}
+		}
 		return "", AnswerError(route, cresp.StatusCode, cresp.Header, raw, c.Token)
 	}
 	var out struct {
@@ -145,9 +167,6 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 	}
 	if out.FullName == "" {
 		return "", fmt.Errorf("ghapi: github %s answered no full_name", route)
-	}
-	if err := c.ensureRuleset(ctx, repo, app); err != nil {
-		return "", err
 	}
 	return out.FullName, nil
 }

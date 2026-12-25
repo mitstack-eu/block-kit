@@ -107,19 +107,27 @@ func ruleTypes(rules []rule) []string {
 	return types
 }
 
-// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, and writes nothing when it matches.
+// ensureRuleset creates the main ruleset when repo has none of its name, replaces one that differs, and writes nothing when it matches. After a 422 it lists again, since another call may have created the ruleset first.
 func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) error {
 	want := mainRuleset(appID)
 	path := "/repos/" + repo + "/rulesets"
-	var listed []ruleset
-	if err := c.getJSON(ctx, path+"?includes_parents=false&per_page=100", maxRulesetsBody, &listed); err != nil {
+	id, err := c.mainRulesetID(ctx, path)
+	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(listed, func(r ruleset) bool { return r.Name == want.Name })
-	if i < 0 {
-		return c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
+	if id == 0 {
+		status, refused := c.sendRuleset(ctx, http.MethodPost, path, want, http.StatusCreated)
+		if status != http.StatusUnprocessableEntity {
+			return refused
+		}
+		if id, err = c.mainRulesetID(ctx, path); err != nil {
+			return err
+		}
+		if id == 0 {
+			return refused
+		}
 	}
-	path += "/" + strconv.FormatInt(listed[i].ID, 10)
+	path += "/" + strconv.FormatInt(id, 10)
 	var held ruleset
 	if err := c.getJSON(ctx, path, maxRulesetBody, &held); err != nil {
 		return err
@@ -127,20 +135,35 @@ func (c *Client) ensureRuleset(ctx context.Context, repo string, appID int64) er
 	if held.matches(want) {
 		return nil
 	}
-	return c.sendRuleset(ctx, http.MethodPut, path, want, http.StatusOK)
+	_, err = c.sendRuleset(ctx, http.MethodPut, path, want, http.StatusOK)
+	return err
 }
 
-func (c *Client) sendRuleset(ctx context.Context, method, path string, r ruleset, want int) error {
+// mainRulesetID is the id of the ruleset EnsureRepo keeps, and 0 when the repository has none.
+func (c *Client) mainRulesetID(ctx context.Context, path string) (int64, error) {
+	var listed []ruleset
+	if err := c.getJSON(ctx, path+"?includes_parents=false&per_page=100", maxRulesetsBody, &listed); err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(listed, func(r ruleset) bool { return r.Name == rulesetName })
+	if i < 0 {
+		return 0, nil
+	}
+	return listed[i].ID, nil
+}
+
+// sendRuleset returns the status GitHub answered, and 0 when it answered none.
+func (c *Client) sendRuleset(ctx context.Context, method, path string, r ruleset, want int) (int, error) {
 	resp, err := c.doJSON(ctx, method, path, r)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != want {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return AnswerError(method+" "+path, resp.StatusCode, resp.Header, raw, c.Token)
+		return resp.StatusCode, AnswerError(method+" "+path, resp.StatusCode, resp.Header, raw, c.Token)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // getJSON decodes a 200 answer into v, failing on any other status, and get refuses one longer than limit.

@@ -3748,6 +3748,13 @@ branch or bypass list changed, and leaves a matching one alone. An empty
 `appID` fails with `ghapi.ErrNoAppID` before any request. An org owner can
 still delete the ruleset, and the next call restores it.
 
+Two calls for one repository can run at the same moment, and GitHub then
+answers one of them that the name already exists. That call reads the
+repository again and carries on with the one the other call created. If the
+repository still reads missing, the call fails with an error the engine tries
+again, not with a refusal. A ruleset that another call created first is found
+the same way.
+
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
 in that tree with `TreePaths`, which refuses a listing GitHub cut short because
