@@ -765,35 +765,46 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
 
-func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimit(t *testing.T) {
+func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimitAndTheClaim(t *testing.T) {
 	for name, tc := range map[string]struct{ refusal, wantResult int }{
-		"the platform takes the answer":       {0, http.StatusAccepted},
-		"the platform says the claim is gone": {http.StatusConflict, 0},
-		"the platform refuses the answer":     {http.StatusBadRequest, 0},
-		"the call limit passes":               {0, http.StatusGatewayTimeout},
+		"the platform takes the answer and then no event": {0, http.StatusAccepted},
+		"the platform says the claim is gone":             {http.StatusConflict, 0},
+		"the platform refuses the answer":                 {http.StatusBadRequest, 0},
+		"the platform is down until the claim ends":       {http.StatusServiceUnavailable, 0},
+		"the call limit passes":                           {0, http.StatusGatewayTimeout},
 	} {
 		t.Run(name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			platform.refuse = map[string][]int{"result": {tc.refusal}}
+			platform.refuse = map[string][]int{"result": {tc.refusal}, "progress": {http.StatusConflict}}
 			op := newPlainOperator(t)
 			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
 			started := make(chan context.Context, 1)
+			cfg, clock := platform.clockedConfig(t, "code-1")
 
 			startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				cleanUp, end := claim.CleanUp(context.WithoutCancel(r.Context()), 5*time.Second)
 				t.Cleanup(end)
+				// The renewal loop asks for its own timers before the time moves, so that none of them is the one fired below.
+				for (<-clock.asked).d < 50*time.Second {
+				}
+				clock.offset.Add(int64(10 * time.Second))
 				started <- cleanUp
 				if tc.wantResult == http.StatusGatewayTimeout {
 					<-r.Context().Done()
 				}
 				w.WriteHeader(http.StatusAccepted)
-			}), platform.config("code-1", keyFile(t)))
+			}), cfg)
 			if tc.wantResult != 0 {
 				status, body := resultOf(t, platform.nextMessage("result"))
 				require(t, status == tc.wantResult && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.wantResult)
 			}
 			cleanUp, goesOn := <-started, tc.wantResult == http.StatusAccepted
-			if !goesOn {
+			if tc.refusal == http.StatusServiceUnavailable {
+				clock.fire(t, 45*time.Second)
+			}
+			if goesOn {
+				require(t, events.EmitProgress(cleanUp, "still installing") != nil, "the platform took an event of a job it had an answer to; want it refused")
+			} else {
 				<-cleanUp.Done()
 			}
 			require(t, goesOn && cleanUp.Err() == nil || !goesOn && errors.Is(cleanUp.Err(), context.Canceled), "the background clean-up reads %v; want it to go on: %v", cleanUp.Err(), goesOn)
