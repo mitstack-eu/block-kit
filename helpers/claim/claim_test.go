@@ -1,4 +1,3 @@
-// A clean-up outlives its call, and never the claim on the job it cleans up after.
 package claim_test
 
 import (
