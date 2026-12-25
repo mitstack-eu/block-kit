@@ -50,10 +50,10 @@ func (r *GitHubRepository) Head(ctx context.Context) (string, error) {
 	return reqcache.Viewed(ctx, branchTip{base: r.Client.Base, repo: r.Repo}, read)
 }
 
-// commitData keys what a commit holds, which never changes.
+// commitData keys what a commit holds, or that GitHub knows it, which never changes.
 type commitData struct {
 	base, repo, revision, path string
-	changed                    bool
+	changed, known             bool
 }
 
 // fileRead is what ReadFile answers for one path.
@@ -84,7 +84,10 @@ func (r *GitHubRepository) readFile(ctx context.Context, revision, path string) 
 	if err != nil || ok {
 		return content, ok, err
 	}
-	if _, err := r.Client.CommitTree(ctx, r.Repo, revision); err != nil {
+	_, err = reqcache.Immutable(ctx, commitData{base: r.Client.Base, repo: r.Repo, revision: revision, known: true}, func() (string, error) {
+		return r.Client.CommitTree(ctx, r.Repo, revision)
+	})
+	if err != nil {
 		return nil, false, fmt.Errorf("gitops: confirming revision %s: %w", revision, err)
 	}
 	return nil, false, nil
