@@ -272,12 +272,12 @@ func TestHelper_ACopyThatLosesItsClaimMidInstallWritesNothingMoreAndTheNextCopyC
 				t.Fatalf("helpers %v, %d mailboxes and keys %v stand, want the one of each that the copy left", h.cloud.running, h.platform.Open(), h.robot.Keys())
 			}
 			h.ctx, h.cloud.onCreate, h.helper.Robot = claim.With(context.Background()), nil, direct
+			// The block deletes a helper it lost track of before it begins again, and a mailbox nobody closed expires.
+			delete(h.cloud.running, 1)
 			out, done, err := h.helper.Finish(h.ctx, h.target, deposited(t, h, "read", "exit 0\n"+hardwareRead))
 			if err != nil || !done || out != hardwareRead {
 				t.Fatalf("the next copy's step answered %q done=%v, %v, want its output", out, done, err)
 			}
-			// The block deletes a helper it lost track of, and a mailbox nobody closed expires.
-			delete(h.cloud.running, 1)
 			h.platform.Advance(16 * time.Minute)
 			assertNothingLeft(t, h, true)
 		})
@@ -315,6 +315,10 @@ func TestHelper_AFailureHalfwayThroughBeginLeavesNothingRunning(t *testing.T) {
 			}
 		}},
 		{"Robot names a host key no pattern matches", func(h *helperHarness) { h.robot.HostKeys = []string{"'; rm -rf / #"} }},
+		{"its call ends while its copy still holds the job", func(h *helperHarness) {
+			call, end := context.WithCancel(h.ctx)
+			h.ctx, h.cloud.onCreate = call, end
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelper(t, "FSN1-DC14")
