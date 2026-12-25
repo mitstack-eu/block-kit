@@ -639,6 +639,42 @@ func TestTheLastChangesOfABlocksFilesAreReadFourAtATimeAndJudgedInOrder(t *testi
 	}
 }
 
+// gatedFiles notes each read and holds it until the gate opens, holds no file f1 and fails to read f4.
+type gatedFiles struct {
+	gitops.Repository
+	asked chan string
+	gate  chan struct{}
+}
+
+func (r gatedFiles) ReadFile(_ context.Context, revision, path string) ([]byte, bool, error) {
+	r.asked <- path
+	<-r.gate
+	if path == "f4" {
+		return nil, false, errors.New("GitHub answered 502")
+	}
+	return []byte(path + " at " + revision), path != "f1", nil
+}
+
+func TestReadFiles_ReadsFourAtOnceAndYieldsEachFileInOrderWithItsOwnErrorAskingAnEmptyRepositoryNothing(t *testing.T) {
+	for revision, want := range map[string]string{"c1": "f0 at c1 true <nil>, f1 at c1 false <nil>, f2 at c1 true <nil>, f3 at c1 true <nil>, f4  false GitHub answered 502, ", "": "f0  false <nil>, f1  false <nil>, f2  false <nil>, f3  false <nil>, f4  false <nil>, "} {
+		synctest.Test(t, func(t *testing.T) {
+			repo, got := gatedFiles{asked: make(chan string, 5), gate: make(chan struct{})}, ""
+			go func() {
+				for file, err := range gitops.ReadFiles(t.Context(), repo, revision, strings.Fields("f0 f1 f2 f3 f4")) {
+					got += fmt.Sprintf("%s %s %t %v, ", file.Path, strings.TrimPrefix(string(file.Content), file.Path+" "), file.Held, err)
+				}
+			}()
+			synctest.Wait()
+			together := len(repo.asked)
+			close(repo.gate)
+			synctest.Wait()
+			if got != want || together != 4*min(1, len(revision)) {
+				t.Errorf("ReadFiles at revision %q opened %d reads at once and yielded %q; want 4, or none at the empty revision, and %q", revision, together, got, want)
+			}
+		})
+	}
+}
+
 func TestLastChanged(t *testing.T) {
 	ctx := context.Background()
 	foreign := map[string][]byte{betaPath: []byte("beta\n")}
