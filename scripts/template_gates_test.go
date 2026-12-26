@@ -1259,6 +1259,8 @@ func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
 			packages: []change{reachingPackage("", []string{a, stale}, map[string]string{"TestA": a}, "func TestB(t *testing.T) { t.Fatal(\"broken on purpose\") }\n")}, shards: []int{0, 1}, exit: 0, naming: []string{"not judged", "shard 2", "a test failed"}},
 		{name: "a -short run leaves the entries unjudged, as one runner does, and says so",
 			packages: []change{reachingPackage("", []string{a, b, stale}, oneEach, "")}, env: []string{"GOFLAGS=-short"}, shards: []int{0, 0}, exit: 0, naming: []string{"not judged", "-short"}},
+		{name: "a -skip run leaves the entries unjudged, as one runner does, and says so",
+			packages: []change{reachingPackage("", []string{a, b}, oneEach, "")}, env: []string{"GOFLAGS=-skip=TestB"}, shards: []int{0, 0}, exit: 0, naming: []string{"not judged", "-skip"}},
 		{name: "a test that starts its own binary again, and fails there, leaves its package judged",
 			packages: []change{reachingPackage("", []string{a, stale}, map[string]string{"TestA": a}, `func TestB(t *testing.T) {
 	again.Env = append(os.Environ(), "STARTED_AGAIN=1")
@@ -1294,13 +1296,14 @@ func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
 	}
 }
 
-func TestJoinReaches_FailsWhenItCannotReadWhatTheShardsReached(t *testing.T) {
+func TestJoinReaches_FailsOnAReportHoweverItsLinesReadAndOnOneItCannotRead(t *testing.T) {
 	cases := []struct {
 		name, shards, report string
 		exit                 int
 		naming               string
 	}{
 		{"a folder no shard handed anything over to", "2", "", 1, "holds no shard's"},
+		{"an unreached entry another kit release words its own way", "1", `{"shard":1,"reports":[{"module":"1","package":"example.com/m","unreached":["reworded"]}]}`, 1, "reworded"},
 		{"a report cut short", "2", `{"shard":1,"reports":[`, 1, "cannot be read"},
 		{"a file holding no list of reports", "2", `{"shard":1}`, 1, "cannot be read"},
 		{"no shard count", "", "", 2, "SHARDS"},
@@ -1342,19 +1345,23 @@ func RunRecordingEgress(m *testing.M, _ []byte, _ func(string) (string, error)) 
 `
 
 func TestBuildGo_FailsAShardWhoseKitReportsNoReachedEntries(t *testing.T) {
-	for shards, want := range map[string]struct {
-		exit   int
-		naming []string
-	}{"1": {0, nil}, "2": {1, []string{"example.com/m", "RunRecordingEgress", "go.mod"}}} {
-		changes := append(requiringKit(t, "", "example.com/m", "./testdata/kit"),
+	const imports = "package m\n\nimport (\n\t\"testing\"\n\n\t%s \"github.com/mitstack-eu/block-kit/verify/kittest\"\n)\n\n"
+	calling := reachingPackage("", []string{"stale.example.com"}, nil, "")
+	callingByDotImport := writes("m_test.go", fmt.Sprintf(imports, ".")+"func TestMain(m *testing.M) { RunRecordingEgress(m, nil, nil) }\n")
+	helperNoTestRuns := writes("helper.go", fmt.Sprintf(imports, "kittest")+"func Run(m *testing.M) int { return kittest.RunRecordingEgress(m, nil, nil) }\n")
+	naming := []string{"example.com/m", "RunRecordingEgress", "go.mod"}
+	for _, c := range []struct {
+		shards, kit string
+		code        change
+		naming      []string
+	}{{"1", "./testdata/kit", calling, nil}, {"2", "./testdata/kit", calling, naming}, {"2", "./testdata/kit", callingByDotImport, naming}, {"2", thisKit, helperNoTestRuns, nil}} {
+		g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", c.kit), c.code,
 			writes("testdata/kit/go.mod", "module github.com/mitstack-eu/block-kit\n\ngo 1.26.0\n"),
-			writes("testdata/kit/verify/kittest/kittest.go", kitWithoutReports),
-			reachingPackage("", []string{"stale.example.com"}, nil, ""))
-		g := newBuildRun(t, changes...)
+			writes("testdata/kit/verify/kittest/kittest.go", kitWithoutReports))...)
 
-		text, exit := g.run([]string{"SHARDS=" + shards, "SHARD=1"}, "build-go.sh", g.repo, "0", t.TempDir())
+		text, exit := g.run([]string{"SHARDS=" + c.shards, "SHARD=1"}, "build-go.sh", g.repo, "0", t.TempDir())
 
-		wantNaming(t, "build-go.sh shard 1 of "+shards, text, exit, want.exit, want.naming...)
+		wantNaming(t, "build-go.sh shard 1 of "+c.shards+" on the kit at "+c.kit, text, exit, min(len(c.naming), 1), c.naming...)
 	}
 }
 
