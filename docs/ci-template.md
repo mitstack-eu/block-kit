@@ -305,9 +305,10 @@ writes the report, and your `uses:` line picks the workflow that joins the
 reports. Name the same block-kit release in both. When the release in `go.mod`
 is too old to write a report, each shard fails and says to raise it. When the
 release in `uses:` is too old to join them, no unreached entry is judged and
-nothing in the run says so. The pull request that raises the kit in your
-repository changes only the `go.mod` at its root, so raise the kit yourself in
-the `go.mod` of any other module whose tests call `RunRecordingEgress`.
+nothing in the run says so. When block-kit's release job opens a pull request
+in your repository to take a new release, it raises `uses:` and the `go.mod` at
+the root alone. Raise the kit yourself in the `go.mod` of any other module
+whose tests call `RunRecordingEgress`.
 
 ## Building a frontend your Go code embeds
 

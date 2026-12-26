@@ -20,7 +20,7 @@
 # module that only pins tools. Each module's coverage profile is written to <out>/coverage-<n>.out, and a
 # shard holding none of a module's tests still writes one, listing every statement. A shard also writes
 # <out>/reaches-<SHARD>.json, the spec.reaches entries its tests left unreached in each package that calls
-# kittest.RunRecordingEgress, for join-reaches.sh to judge, and fails a module that calls it from a kit too
+# kittest.RunRecordingEgress, for join-reaches.sh to judge, and fails a module that names it from a kit too
 # old to report them.
 #
 # Why this exists. A repository with several modules is gated whole, with the kit's golangci-lint
@@ -66,7 +66,7 @@ require_reports() {
   [ -z "$(find "$reports" -name '*.json' -print -quit)" ] || return 0
   callers=$(callers_unable_to_report "$dir" "$@") || { echo "FAIL: $module: the files its tests are built from could not be read"; return 1; }
   [ -n "$callers" ] || return 0
-  echo "FAIL: $module: these files call kittest.RunRecordingEgress from a block-kit release too old to report the spec.reaches entries a shard reached; raise block-kit in the module's go.mod to the release the workflow's uses: line names:"
+  echo "FAIL: $module: these files name kittest.RunRecordingEgress, from a block-kit release too old to report the spec.reaches entries a shard reached; raise block-kit in the module's go.mod to the release the workflow's uses: line names:"
   printf '%s\n' "$callers"
   return 1
 }
