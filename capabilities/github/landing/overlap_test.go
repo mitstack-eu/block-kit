@@ -26,24 +26,34 @@ type overlapping struct {
 	name  string
 	ready func(t *testing.T, f *landingtest.Fake) landing.Record
 	order func(c *ghapi.Client, rec landing.Record) error
+	// secondOpens is true on a GitHub that opens a second pull request from a branch that has one.
+	secondOpens bool
 }
 
 var overlaps = []overlapping{
-	{"a removal", landThree, func(c *ghapi.Client, rec landing.Record) error {
+	{name: "a removal", ready: landThree, order: func(c *ghapi.Client, rec landing.Record) error {
 		_, err := remove(c, rec)
 		return err
 	}},
-	{"a withdrawal", landThree, func(c *ghapi.Client, rec landing.Record) error {
+	{name: "a withdrawal", ready: landThree, order: func(c *ghapi.Client, rec landing.Record) error {
 		_, err := landing.Withdraw(context.Background(), c, subscription, landing.Landing{Repository: repo, Files: keptFiles, Prior: rec})
 		return err
 	}},
-	{"a first proposal", func(*testing.T, *landingtest.Fake) landing.Record { return landing.Record{} }, proposeSecond},
-	{"a newer proposal on the branch of an older one", func(t *testing.T, f *landingtest.Fake) landing.Record {
+	{name: "a first proposal", ready: func(*testing.T, *landingtest.Fake) landing.Record { return landing.Record{} }, order: proposeSecond},
+	{name: "a newer proposal on the branch of an older one", ready: func(t *testing.T, f *landingtest.Fake) landing.Record {
 		if err := propose(f, "COMMIT=1\n"); err != nil {
 			t.Fatalf("setup: Propose = %v", err)
 		}
 		return landing.Record{}
-	}, proposeSecond},
+	}, order: proposeSecond},
+}
+
+func onEachGitHub(t *testing.T, run func(t *testing.T, o overlapping)) {
+	for _, o := range overlaps {
+		for _, o.secondOpens = range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a second pull request opens %v", o.name, o.secondOpens), func(t *testing.T) { run(t, o) })
+		}
+	}
 }
 
 func landThree(t *testing.T, f *landingtest.Fake) landing.Record {
@@ -57,6 +67,9 @@ func proposeSecond(c *ghapi.Client, _ landing.Record) error {
 func (o overlapping) github(t *testing.T) (*landingtest.Fake, landing.Record) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"README.md": "# weather\n"})
+	if o.secondOpens {
+		f.AcceptSecondPulls()
+	}
 	return f, o.ready(t, f)
 }
 
@@ -74,13 +87,24 @@ func (o overlapping) settle(c *ghapi.Client, rec landing.Record) error {
 	return fmt.Errorf("never settled: %w", err)
 }
 
-func (o overlapping) leftByOneAlone(t *testing.T) string {
+func (o overlapping) leftByOneAlone(t *testing.T) ending {
 	f, rec := o.github(t)
 	if err := o.settle(client(f), rec); err != nil {
 		t.Fatalf("one undisturbed instance %v", err)
 	}
-	left, _ := leftOn(f)
-	return left
+	return leftOn(f)
+}
+
+// allows one pull request more than an undisturbed instance leaves, which is closed or, where GitHub opens a second one, merges with no change in it.
+func (o overlapping) allows(got, undisturbed ending) bool {
+	extra := got.merged - undisturbed.merged
+	if extra != 0 && !o.secondOpens {
+		return false
+	}
+	got.merged = undisturbed.merged
+	spare := extra + got.closed
+	got.closed = 0
+	return got == undisturbed && extra >= 0 && spare <= 1
 }
 
 // instanceOf reaches f at an address of its own, since the kit paces writes and remembers uploads by address for the whole process.
@@ -94,72 +118,73 @@ func instanceOf(t *testing.T, f *landingtest.Fake, transport http.RoundTripper) 
 	return ghapi.NewClient(door.URL, token, &http.Client{Transport: transport})
 }
 
-// leftOn names what an order leaves on f, and counts apart the pull requests closed unmerged.
-func leftOn(f *landingtest.Fake) (left string, closed int) {
-	open, merged := 0, 0
+// ending is main's files, the branches, and the pull requests open, merged and closed unmerged once an order is over.
+type ending struct {
+	main, branches       string
+	open, merged, closed int
+}
+
+func leftOn(f *landingtest.Fake) ending {
+	left := ending{main: fmt.Sprintf("%q", f.Main()), branches: fmt.Sprintf("%q", f.Branches())}
 	for _, p := range f.Pulls() {
 		switch {
 		case p.Open:
-			open++
+			left.open++
 		case p.Merged:
-			merged++
+			left.merged++
 		default:
-			closed++
+			left.closed++
 		}
 	}
-	return fmt.Sprintf("main %q, branches %q, %d pull requests open and %d merged", f.Main(), f.Branches(), open, merged), closed
+	return left
 }
 
 func TestOverlap_AnOrderEndsAsAnUndisturbedOneWhereverAnInstanceStops(t *testing.T) {
-	for _, o := range overlaps {
-		t.Run(o.name, func(t *testing.T) {
-			want, runs, extra := o.leftByOneAlone(t), 0, 0
-			for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
-				f, rec := o.github(t)
-				first, second := instanceOf(t, f, stop), instanceOf(t, f, kittest.EgressTransport())
-				var firstErr, secondErr error
-				stop.Between(func() { firstErr = o.settle(first, rec) }, func() { secondErr = o.settle(second, rec) })
-				if stop.CutOff() {
-					firstErr = nil
-				}
-				if err := errors.Join(firstErr, secondErr, o.settle(second, rec)); err != nil {
-					t.Errorf("%s: an instance %v", stop, err)
-				}
-				left, closed := leftOn(f)
-				if left != want || closed > 1 {
-					t.Errorf("%s: left %s and %d pull requests closed; want %s and at most one closed", stop, left, closed, want)
-				}
-				runs, extra = runs+1, extra+closed
+	onEachGitHub(t, func(t *testing.T, o overlapping) {
+		want, runs, extra := o.leftByOneAlone(t), 0, 0
+		for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
+			f, rec := o.github(t)
+			first, second := instanceOf(t, f, stop), instanceOf(t, f, kittest.EgressTransport())
+			var firstErr, secondErr error
+			stop.Between(func() { firstErr = o.settle(first, rec) }, func() { secondErr = o.settle(second, rec) })
+			if stop.CutOff() {
+				firstErr = nil
 			}
-			t.Logf("%d runs, %d of them left a second pull request closed", runs, extra)
-		})
-	}
+			if err := errors.Join(firstErr, secondErr, o.settle(second, rec)); err != nil {
+				t.Errorf("%s: an instance %v", stop, err)
+			}
+			left := leftOn(f)
+			if !o.allows(left, want) {
+				t.Errorf("%s: left %+v; want %+v and at most one spare pull request", stop, left, want)
+			}
+			runs, extra = runs+1, extra+left.closed+left.merged-want.merged
+		}
+		t.Logf("%d runs, %d of them left a spare pull request", runs, extra)
+	})
 }
 
 func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	const rounds = 60
-	for _, o := range overlaps {
-		t.Run(o.name, func(t *testing.T) {
-			want, wrong, extra := o.leftByOneAlone(t), 0, 0
-			for range rounds {
-				f, rec := o.github(t)
-				var errs [2]error
-				var together sync.WaitGroup
-				for i := range errs {
-					c := instanceOf(t, f, kittest.EgressTransport())
-					together.Go(func() { errs[i] = o.settle(c, rec) })
-				}
-				together.Wait()
-				left, closed := leftOn(f)
-				if err := errors.Join(errs[:]...); err != nil || left != want || closed > 1 {
-					wrong++
-					t.Errorf("left %s and %d closed, an instance answering %v; want %s", left, closed, err, want)
-				}
-				extra += closed
+	onEachGitHub(t, func(t *testing.T, o overlapping) {
+		want, wrong, extra := o.leftByOneAlone(t), 0, 0
+		for range rounds {
+			f, rec := o.github(t)
+			var errs [2]error
+			var together sync.WaitGroup
+			for i := range errs {
+				c := instanceOf(t, f, kittest.EgressTransport())
+				together.Go(func() { errs[i] = o.settle(c, rec) })
 			}
-			t.Logf("%d rounds, %d wrong, %d left a second pull request closed", rounds, wrong, extra)
-		})
-	}
+			together.Wait()
+			left := leftOn(f)
+			if err := errors.Join(errs[:]...); err != nil || !o.allows(left, want) {
+				wrong++
+				t.Errorf("left %+v, an instance answering %v; want %+v and at most one spare pull request", left, err, want)
+			}
+			extra += left.closed + left.merged - want.merged
+		}
+		t.Logf("%d rounds, %d wrong, %d left a spare pull request", rounds, wrong, extra)
+	})
 }
 
 func TestOverlap_AProposalWhoseBranchIsDeletedMeanwhileLandsNothing(t *testing.T) {
@@ -180,7 +205,7 @@ func TestOverlap_AProposalWhoseBranchIsDeletedMeanwhileLandsNothing(t *testing.T
 	if !errors.As(err, &w) || !w.Redrive {
 		t.Errorf("Propose whose branch an unsubscribe deleted = %v; want a wait that is sent again", err)
 	}
-	if left, closed := leftOn(f); left != `main map["README.md":"# weather\n"], branches [], 0 pull requests open and 0 merged` || closed != 0 {
-		t.Errorf("the proposal left %s and %d closed; want main as it was and nothing else", left, closed)
+	if got, want := leftOn(f), (ending{main: `map["README.md":"# weather\n"]`, branches: "[]"}); got != want {
+		t.Errorf("the proposal left %+v; want %+v", got, want)
 	}
 }
