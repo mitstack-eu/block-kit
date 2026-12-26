@@ -21,8 +21,7 @@ type BranchMove struct {
 // updateRefsMutation moves a ref only from its beforeOid, which no REST route compares.
 const updateRefsMutation = `mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }`
 
-// MoveBranch carries m out only while the branch still stands at m.From, whatever history m.To has, and answers no error for a branch already at m.To.
-// It wraps ErrBranchMoved when another caller created, moved or deleted the branch since, and no answer of GitHub is a final refusal.
+// MoveBranch moves the branch only while it stands at m.From, whatever history m.To has, answering nil for one already at m.To and wrapping ErrBranchMoved for one another caller changed.
 func MoveBranch(ctx context.Context, c *Client, repoFullName string, m BranchMove) error {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
