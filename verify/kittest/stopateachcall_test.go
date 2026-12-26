@@ -115,19 +115,31 @@ func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWa
 		provider := &callRecorder{}
 		for stop := range kittest.StopAtEachCall(refusesAnEndedCall{provider}) {
 			provider.carriedOut = nil
-			client := &http.Client{Transport: stop, Timeout: time.Second}
+			var ended <-chan struct{}
+			client := &http.Client{Transport: notesTheDeadline{stop, &ended}, Timeout: time.Second}
 
 			stop.Between(func() {
 				if resp, err := client.Get("https://provider.example/create"); err == nil {
 					_ = resp.Body.Close()
 				}
-			}, func() { <-time.After(2 * client.Timeout) })
+			}, func() { <-ended; synctest.Wait() })
 
 			if !stop.CutOff() && len(provider.carriedOut) != 1 {
 				t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)
 			}
 		}
 	})
+}
+
+// notesTheDeadline hands out the signal that a call's deadline has passed.
+type notesTheDeadline struct {
+	http.RoundTripper
+	ended *<-chan struct{}
+}
+
+func (n notesTheDeadline) RoundTrip(r *http.Request) (*http.Response, error) {
+	*n.ended = r.Context().Done()
+	return n.RoundTripper.RoundTrip(r)
 }
 
 // refusesAnEndedCall sends nothing once the call's context has ended or its client's timeout has cancelled it, as a real transport does.

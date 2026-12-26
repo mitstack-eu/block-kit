@@ -50,11 +50,11 @@ func asCreated(replaced map[string]string) map[string][]reply {
 
 func asCreatedFor(subscriptionID string) func(*ghapi.Client) (any, error) {
 	return func(c *ghapi.Client) (any, error) {
-		return c.AsCreatedFor(context.Background(), "acme/widget", subscriptionID)
+		return ghapi.Creator{Client: c, SubscriptionID: subscriptionID}.AsCreated(context.Background(), "acme/widget")
 	}
 }
 
-func TestAsCreatedFor_IsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptionsOwnCreate(t *testing.T) {
+func TestCreator_AsCreatedIsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptionsOwnCreate(t *testing.T) {
 	reads := []string{get(widget), get(topicsPath), branchesPath, newestTwo}
 	described := func(description string) map[string]string {
 		return map[string]string{get(widget): about("acme/widget", description)}
@@ -78,6 +78,7 @@ func TestAsCreatedFor_IsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptions
 		{name: "one whose history was replaced on GitHub's own pages", routes: asCreated(commits(commitBy("noreply@github.com", "Our start", "valid"))), want: false, requests: reads},
 		{name: "one whose signature GitHub could not check for now", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "gpgverify_unavailable"))), want: false, err: errAny, errHas: "gpgverify_unavailable", retryable: true, requests: reads},
 		{name: "one whose signature check failed at GitHub", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "gpgverify_error"))), want: false, err: errAny, errHas: "gpgverify_error", retryable: true, requests: reads},
+		{name: "one that is plainly not its own while GitHub could not check the signature", routes: asCreated(commits(commitBy("ada@example.com", "Our start", "gpgverify_error"))), want: false, requests: reads},
 		{name: "one whose branch lists no commit", routes: asCreated(commits(`[]`)), want: false, err: errAny, errHas: "no commit", retryable: true, requests: reads},
 		{name: "one a person renamed, which GitHub answers under its old name", routes: asCreated(map[string]string{get(widget): about("acme/kept", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}), want: false, err: ghapi.ErrRepoRenamed, errHas: "acme/kept", requests: reads[:1]},
 		{name: "none is there", want: false, err: ghapi.ErrRepoNotFound, requests: reads[:1]},
@@ -93,9 +94,11 @@ func TestAsCreatedFor_IsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptions
 	runAPICases(t, append(cases, apiCase{name: "an empty subscription id is refused before any request", call: asCreatedFor(""), want: false, err: errAny, errHas: "subscription"}))
 }
 
-func TestCreateRepoFor(t *testing.T) {
+func TestCreator_CreateRepo(t *testing.T) {
 	createFor := func(ctx context.Context, name, subscriptionID string) func(*ghapi.Client) (any, error) {
-		return func(c *ghapi.Client) (any, error) { return nil, c.CreateRepoFor(ctx, "acme", name, subscriptionID) }
+		return func(c *ghapi.Client) (any, error) {
+			return nil, ghapi.Creator{Client: c, SubscriptionID: subscriptionID}.CreateRepo(ctx, "acme", name)
+		}
 	}
 	ctx, create := context.Background(), []string{post(createRepos)}
 	thenRead := append(slices.Clone(create), get(widget))
@@ -129,11 +132,11 @@ func TestCreateRepoFor(t *testing.T) {
 	})
 }
 
-func TestCreateRepoFor_WaitsWheneverARefusedNameTurnsOutToStand(t *testing.T) {
+func TestCreator_CreateRepoWaitsWheneverARefusedNameTurnsOutToStand(t *testing.T) {
 	for answer, said := range map[string]string{nameAnswer: nameTaken, invalidAnswer: "Validation Failed"} {
 		f := &fakeGitHub{routes: map[string][]reply{get(widget): {{0, about("Acme/widget", "null")}}, post(createRepos): {{http.StatusUnprocessableEntity, answer}}}}
 
-		err := serve(t, f).CreateRepoFor(context.Background(), "acme", "widget", creator)
+		err := ghapi.Creator{Client: serve(t, f), SubscriptionID: creator}.CreateRepo(context.Background(), "acme", "widget")
 
 		var wait *handler.Waiting
 		if !errors.As(err, &wait) || !wait.Redrive || !strings.Contains(wait.Detail, "acme/widget") || !strings.Contains(wait.Detail, said) {
