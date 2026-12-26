@@ -222,31 +222,26 @@ func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t 
 func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANetwork(t *testing.T) {
 	const network = 4711
 	for _, tc := range []struct {
-		name  string
-		use   func(f *robottest.Fake, oldest, younger int64)
-		class string
-		stand int
+		name    string
+		coupled bool
+		use     func(f *robottest.Fake, younger int64)
+		class   string
+		stand   int
 	}{
-		{"the oldest carries the network and nothing uses the younger", func(f *robottest.Fake, oldest, _ int64) { f.CoupleVSwitch(oldest, network) }, "", 1},
-		{"the oldest carries no network yet", func(*robottest.Fake, int64, int64) {}, "", 2},
-		{"the younger holds a server", func(f *robottest.Fake, oldest, younger int64) {
-			f.CoupleVSwitch(oldest, network)
-			f.PutVSwitchServer(younger, number+1, "ready")
-		}, "ambiguous-vswitch", 2},
-		{"the younger carries a network", func(f *robottest.Fake, oldest, younger int64) {
-			f.CoupleVSwitch(oldest, network)
-			f.CoupleVSwitch(younger, network+1)
-		}, "ambiguous-vswitch", 2},
-		{"the younger holds a booked subnet", func(f *robottest.Fake, oldest, younger int64) {
-			f.CoupleVSwitch(oldest, network)
-			f.BookVSwitchSubnet(younger, "203.0.113.64")
-		}, "ambiguous-vswitch", 2},
+		{"the oldest carries the network and nothing uses the younger", true, func(*robottest.Fake, int64) {}, "", 1},
+		{"the oldest carries no network yet", false, func(*robottest.Fake, int64) {}, "", 2},
+		{"the younger holds a server", true, func(f *robottest.Fake, id int64) { f.PutVSwitchServer(id, number+1, "ready") }, "ambiguous-vswitch", 2},
+		{"the younger carries a network", true, func(f *robottest.Fake, id int64) { f.CoupleVSwitch(id, network+1) }, "ambiguous-vswitch", 2},
+		{"the younger holds a booked subnet", true, func(f *robottest.Fake, id int64) { f.BookVSwitchSubnet(id, "203.0.113.64") }, "ambiguous-vswitch", 2},
 	} {
 		for _, way := range vswitchCalls {
 			t.Run(tc.name+", by "+way.name, func(t *testing.T) {
 				f, c := newFake(t)
 				oldest, younger := f.AddVSwitch(name, robot.FirstVLAN, false), f.AddVSwitch(name, robot.FirstVLAN+1, false)
-				tc.use(f, oldest, younger)
+				if tc.coupled {
+					f.CoupleVSwitch(oldest, network)
+				}
+				tc.use(f, younger)
 
 				err := untilSettled(f, func() error { return way.call(context.Background(), c) })
 
@@ -264,20 +259,10 @@ func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANe
 	}
 }
 
-// onceRead is a transport that runs then after the first answer to a read of path.
-type onceRead struct {
-	path string
-	then func()
-}
+// transport is a round trip the test writes itself.
+type transport func(*http.Request) (*http.Response, error)
 
-func (o *onceRead) RoundTrip(r *http.Request) (*http.Response, error) {
-	answer, err := http.DefaultTransport.RoundTrip(r)
-	if r.URL.Path == o.path && o.then != nil {
-		o.then()
-		o.then = nil
-	}
-	return answer, err
-}
+func (send transport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
 
 func TestCouple_JudgesTheYoungerVSwitchAgainRightBeforeItCancelsIt(t *testing.T) {
 	for _, way := range vswitchCalls {
@@ -285,10 +270,14 @@ func TestCouple_JudgesTheYoungerVSwitchAgainRightBeforeItCancelsIt(t *testing.T)
 			f, c := newFake(t)
 			oldest, taken, gone := f.AddVSwitch(name, robot.FirstVLAN, false), f.AddVSwitch(name, robot.FirstVLAN+1, false), f.AddVSwitch(name, robot.FirstVLAN+2, false)
 			f.CoupleVSwitch(oldest, 4711)
-			c.SetTransport(&onceRead{path: fmt.Sprintf("/vswitch/%d", taken), then: func() {
-				f.PutVSwitchServer(taken, number+1, "ready")
-				f.ForgetVSwitch(gone)
-			}})
+			c.SetTransport(transport(func(r *http.Request) (*http.Response, error) {
+				answer, err := http.DefaultTransport.RoundTrip(r)
+				if r.URL.Path == fmt.Sprintf("/vswitch/%d", taken) && len(standing(f)) == 3 {
+					f.PutVSwitchServer(taken, number+1, "ready")
+					f.ForgetVSwitch(gone)
+				}
+				return answer, err
+			}))
 
 			err := untilSettled(f, func() error { return way.call(context.Background(), c) })
 
