@@ -157,7 +157,7 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	if err != nil {
 		return err
 	}
-	pr, _, err := a.pullRequest(ctx, branch, title, removalBody(st.unchanged, kept))
+	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, title: title, body: removalBody(st.unchanged, kept)})
 	if err != nil {
 		return err
 	}
@@ -202,10 +202,20 @@ func (a api) removalCommit(ctx context.Context, st mainState, branch, message st
 	if err != nil {
 		return "", err
 	}
-	if current == "" {
-		return commit, a.repos(ctx, http.MethodPost, "/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commit}, nil)
+	return commit, a.moveBranch(ctx, ghapi.BranchMove{Branch: branch, From: current, To: commit})
+}
+
+func (a api) moveBranch(ctx context.Context, m ghapi.BranchMove) error {
+	err := ghapi.MoveBranch(ctx, a.c, a.repo, m)
+	if errors.Is(err, ghapi.ErrBranchMoved) {
+		return a.overtaken("the branch "+m.Branch, err)
 	}
-	return commit, a.repos(ctx, http.MethodPatch, "/git/refs/heads/"+branch, map[string]any{"sha": commit, "force": true}, nil)
+	return err
+}
+
+// overtaken ends a call when what it read of the repository changed under it, asking to be sent again, since going on could undo what another call finished.
+func (a api) overtaken(what string, found error) error {
+	return handler.WaitForSignal("%s of %s changed while this call worked on it, so the next call reads it again: %v", what, a.repo, found)
 }
 
 func (a api) parentIs(ctx context.Context, commit, parent string) (bool, error) {
@@ -277,6 +287,9 @@ type pullAnswer struct {
 	Head    struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
+	Base struct {
+		SHA string `json:"sha"`
+	} `json:"base"`
 }
 
 func (p pullAnswer) open() openPull {
@@ -303,15 +316,53 @@ func (a api) openPullRequest(ctx context.Context, branch string) (openPull, bool
 	return open[0].open(), true, nil
 }
 
-// pullRequest returns the pull request open from branch and whether it was found open, opening one when none is.
-func (a api) pullRequest(ctx context.Context, branch, title, body string) (pr openPull, found bool, err error) {
-	pr, found, err = a.openPullRequest(ctx, branch)
+// draft is the pull request a landing opens from branch, whose commit sits on main's commit onto.
+type draft struct {
+	branch, commit, onto, title, body string
+}
+
+// pullRequest returns the pull request open from d's branch and whether it was found open, opening one when none is and main still stands at d.onto.
+func (a api) pullRequest(ctx context.Context, d draft) (pr openPull, found bool, err error) {
+	pr, found, err = a.openPullRequest(ctx, d.branch)
 	if err != nil || found {
 		return pr, found, err
 	}
+	// Main moves when another call merges this branch's pull request, and a new one would then hold no change.
+	if err := a.standsOn(ctx, d); err != nil {
+		return openPull{}, false, err
+	}
 	var opened pullAnswer
-	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body}, &opened)
-	return opened.open(), false, err
+	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": d.title, "head": d.branch, "base": "main", "body": d.body}, &opened)
+	switch {
+	case statusOf(err) == http.StatusUnprocessableEntity:
+		return openPull{}, false, a.unopened(ctx, d, err)
+	case err != nil:
+		return openPull{}, false, err
+	case opened.Base.SHA != "" && opened.Base.SHA != d.onto:
+		return openPull{}, false, a.overtaken("main", fmt.Errorf("it moved from %s to %s while pull request #%d opened", d.onto, opened.Base.SHA, opened.Number))
+	}
+	return opened.open(), false, nil
+}
+
+// standsOn errs once main has left d.onto.
+func (a api) standsOn(ctx context.Context, d draft) error {
+	head, err := a.c.HeadCommit(ctx, a.repo)
+	if err != nil || head == d.onto {
+		return err
+	}
+	return a.overtaken("main", fmt.Errorf("it moved from %s to %s", d.onto, head))
+}
+
+// unopened tells a pull request another call opened, merged or took the branch from under, from one GitHub refuses for a reason that stands.
+func (a api) unopened(ctx context.Context, d draft, refused error) error {
+	commit, err := a.branchCommit(ctx, d.branch)
+	if err != nil {
+		return fmt.Errorf("%w; reading %s after it: %w", refused, d.branch, err)
+	}
+	if commit != d.commit || strings.Contains(refused.Error(), "already exists") {
+		return a.overtaken("the branch "+d.branch, refused)
+	}
+	return cmp.Or(a.standsOn(ctx, d), refused)
 }
 
 func removalBody(removed []string, kept []Kept) string {
@@ -340,6 +391,9 @@ func (a api) merge(ctx context.Context, pr openPull, title, trailer string) erro
 	}
 	refused := a.repos(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", pr.number), map[string]any{"merge_method": "squash", "sha": pr.head, "commit_title": title, "commit_message": trailer}, nil)
 	status := statusOf(refused)
+	if status == http.StatusNotFound {
+		return a.overtaken(fmt.Sprintf("pull request #%d", pr.number), refused)
+	}
 	if status != http.StatusMethodNotAllowed && status != http.StatusConflict {
 		return refused
 	}

@@ -43,7 +43,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
-| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, moves a branch only from the commit it was read at, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
 | `capabilities/github/cicheck` | Offers a check to the CI pipeline of the app through the output `ciCheckContribution`, or reads such an offer |
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
@@ -4053,6 +4053,32 @@ Its `BuiltCommit` answer carries the commit and tree SHAs, and `Unchanged`
 reports that the changes left the parent's tree as it was, so no commit was
 made.
 
+Two instances of a block can hold the same order at once, so a branch can move
+between your read and your write. `ghapi.MoveBranch` points a branch at a
+commit only while it still stands where you read it:
+
+```go
+head, err := client.BranchHead(ctx, repo, branch)
+// Build the commit, then:
+err = ghapi.MoveBranch(ctx, client, repo, ghapi.BranchMove{Branch: branch, From: head, To: built.SHA})
+if errors.Is(err, ghapi.ErrBranchMoved) {
+	return handler.WaitForSignal("%s moved while this call worked on it", branch)
+}
+```
+
+With `From` empty it creates the branch, and with `From` set it moves the
+branch to `To` whatever history `To` has. GitHub compares the two commits in the
+write itself, through its GraphQL mutation
+[`updateRefs`](https://docs.github.com/en/graphql/reference/mutations#updaterefs),
+because its REST route for a branch compares nothing. A branch that already
+stands at `To` is no error, so sending the same move again is safe.
+
+The error wraps `ErrBranchMoved` when somebody created, moved or deleted the
+branch since you read it. End the call then, as above, and let the next one read
+the branch again. Any other error means the branch was not moved or GitHub did
+not say. GitHub's refusals are plain errors, which mitstack retries, so a
+missing permission is retried too.
+
 `BuildCommit`, `CommitChanges`, `HeadCommit` and `BranchHead` are methods of
 `*ghapi.Client`, and each takes the repository as `owner/name` first.
 `BuildCommit` and `CommitChanges` then take the parent commit, the commit
@@ -4644,6 +4670,24 @@ direct merge, and then joins it. Four things differ there:
 
 Require the queue through a ruleset to avoid all four.
 
+### When two calls overlap
+
+`Propose`, `Withdraw` and `Remove` write through one branch and one pull
+request, and two instances of your block can run them at the same moment. Each
+moves its branch with `ghapi.MoveBranch` and opens a pull request only while
+main stands where it read it. When the branch, main or the pull request changed
+under the call, it returns a `*handler.Waiting` that asks mitstack to send the
+call again. Return that error as it is, and the next call reads what stands and
+finishes the work.
+
+An instance that stops between those steps leaves nothing the next call cannot
+take over. In a rare overlap a second pull request opens without a change, and
+the next call closes it unmerged.
+
+`Propose` cannot tell which of two different proposals is newer. When an older
+order can still run after a newer one, your block compares the two before it
+calls `Propose`.
+
 ## Removing the files a block landed
 
 `capabilities/github/landing` serves a block that writes files into an app's
@@ -5081,6 +5125,11 @@ that seeds main moves it under the block's commit, so the block's retry can be
 tested. A refused write is not listed by `Writes`. The hook runs once per
 request, in parallel when the client sends requests in parallel, so a hook
 that keeps state guards it.
+
+The fake refuses the writes that GitHub refuses when two instances of a block
+overlap: a second open pull request from one branch, a ref that already exists,
+and an `updateRefs` whose `beforeOid` the branch has left. So a block's test can
+run two instances against one fake at once.
 
 The fake also holds the repository's releases, for a block that reads them.
 In each call below, `f` is the fake a test makes with
