@@ -1,8 +1,9 @@
 package sender_test
 
-// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, lets a job fetched before a stop deliver its result up to the stop limit, and fetches no job after the stop.
+// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, lets a job whose answer began before a stop deliver its result up to the stop limit, and fetches no job after the stop.
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net"
@@ -114,6 +115,63 @@ func TestServe_AStopEndsTheFetchingSoAJobPlacedAfterItIsNeitherFetchedNorAnswere
 	require(t, err == nil && fetches == 1 && sent == 0, "after the stop Serve returned %v with %d fetches and %d messages sent; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 never answered", err, fetches, sent)
 }
 
+// stopping ends the copy once it has read the first `after` bytes of a job's answer, and then fails the read when that ended the request, as net/http's transport may.
+type stopping struct {
+	http.RoundTripper
+	stop  context.CancelFunc
+	after int64
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(b []byte) (int, error) { return f(b) }
+
+func (s stopping) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.RoundTripper.RoundTrip(r)
+	if err == nil && r.URL.Path == "/v1/agent/fetch" {
+		stop := readFunc(func([]byte) (int, error) {
+			s.stop()
+			return 0, cmp.Or(r.Context().Err(), io.EOF)
+		})
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(io.LimitReader(resp.Body, s.after), stop, resp.Body), resp.Body}
+	}
+	return resp, err
+}
+
+func TestServe_AJobWhoseAnswerBeganBeforeAStopDeliversItsResultAndIsTheLastFetched(t *testing.T) {
+	for _, read := range []int64{0, 30, 1 << 20} {
+		platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+		ctx, stop := context.WithCancel(context.Background())
+		cfg := platform.config("code-1", keyFile(t))
+		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read}}
+		platform.place(op.job("job_1", op.body(nil)))
+		_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: cfg, StopLimit: 5 * time.Second})
+
+		status, _ := resultOf(t, platform.nextMessage("result"))
+		err, fetches := <-served, len(platform.requests("/v1/agent/fetch"))
+		require(t, status == http.StatusOK && err == nil && fetches == 1, "a stop with %d bytes of job_1's answer read: result %d, Serve returned %v, %d fetches; want its 200, nil and one fetch", read, status, err, fetches)
+	}
+}
+
+func TestRun_AJobWhoseAnswerTheEndOfTheRunCutsOffIsNotStartedAndIsLoggedByWhatArrivedOfItsID(t *testing.T) {
+	for read, named := range map[int64]string{0: "a job whose id did not arrive", 30: "job_1", 1 << 20: "job_1"} {
+		platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+		ctx, stop := context.WithCancel(context.Background())
+		cfg := platform.config("code-1", keyFile(t))
+		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read}}
+		logged := captureLog(&cfg)
+		job := op.job("job_1", op.body(nil))
+		platform.place(job)
+
+		err := sender.Run(ctx, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the handler was called") }), cfg)
+
+		require(t, err == nil && logged.has(named, "not started") && !logged.has(job.Signature) && !logged.has(`"claim"`), "a run ended with %d bytes of job_1's answer read returned %v and logged %q; want nil and one line saying %s was not started, with nothing else of the answer", read, err, logged.all(), named)
+	}
+}
+
 func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsWhatStillRunsBesideTheFailure(t *testing.T) {
 	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 	held := make(chan struct{}, 2)
@@ -127,7 +185,7 @@ func TestServe_AFailedListenerLeavesTheCallAndJobInFlightTheStopLimitAndReportsW
 	err := <-served
 
 	said := func(s string) bool { return err != nil && strings.Contains(err.Error(), s) }
-	require(t, said("serving the platform's calls on "+ln.Addr().String()) && said("calls in flight did not answer within 500ms") && said("jobs this copy fetched did not deliver their results within 500ms"), "Serve on a failed listener = %v; want the listener's failure, then the calls in flight and the fetched jobs still running at the 500ms limit", err)
+	require(t, said("serving the platform's calls on "+ln.Addr().String()) && said("calls in flight did not answer within 500ms") && said("jobs this copy fetched did not deliver their results within 500ms of the stop: job_1"), "Serve on a failed listener = %v; want the listener's failure, then the calls in flight and the fetched job_1 still running at the 500ms limit", err)
 }
 
 func TestServe_AFailedListenerWithNothingInFlightEndsTheFetchingAndReturnsItsFailureAlone(t *testing.T) {
