@@ -47,6 +47,13 @@ A text file marked -diff or binary is judged like any other. A file whose
 reviewer looks at such a line. A binary file, one with a zero byte in its first
 8000 bytes, holds no line to judge.
 
+A time.Sleep in a _test.go file that uses testing/synctest is left to the
+reviewer, and the run names its line, since a sleep inside synctest.Test only
+moves that test's own clock and takes no real time. A sleep written in a Test
+function that does not use the package itself still fails. checkpolls cannot
+see whether a named line runs inside synctest.Test, so the reviewer confirms
+that it runs only there, and refuses the change where it does not.
+
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against
 the rule.
@@ -102,13 +109,16 @@ func read(base string) (lines []addedLine, leftOut map[string]bool, err error) {
 	if lines, err = addedLines(top, base); err != nil {
 		return nil, nil, err
 	}
+	if err = markSynctest(top, lines); err != nil {
+		return nil, nil, err
+	}
 	leftOut, err = vendored(top, lines)
 	return lines, leftOut, err
 }
 
 func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 	files, unjudged := map[string]bool{}, map[string]int{}
-	judged, found := 0, 0
+	judged, found, onTestClock := 0, 0, 0
 	for _, l := range lines {
 		f, ok := match(l)
 		if leftOut[l.path] {
@@ -121,7 +131,11 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		}
 		judged++
 		files[l.path] = true
-		if ok {
+		switch {
+		case ok && l.synctest && f.label == goSleep:
+			fmt.Fprintf(stdout, "%s:%d: left to the reviewer, since this test file uses testing/synctest: %s\n", l.path, l.number, strings.TrimSpace(l.text))
+			onTestClock++
+		case ok:
 			fmt.Fprintf(stdout, "%s:%d: adds %s: %s\n", l.path, l.number, f.label, strings.TrimSpace(l.text))
 			found++
 		}
@@ -138,8 +152,12 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		fmt.Fprintf(stdout, "checkpolls: found %d added %s holding a fixed sleep or a polling interval. %s\n", found, plural(found, "line"), advice)
 		return 1
 	}
-	fmt.Fprintf(stdout, "checkpolls: judged %d added %s in %d %s, and none sleeps or polls on a timer\n",
-		judged, plural(judged, "line"), len(files), plural(len(files), "file"))
+	outcome := "and none sleeps or polls on a timer"
+	if onTestClock > 0 {
+		outcome = fmt.Sprintf("and left %d %s to the reviewer; no other line sleeps or polls on a timer", onTestClock, plural(onTestClock, "sleep"))
+	}
+	fmt.Fprintf(stdout, "checkpolls: judged %d added %s in %d %s, %s\n",
+		judged, plural(judged, "line"), len(files), plural(len(files), "file"), outcome)
 	return 0
 }
 

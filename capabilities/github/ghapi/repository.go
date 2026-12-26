@@ -13,12 +13,16 @@ import (
 	"strings"
 )
 
-// Repository is what GitHub answers about a repository: its name now, which a rename changes, whether it is private, and its default branch.
+// Repository is what GitHub answers about a repository: its name now, which a rename changes, whether it is private, its default branch and its description.
 type Repository struct {
 	FullName      string
 	Private       bool
 	DefaultBranch string
+	Description   string
 }
+
+// ErrRepoRenamed says that GitHub answers a name with a repository that goes by another name now, so a create under the first name could make a second one beside it.
+var ErrRepoRenamed = errors.New("ghapi: the repository was renamed or moved")
 
 // maxCommitsPage is the most commits GitHub lists on one page.
 const maxCommitsPage = 100
@@ -44,6 +48,7 @@ func (c *Client) ReadRepository(ctx context.Context, repoFullName string) (Repos
 		FullName      string `json:"full_name"`
 		Private       bool   `json:"private"`
 		DefaultBranch string `json:"default_branch"`
+		Description   string `json:"description"`
 	}
 	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &answer); err != nil {
 		return Repository{}, err
@@ -51,7 +56,7 @@ func (c *Client) ReadRepository(ctx context.Context, repoFullName string) (Repos
 	if answer.FullName == "" || answer.DefaultBranch == "" {
 		return Repository{}, fmt.Errorf("ghapi: GET /repos/%s answered no full name or default branch", repo)
 	}
-	return Repository{FullName: answer.FullName, Private: answer.Private, DefaultBranch: answer.DefaultBranch}, nil
+	return Repository{FullName: answer.FullName, Private: answer.Private, DefaultBranch: answer.DefaultBranch, Description: answer.Description}, nil
 }
 
 // RecentCommits returns the n newest commits on branch, newest first, wrapping ErrRepoNotFound when the repository answers 404.

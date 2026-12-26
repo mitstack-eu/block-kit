@@ -3855,6 +3855,101 @@ call's deadline.
 - If GitHub turns the create away for a rate limit, the call returns that
   answer at once, without another list.
 
+A block often creates a repository in one request, and marks it as its own in a
+later one. When the block is stopped between the two, the repository stands
+without a mark, and it looks like one a person made. A `ghapi.Creator` lets the
+next subscribe recognise it and carry on. It takes your `Client` and the id of
+the subscription it creates for.
+
+`CreateRepo(ctx, org, name)` creates a private repository whose description
+names the subscription. GitHub stores the description in the same request, so
+there is no moment without it. When GitHub refuses the create and a repository
+of that name then turns out to exist, the call returns a `handler.Waiting` with
+GitHub's words in it, which has the engine send the subscribe again. Pass that
+error on, because the next subscribe reads whose the repository is.
+
+`CreateRepo` adds no ruleset. For one, call `EnsureRepo` as well, once you know
+that the repository is your block's own.
+
+`AsCreated(ctx, repo)` reads four things, and is true when all of them are still
+as that create left them:
+
+- The description names the subscription.
+- No topic names another subscription.
+- There is no second branch.
+- The one branch holds no commit but the first one, which GitHub writes, signs
+  and calls "Initial commit".
+
+It reads nothing else, so a tag, an issue or a changed setting leaves it true. A
+tag does so even when it holds commits that are on no branch.
+
+It knows that first commit as github.com writes and signs it. A GitHub
+Enterprise host may write it otherwise, and nobody has checked that. `AsCreated`
+could then be false there for your own repository, and your block treats it as
+it treats any other repository without a mark.
+
+GitHub still answers under the old name of a repository that somebody renamed.
+`AsCreated` returns `ErrRepoRenamed` then, for your own repository and for
+anybody else's, so that your block does not make a second one under the old
+name. The sample below shows what a subscribe answers then. Have a removal that
+gets this error refuse too, since the repository still exists. Let it ask a
+person to give the repository its old name back or to delete it.
+
+Ask `AsCreated` first, and read
+[whose the repository is](observe.md#telling-whose-a-github-repository-is)
+after it. What `AsCreated` says matters only for a repository that nobody
+marked:
+
+```go
+creator := ghapi.Creator{Client: client, SubscriptionID: d.SubscriptionID}
+ours, err := creator.AsCreated(ctx, "acme/widget")
+if errors.Is(err, ghapi.ErrRepoRenamed) {
+	return handler.Refuse("repository-renamed", "%v; give it the name acme/widget again, or order under another name", err)
+}
+if errors.Is(err, ghapi.ErrRepoNotFound) {
+	ours, err = true, creator.CreateRepo(ctx, "acme", "widget")
+}
+if err != nil {
+	return err
+}
+marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", observe.GitHubClaimOf(d), "seed: first files")
+if err != nil {
+	return err
+}
+switch marks.Ownership {
+case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
+	ours = true
+case observe.GitHubUnmarked:
+	// ours keeps what AsCreated said
+default:
+	ours = false
+}
+if !ours {
+	return handler.Refuse("repository-not-ours", "acme/widget is not this subscription's repository")
+}
+// commit to main before any other commit or branch, with a message that opens
+// with "seed: first files" and ends with the claim's trailers
+// then add the claim's topics with ghapi.AddTopics
+```
+
+The first commit your block makes has to open with the subject you give
+`ReadMarks`, and to carry
+[the claim's trailers](observe.md#mark-what-you-write), the lines at the end of
+the message that name the subscription. It also has to come before your block
+makes a second branch. `AsCreated` turns false with that commit, and from then
+on `ReadMarks` finds it and answers `GitHubOwn`. Another commit or a branch made
+first would turn `AsCreated` false while no commit names the subscription yet,
+and the next subscribe would then refuse your block's own repository.
+
+The order of the two reads matters when two instances work on one subscription.
+When the other instance commits between them, the marks read last show that
+commit.
+
+A removal may delete an unmarked repository for which `AsCreated` is true. To
+keep such a repository, a person changes its description or commits to it. Taking
+the subscription's topic off it is not enough, since `AsCreated` is true without
+that topic too.
+
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
 in that tree with `TreePaths`, which refuses a listing GitHub cut short because

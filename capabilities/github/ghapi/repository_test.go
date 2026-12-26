@@ -9,7 +9,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 )
 
-func TestReadRepository_AnswersTheNameVisibilityAndDefaultBranchGitHubGives(t *testing.T) {
+func TestReadRepository_AnswersWhatGitHubSaysAboutTheRepository(t *testing.T) {
 	runAPICases(t, []apiCase{
 		{
 			name:     "a public repository",
@@ -20,9 +20,9 @@ func TestReadRepository_AnswersTheNameVisibilityAndDefaultBranchGitHubGives(t *t
 		},
 		{
 			name:     "a private repository",
-			routes:   map[string][]reply{get(widget): {{0, `{"full_name":"acme/widget","private":true,"default_branch":"main"}`}}},
+			routes:   map[string][]reply{get(widget): {{0, `{"full_name":"acme/widget","private":true,"default_branch":"main","description":"Our widgets"}`}}},
 			call:     func(c *ghapi.Client) (any, error) { return c.ReadRepository(context.Background(), "acme/widget") },
-			want:     ghapi.Repository{FullName: "acme/widget", Private: true, DefaultBranch: "main"},
+			want:     ghapi.Repository{FullName: "acme/widget", Private: true, DefaultBranch: "main", Description: "Our widgets"},
 			requests: []string{get(widget)},
 		},
 		{

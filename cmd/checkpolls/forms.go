@@ -14,14 +14,16 @@ type form struct {
 	comments []string
 }
 
-// Shell hides in many file types, a workflow, a Go string or a template among them, so the sleep form judges every file but prose, which describes a wait rather than running one.
+const goSleep = "time.Sleep"
+
+// The shell form judges every file but prose, since shell hides in workflows, Go strings and templates, and goSleep stands last, so that a line which also holds another form fails for that one.
 var forms = []form{
-	{"time.Sleep", goSource, regexp.MustCompile(`\btime\.Sleep\(`), []string{"//"}},
 	{"time.Tick", goSource, regexp.MustCompile(`\btime\.Tick\(`), []string{"//"}},
 	{"time.NewTicker", goSource, regexp.MustCompile(`\btime\.NewTicker\(`), []string{"//"}},
 	{"setInterval", scriptSource, regexp.MustCompile(`\bsetInterval\s*\(`), []string{"//"}},
 	{"refetchInterval", scriptSource, regexp.MustCompile(`\brefetchInterval\b`), []string{"//"}},
 	{"a shell sleep", notProse, regexp.MustCompile(`(?:^|[;&|({"']|\b(?:do|then|else|run:))\s*sleep\s+["']?(?:\$|\.?\d)`), []string{"#", "//"}},
+	{goSleep, goSource, regexp.MustCompile(`\btime\.Sleep\(`), []string{"//"}},
 }
 
 func goSource(file string) bool {

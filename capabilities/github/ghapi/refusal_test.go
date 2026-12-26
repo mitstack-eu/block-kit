@@ -110,7 +110,7 @@ func TestEnsureRepo_RefusesWhatARetryCannotChangeAndRetriesTheRest(t *testing.T)
 			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, invalidAnswer}}},
 			call:   ensure, want: "", err: errAny, refused: true, errHas: "Validation Failed", requests: []string{get(widget), post(createRepos), get(widget)}},
 		{name: "a repository another call created in the meantime is used as if found",
-			routes: map[string][]reply{get(widget): {notFound, {}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}, get(listed): {listingOurs}, get(ours): {held(nil)}},
+			routes: map[string][]reply{get(widget): {notFound, {0, about("acme/widget", "null")}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}, get(listed): {listingOurs}, get(ours): {held(nil)}},
 			call:   ensure, want: "acme/widget", requests: []string{get(widget), post(createRepos), get(widget), get(listed), get(ours)}},
 		{name: "a name GitHub calls taken for a repository that still reads missing stays retryable without carrying the token",
 			routes: map[string][]reply{get(widget): {notFound}, post(createRepos): {{http.StatusUnprocessableEntity, `{"message":"` + nameTaken + ` for {auth}"}`}}},

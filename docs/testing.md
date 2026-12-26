@@ -272,6 +272,121 @@ its landing names a `Subscription` and a `Resource`, as
 explains. Without them the second instance records the files as not created, and
 the guard fails the block.
 
+### Stopping one instance in the middle of its work
+
+`AssertBlock` cannot choose at which point of one instance's work another one
+starts. When a start at the wrong point could delete or double a resource, try
+every point with `kittest.StopAtEachCall`. It repeats your test, and in each
+later run the first instance stops at another of its provider calls. The second
+instance then works to its end, and after that the first one goes on.
+
+```go
+func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
+	for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
+		provider := newFakeProvider(t)
+		first := newInstance(provider, stop)
+		second := newInstance(provider, kittest.EgressTransport())
+
+		stop.Between(first.subscribe, second.subscribe)
+
+		second.subscribe()
+		if got := provider.buckets(); got != 1 {
+			t.Errorf("%s: %d buckets, want 1", stop, got)
+		}
+	}
+}
+```
+
+`newFakeProvider`, `newInstance` and `subscribe` stand for your own test code.
+A `Stop` is an `http.RoundTripper` around the transport you hand
+`StopAtEachCall`. Give it to the first instance, and give the second one that
+transport itself, which stops nothing. Here that is
+`kittest.EgressTransport()`. The last `second.subscribe()` is mitstack sending
+the call again.
+
+`newFakeProvider` can start a plain `httptest.Server` and hand the client that
+server's own `http://` address. When your client only calls the provider's
+https address, let an `EgressRecorder` send those calls to that server, as
+[Recording the hosts your tests call](#recording-the-hosts-your-tests-call)
+shows. Over https the transport trusts nothing else, so such a call never
+reaches a real provider.
+
+`Between` runs its first function until that instance stops, then its second
+function to the end, and then lets the first one finish. Call it once for each
+`Stop`. Calls the first instance sends outside `Between` are not counted, so a
+client may fetch its token while you create it. They are carried out, except
+after `Between` when the instance was cut off.
+
+The first run stops nothing. It shows how many calls the first instance sends,
+and the second instance then sends the same request again after the first one has
+finished it. Four runs follow for each of those calls:
+
+| The provider | The first instance |
+|---|---|
+| has not carried out the call yet | goes on later |
+| has not carried out the call yet | is cut off |
+| has carried it out, and its answer is on the way | goes on later |
+| has carried it out, and its answer is on the way | is cut off |
+
+A cut-off instance gets an error for that call and each one after it, and the
+provider sees none of the later calls. To the provider that looks the same as an
+instance that was killed. An instance that goes on later still sends its call,
+even when the call's deadline or its client's `Timeout` has passed by then. It
+then gets that deadline as an error in place of the provider's answer, as it
+would from a real provider. A call whose context had ended before the instance
+made it is never sent and not counted.
+
+Print the `Stop` in a failure, since its text names the call and which of the
+four stops of the table it was.
+`stop.CutOff()` is true when the first instance is lost. The sample does not need
+it, since the second instance gets the last request in every run. A test that
+sends its last request to the first instance checks `CutOff` before it does, and
+sends it to the second one when that is true.
+
+`StopAtEachCall` panics in two cases, because the runs would then prove nothing:
+
+- The first instance sends no call through its `Stop` inside `Between`.
+- A later run ends before the call it should stop at, for example because it
+  found the work of an earlier run.
+
+It cannot see every mistake, so four things are up to your test:
+
+- Build a new provider and new instances in each run. An instance that finds
+  its work done can send as many calls as before, and then nothing panics.
+- Give the `Stop` to every client the first instance uses. A client without it
+  keeps calling after the instance was cut off.
+- Never give the `Stop` to the second instance. It would wait for itself, and
+  the test would hang.
+- Let the stand-in answer every call by itself, and to its end. One that holds
+  an answer back until the client gives up hangs the run in which the first
+  instance goes on later. The `Stop` sends that late call without its deadline,
+  so the client never gives up.
+  An answer without an end hangs too, since a stop after a call reads the whole
+  answer first.
+
+`StopAtEachCall` is for an instance that sends its provider calls one at a
+time. Only the call named stops. A call already under way beside it goes on,
+and so does each new one unless the instance is cut off.
+
+Give each instance its own locks and its own memory. Two instances that share a
+`sync.Mutex` in the test never meet, and the second waits forever for the
+stopped one. The kit's own GitHub client remembers two things for the whole
+process: the pace of its writes, and which file contents it has uploaded. It
+remembers both by the address it calls, `Client.Base`. So give each instance an
+address of its own in each run, such as an `httptest.Server` per instance in
+front of the one stand-in they share. Otherwise an instance waits for the
+other's writes, or skips an upload the other made.
+
+In `Between`, report failures with `t.Errorf` from the first instance, since
+`t.Fatal` works only in the test's own goroutine.
+
+An operator that waits between its calls makes these runs slow. Go's
+`testing/synctest` package gives a test a clock that skips such waits, but only
+when the stand-in answers in memory: an `http.RoundTripper` of your own that
+opens no connection. With an `httptest.Server` that clock stands still and the
+test hangs. For a stand-in without connections, call `synctest.Test` inside the
+loop for each run, or once around the whole loop.
+
 ## Proving a block that lands files
 
 A file-landing type is one whose resource lands files on an app's main, so it

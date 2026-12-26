@@ -61,6 +61,66 @@ func repoAt(t *testing.T, files map[string]string) (dir, base string) {
 	return dir, gitIn(t, dir, "rev-parse", "HEAD")
 }
 
+func TestRun_LeavesOnlyATestFilesSleepOnSynctestsClockToTheReviewer(t *testing.T) {
+	const fakeClock, noClock = `"testing/synctest"`, `"testing" // not "testing/synctest"`
+	for _, c := range []struct {
+		name, path, imports, wait string
+		left                      bool
+	}{
+		{"a sleep in a test that imports synctest", "wait_test.go", fakeClock, sleepCall + "time.Hour)", true},
+		{"a ticker in a test that imports synctest", "wait_test.go", fakeClock, tickerCall + "time.Hour)", false},
+		{"a sleep in a test that only mentions synctest", "wait_test.go", noClock, sleepCall + "time.Hour)", false},
+		{"a sleep outside a test, beside the import", "wait.go", fakeClock, sleepCall + "time.Hour)", false},
+		{"a shell sleep on a line that also names one on the test's clock", "wait_test.go", fakeClock, `run("` + shSleep + ` 30") // never ` + sleepCall + "x)", false},
+		{"a tick on the line of a sleep", "wait_test.go", fakeClock, "for range " + tickCall + "time.Hour) { " + sleepCall + "time.Hour) }", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{c.path: "package x\n\nimport " + c.imports + "\n\nfunc wait() {\n\t" + c.wait + "\n}\n"})
+
+			stdout, stderr, code := run("-base", base)
+
+			named := strings.Contains(stdout, c.path+":6: left to the reviewer, since this test file uses testing/synctest: "+c.wait+"\n")
+			if want := map[bool]int{true: 0, false: 1}[c.left]; code != want || named != c.left {
+				t.Errorf("exit %d, want %d, left to the reviewer %v, want %v\nstdout:\n%s\nstderr:\n%s", code, want, named, c.left, stdout, stderr)
+			}
+			if counted := strings.Contains(stdout, " left 1 sleep to the reviewer"); counted != c.left {
+				t.Errorf("the last line counts a sleep left to the reviewer: %v, want %v\nstdout:\n%s", counted, c.left, stdout)
+			}
+		})
+	}
+}
+
+func TestRun_JudgesASleepInATestThatDoesNotUseSynctestItself(t *testing.T) {
+	const onItsClock = "func TestB(t *testing.T) {\n\tsynctest.Test(t, func(t *testing.T) {})\n}\n"
+	for _, c := range []struct{ name, imports, after string }{
+		{"beside a test that does", `"testing/synctest"`, onItsClock},
+		{"with a blank import alone", `_ "testing/synctest"`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, base := repoAt(t, nil)
+			write(t, dir, map[string]string{"wait_test.go": "package x\n\nimport " + c.imports + "\n\nfunc TestA(t *testing.T) {\n\t" + sleepCall + "time.Hour)\n}\n\n" + c.after})
+
+			stdout, stderr, code := run("-base", base)
+
+			if want := "wait_test.go:6: adds time.Sleep"; code != 1 || !strings.Contains(stdout, want) {
+				t.Errorf("exit %d, want 1 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestRun_LeavesASleepInATestThatUsesSynctestUnderAnotherNameToTheReviewer(t *testing.T) {
+	dir, base := repoAt(t, nil)
+	write(t, dir, map[string]string{"wait_test.go": "package x\n\nimport clock \"testing/synctest\"\n\nfunc TestA(t *testing.T) {\n\tclock.Test(t, func(t *testing.T) { " + sleepCall + "time.Hour) })\n}\n"})
+
+	stdout, stderr, code := run("-base", base)
+
+	if want := "wait_test.go:6: left to the reviewer"; code != 0 || !strings.Contains(stdout, want) {
+		t.Errorf("exit %d, want 0 with %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+	}
+}
+
 func commitAll(t *testing.T, dir string) {
 	t.Helper()
 	gitIn(t, dir, "add", "-A")

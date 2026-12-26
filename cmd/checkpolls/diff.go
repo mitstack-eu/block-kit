@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +17,8 @@ type addedLine struct {
 	path   string
 	number int
 	text   string
+	// synctest says whether the line can run on synctest's own clock.
+	synctest bool
 }
 
 // addedLines returns every line the working tree adds over base, with each untracked file's lines among them, so a change is judged before it is committed too.
@@ -45,7 +50,7 @@ func addedLines(top, base string) ([]addedLine, error) {
 			continue
 		}
 		for i, text := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
-			lines = append(lines, addedLine{p, i + 1, text})
+			lines = append(lines, addedLine{path: p, number: i + 1, text: text})
 		}
 	}
 	return lines, nil
@@ -100,6 +105,72 @@ func vendored(top string, lines []addedLine) (map[string]bool, error) {
 	return marked, nil
 }
 
+func markSynctest(top string, lines []addedLine) error {
+	onTestClock := map[string]func(line int) bool{}
+	for _, file := range filesOf(lines) {
+		if !strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		body, _, err := gitdiff.ReadFile(filepath.Join(top, filepath.FromSlash(file)))
+		if err != nil {
+			return err
+		}
+		onTestClock[file] = synctestLines(body)
+	}
+	for i, l := range lines {
+		if on, isTest := onTestClock[l.path]; isTest {
+			lines[i].synctest = on(l.number)
+		}
+	}
+	return nil
+}
+
+// synctestLines says which lines of a test file synctest's clock can run, none in a file Go cannot read or that never uses the package, and none in a test that does not.
+func synctestLines(body string) func(line int) bool {
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "", body, parser.SkipObjectResolution)
+	name := ""
+	if err == nil {
+		name = synctestName(file)
+	}
+	return func(line int) bool {
+		return name != "" && !slices.ContainsFunc(file.Decls, func(d ast.Decl) bool {
+			within := files.Position(d.Pos()).Line <= line && line <= files.Position(d.End()).Line
+			return within && isTest(d) && !uses(d, name)
+		})
+	}
+}
+
+// synctestName is what the file calls testing/synctest, empty when it does not import it to use it.
+func synctestName(file *ast.File) string {
+	for _, i := range file.Imports {
+		switch {
+		case i.Path.Value != `"testing/synctest"` || i.Name != nil && i.Name.Name == "_":
+		case i.Name != nil:
+			return i.Name.Name
+		default:
+			return "synctest"
+		}
+	}
+	return ""
+}
+
+func isTest(d ast.Decl) bool {
+	f, ok := d.(*ast.FuncDecl)
+	return ok && f.Recv == nil && strings.HasPrefix(f.Name.Name, "Test")
+}
+
+func uses(d ast.Decl, name string) (found bool) {
+	ast.Inspect(d, func(n ast.Node) bool {
+		if from, ok := n.(*ast.SelectorExpr); ok {
+			x, isName := from.X.(*ast.Ident)
+			found = found || isName && x.Name == name
+		}
+		return !found
+	})
+	return found
+}
+
 // parsePatch reads a zero-context patch, counting each hunk's lines from its header so an added line that starts with +++ is never taken for a file header.
 func parsePatch(patch string) []addedLine {
 	var lines []addedLine
@@ -109,7 +180,7 @@ func parsePatch(patch string) []addedLine {
 		case removed > 0 && strings.HasPrefix(ln, "-"):
 			removed--
 		case added > 0 && strings.HasPrefix(ln, "+"):
-			lines = append(lines, addedLine{path, number, ln[1:]})
+			lines = append(lines, addedLine{path: path, number: number, text: ln[1:]})
 			number++
 			added--
 		case removed > 0 || added > 0:

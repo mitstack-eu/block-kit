@@ -2,6 +2,7 @@ package ghapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,7 +92,7 @@ func (c *Client) headers(req *http.Request) {
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 }
 
-// EnsureRepo idempotently creates a private repo, treating a 200 GET as already existing and a 404 as a create, and keeps a ruleset on main that refuses every update, force-push and deletion but those of the GitHub App appID names.
+// EnsureRepo idempotently creates a private repo and keeps a ruleset on its default branch that refuses every update, force-push and deletion but those of the GitHub App appID names.
 func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (string, error) {
 	app, err := parseAppID(appID)
 	if err != nil {
@@ -108,9 +109,11 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 		return "", err
 	}
 	if !exists {
-		if fullName, err = c.createRepo(ctx, org, name, repo); err != nil {
+		created, err := newRepo{c, org, name}.create(ctx, "")
+		if err != nil && !errors.Is(err, errRepoStands) {
 			return "", err
 		}
+		fullName = cmp.Or(created, fullName)
 	}
 	if err := c.ensureRuleset(ctx, repo, app); err != nil {
 		return "", err
@@ -133,42 +136,6 @@ func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 		return false, fmt.Errorf("ghapi: github GET /repos/%s returned %d", repo, resp.StatusCode)
 	}
 	return resp.StatusCode == http.StatusOK, nil
-}
-
-// createRepo reads the repository again after a 422, which GitHub also sends when another call created it first, and returns a retryable error when the name is taken but the repository still reads missing.
-func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string, error) {
-	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", map[string]any{
-		"name":      name,
-		"private":   true,
-		"auto_init": true,
-	})
-	if err != nil {
-		return "", err
-	}
-	defer cresp.Body.Close()
-	route := "POST /orgs/" + org + "/repos"
-	if cresp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4<<10))
-		if cresp.StatusCode == http.StatusUnprocessableEntity {
-			if exists, err := c.repoExists(ctx, repo); err != nil || exists {
-				return org + "/" + name, err
-			}
-			if text := safe.LogSafe(answerMessage(raw), c.Token); strings.Contains(strings.ToLower(text), "already exists") {
-				return "", fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, cresp.StatusCode, repo, text)
-			}
-		}
-		return "", AnswerError(route, cresp.StatusCode, cresp.Header, raw, c.Token)
-	}
-	var out struct {
-		FullName string `json:"full_name"`
-	}
-	if err := decodeAnswer(cresp, route, maxRepoBody, &out); err != nil {
-		return "", err
-	}
-	if out.FullName == "" {
-		return "", fmt.Errorf("ghapi: github %s answered no full_name", route)
-	}
-	return out.FullName, nil
 }
 
 // DeleteRepo treats a 404 as success so a teardown can repeat safely.

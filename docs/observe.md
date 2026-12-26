@@ -935,7 +935,12 @@ judged, and "another" holder or subscription is one that is not its own.
 | `GitHubShared` | A topic names another subscription | Write. Never delete. On a removal, take the topics `marks.Claim.Topics()` lists off the repository and leave it standing |
 | `GitHubOwn` | The commit names this claim's holder or subscription. Or there is no commit, and the topics name both | Write and delete |
 | `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
-| `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository |
+| `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository or [`AsCreated`](helpers.md#calling-the-github-api) is true for it |
+
+An unmarked repository can also be one your block created right before it was
+stopped. If it created it with the `CreateRepo` of a
+[`ghapi.Creator`](helpers.md#calling-the-github-api), then that creator's
+`AsCreated` recognises it, and your block may mark it or delete it.
 
 Your own commit changes the answer. Once a claim has marked a `GitHubTopicOnly`
 or `GitHubUnmarked` repository, it reads `GitHubOwn`, which allows a delete. If
