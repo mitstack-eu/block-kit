@@ -1,6 +1,6 @@
 package sender_test
 
-// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, lets a job whose answer began before a stop deliver its result up to the stop limit, and fetches no job after the stop.
+// Serve answers the platform's calls as the handler does whether or not its sender runs, enrols by token for the release the kit handler names, lets a job that the fetch open at a stop still brings deliver its result up to the stop limit, and starts no other fetch.
 
 import (
 	"cmp"
@@ -101,18 +101,40 @@ func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *test
 	require(t, result["job"] == "job_1" && status == http.StatusOK && <-served == nil, "the platform received %v after the stop; want job_1's 200 result, then Serve returning nil", result)
 }
 
-func TestServe_AStopEndsTheFetchingSoAJobPlacedAfterItIsNeitherFetchedNorAnswered(t *testing.T) {
+func TestServe_AStopEndsTheOpenFetchAndStartsNoOtherSoAJobPlacedOnceItIsGoneStaysUntouched(t *testing.T) {
 	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 	ctx, stop := context.WithCancel(context.Background())
 	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 2 * time.Second})
 	await(t, platform.fetches, 1, "fetches reached the platform")
 
 	stop()
-	platform.place(op.job("job_1", op.body(nil)))
+	platform.placeAfterStop(op.job("job_1", op.body(nil)))
 	err := <-served
 
-	fetches, sent := len(platform.requests("/v1/agent/fetch")), len(platform.requests("/v1/agent/send"))
-	require(t, err == nil && fetches == 1 && sent == 0, "after the stop Serve returned %v with %d fetches and %d messages sent; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 never answered", err, fetches, sent)
+	fetches, sent, left := len(platform.requests("/v1/agent/fetch")), len(platform.requests("/v1/agent/send")), len(platform.jobs)
+	require(t, err == nil && fetches == 1 && sent == 0 && left == 1, "after the stop Serve returned %v with %d fetches, %d messages sent and %d jobs left; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 left untouched", err, fetches, sent, left)
+}
+
+// endingLate keeps a request open past the end of its context, as one is until the stop reaches it.
+type endingLate struct{ http.RoundTripper }
+
+func (e endingLate) RoundTrip(r *http.Request) (*http.Response, error) {
+	return e.RoundTripper.RoundTrip(r.WithContext(context.WithoutCancel(r.Context())))
+}
+
+func TestServe_AJobPlacedAfterAStopThatTheOpenFetchStillBringsIsServedAndIsTheLastFetched(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	ctx, stop := context.WithCancel(context.Background())
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Client = &http.Client{Transport: endingLate{platform.srv.Client().Transport}}
+	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: cfg, StopLimit: 5 * time.Second})
+	await(t, platform.fetches, 1, "fetches reached the platform")
+
+	stop()
+	platform.place(op.job("job_1", op.body(nil)))
+	status, _ := resultOf(t, platform.nextMessage("result"))
+	err, fetches := <-served, len(platform.requests("/v1/agent/fetch"))
+	require(t, status == http.StatusOK && err == nil && fetches == 1, "job_1 on the fetch open at the stop: result %d, Serve returned %v, %d fetches; want its 200, nil and one fetch", status, err, fetches)
 }
 
 // stopping ends the copy once it has read the first `after` bytes of a job's answer, or the whole of a shorter one, and then fails the read when that ended the request, as net/http's transport may; with stall set, the rest never comes.

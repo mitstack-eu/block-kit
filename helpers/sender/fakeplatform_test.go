@@ -107,7 +107,7 @@ func (p *fakePlatform) countConnection(_ net.Conn, state http.ConnState) {
 	p.closed.Broadcast()
 }
 
-// placeAfterStop waits until every connection of a stopped copy has closed, since a fetch still on its way there would take j and lose it.
+// placeAfterStop waits until every connection of a stopped copy has closed, since a fetch still open there would take j.
 func (p *fakePlatform) placeAfterStop(j fakeJob) {
 	p.srv.Client().CloseIdleConnections()
 	p.mu.Lock()
