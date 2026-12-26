@@ -97,10 +97,9 @@ func (o overlapping) leftByOneAlone(t *testing.T) ending {
 
 // allows one pull request more than an undisturbed instance leaves, which is closed or, where GitHub opens a second one, merges with no change in it.
 func (o overlapping) allows(got, undisturbed ending) bool {
-	extra := got.merged - undisturbed.merged
-	spare := extra + got.closed
+	extra, closed := got.merged-undisturbed.merged, got.closed
 	got.merged, got.closed = undisturbed.merged, 0
-	return got == undisturbed && spare <= 1 && (extra == 0 || extra == 1 && o.secondOpens)
+	return got == undisturbed && extra+closed <= 1 && (extra == 0 || extra == 1 && o.secondOpens)
 }
 
 // instanceOf reaches f at an address of its own, since the kit paces writes and remembers uploads by address for the whole process.
