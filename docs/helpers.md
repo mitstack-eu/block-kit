@@ -4067,8 +4067,8 @@ if errors.Is(err, ghapi.ErrBranchMoved) {
 ```
 
 With `From` empty it creates the branch, and with `From` set it moves the
-branch to `To` whatever history `To` has. GitHub compares the two commits in the
-write itself, through its GraphQL mutation
+branch to `To` whatever history `To` has. GitHub compares `From` with the commit
+the branch stands at in the write itself, through its GraphQL mutation
 [`updateRefs`](https://docs.github.com/en/graphql/reference/mutations#updaterefs),
 because its REST route for a branch compares nothing. A branch that already
 stands at `To` is no error, so sending the same move again is safe.
@@ -4077,7 +4077,9 @@ The error wraps `ErrBranchMoved` when somebody created, moved or deleted the
 branch since you read it. End the call then, as above, and let the next one read
 the branch again. Any other error means the branch was not moved or GitHub did
 not say. GitHub's refusals are plain errors, which mitstack retries, so a
-missing permission is retried too.
+missing permission is retried too. A move that lost a race can also end as such
+an error. GitHub refuses it without a reason, so `MoveBranch` reads the branch
+again, and that read can still show the old commit.
 
 `BuildCommit`, `CommitChanges`, `HeadCommit` and `BranchHead` are methods of
 `*ghapi.Client`, and each takes the repository as `owner/name` first.
@@ -5128,15 +5130,15 @@ that keeps state guards it.
 
 The fake refuses the writes that GitHub refuses when two instances of a block
 overlap: a second open pull request from one branch, a ref that already exists,
-and an `updateRefs` whose `beforeOid` the branch has left. So a block's test can
-run two instances against one fake at once. GitHub does not document whether it
-also refuses the second of two pull requests opened at the same moment, so
-`AcceptSecondPulls()` makes the fake open both.
+and an `updateRefs` whose `beforeOid`, the `From` of a `BranchMove`, the branch
+has left. So a block's test can run two instances against one fake at once.
+GitHub does not document whether it also refuses the second of two pull requests
+opened at the same moment, so `AcceptSecondPulls()` makes the fake open both.
 
 A merge in the fake lands everything the branch changed since it left main, over
 all its commits. It refuses with 405 when main has changed one of those paths
-differently since. GitHub also merges two edits of one file that do not touch,
-which the fake refuses.
+differently since, and when the pull request is merged or closed already. GitHub
+also merges two edits of one file that do not touch, which the fake refuses.
 
 The fake also holds the repository's releases, for a block that reads them.
 In each call below, `f` is the fake a test makes with

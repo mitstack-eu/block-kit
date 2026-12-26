@@ -129,7 +129,7 @@ func (m BranchMove) explain(ctx context.Context, c *Client, repo, refused string
 	if err != nil {
 		return fmt.Errorf("ghapi: %s; reading %s of %s after it: %w", refused, m.Branch, repo, err)
 	}
-	// A read can trail a create of another caller, so GitHub's words count beside it.
+	// A read can trail another caller's write, and GitHub's words name that for a create alone.
 	taken := m.From == "" && strings.Contains(strings.ToLower(refused), "already exists")
 	switch {
 	case head == m.To:

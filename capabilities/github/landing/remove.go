@@ -379,7 +379,7 @@ func removalBody(removed []string, kept []Kept) string {
 	return b.String()
 }
 
-// merge joins main's merge queue where it has one, and otherwise squashes pr at its head under title and trailer, which a repository's squash default would otherwise replace, answering a merge GitHub refuses for now, 405, as waiting, and one whose head another call moved, 409, as waiting to be sent again.
+// merge joins main's merge queue where it has one, and otherwise squashes pr at its head under title and trailer, which a repository's squash default would otherwise replace, a 409 meaning that another call moved that head.
 func (a api) merge(ctx context.Context, pr openPull, title, trailer string) error {
 	if pr.queue != "" {
 		place, err := a.queuePlace(ctx, pr)
@@ -389,27 +389,31 @@ func (a api) merge(ctx context.Context, pr openPull, title, trailer string) erro
 		return a.joinQueue(ctx, pr, place, trailer)
 	}
 	refused := a.repos(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", pr.number), map[string]any{"merge_method": "squash", "sha": pr.head, "commit_title": title, "commit_message": trailer}, nil)
-	status := statusOf(refused)
-	if status == http.StatusNotFound {
-		return a.overtaken(fmt.Sprintf("pull request #%d", pr.number), refused)
+	switch statusOf(refused) {
+	case http.StatusMethodNotAllowed:
+		return a.unmerged(ctx, pr, trailer, refused)
+	case http.StatusConflict:
+		return handler.WaitForSignal(notMerged, a.named(pr), refused)
 	}
-	if status != http.StatusMethodNotAllowed && status != http.StatusConflict {
-		return refused
+	return refused
+}
+
+const notMerged = "GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v"
+
+// unmerged reads why GitHub refused to merge pr, since it answers 405 alike for one another call merged or closed, one main merges through its queue and one main does not take yet.
+func (a api) unmerged(ctx context.Context, pr openPull, trailer string, refused error) error {
+	place, err := a.queuePlace(ctx, pr)
+	if err != nil {
+		return handler.Wait(notMerged, a.named(pr), fmt.Errorf("%w; reading it after that: %w", refused, err))
 	}
-	if status == http.StatusMethodNotAllowed {
-		// A queue that the branch's protection requires is in no rule GitHub lists, and shows only here.
-		place, err := a.queuePlace(ctx, pr)
-		if err == nil && place.enabled {
-			return a.joinQueue(ctx, pr, place, trailer)
-		}
-		if err != nil {
-			refused = fmt.Errorf("%w; whether main has a merge queue cannot be read: %w", refused, err)
-		}
+	if err := a.unchanged(pr, place); err != nil {
+		return err
 	}
-	return &handler.Waiting{
-		Detail:  fmt.Sprintf("GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), refused),
-		Redrive: status == http.StatusConflict,
+	// A queue that the branch's protection requires is in no rule GitHub lists, and shows only here.
+	if place.enabled {
+		return a.joinQueue(ctx, pr, place, trailer)
 	}
+	return handler.Wait(notMerged, a.named(pr), refused)
 }
 
 // deleteBranches deletes every branch under the subscription's prefix but those in keep, and GitHub closes the pull request open from each.

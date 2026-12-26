@@ -21,6 +21,8 @@ const queueQuery = `query($owner: String!, $name: String!, $number: Int!, $unlis
     mergeQueue(branch: "main") @include(if: $unlisted) { configuration { mergeMethod } }
     pullRequest(number: $number) {
       id
+      state
+      headRefOid
       body
       isInMergeQueue
       isMergeQueueEnabled
@@ -38,6 +40,8 @@ const enqueueMutation = `mutation($id: ID!, $head: GitObjectID!) {
 // queuePlace is where a pull request stands with main's merge queue.
 type queuePlace struct {
 	id, body string
+	// state is OPEN, CLOSED or MERGED, and head the commit its branch stands at.
+	state, head string
 	// enabled is true of a main that has a queue, and method is how that queue merges.
 	enabled bool
 	method  string
@@ -62,6 +66,8 @@ func (a api) queuePlace(ctx context.Context, pr openPull) (queuePlace, error) {
 			} `json:"mergeQueue"`
 			PullRequest struct {
 				ID                  string `json:"id"`
+				State               string `json:"state"`
+				HeadRefOid          string `json:"headRefOid"`
 				Body                string `json:"body"`
 				IsInMergeQueue      bool   `json:"isInMergeQueue"`
 				IsMergeQueueEnabled bool   `json:"isMergeQueueEnabled"`
@@ -83,8 +89,8 @@ func (a api) queuePlace(ctx context.Context, pr openPull) (queuePlace, error) {
 	if method == "" {
 		method = repository.MergeQueue.Configuration.MergeMethod
 	}
-	return queuePlace{id: pull.ID, body: pull.Body, enabled: pull.IsMergeQueueEnabled, method: method, queued: pull.IsInMergeQueue,
-		dropped: droppedFor(pull.TimelineItems.Nodes), squashMessage: repository.SquashMergeCommitMessage, mergeMessage: repository.MergeCommitMessage}, nil
+	return queuePlace{id: pull.ID, body: pull.Body, state: pull.State, head: pull.HeadRefOid,
+		enabled: pull.IsMergeQueueEnabled, method: method, queued: pull.IsInMergeQueue, dropped: droppedFor(pull.TimelineItems.Nodes), squashMessage: repository.SquashMergeCommitMessage, mergeMessage: repository.MergeCommitMessage}, nil
 }
 
 type queueEvent struct {
@@ -152,13 +158,36 @@ func (a api) joinQueue(ctx context.Context, pr openPull, place queuePlace, trail
 	err := a.enqueue(ctx, place.id, pr.head)
 	var refused *graphError
 	switch {
-	case errors.As(err, &refused) && refused.notYet():
-		return handler.Wait("GitHub has not queued %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), err)
+	case errors.As(err, &refused):
+		return a.unqueued(ctx, pr, refused)
 	case err != nil:
 		return fmt.Errorf("landing: queue %s: %w", a.named(pr), err)
 	}
 	place.queued = true
 	return a.waitOnQueue(a.queueWait(pr, place))
+}
+
+// unqueued tells a pull request another call changed, and one GitHub does not queue yet, from a refusal waiting does not lift.
+func (a api) unqueued(ctx context.Context, pr openPull, refused *graphError) error {
+	place, err := a.queuePlace(ctx, pr)
+	if err != nil {
+		return fmt.Errorf("landing: queue %s: %w; reading it after that: %w", a.named(pr), refused, err)
+	}
+	if err := a.unchanged(pr, place); err != nil {
+		return err
+	}
+	if refused.notYet() {
+		return handler.Wait("GitHub has not queued %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), refused)
+	}
+	return fmt.Errorf("landing: queue %s: %w", a.named(pr), refused)
+}
+
+// unchanged answers a wait that is sent again once pr is no longer open at the commit this call read.
+func (a api) unchanged(pr openPull, place queuePlace) error {
+	if place.state == "OPEN" && place.head == pr.head {
+		return nil
+	}
+	return a.overtaken(fmt.Sprintf("pull request #%d", pr.number), fmt.Errorf("it was open at %s and is now %s at %s", pr.head, strings.ToLower(place.state), place.head))
 }
 
 // waitOnQueue marks only a removal's wait as one, since a proposal and a withdrawal land outside an unsubscribe.

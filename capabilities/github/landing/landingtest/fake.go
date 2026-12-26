@@ -867,10 +867,13 @@ func squashMessage(p *Pull, body map[string]any) string {
 
 func (f *Fake) mergePull(number string, body map[string]any) (int, any) {
 	n, _ := strconv.Atoi(number)
-	if n < 1 || n > len(f.pulls) || !f.pulls[n-1].Open {
+	if n < 1 || n > len(f.pulls) {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	p := f.pulls[n-1]
+	if !p.Open {
+		return http.StatusMethodNotAllowed, map[string]any{"message": "Pull Request is not mergeable"}
+	}
 	head := f.refs["heads/"+p.Branch]
 	if sha := str(body["sha"]); sha != "" && sha != head {
 		return http.StatusConflict, map[string]any{"message": "Head branch was modified. Review and try the merge again."}
