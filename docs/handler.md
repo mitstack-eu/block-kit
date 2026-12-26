@@ -629,11 +629,13 @@ so in the answer, as [When a wait names its end](#when-a-wait-names-its-end)
 describes.
 
 `handler.WaitForSignal(format, args...)` builds the same wait for a call that
-changed nothing because it waits on what another subscription reports, such as
-a Docker host that has sent no node report yet. A node report is the state a
-host pushes to mitstack on its own. The answer carries `redrive:true` beside
-`pending:true`, which asks the engine to send the `subscribe` again. For an
-example app named `shop`, the answer reads
+must run again from its start. Most often it waits on what another subscription
+reports, such as a Docker host that has sent no node report yet. A node report
+is the state a host pushes to mitstack on its own. A call that another call
+overtook returns it too, as [When two calls
+overlap](helpers.md#when-two-calls-overlap) describes. The answer carries
+`redrive:true` beside `pending:true`, which asks the engine to send the
+`subscribe` again. For an example app named `shop`, the answer reads
 `{"pending": true, "redrive": true, "statusDetail": "the host has sent no node report giving its allocatable capacity yet, so shop waits for that capacity report before it is sized"}`.
 
 This wait is an exception to the settle check described above, which
@@ -660,8 +662,10 @@ answer starts the steps above.
 On an `unsubscribe`, a `Delete` that returns this wait answers `absent:false`
 with no `redrive`, as a plain wait does.
 
-Your `EnsureResources` runs again from the start on each `subscribe`, so it
-must write nothing before it returns this wait.
+Your `EnsureResources` runs again from the start on each `subscribe`. It may
+have written something before it returns this wait, such as a commit on a
+branch, as long as the next run finds that and carries on from it. Where the
+next run could not, write nothing before the wait.
 
 `handler.WaitOnRemoval(format, args...)` builds the same wait for a `Delete`
 whose removal has started and now moves outside the block, such as a pull
@@ -774,10 +778,12 @@ already have passed, and the time then says only that the answer may already
 have changed.
 
 The engine acts on a time that is still ahead when it reads the answer. It asks
-again once that time comes, or after an hour when the time is further off. Until
-then it does not count the wait against the settle budget. On a `validate` that
-also asks for a re-drive, it does not send the `subscribe` again before that
-time either.
+again once that time comes, or after an hour when the time is further off. The
+settle budget's clock keeps running meanwhile. The engine only puts off judging
+the budget until that time. When the budget has run out by then, the first
+answer that is still pending and names no time ahead fails the subscription at
+once. On a `validate` that also asks for a re-drive, the engine does not send the
+`subscribe` again before that time either.
 
 So name a time only when the wait has a fixed end that you know. A wait that
 names now plus 30 seconds in every answer always has its time ahead, so it never

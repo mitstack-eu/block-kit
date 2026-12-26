@@ -4681,8 +4681,8 @@ call again. Return that error as it is, and the next call reads what stands and
 finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap a second pull request opens without a change, and
-the next call closes it unmerged.
+take over. In a rare overlap a second pull request opens without a change. A
+later call then closes it unmerged, or merges it while it still holds no change.
 
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
@@ -5132,6 +5132,11 @@ and an `updateRefs` whose `beforeOid` the branch has left. So a block's test can
 run two instances against one fake at once. GitHub does not document whether it
 also refuses the second of two pull requests opened at the same moment, so
 `AcceptSecondPulls()` makes the fake open both.
+
+A merge in the fake lands everything the branch changed since it left main, over
+all its commits. It refuses with 405 when main has changed one of those paths
+differently since. GitHub also merges two edits of one file that do not touch,
+which the fake refuses.
 
 The fake also holds the repository's releases, for a block that reads them.
 In each call below, `f` is the fake a test makes with

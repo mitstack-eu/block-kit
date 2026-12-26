@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -62,11 +63,16 @@ func (m BranchMove) create(ctx context.Context, c *Client, repo string) (refused
 	if err != nil || status < http.StatusMultipleChoices {
 		return "", err
 	}
-	text := fmt.Sprintf("github POST %s returned %d: %s", path, status, safe.LogSafe(answerMessage([]byte(raw)), c.Token))
+	text := refusalText("POST "+path, status, []byte(raw), c.Token)
 	if status != http.StatusUnprocessableEntity {
 		return "", errors.New("ghapi: " + text)
 	}
 	return text, nil
+}
+
+// refusalText is GitHub's words for a call to route it refused with status.
+func refusalText(route string, status int, raw []byte, token string) string {
+	return fmt.Sprintf("github %s returned %d: %s", route, status, safe.LogSafe(answerMessage(raw), token))
 }
 
 // advance returns GitHub's words when it refuses the move, which it answers under a 200.
@@ -89,7 +95,8 @@ func (m BranchMove) advance(ctx context.Context, c *Client, repo string) (refuse
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("ghapi: github %s returned %d", route, resp.StatusCode)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return "", errors.New("ghapi: " + refusalText(route, resp.StatusCode, raw, c.Token))
 	}
 	var answer struct {
 		Data struct {

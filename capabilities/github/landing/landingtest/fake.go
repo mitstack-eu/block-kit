@@ -930,26 +930,41 @@ func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
 	return http.StatusOK, f.pullBody(p)
 }
 
-// squash applies what head changed against its parent onto main, refusing a path main has changed since that parent.
+// squash applies onto main what head changed since it left main, refusing a path both changed differently, though GitHub also merges two edits of one file that do not touch.
 func (f *Fake) squash(head string) (map[string]string, bool) {
-	changed := f.commits[head].tree
-	base := f.commits[f.commits[head].parent].tree
-	tree := maps.Clone(f.commits[f.refs["heads/main"]].tree)
-	for path, was := range base {
-		if _, kept := changed[path]; kept {
-			continue
-		}
-		if tree[path] != was {
+	main := f.refs["heads/main"]
+	base, theirs := f.commits[f.mergeBase(head, main)].tree, f.commits[head].tree
+	ours := f.commits[main].tree
+	tree := maps.Clone(ours)
+	paths := maps.Clone(base)
+	maps.Copy(paths, theirs)
+	for path := range paths {
+		was, held := base[path]
+		content, kept := theirs[path]
+		onMain, stands := ours[path]
+		switch {
+		case kept == held && content == was, kept == stands && content == onMain:
+		case stands != held || onMain != was:
 			return nil, false
-		}
-		delete(tree, path)
-	}
-	for path, content := range changed {
-		if base[path] != content {
+		case kept:
 			tree[path] = content
+		default:
+			delete(tree, path)
 		}
 	}
 	return tree, true
+}
+
+// mergeBase is the newest commit both a and b descend from, or are, and "" for two without one.
+func (f *Fake) mergeBase(a, b string) string {
+	reached := map[string]bool{}
+	for sha := b; sha != ""; sha = f.commits[sha].parent {
+		reached[sha] = true
+	}
+	for a != "" && !reached[a] {
+		a = f.commits[a].parent
+	}
+	return a
 }
 
 func (f *Fake) readBranch() (int, any) {

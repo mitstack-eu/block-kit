@@ -53,13 +53,14 @@ func Remove(ctx context.Context, c *ghapi.Client, r Removal) (Result, error) {
 	}
 	var result Result
 	var waits []string
-	removal := false
+	var joined handler.Waiting
 	for _, rec := range byRepository(r.Records) {
 		kept, err := removeFrom(ctx, c, rec, r.Subscription)
 		var w *handler.Waiting
 		if errors.As(err, &w) {
 			waits = append(waits, w.Detail)
-			removal = removal || w.Removal
+			joined.Removal = joined.Removal || w.Removal
+			joined.Redrive = joined.Redrive || w.Redrive
 			continue
 		}
 		if err != nil {
@@ -67,11 +68,9 @@ func Remove(ctx context.Context, c *ghapi.Client, r Removal) (Result, error) {
 		}
 		result.Kept = append(result.Kept, kept...)
 	}
-	switch {
-	case removal:
-		return Result{}, handler.WaitOnRemoval("%s", strings.Join(waits, "; "))
-	case len(waits) > 0:
-		return Result{}, handler.Wait("%s", strings.Join(waits, "; "))
+	if len(waits) > 0 {
+		joined.Detail = strings.Join(waits, "; ")
+		return Result{}, &joined
 	}
 	return result, nil
 }
@@ -380,7 +379,7 @@ func removalBody(removed []string, kept []Kept) string {
 	return b.String()
 }
 
-// merge joins main's merge queue where it has one, and otherwise squashes pr at its head under title and trailer, which a repository's squash default would otherwise replace, answering a merge GitHub refuses for now, 405 or 409, as waiting.
+// merge joins main's merge queue where it has one, and otherwise squashes pr at its head under title and trailer, which a repository's squash default would otherwise replace, answering a merge GitHub refuses for now, 405, as waiting, and one whose head another call moved, 409, as waiting to be sent again.
 func (a api) merge(ctx context.Context, pr openPull, title, trailer string) error {
 	if pr.queue != "" {
 		place, err := a.queuePlace(ctx, pr)
@@ -407,7 +406,10 @@ func (a api) merge(ctx context.Context, pr openPull, title, trailer string) erro
 			refused = fmt.Errorf("%w; whether main has a merge queue cannot be read: %w", refused, err)
 		}
 	}
-	return handler.Wait("GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), refused)
+	return &handler.Waiting{
+		Detail:  fmt.Sprintf("GitHub has not merged %s yet, and the wait ends once it is merged or closed: %v", a.named(pr), refused),
+		Redrive: status == http.StatusConflict,
+	}
 }
 
 // deleteBranches deletes every branch under the subscription's prefix but those in keep, and GitHub closes the pull request open from each.
