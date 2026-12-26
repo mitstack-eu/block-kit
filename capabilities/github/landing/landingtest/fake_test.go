@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -119,6 +120,42 @@ func TestFake_BeforeWriteMayMoveMainSoTheCommitIsNotAFastForward(t *testing.T) {
 	}
 	if _, landed := f.Main()["blog/compose.yaml"]; !landed {
 		t.Errorf("main = %v; want the change BeforeWrite landed", f.Main())
+	}
+}
+
+func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	read := f.Head()
+	f.Seed(map[string]string{"shop/compose.yaml": "{}\n"})
+	f.Branch("generated")
+	post := func(path, body string) string {
+		t.Helper()
+		resp, err := f.Client().Post(f.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("reading the answer to POST %s: %v", path, err)
+		}
+		return string(raw)
+	}
+	open := `{"head":"generated","base":"main","title":"Generated"}`
+	move := func(before string) string {
+		return post("/graphql", `{"query":"mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }","variables":{"input":{"repositoryId":"R_landingtest",`+
+			`"refUpdates":[{"name":"refs/heads/generated","beforeOid":"`+before+`","afterOid":"`+read+`","force":true}]}}}`)
+	}
+
+	post("/repos/"+repo+"/pulls", open)
+	secondPull, stale, current, again := post("/repos/"+repo+"/pulls", open), move(read), move(f.Head()), move(f.Head())
+
+	if !strings.Contains(secondPull, "already exists") || len(f.Pulls()) != 1 {
+		t.Errorf("a second pull request from one branch answered %s with %d open; want GitHub's refusal and one", secondPull, len(f.Pulls()))
+	}
+	if !strings.Contains(stale, `"errors"`) || strings.Contains(current, `"errors"`) || !strings.Contains(again, `"errors"`) {
+		t.Errorf("moving from where the branch does not stand, from where it does, and from there again answered\n%s%s%swant only the second to move it", stale, current, again)
 	}
 }
 
