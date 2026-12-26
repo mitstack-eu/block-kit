@@ -3,6 +3,7 @@ package kittest_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -112,22 +113,27 @@ func TestStopAtEachCall_LetsTheFirstInstanceEndWhenTheSecondEndsItsTest(t *testi
 	}
 }
 
-func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWasStopped(t *testing.T) {
+func TestStopAtEachCall_CarriesOutACallWhoseDeadlinePassedWhileItsInstanceWasStoppedAndLosesItsAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		provider := &callRecorder{}
 		for stop := range kittest.StopAtEachCall(realTransport(t, provider)) {
 			provider.carriedOut = nil
 			var ended <-chan struct{}
 			client := &http.Client{Transport: notesTheDeadline{stop, &ended}, Timeout: time.Second}
+			var failed error
 
 			stop.Between(func() {
-				if resp, err := client.Get("http://provider.example/create"); err == nil {
+				resp, err := client.Get("http://provider.example/create")
+				if failed = err; err == nil {
 					_ = resp.Body.Close()
 				}
 			}, func() { <-ended; synctest.Wait() })
 
 			if !stop.CutOff() && len(provider.carriedOut) != 1 {
 				t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)
+			}
+			if late := strings.HasSuffix(stop.String(), "going on later"); late && !errors.Is(failed, context.DeadlineExceeded) {
+				t.Errorf("%s: the call ended with error %v, want its passed deadline", stop, failed)
 			}
 		}
 	})
