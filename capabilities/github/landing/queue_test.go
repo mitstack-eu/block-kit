@@ -267,6 +267,35 @@ func TestPropose_WaitsOnlyOnAPullRequestThatCannotBeQueuedYetAndReportsEveryOthe
 	})
 }
 
+func TestPropose_AsksToBeSentAgainWhenItsPullRequestChangesJustBeforeItMergesOrIsQueued(t *testing.T) {
+	closed := func(f *landingtest.Fake) {
+		f.ClosePull(1)
+		f.Answer(http.MethodPut, "/repos/"+repo+"/pulls/1/merge", http.StatusMethodNotAllowed)
+	}
+	for _, tc := range []struct {
+		name, method, write string
+		meanwhile           func(*landingtest.Fake)
+	}{
+		{"closed before it merges", "", "/merge", closed},
+		{"closed before it is queued", "SQUASH", "/graphql", closed},
+		{"its branch moved before it is queued", "SQUASH", "/graphql", func(f *landingtest.Fake) { f.Branch(standingProposal) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := queueing(t, tc.method)
+			f.BeforeWrite(func(_, path string) error {
+				if strings.HasSuffix(path, tc.write) {
+					tc.meanwhile(f)
+				}
+				return nil
+			})
+
+			if w := waiting(t, propose(f, "COMMIT=1\n"), "pull request #1"); !w.Redrive {
+				t.Errorf("Propose = %#v; want a wait that is sent again", w)
+			}
+		})
+	}
+}
+
 func TestPropose_WaitsOutTheRateLimitThatRefusesItsPlaceInTheQueueWhenItsClientHoldsTokens(t *testing.T) {
 	f := queueing(t, "SQUASH")
 	f.RefuseQueueing("RATE_LIMITED", "API rate limit exceeded")

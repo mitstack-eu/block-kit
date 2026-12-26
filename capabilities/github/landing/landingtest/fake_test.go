@@ -154,7 +154,7 @@ func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
 	if !strings.Contains(secondPull, "already exists") || len(f.Pulls()) != 1 {
 		t.Errorf("a second pull request from one branch answered %s with %d open; want GitHub's refusal and one", secondPull, len(f.Pulls()))
 	}
-	if !strings.Contains(stale, `"errors"`) || strings.Contains(current, `"errors"`) || !strings.Contains(again, `"errors"`) {
+	if !strings.Contains(stale, "Something went wrong while executing your query") || strings.Contains(current, `"errors"`) || !strings.Contains(again, `"errors"`) {
 		t.Errorf("moving from where the branch does not stand, from where it does, and from there again answered\n%s%s%swant only the second to move it", stale, current, again)
 	}
 }
@@ -212,6 +212,10 @@ func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOt
 
 			if got != status || f.Pulls()[0].Merged != (status == http.StatusOK) || !maps.Equal(f.Main(), want) {
 				t.Errorf("the merge answered %d with pull request %+v and main %q; want %d and main %q", got, f.Pulls()[0], f.Main(), status, want)
+			}
+			again := send(t, f, http.MethodPut, "/repos/"+repo+"/pulls/1/merge", `{}`)
+			if missing := send(t, f, http.MethodPut, "/repos/"+repo+"/pulls/2/merge", `{}`); again != http.StatusMethodNotAllowed || missing != http.StatusNotFound {
+				t.Errorf("a second merge answered %d and one of no pull request %d; want 405 and 404", again, missing)
 			}
 		})
 	}
