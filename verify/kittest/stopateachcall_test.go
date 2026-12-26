@@ -1,8 +1,10 @@
 package kittest_test
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"runtime"
 	"slices"
@@ -113,13 +115,13 @@ func TestStopAtEachCall_LetsTheFirstInstanceEndWhenTheSecondEndsItsTest(t *testi
 func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWasStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		provider := &callRecorder{}
-		for stop := range kittest.StopAtEachCall(refusesAnEndedCall{provider}) {
+		for stop := range kittest.StopAtEachCall(realTransport(t, provider)) {
 			provider.carriedOut = nil
 			var ended <-chan struct{}
 			client := &http.Client{Transport: notesTheDeadline{stop, &ended}, Timeout: time.Second}
 
 			stop.Between(func() {
-				if resp, err := client.Get("https://provider.example/create"); err == nil {
+				if resp, err := client.Get("http://provider.example/create"); err == nil {
 					_ = resp.Body.Close()
 				}
 			}, func() { <-ended; synctest.Wait() })
@@ -142,18 +144,29 @@ func (n notesTheDeadline) RoundTrip(r *http.Request) (*http.Response, error) {
 	return n.RoundTripper.RoundTrip(r)
 }
 
-// refusesAnEndedCall sends nothing once the call's context has ended or its client's timeout has cancelled it, as a real transport does.
-type refusesAnEndedCall struct{ http.RoundTripper }
+// realTransport reaches provider as a client reaches a server, so it sends nothing for a call that has ended.
+func realTransport(t *testing.T, provider http.RoundTripper) http.RoundTripper {
+	return &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
+		// Only after this wait has the transport seen every call that ended before it was sent.
+		synctest.Wait()
+		near, far := net.Pipe()
+		go serveOneCall(t, far, provider)
+		return near, nil
+	}}
+}
 
-func (p refusesAnEndedCall) RoundTrip(r *http.Request) (*http.Response, error) {
-	select {
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
-	case <-r.Cancel:
-		return nil, context.Canceled
-	default:
-		return p.RoundTripper.RoundTrip(r)
+func serveOneCall(t *testing.T, conn net.Conn, provider http.RoundTripper) {
+	defer func() { _ = conn.Close() }()
+	r, err := http.ReadRequest(bufio.NewReader(conn))
+	if err != nil {
+		return // The transport gave the call up before it sent it.
 	}
+	resp, err := provider.RoundTrip(r)
+	if err != nil {
+		t.Errorf("the provider answered %s with the error %v", r.URL, err)
+		return
+	}
+	_ = resp.Write(conn)
 }
 
 func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
