@@ -3855,6 +3855,52 @@ call's deadline.
 - If GitHub turns the create away for a rate limit, the call returns that
   answer at once, without another list.
 
+A block that marks its repository with topics makes two calls, one that creates
+it and one that marks it. When the block is stopped between them, the repository
+stands without its mark, and it looks like one a person made. Two calls of
+`ghapi.Client` let the next subscribe finish it instead of refusing it.
+
+`CreateRepoFor(ctx, org, name, subscriptionID)` creates a private repository
+whose description names the subscription. GitHub stores the description in the
+same request, so there is no moment without it. When the name is already taken,
+the call returns a `handler.Waiting` that has the engine send the subscribe
+again. Pass that error on, because the next subscribe reads whose the
+repository is.
+
+`ReadRepoMark(ctx, repo, subscriptionID, topics...)` answers one of four states.
+`topics` are all the topics that together mark the repository as your block's:
+
+```go
+mark := []string{"acme-widgets", observe.GitHubSubscriptionTopic(d.SubscriptionID)}
+read, err := client.ReadRepoMark(ctx, "acme/widget", d.SubscriptionID, mark...)
+if err != nil {
+	return err
+}
+switch read.State {
+case ghapi.RepoForeign:
+	return handler.Refuse("repository-not-marked", "acme/widget is not this subscription's repository")
+case ghapi.RepoMissing:
+	if err := client.CreateRepoFor(ctx, "acme", "widget", d.SubscriptionID); err != nil {
+		return err
+	}
+}
+if _, err := ghapi.AddTopics(ctx, client, "acme/widget", read.Topics, mark...); err != nil {
+	return err
+}
+// write its files only now
+```
+
+| State | What it means | On a subscribe | On a removal |
+|---|---|---|---|
+| `RepoMissing` | GitHub answers 404, for a repository that is not there or that the token may not see | Create it, then mark it | Nothing is left to delete |
+| `RepoUnfinished` | Its description names this subscription, a topic is missing, and it holds no commit past the first one, which GitHub writes | Mark it | Delete it |
+| `RepoMarked` | It carries every topic of the mark | Carry on | Delete it |
+| `RepoForeign` | Anything else | Refuse it, and change nothing | Leave it standing |
+
+Mark the repository before you write to it. A repository with a second commit
+and no mark reads as foreign, because a person then took the mark off to keep
+it.
+
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
 in that tree with `TreePaths`, which refuses a listing GitHub cut short because

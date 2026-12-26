@@ -153,7 +153,7 @@ func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string
 			if exists, err := c.repoExists(ctx, repo); err != nil || exists {
 				return org + "/" + name, err
 			}
-			if text := safe.LogSafe(answerMessage(raw), c.Token); strings.Contains(strings.ToLower(text), "already exists") {
+			if text := safe.LogSafe(answerMessage(raw), c.Token); saysNameTaken(text) {
 				return "", fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, cresp.StatusCode, repo, text)
 			}
 		}
