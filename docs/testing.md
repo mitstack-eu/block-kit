@@ -272,6 +272,68 @@ its landing names a `Subscription` and a `Resource`, as
 explains. Without them the second instance records the files as not created, and
 the guard fails the block.
 
+### Stopping one instance in the middle of its work
+
+`AssertBlock` cannot choose at which point of one instance's work another one
+starts. When a start at the wrong point could delete or double a resource, try
+every point with `kittest.StopAtEachCall`. It repeats your test, and in each
+run the first instance stops at another of its provider calls. The second
+instance then works to its end, and the first one goes on.
+
+```go
+func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
+	for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
+		provider := newFakeProvider(t)
+		first := newInstance(provider, stop)
+		second := newInstance(provider, kittest.EgressTransport())
+
+		stop.Between(first.subscribe, second.subscribe)
+
+		second.subscribe()
+		if got := provider.buckets(); got != 1 {
+			t.Errorf("%s: %d buckets, want 1", stop, got)
+		}
+	}
+}
+```
+
+`newFakeProvider`, `newInstance` and `subscribe` stand for your own test code.
+A `Stop` is an `http.RoundTripper` around the transport you hand
+`StopAtEachCall`. Give it to the first instance, and give the second one a
+plain transport. The last `second.subscribe()` is mitstack sending the call
+again.
+
+`Between` runs its first function until that instance stops, then its second
+function to the end, and then lets the first one finish. Call it once for each
+`Stop`. Calls the first instance sends outside `Between` are not counted, so a
+client may fetch its token while you create it. They are carried out, except
+after `Between` when the instance was cut off.
+
+The runs cover four ways to stop, each pair of these two choices:
+
+- The provider has not carried out the call yet, or it has and its answer is on
+  the way.
+- The first instance goes on later, or it is cut off. A cut-off instance gets
+  an error for that call and each one after it, and the provider sees none of
+  the later calls.
+
+The last run of each way names one call more than the first instance sends. So
+that instance ends without a stop, and the second one starts after it. Print
+the `Stop` in a failure, since its text names the call and the way. The method
+`stop.CutOff()` tells your test whether the first instance is lost, for a test
+in which mitstack's next call then goes to the second one. The test panics
+when the first instance sends no call through its `Stop` inside `Between`,
+because the runs would then prove nothing.
+
+`StopAtEachCall` is for an instance that sends its provider calls one at a
+time. Only the call named stops. A call already under way beside it goes on,
+and so does each new one unless the instance is cut off.
+
+Give each instance its own locks and its own memory. Two instances that share a
+`sync.Mutex` in the test never meet, and the second waits forever for the
+stopped one. In `Between`, report failures with `t.Errorf` from the first
+instance, since `t.Fatal` works only in the test's own goroutine.
+
 ## Proving a block that lands files
 
 A file-landing type is one whose resource lands files on an app's main, so it
