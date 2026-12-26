@@ -121,7 +121,7 @@ func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWa
 				if resp, err := client.Get("https://provider.example/create"); err == nil {
 					_ = resp.Body.Close()
 				}
-			}, func() { time.Sleep(2 * client.Timeout) })
+			}, func() { <-time.After(2 * client.Timeout) })
 
 			if !stop.CutOff() && len(provider.carriedOut) != 1 {
 				t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)

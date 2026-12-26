@@ -26,12 +26,12 @@ var (
 )
 
 func about(fullName, description string) string {
-	return fmt.Sprintf(`{"full_name":%q,"description":%s}`, fullName, description)
+	return fmt.Sprintf(`{"full_name":%q,"default_branch":"main","description":%s}`, fullName, description)
 }
 
-// commitBy is one listed commit, whose signature GitHub verified or not.
-func commitBy(email, message string, verified bool) string {
-	return fmt.Sprintf(`[{"commit":{"message":%q,"committer":{"email":%q},"verification":{"verified":%t}}}]`, message, email, verified)
+// commitBy is one listed commit, with the reason GitHub gives for its verdict on the signature.
+func commitBy(email, message, reason string) string {
+	return fmt.Sprintf(`[{"commit":{"message":%q,"committer":{"email":%q},"verification":{"verified":%t,"reason":%q}}}]`, message, email, reason == "valid", reason)
 }
 
 // asCreated is what GitHub answers about a repository nobody touched since creator's create, with some answers replaced.
@@ -40,7 +40,7 @@ func asCreated(replaced map[string]string) map[string][]reply {
 		get(widget):     {{0, about("Acme/widget", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}},
 		get(topicsPath): topicsAnswer(),
 		branchesPath:    {{0, `[{"name":"main"}]`}},
-		newestTwo:       {{0, commitBy("noreply@github.com", "Initial commit", true)}},
+		newestTwo:       {{0, commitBy("noreply@github.com", "Initial commit", "valid")}},
 	}
 	for route, body := range replaced {
 		routes[route] = []reply{{0, body}}
@@ -73,11 +73,13 @@ func TestAsCreatedFor_IsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptions
 		{name: "one another subscription marked since", routes: asCreated(topics(observe.GitHubSubscriptionTopic("sub_second"))), want: false, requests: reads[:2]},
 		{name: "one with work on a second branch", routes: asCreated(map[string]string{branchesPath: `[{"name":"main"},{"name":"work"}]`}), want: false, requests: reads[:3]},
 		{name: "one written to since", routes: asCreated(commits(messagePage(1, 2))), want: false, requests: reads},
-		{name: "one whose first commit a person amended", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", false))), want: false, requests: reads},
-		{name: "one whose history a person replaced by a signed commit", routes: asCreated(commits(commitBy("ada@example.com", "Initial commit", true))), want: false, requests: reads},
-		{name: "one whose history was replaced on GitHub's own pages", routes: asCreated(commits(commitBy("noreply@github.com", "Our start", true))), want: false, requests: reads},
+		{name: "one whose first commit a person amended", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "unsigned"))), want: false, requests: reads},
+		{name: "one whose history a person replaced by a signed commit", routes: asCreated(commits(commitBy("ada@example.com", "Initial commit", "valid"))), want: false, requests: reads},
+		{name: "one whose history was replaced on GitHub's own pages", routes: asCreated(commits(commitBy("noreply@github.com", "Our start", "valid"))), want: false, requests: reads},
+		{name: "one whose signature GitHub could not check for now", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "gpgverify_unavailable"))), want: false, err: errAny, errHas: "gpgverify_unavailable", retryable: true, requests: reads},
+		{name: "one whose signature check failed at GitHub", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "gpgverify_error"))), want: false, err: errAny, errHas: "gpgverify_error", retryable: true, requests: reads},
 		{name: "one whose branch lists no commit", routes: asCreated(commits(`[]`)), want: false, err: errAny, errHas: "no commit", retryable: true, requests: reads},
-		{name: "one a person renamed, which GitHub answers under its old name", routes: asCreated(map[string]string{get(widget): about("acme/kept", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}), want: false, err: ghapi.ErrRepoNotFound, errHas: "acme/kept", requests: reads[:1]},
+		{name: "one a person renamed, which GitHub answers under its old name", routes: asCreated(map[string]string{get(widget): about("acme/kept", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}), want: false, err: ghapi.ErrRepoRenamed, errHas: "acme/kept", requests: reads[:1]},
 		{name: "none is there", want: false, err: ghapi.ErrRepoNotFound, requests: reads[:1]},
 	}
 	for i, failing := range reads {
@@ -114,6 +116,9 @@ func TestCreateRepoFor(t *testing.T) {
 			call: createFor(ctx, "widget", creator), err: errAny, refused: true, errHas: "Validation Failed", requests: thenRead},
 		{name: "a taken name that still reads missing stays retryable", routes: answering(http.StatusUnprocessableEntity, nameAnswer),
 			call: createFor(ctx, "widget", creator), err: errAny, retryable: true, errHas: nameTaken, requests: thenRead},
+		{name: "a refusal for a name that leads to a renamed repository is refused with GitHub's message",
+			routes: map[string][]reply{get(widget): {{0, about("acme/kept", "null")}}, post(createRepos): {{http.StatusUnprocessableEntity, nameAnswer}}},
+			call:   createFor(ctx, "widget", creator), err: errAny, refused: true, errHas: nameTaken, requests: thenRead},
 		{name: "a refusal cut off on its way stays retryable", routes: answering(http.StatusUnprocessableEntity, invalidAnswer),
 			headers: map[string]http.Header{post(createRepos): {"Content-Length": {"4000"}}},
 			call:    createFor(ctx, "widget", creator), err: errAny, retryable: true, errHas: "returned 422", requests: create},
@@ -125,14 +130,14 @@ func TestCreateRepoFor(t *testing.T) {
 }
 
 func TestCreateRepoFor_WaitsWheneverARefusedNameTurnsOutToStand(t *testing.T) {
-	for _, answer := range []string{nameAnswer, invalidAnswer} {
-		f := &fakeGitHub{routes: map[string][]reply{get(widget): {{}}, post(createRepos): {{http.StatusUnprocessableEntity, answer}}}}
+	for answer, said := range map[string]string{nameAnswer: nameTaken, invalidAnswer: "Validation Failed"} {
+		f := &fakeGitHub{routes: map[string][]reply{get(widget): {{0, about("Acme/widget", "null")}}, post(createRepos): {{http.StatusUnprocessableEntity, answer}}}}
 
 		err := serve(t, f).CreateRepoFor(context.Background(), "acme", "widget", creator)
 
 		var wait *handler.Waiting
-		if !errors.As(err, &wait) || !wait.Redrive || !strings.Contains(wait.Detail, "acme/widget") {
-			t.Errorf("after GitHub's %s the error is %#v, want a wait that names acme/widget and sends the subscribe again", answer, err)
+		if !errors.As(err, &wait) || !wait.Redrive || !strings.Contains(wait.Detail, "acme/widget") || !strings.Contains(wait.Detail, said) {
+			t.Errorf("after GitHub's %s the error is %#v, want a wait that names acme/widget, says %q and sends the subscribe again", answer, err, said)
 		}
 	}
 }
