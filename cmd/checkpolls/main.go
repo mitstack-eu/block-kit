@@ -47,6 +47,12 @@ A text file marked -diff or binary is judged like any other. A file whose
 reviewer looks at such a line. A binary file, one with a zero byte in its first
 8000 bytes, holds no line to judge.
 
+A time.Sleep in a _test.go file that imports testing/synctest is left to the
+reviewer, and the run names its line, since a sleep inside synctest.Test only
+moves that test's own clock and takes no real time. checkpolls cannot see which
+function calls it, so the reviewer confirms that each named line runs only
+inside synctest.Test, and refuses the change where one does not.
+
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against
 the rule.
@@ -102,6 +108,9 @@ func read(base string) (lines []addedLine, leftOut map[string]bool, err error) {
 	if lines, err = addedLines(top, base); err != nil {
 		return nil, nil, err
 	}
+	if err = markSynctest(top, lines); err != nil {
+		return nil, nil, err
+	}
 	leftOut, err = vendored(top, lines)
 	return lines, leftOut, err
 }
@@ -121,7 +130,10 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		}
 		judged++
 		files[l.path] = true
-		if ok {
+		switch {
+		case ok && l.synctest && f.label == goSleep:
+			fmt.Fprintf(stdout, "%s:%d: left to the reviewer, since this test file imports testing/synctest: %s\n", l.path, l.number, strings.TrimSpace(l.text))
+		case ok:
 			fmt.Fprintf(stdout, "%s:%d: adds %s: %s\n", l.path, l.number, f.label, strings.TrimSpace(l.text))
 			found++
 		}

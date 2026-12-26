@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +17,8 @@ type addedLine struct {
 	path   string
 	number int
 	text   string
+	// synctest says whether the line stands in a test file that can hold tests on synctest's own clock.
+	synctest bool
 }
 
 // addedLines returns every line the working tree adds over base, with each untracked file's lines among them, so a change is judged before it is committed too.
@@ -45,7 +50,7 @@ func addedLines(top, base string) ([]addedLine, error) {
 			continue
 		}
 		for i, text := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
-			lines = append(lines, addedLine{p, i + 1, text})
+			lines = append(lines, addedLine{path: p, number: i + 1, text: text})
 		}
 	}
 	return lines, nil
@@ -100,6 +105,30 @@ func vendored(top string, lines []addedLine) (map[string]bool, error) {
 	return marked, nil
 }
 
+func markSynctest(top string, lines []addedLine) error {
+	imports := map[string]bool{}
+	for _, file := range filesOf(lines) {
+		if !strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		body, _, err := gitdiff.ReadFile(filepath.Join(top, filepath.FromSlash(file)))
+		if err != nil {
+			return err
+		}
+		imports[file] = importsSynctest(body)
+	}
+	for i, l := range lines {
+		lines[i].synctest = imports[l.path]
+	}
+	return nil
+}
+
+// importsSynctest is false for a file Go cannot read, so its sleeps are still judged.
+func importsSynctest(body string) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", body, parser.ImportsOnly)
+	return err == nil && slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"testing/synctest"` })
+}
+
 // parsePatch reads a zero-context patch, counting each hunk's lines from its header so an added line that starts with +++ is never taken for a file header.
 func parsePatch(patch string) []addedLine {
 	var lines []addedLine
@@ -109,7 +138,7 @@ func parsePatch(patch string) []addedLine {
 		case removed > 0 && strings.HasPrefix(ln, "-"):
 			removed--
 		case added > 0 && strings.HasPrefix(ln, "+"):
-			lines = append(lines, addedLine{path, number, ln[1:]})
+			lines = append(lines, addedLine{path: path, number: number, text: ln[1:]})
 			number++
 			added--
 		case removed > 0 || added > 0:

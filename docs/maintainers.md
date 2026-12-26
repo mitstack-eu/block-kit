@@ -689,6 +689,20 @@ Git LFS uses, is judged as that filter writes it, so the reviewer looks at such
 a line. A binary file is not judged and not named. The check takes a file for
 binary when one of its first 8000 bytes is zero, the same test git uses.
 
+A test can run on a clock of its own. Go's `testing/synctest` package gives each
+test inside `synctest.Test` a clock that jumps ahead once every goroutine of that
+test waits, so a `time.Sleep` there takes no real time. The check leaves such a
+line to the reviewer, when it stands in a `_test.go` file that imports that
+package, and names it:
+
+```text
+order_test.go:41: left to the reviewer, since this test file imports testing/synctest: time.Sleep(time.Hour)
+```
+
+The check cannot see which function calls the line. The reviewer confirms that it
+runs only inside `synctest.Test`, and refuses the change where it does not. A
+ticker in such a file still fails.
+
 It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's
 function that runs a job on a fixed interval. A reviewer judges those against
