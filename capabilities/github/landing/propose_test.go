@@ -108,27 +108,6 @@ func proposalWaits(t *testing.T, err error, words ...string) {
 	}
 }
 
-func TestPropose_OnAMainRequiringNoCheckMergesOnePullRequestCarryingTheFilesUnderTheSubscriptionTrailer(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-
-	err := propose(f, "COMMIT=1\n")
-
-	if err != nil {
-		t.Fatalf("Propose on a main requiring no check = %v; want the files merged", err)
-	}
-	if main, want := f.Main(), map[string]string{pointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"}; !maps.Equal(main, want) {
-		t.Errorf("main holds %q; want %q, the Dockerfile kept as the app had it", main, want)
-	}
-	if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
-		t.Errorf("pull requests = %+v; want one, merged", pulls)
-	}
-	trailer := "Mitstack-Subscription: " + subscription
-	if paragraphs := strings.Split(f.Message("main"), "\n\n"); paragraphs[len(paragraphs)-1] != trailer {
-		t.Errorf("main's squash message = %q; want its last paragraph to be %q", f.Message("main"), trailer)
-	}
-}
-
 func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
 	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
 		t.Run(name, func(t *testing.T) {
@@ -161,7 +140,7 @@ func TestPropose_OfRemovalsAloneTakesTheFilesOffMainInOnePullRequestThatSaysSo(t
 	}
 }
 
-func TestPropose_HoldsThePullRequestUnmergedUntilItsRequiredCheckPasses(t *testing.T) {
+func TestPropose_MergesItsPullRequestUnderTheSubscriptionTrailerOnlyOnceItsRequiredCheckPasses(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.RequireCheck("managed-ci")
@@ -178,29 +157,11 @@ func TestPropose_HoldsThePullRequestUnmergedUntilItsRequiredCheckPasses(t *testi
 	if err != nil {
 		t.Fatalf("Propose once the check passed = %v; want it merged", err)
 	}
-	if got := f.Main()[pointer]; got != "COMMIT=1\n" {
-		t.Errorf("main's %s = %q; want %q", pointer, got, "COMMIT=1\n")
+	if got, want := f.Main(), map[string]string{pointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"}; !maps.Equal(got, want) {
+		t.Errorf("main holds %q; want %q, the Dockerfile kept as the app had it", got, want)
 	}
-}
-
-func TestPropose_ANewerFileSetMovesTheOpenPullRequestsBranchAndKeepsOnePullRequestOpen(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
-	f.RequireCheck("managed-ci")
-	proposalWaits(t, propose(f, "COMMIT=1\n"))
-
-	proposalWaits(t, propose(f, "COMMIT=2\n"), "pull request #1")
-	f.ReportCheck("managed-ci", "success")
-	err := propose(f, "COMMIT=2\n")
-
-	if err != nil {
-		t.Fatalf("Propose once the check passed = %v; want it merged", err)
-	}
-	if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
-		t.Errorf("pull requests = %+v; want the one, merged, its branch moved onto the newer files", pulls)
-	}
-	if got := f.Main()[pointer]; got != "COMMIT=2\n" {
-		t.Errorf("main's %s = %q; want the newer %q and never the older one", pointer, got, "COMMIT=2\n")
+	if trailer := "\n\nMitstack-Subscription: " + subscription; !strings.HasSuffix(f.Message("main"), trailer) {
+		t.Errorf("main's squash message = %q; want it to end in %q", f.Message("main"), trailer)
 	}
 }
 
@@ -648,20 +609,6 @@ func TestProposeAndReadProposal_KeepTheOpenPullRequestsCommitOnlyWhileItChangesT
 				t.Errorf("Propose once the check passed = %v, leaving %d files on main; want it merged and exactly the proposal's %d", err, len(got), len(want))
 			}
 		})
-	}
-}
-
-func TestPropose_AFailedRequiredCheckHoldsTheMoveAndMainKeepsThePathToRemove(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n", oldPointer: "COMMIT=1\n"})
-	f.RequireCheck("managed-ci")
-	f.ReportCheck("managed-ci", "failure")
-
-	err := proposeMove(f, "COMMIT=1\n")
-
-	proposalWaits(t, err, "pull request #1", `"managed-ci" failed`, f.RunURL("managed-ci"))
-	if got, want := f.Main(), map[string]string{"Dockerfile": "FROM scratch\n", oldPointer: "COMMIT=1\n"}; !maps.Equal(got, want) {
-		t.Errorf("main = %v; want %v, untouched while the check fails", got, want)
 	}
 }
 

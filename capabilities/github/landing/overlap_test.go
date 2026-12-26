@@ -21,12 +21,14 @@ import (
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
 
-// overlapping are the orders that write through a pull request, each with the GitHub it has work to do on.
-var overlapping = []struct {
+// overlapping is an order that writes through a pull request, and what stands on GitHub before it.
+type overlapping struct {
 	name  string
 	ready func(t *testing.T, f *landingtest.Fake) landing.Record
 	order func(c *ghapi.Client, rec landing.Record) error
-}{
+}
+
+var overlaps = []overlapping{
 	{"a removal", landThree, func(c *ghapi.Client, rec landing.Record) error {
 		_, err := remove(c, rec)
 		return err
@@ -52,10 +54,34 @@ func proposeSecond(c *ghapi.Client, _ landing.Record) error {
 	return landing.Propose(context.Background(), c, proposal("COMMIT=2\n"))
 }
 
-func readyGitHub(t *testing.T, ready func(*testing.T, *landingtest.Fake) landing.Record) (*landingtest.Fake, landing.Record) {
+func (o overlapping) github(t *testing.T) (*landingtest.Fake, landing.Record) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"README.md": "# weather\n"})
-	return f, ready(t, f)
+	return f, o.ready(t, f)
+}
+
+// settle sends the order until it is done, as mitstack does, and fails on any answer but a wait.
+func (o overlapping) settle(c *ghapi.Client, rec landing.Record) error {
+	var err error
+	for range 8 {
+		var w *handler.Waiting
+		if err = o.order(c, rec); err == nil {
+			return nil
+		} else if !errors.As(err, &w) {
+			return fmt.Errorf("ended on an error that is no wait: %w", err)
+		}
+	}
+	return fmt.Errorf("never settled: %w", err)
+}
+
+// undisturbed is what one instance alone leaves.
+func (o overlapping) undisturbed(t *testing.T) string {
+	f, rec := o.github(t)
+	if err := o.settle(client(f), rec); err != nil {
+		t.Fatalf("one undisturbed instance %v", err)
+	}
+	left, _ := leftOn(f)
+	return left
 }
 
 // instanceOf reaches f at an address of its own, since the kit paces writes and remembers uploads by address for the whole process.
@@ -69,22 +95,8 @@ func instanceOf(t *testing.T, f *landingtest.Fake, transport http.RoundTripper) 
 	return ghapi.NewClient(door.URL, token, &http.Client{Transport: transport})
 }
 
-// settle sends order until it is done, as mitstack does, and fails on any answer but a wait.
-func settle(order func() error) error {
-	var err error
-	for range 8 {
-		var w *handler.Waiting
-		if err = order(); err == nil {
-			return nil
-		} else if !errors.As(err, &w) {
-			return fmt.Errorf("ended on an error that is no wait: %w", err)
-		}
-	}
-	return fmt.Errorf("never settled: %w", err)
-}
-
 // leftOn names what an order leaves on f, and counts apart the pull requests closed unmerged.
-func leftOn(f *landingtest.Fake) (world string, closed int) {
+func leftOn(f *landingtest.Fake) (left string, closed int) {
 	open, merged := 0, 0
 	for _, p := range f.Pulls() {
 		switch {
@@ -100,34 +112,23 @@ func leftOn(f *landingtest.Fake) (world string, closed int) {
 }
 
 func TestOverlap_AnOrderEndsAsAnUndisturbedOneWhereverAnInstanceStops(t *testing.T) {
-	for _, tc := range overlapping {
-		t.Run(tc.name, func(t *testing.T) {
-			f, rec := readyGitHub(t, tc.ready)
-			if err := settle(func() error { return tc.order(client(f), rec) }); err != nil {
-				t.Fatalf("one undisturbed instance %v", err)
-			}
-			want, _ := leftOn(f)
-			runs, extra := 0, 0
-
+	for _, o := range overlaps {
+		t.Run(o.name, func(t *testing.T) {
+			want, runs, extra := o.undisturbed(t), 0, 0
 			for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
-				f, rec := readyGitHub(t, tc.ready)
+				f, rec := o.github(t)
 				first, second := instanceOf(t, f, stop), instanceOf(t, f, kittest.EgressTransport())
 				var firstErr, secondErr error
-				stop.Between(
-					func() { firstErr = settle(func() error { return tc.order(first, rec) }) },
-					func() { secondErr = settle(func() error { return tc.order(second, rec) }) })
-				if firstErr != nil && !stop.CutOff() {
-					t.Errorf("%s: the first instance %v", stop, firstErr)
+				stop.Between(func() { firstErr = o.settle(first, rec) }, func() { secondErr = o.settle(second, rec) })
+				if stop.CutOff() {
+					firstErr = nil
 				}
-				if secondErr != nil {
-					t.Errorf("%s: the second instance %v", stop, secondErr)
+				if err := errors.Join(firstErr, secondErr, o.settle(second, rec)); err != nil {
+					t.Errorf("%s: an instance %v", stop, err)
 				}
-				if err := settle(func() error { return tc.order(second, rec) }); err != nil {
-					t.Errorf("%s: the order sent once more %v", stop, err)
-				}
-				got, closed := leftOn(f)
-				if got != want || closed > 1 {
-					t.Errorf("%s: left %s and %d pull requests closed; want %s and at most one closed", stop, got, closed, want)
+				left, closed := leftOn(f)
+				if left != want || closed > 1 {
+					t.Errorf("%s: left %s and %d pull requests closed; want %s and at most one closed", stop, left, closed, want)
 				}
 				runs, extra = runs+1, extra+closed
 			}
@@ -138,35 +139,26 @@ func TestOverlap_AnOrderEndsAsAnUndisturbedOneWhereverAnInstanceStops(t *testing
 
 func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	const rounds = 60
-	for _, tc := range overlapping {
-		t.Run(tc.name, func(t *testing.T) {
-			f, rec := readyGitHub(t, tc.ready)
-			if err := settle(func() error { return tc.order(client(f), rec) }); err != nil {
-				t.Fatalf("one undisturbed instance %v", err)
-			}
-			want, _ := leftOn(f)
-			wrong, extra := []string{}, 0
-
+	for _, o := range overlaps {
+		t.Run(o.name, func(t *testing.T) {
+			want, wrong, extra := o.undisturbed(t), 0, 0
 			for range rounds {
-				f, rec := readyGitHub(t, tc.ready)
+				f, rec := o.github(t)
 				var errs [2]error
 				var together sync.WaitGroup
 				for i := range errs {
 					c := instanceOf(t, f, kittest.EgressTransport())
-					together.Go(func() { errs[i] = settle(func() error { return tc.order(c, rec) }) })
+					together.Go(func() { errs[i] = o.settle(c, rec) })
 				}
 				together.Wait()
-				got, closed := leftOn(f)
-				if err := errors.Join(errs[:]...); err != nil || got != want || closed > 1 {
-					wrong = append(wrong, fmt.Sprintf("left %s and %d closed, answering %v", got, closed, err))
+				left, closed := leftOn(f)
+				if err := errors.Join(errs[:]...); err != nil || left != want || closed > 1 {
+					wrong++
+					t.Errorf("left %s and %d closed, an instance answering %v; want %s", left, closed, err, want)
 				}
 				extra += closed
 			}
-
-			if len(wrong) > 0 {
-				t.Errorf("%d of %d rounds went wrong, want each to leave %s:\n%s", len(wrong), rounds, want, strings.Join(wrong[:min(3, len(wrong))], "\n"))
-			}
-			t.Logf("%d rounds, %d left a second pull request closed", rounds, extra)
+			t.Logf("%d rounds, %d wrong, %d left a second pull request closed", rounds, wrong, extra)
 		})
 	}
 }

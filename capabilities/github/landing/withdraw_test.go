@@ -351,20 +351,22 @@ func TestWithdraw_AfterItsPullRequestWasClosedAndMainMovedOpensAnotherWithoutWri
 	}
 }
 
-func TestWithdraw_KeepsAnEditTheAppMakesWhileItBuildsItsCommit(t *testing.T) {
-	f, rec := landedWithProposal(t)
-	f.BeforeWrite(func(_, path string) error {
-		if strings.HasSuffix(path, "/git/trees") {
-			f.Edit("Dockerfile", "FROM scratch\n")
+func TestWithdraw_KeepsAnEditTheAppMakesWhileItRuns(t *testing.T) {
+	for before, wait := range map[string]string{"/git/trees": "main of acme/weather changed", "/merge": "has not merged"} {
+		f, rec := landedWithProposal(t)
+		f.BeforeWrite(func(_, path string) error {
+			if strings.HasSuffix(path, before) {
+				f.Edit("Dockerfile", "FROM scratch\n")
+			}
+			return nil
+		})
+
+		_, err := withdraw(f, keptFiles, rec)
+
+		withdrawalWaits(t, err, wait)
+		if got := f.Main()["Dockerfile"]; got != "FROM scratch\n" {
+			t.Errorf("main's Dockerfile after an edit just before %s = %q, want the app's edit", before, got)
 		}
-		return nil
-	})
-
-	_, err := withdraw(f, keptFiles, rec)
-
-	withdrawalWaits(t, err, "has not merged")
-	if got := f.Main()["Dockerfile"]; got != "FROM scratch\n" {
-		t.Errorf("main's Dockerfile = %q, want the app's edit", got)
 	}
 }
 
