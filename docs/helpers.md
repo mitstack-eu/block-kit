@@ -3857,19 +3857,22 @@ call's deadline.
 
 A block often creates a repository in one request, and marks it as its own in a
 later one. When the block is stopped between the two, the repository stands
-without a mark, and it looks like one a person made. `CreateRepoFor` and
-`AsCreatedFor` let the next subscribe recognise it and carry on.
+without a mark, and it looks like one a person made. A `ghapi.Creator` lets the
+next subscribe recognise it and carry on. It takes your `Client` and the id of
+the subscription it creates for.
 
-`CreateRepoFor(ctx, org, name, subscriptionID)` creates a private repository
-whose description names the subscription. GitHub stores the description in the
-same request, so there is no moment without it. When GitHub refuses the create
-and a repository of that name then turns out to exist, the call returns a
-`handler.Waiting` with GitHub's words in it, which has the engine send the
-subscribe again. Pass that error on, because the next subscribe reads whose the
-repository is.
+`CreateRepo(ctx, org, name)` creates a private repository whose description
+names the subscription. GitHub stores the description in the same request, so
+there is no moment without it. When GitHub refuses the create and a repository
+of that name then turns out to exist, the call returns a `handler.Waiting` with
+GitHub's words in it, which has the engine send the subscribe again. Pass that
+error on, because the next subscribe reads whose the repository is.
 
-`AsCreatedFor(ctx, repo, subscriptionID)` reads four things, and is true when
-all of them are still as that create left them:
+`CreateRepo` adds no ruleset. For one, call `EnsureRepo` as well, once you know
+that the repository is your block's own.
+
+`AsCreated(ctx, repo)` reads four things, and is true when all of them are still
+as that create left them:
 
 - The description names the subscription.
 - No topic names another subscription.
@@ -3881,23 +3884,24 @@ It reads nothing else, so a tag, an issue or a changed setting leaves it true. A
 tag does so even when it holds commits that are on no branch.
 
 GitHub still answers under the old name of a repository that somebody renamed.
-`AsCreatedFor` returns `ErrRepoRenamed` then, for your own repository and for
+`AsCreated` returns `ErrRepoRenamed` then, for your own repository and for
 anybody else's, so that your block does not make a second one under the old
-name. A removal that gets this error has not deleted anything, and must not
-report the repository as gone.
+name. A removal that gets this error has deleted nothing. Return the refusal the
+sample below gives for it, and never report the repository as gone.
 
-Ask `AsCreatedFor` first, and read
+Ask `AsCreated` first, and read
 [whose the repository is](observe.md#telling-whose-a-github-repository-is)
-after it. What `AsCreatedFor` says matters only for a repository that nobody
+after it. What `AsCreated` says matters only for a repository that nobody
 marked:
 
 ```go
-ours, err := client.AsCreatedFor(ctx, "acme/widget", d.SubscriptionID)
+creator := ghapi.Creator{Client: client, SubscriptionID: d.SubscriptionID}
+ours, err := creator.AsCreated(ctx, "acme/widget")
 if errors.Is(err, ghapi.ErrRepoRenamed) {
 	return handler.Refuse("repository-renamed", "%v; give it the name acme/widget again", err)
 }
 if errors.Is(err, ghapi.ErrRepoNotFound) {
-	ours, err = true, client.CreateRepoFor(ctx, "acme", "widget", d.SubscriptionID)
+	ours, err = true, creator.CreateRepo(ctx, "acme", "widget")
 }
 if err != nil {
 	return err
@@ -3910,7 +3914,7 @@ switch marks.Ownership {
 case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
 	ours = true
 case observe.GitHubUnmarked:
-	// ours keeps what AsCreatedFor said
+	// ours keeps what AsCreated said
 default:
 	ours = false
 }
@@ -3919,25 +3923,26 @@ if !ours {
 }
 // commit to main before any other commit or branch, with a message that opens
 // with "seed: first files" and ends with the claim's trailers
+// then add the claim's topics with ghapi.AddTopics
 ```
 
 The first commit your block makes has to open with the subject you give
 `ReadMarks`, and to carry
 [the claim's trailers](observe.md#mark-what-you-write), the lines at the end of
 the message that name the subscription. It also has to come before your block
-makes a second branch. `AsCreatedFor` turns false with that commit, and from
-then on `ReadMarks` finds it and answers `GitHubOwn`. Another commit or a branch
-made first would turn `AsCreatedFor` false while nothing names the subscription
-yet, and the next subscribe would then refuse your block's own repository.
+makes a second branch. `AsCreated` turns false with that commit, and from then
+on `ReadMarks` finds it and answers `GitHubOwn`. Another commit or a branch made
+first would turn `AsCreated` false while no commit names the subscription yet,
+and the next subscribe would then refuse your block's own repository.
 
 The order of the two reads matters when two instances work on one subscription.
 When the other instance commits between them, the marks read last show that
 commit.
 
-A removal may delete an unmarked repository for which `AsCreatedFor` is true. To
+A removal may delete an unmarked repository for which `AsCreated` is true. To
 keep such a repository, a person changes its description or commits to it. Taking
-the subscription's topic off it is not enough, since `AsCreatedFor` is true
-without that topic too.
+the subscription's topic off it is not enough, since `AsCreated` is true without
+that topic too.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file

@@ -301,8 +301,10 @@ func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
 A `Stop` is an `http.RoundTripper` around the transport you hand
 `StopAtEachCall`. Give it to the first instance, and give the second one that
 transport itself, which stops nothing. Here that is
-`kittest.EgressTransport()`, which reaches only your test's stand-ins. The last `second.subscribe()` is mitstack sending
-the call again.
+`kittest.EgressTransport()`. Over https it trusts only an
+`EgressRecorder`, a server in your test that answers in the provider's place, so
+such a call never reaches a real provider. The last `second.subscribe()` is
+mitstack sending the call again.
 
 `Between` runs its first function until that instance stops, then its second
 function to the end, and then lets the first one finish. Call it once for each
@@ -327,8 +329,10 @@ instance that was killed. An instance that goes on later still sends its call,
 even when the call's deadline or its client's `Timeout` has passed by then.
 
 Print the `Stop` in a failure, since its text names the call and the way.
-`stop.CutOff()` is true when the first instance is lost. A test that sends the
-same request once more after `Between` then sends it to the second instance.
+`stop.CutOff()` is true when the first instance is lost. The sample does not need
+it, since the second instance gets the last request in every run. A test that
+sends its last request to the first instance checks `CutOff` before it does, and
+sends it to the second one when that is true.
 
 `StopAtEachCall` panics in two cases, because the runs would then prove nothing:
 

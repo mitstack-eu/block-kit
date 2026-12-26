@@ -109,7 +109,7 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 		return "", err
 	}
 	if !exists {
-		created, err := c.createRepo(ctx, org, name, "")
+		created, err := newRepo{c, org, name}.create(ctx, "")
 		if err != nil && !errors.Is(err, errRepoStands) {
 			return "", err
 		}
@@ -136,59 +136,6 @@ func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 		return false, fmt.Errorf("ghapi: github GET /repos/%s returned %d", repo, resp.StatusCode)
 	}
 	return resp.StatusCode == http.StatusOK, nil
-}
-
-// errRepoStands is GitHub's refusal of a create whose repository reads as there right after, since another call may have created it first.
-var errRepoStands = errors.New("the repository stands already")
-
-func (c *Client) createRepo(ctx context.Context, org, name, description string) (string, error) {
-	wanted := map[string]any{"name": name, "private": true, "auto_init": true}
-	if description != "" {
-		wanted["description"] = description
-	}
-	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", wanted)
-	if err != nil {
-		return "", err
-	}
-	defer cresp.Body.Close()
-	route := "POST /orgs/" + org + "/repos"
-	if cresp.StatusCode >= 300 {
-		return "", c.createRefused(ctx, route, org+"/"+name, cresp)
-	}
-	var out struct {
-		FullName string `json:"full_name"`
-	}
-	if err := decodeAnswer(cresp, route, maxRepoBody, &out); err != nil {
-		return "", err
-	}
-	if out.FullName == "" {
-		return "", fmt.Errorf("ghapi: github %s answered no full_name", route)
-	}
-	return out.FullName, nil
-}
-
-// createRefused wraps errRepoStands with GitHub's words for a 422 whose repository then reads as there under that very name, and keeps a taken name whose repository reads missing retryable rather than refused.
-func (c *Client) createRefused(ctx context.Context, route, repo string, resp *http.Response) error {
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	if err != nil {
-		return fmt.Errorf("ghapi: github %s returned %d, and its answer broke off: %w", route, resp.StatusCode, err)
-	}
-	if resp.StatusCode != http.StatusUnprocessableEntity {
-		return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)
-	}
-	text := safe.LogSafe(answerMessage(raw), c.Token)
-	standing, err := c.ReadRepository(ctx, repo)
-	missing := errors.Is(err, ErrRepoNotFound)
-	if err != nil && !missing {
-		return fmt.Errorf("ghapi: github %s returned %d: %s; reading %s after it: %w", route, resp.StatusCode, text, repo, err)
-	}
-	if strings.EqualFold(standing.FullName, repo) {
-		return fmt.Errorf("%w: %s", errRepoStands, text)
-	}
-	if missing && strings.Contains(strings.ToLower(text), "already exists") {
-		return fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, resp.StatusCode, repo, text)
-	}
-	return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)
 }
 
 // DeleteRepo treats a 404 as success so a teardown can repeat safely.
