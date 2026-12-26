@@ -3867,14 +3867,23 @@ and the repository then turns out to exist, the call returns a
 `handler.Waiting`, which has the engine send the subscribe again. Pass that
 error on, because the next subscribe reads whose the repository is.
 
-`AsCreatedFor(ctx, repo, subscriptionID)` is true while the repository is still
-as that create left it. Its description names the subscription, and no topic
-names another one. It has no second branch, and no commit but the first one,
-which GitHub writes and calls "Initial commit".
+`AsCreatedFor(ctx, repo, subscriptionID)` reads four things, and is true when
+all of them are still as that create left them:
+
+- The description names the subscription.
+- No topic names another subscription.
+- There is no second branch.
+- There is no commit but the first one, which GitHub writes, signs and calls
+  "Initial commit".
+
+It reads nothing else, so a tag, an issue or a changed setting leaves it true.
+For a repository that somebody renamed, it returns the same `ErrRepoNotFound` as
+for one that is gone. GitHub still answers under the old name then, but a create
+would take that name again.
 
 Ask `AsCreatedFor` first, and read
 [whose the repository is](observe.md#telling-whose-a-github-repository-is)
-after it:
+after it. Its answer matters only for a repository that nobody marked:
 
 ```go
 ours, err := client.AsCreatedFor(ctx, "acme/widget", d.SubscriptionID)
@@ -3888,21 +3897,36 @@ marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", observe.GitHubClaimOf(
 if err != nil {
 	return err
 }
-if !ours && marks.Ownership != observe.GitHubOwn {
+switch marks.Ownership {
+case observe.GitHubOwn, observe.GitHubShared, observe.GitHubTopicOnly:
+	ours = true
+case observe.GitHubUnmarked:
+	// ours keeps what AsCreatedFor said
+default:
+	ours = false
+}
+if !ours {
 	return handler.Refuse("repository-not-ours", "acme/widget is not this subscription's repository")
 }
-// mark it, then write the rest of its files
+// commit to main with the claim's trailers, before any other commit or branch
 ```
 
-The order matters when two instances work on one subscription. The first thing
-your block writes has to name the subscription, either with its topics or with a
-commit that carries its trailers. `AsCreatedFor` is then false only once such a
-mark is there, so the marks read after it show it.
+The first commit your block makes has to carry
+[the claim's trailers](observe.md#mark-what-you-write), the lines at the end of
+the message that name the subscription. It also has to come before your block
+makes a second branch. `AsCreatedFor` turns false with that commit, and from
+then on `ReadMarks` finds it and answers `GitHubOwn`. Another commit or a branch
+made first would turn `AsCreatedFor` false while nothing names the subscription
+yet, and the next subscribe would then refuse your block's own repository.
+Topics do not replace the commit, since `AsCreatedFor` stays true beside them.
 
-A removal may delete a repository for which `AsCreatedFor` is true. A person who
-wants to keep one that your block never wrote to therefore changes its
-description. Taking a topic off is not enough there. Once your block has
-written to it, the marks alone decide.
+The order of the two reads matters when two instances work on one subscription.
+When the other instance commits between them, the marks read last show that
+commit.
+
+A removal may delete an unmarked repository for which `AsCreatedFor` is true. A
+person who wants to keep one that your block never committed to therefore changes
+its description. Taking a topic off is not enough there.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file

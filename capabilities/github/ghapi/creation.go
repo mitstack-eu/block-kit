@@ -11,8 +11,11 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
-// firstCommit is the message of the commit GitHub writes as it creates a repository with auto_init.
-const firstCommit = "Initial commit"
+// firstCommit and githubEmail are the message and the committer of the commit GitHub writes, and signs, as it creates a repository with auto_init.
+const (
+	firstCommit = "Initial commit"
+	githubEmail = "noreply@github.com"
+)
 
 // CreationDescription is the description CreateRepoFor gives a repository, which GitHub stores in the same request that creates it.
 func CreationDescription(subscriptionID string) string {
@@ -42,7 +45,7 @@ func (c *Client) CreateRepoFor(ctx context.Context, org, name, subscriptionID st
 	return err
 }
 
-// AsCreatedFor is whether nobody has written to a repository, or marked it for another subscription, since CreateRepoFor made it for subscriptionID; its error wraps ErrRepoNotFound when the repository answers 404.
+// AsCreatedFor is whether a repository still has CreateRepoFor's description for subscriptionID, no other subscription's topic, no second branch and no commit but GitHub's first; its error wraps ErrRepoNotFound when the name answers 404 or leads to a renamed repository.
 func (c *Client) AsCreatedFor(ctx context.Context, repoFullName, subscriptionID string) (bool, error) {
 	if err := checkSubscriptionID(subscriptionID); err != nil {
 		return false, err
@@ -52,31 +55,48 @@ func (c *Client) AsCreatedFor(ctx context.Context, repoFullName, subscriptionID 
 		return false, err
 	}
 	var about struct {
+		FullName    string `json:"full_name"`
 		Description string `json:"description"`
 	}
-	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &about); err != nil || about.Description != CreationDescription(subscriptionID) {
+	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &about); err != nil {
 		return false, err
+	}
+	if !strings.EqualFold(about.FullName, repo) {
+		return false, fmt.Errorf("ghapi: GitHub answers %s with %q, so it was renamed or moved: %w", repo, about.FullName, ErrRepoNotFound)
+	}
+	if about.Description != CreationDescription(subscriptionID) {
+		return false, nil
 	}
 	topics, err := c.Topics(ctx, repo)
 	if err != nil || len(observe.GitHubClaim{SubscriptionID: subscriptionID}.OtherSubscriptionTopics(topics)) > 0 {
 		return false, err
 	}
-	return c.neverWrittenTo(ctx, repo)
+	return c.holdsOnlyFirstCommit(ctx, repo)
 }
 
-func (c *Client) neverWrittenTo(ctx context.Context, repo string) (bool, error) {
+// holdsOnlyFirstCommit is also true for a repository with no branch, which holds no commit yet.
+func (c *Client) holdsOnlyFirstCommit(ctx context.Context, repo string) (bool, error) {
 	var branches []struct{}
-	if err := c.ReadJSON(ctx, "/repos/"+repo+"/branches?per_page=2", maxRepoBody, &branches); err != nil || len(branches) > 1 {
+	if err := c.ReadJSON(ctx, "/repos/"+repo+"/branches?per_page=2", maxRepoBody, &branches); err != nil || len(branches) != 1 {
+		return err == nil && len(branches) == 0, err
+	}
+	var commits []struct {
+		Commit struct {
+			Message   string `json:"message"`
+			Committer struct {
+				Email string `json:"email"`
+			} `json:"committer"`
+			Verification struct {
+				Verified bool `json:"verified"`
+			} `json:"verification"`
+		} `json:"commit"`
+	}
+	if err := c.ReadJSON(ctx, "/repos/"+repo+"/commits?per_page=2", maxCommitListBody, &commits); err != nil {
 		return false, err
 	}
-	commits := 0
-	for message, err := range c.CommitMessages(ctx, repo, "") {
-		if err != nil {
-			return false, err
-		}
-		if commits++; commits > 1 || message != firstCommit {
-			return false, nil
-		}
+	if len(commits) == 0 {
+		return false, fmt.Errorf("ghapi: GitHub lists a branch of %s but no commit on it", repo)
 	}
-	return true, nil
+	first := commits[0].Commit
+	return len(commits) == 1 && first.Message == firstCommit && first.Committer.Email == githubEmail && first.Verification.Verified, nil
 }

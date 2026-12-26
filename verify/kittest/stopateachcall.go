@@ -19,12 +19,15 @@ type Stop struct {
 	stopped, goOn      chan struct{}
 }
 
-// StopAtEachCall yields one Stop that never stops, and then four for each call the first instance sent inside that one's Between, before and after inner carries the call out and with the instance cut off or going on later; it panics when a run would prove nothing.
+// StopAtEachCall yields one Stop that never stops, and then four for each call the first instance sent inside that one's Between, before and after inner carries the call out and with the instance cut off or going on later; it panics when the first run sends no call inside Between, or a later one ends before the call it should stop at.
 func StopAtEachCall(inner http.RoundTripper) iter.Seq[*Stop] {
 	return func(yield func(*Stop) bool) {
 		whole := newStop(inner, 0, 0)
 		if !yield(whole) {
 			return
+		}
+		if !whole.ran.Load() {
+			panic("kittest: the run never called Between; put the whole scene of the two instances inside it")
 		}
 		calls := whole.calls.Load()
 		if calls == 0 {
@@ -92,8 +95,10 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.stop(); s.cutOff {
 			return cutOff(r)
 		}
-		// The call was sent before the stop, so a deadline that passed since cannot take it back.
-		return s.inner.RoundTrip(r.WithContext(context.WithoutCancel(r.Context())))
+		// The call was sent before the stop, so a deadline or a client's Timeout, which closes Cancel, cannot take it back.
+		late := r.WithContext(context.WithoutCancel(r.Context()))
+		late.Cancel = nil
+		return s.inner.RoundTrip(late)
 	}
 	resp, err := s.inner.RoundTrip(r)
 	if s.stop(); s.cutOff {

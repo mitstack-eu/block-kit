@@ -311,8 +311,8 @@ client may fetch its token while you create it. They are carried out, except
 after `Between` when the instance was cut off.
 
 The first run stops nothing. It shows how many calls the first instance sends,
-and the second instance then repeats a finished order. Four runs follow for each
-of those calls:
+and the second instance then sends the same request again after the first one has
+finished it. Four runs follow for each of those calls:
 
 | The provider | The first instance |
 |---|---|
@@ -324,17 +324,26 @@ of those calls:
 A cut-off instance gets an error for that call and each one after it, and the
 provider sees none of the later calls. To the provider that looks the same as an
 instance that was killed. An instance that goes on later still sends its call,
-even when the call's own deadline has passed by then.
+even when the call's deadline or its client's `Timeout` has passed by then.
 
 Print the `Stop` in a failure, since its text names the call and the way.
 `stop.CutOff()` is true when the first instance is lost. A test that sends the
 order again then sends it to the second instance.
 
-`StopAtEachCall` panics when its runs would prove nothing. That happens when the
-first instance sends no call through its `Stop` inside `Between`. It also
-happens when a later run ends before the call it should stop at, for example
-because it found the work of an earlier run. Build a new provider and new
-instances in each run.
+`StopAtEachCall` panics in two cases, because the runs would then prove nothing:
+
+- The first instance sends no call through its `Stop` inside `Between`.
+- A later run ends before the call it should stop at, for example because it
+  found the work of an earlier run.
+
+It cannot see every mistake, so three things are up to your test:
+
+- Build a new provider and new instances in each run. An instance that finds
+  its work done can send as many calls as before, and then nothing panics.
+- Give the `Stop` to every client the first instance uses. A client without it
+  keeps calling after the instance was cut off.
+- Never give the `Stop` to the second instance. It would wait for itself, and
+  the test would hang.
 
 `StopAtEachCall` is for an instance that sends its provider calls one at a
 time. Only the call named stops. A call already under way beside it goes on,
@@ -342,7 +351,11 @@ and so does each new one unless the instance is cut off.
 
 Give each instance its own locks and its own memory. Two instances that share a
 `sync.Mutex` in the test never meet, and the second waits forever for the
-stopped one. In `Between`, report failures with `t.Errorf` from the first
+stopped one. The kit's own GitHub client shares two things within one process:
+the pace of its writes, and which file contents it has uploaded. Set
+`Client.Pace` on each instance's client, and use a new address or repository
+name in each run, so that no run skips an upload an earlier one made. In
+`Between`, report failures with `t.Errorf` from the first
 instance, since `t.Fatal` works only in the test's own goroutine.
 
 ## Proving a block that lands files

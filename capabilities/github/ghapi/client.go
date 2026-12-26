@@ -92,7 +92,7 @@ func (c *Client) headers(req *http.Request) {
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 }
 
-// EnsureRepo idempotently creates a private repo, treating a 200 GET as already existing and a 404 as a create, and keeps a ruleset on main that refuses every update, force-push and deletion but those of the GitHub App appID names.
+// EnsureRepo idempotently creates a private repo and keeps a ruleset on its default branch that refuses every update, force-push and deletion but those of the GitHub App appID names.
 func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (string, error) {
 	app, err := parseAppID(appID)
 	if err != nil {
@@ -141,9 +141,8 @@ func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 // errRepoStands is GitHub's refusal of a create whose repository reads as there right after, since another call may have created it first.
 var errRepoStands = errors.New("the repository stands already")
 
-// createRepo reads the repository again after a 422, and returns errRepoStands when it is there and a retryable error when the name is taken but the repository still reads missing.
 func (c *Client) createRepo(ctx context.Context, org, name, description string) (string, error) {
-	repo, wanted := org+"/"+name, map[string]any{"name": name, "private": true, "auto_init": true}
+	wanted := map[string]any{"name": name, "private": true, "auto_init": true}
 	if description != "" {
 		wanted["description"] = description
 	}
@@ -154,20 +153,7 @@ func (c *Client) createRepo(ctx context.Context, org, name, description string) 
 	defer cresp.Body.Close()
 	route := "POST /orgs/" + org + "/repos"
 	if cresp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4<<10))
-		if cresp.StatusCode == http.StatusUnprocessableEntity {
-			exists, err := c.repoExists(ctx, repo)
-			if err != nil {
-				return "", err
-			}
-			if exists {
-				return "", errRepoStands
-			}
-			if text := safe.LogSafe(answerMessage(raw), c.Token); strings.Contains(strings.ToLower(text), "already exists") {
-				return "", fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, cresp.StatusCode, repo, text)
-			}
-		}
-		return "", AnswerError(route, cresp.StatusCode, cresp.Header, raw, c.Token)
+		return "", c.createRefused(ctx, route, org+"/"+name, cresp)
 	}
 	var out struct {
 		FullName string `json:"full_name"`
@@ -179,6 +165,29 @@ func (c *Client) createRepo(ctx context.Context, org, name, description string) 
 		return "", fmt.Errorf("ghapi: github %s answered no full_name", route)
 	}
 	return out.FullName, nil
+}
+
+// createRefused is errRepoStands for a 422 whose repository then reads as there, and keeps a taken name whose repository reads missing retryable rather than refused.
+func (c *Client) createRefused(ctx context.Context, route, repo string, resp *http.Response) error {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if err != nil {
+		return fmt.Errorf("ghapi: github %s returned %d, and its answer broke off: %w", route, resp.StatusCode, err)
+	}
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)
+	}
+	text := safe.LogSafe(answerMessage(raw), c.Token)
+	exists, err := c.repoExists(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("ghapi: github %s returned %d: %s; reading %s after it: %w", route, resp.StatusCode, text, repo, err)
+	}
+	if exists {
+		return errRepoStands
+	}
+	if strings.Contains(strings.ToLower(text), "already exists") {
+		return fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, resp.StatusCode, repo, text)
+	}
+	return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)
 }
 
 // DeleteRepo treats a 404 as success so a teardown can repeat safely.
