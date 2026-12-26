@@ -578,6 +578,7 @@ func TestGoTemplate_TheJobsThatBuildTheCallersImagesLogInToGhcrReadOnlyWithTheJo
 func TestGoTemplate_SplitsTheTestsIntoShardsAndJudgesTheFloorOnceOnTheirJoinedCoverage(t *testing.T) {
 	ci := templateFields(t, "ci-go.yml")
 	build, upload := stepWhere(ci, "build", runs("scripts/build-go.sh")), stepWhere(ci, "build", uses("actions/upload-artifact"))
+	reaches := stepWhere(ci, "coverage", runs("scripts/join-reaches.sh"))
 	checkout, download, join := stepWhere(ci, "coverage", uses("actions/checkout")), stepWhere(ci, "coverage", uses("actions/download-artifact")), stepWhere(ci, "coverage", runs("scripts/join-coverage.sh"))
 	checkFields(t, "ci-go.yml", "", []struct{ name, got, want string }{
 		{"test-shards is a number, one by default", inputOf(ci, "test-shards"), "number 1"},
@@ -585,12 +586,13 @@ func TestGoTemplate_SplitsTheTestsIntoShardsAndJudgesTheFloorOnceOnTheirJoinedCo
 		{"build runs once per shard, and every shard runs to its end when another fails", fieldOf(ci, "jobs.build.strategy.matrix.shard") + " " + fieldOf(ci, "jobs.build.strategy.fail-fast"), "${{ fromJSON(needs.source.outputs.shards) }} false"},
 		{"build keeps its check name for one shard and numbers each of several", fieldOf(ci, "jobs.build.name"), "${{ inputs.test-shards > 1 && format('build and test {0}', matrix.shard) || 'build and test' }}"},
 		{"build hands build-go.sh its shard and the shard count", build["env.SHARD"] + " " + build["env.SHARDS"], "${{ matrix.shard }} ${{ inputs.test-shards }}"},
-		{"each shard uploads its coverage profiles under its own name, failing when it wrote none", upload["with.name"] + " " + upload["with.path"] + " " + upload["with.if-no-files-found"], "ci-go-coverage-${{ matrix.shard }} ${{ runner.temp }}/build/coverage-*.out error"},
+		{"each shard uploads its coverage profiles and the spec.reaches entries it left unreached under its own name, failing when it wrote none", upload["with.name"] + " " + strings.Join(strings.Fields(upload["with.path"]), " ") + " " + upload["with.if-no-files-found"], "ci-go-coverage-${{ matrix.shard }} ${{ runner.temp }}/build/coverage-*.out ${{ runner.temp }}/build/reaches-*.json error"},
 		{"a shard whose tests failed still uploads its profiles, and the join still runs, so the coverage output holds a figure", upload["if"] + " " + fieldOf(ci, "jobs.coverage.if"), "${{ !cancelled() }} ${{ !cancelled() && needs.source.result == 'success' }}"},
 		{"coverage waits for every shard", fieldOf(ci, "jobs.coverage.needs"), "[source, build]"},
 		{"coverage checks out the kit alone and reads contents alone", checkout["with.repository"] + " " + fieldOf(ci, "jobs.coverage.permissions.contents") + " " + fieldOf(ci, "jobs.coverage.permissions.packages"), "mitstack-eu/block-kit read <absent>"},
 		{"coverage downloads every shard's profiles", download["with.pattern"] + " " + download["with.path"], "ci-go-coverage-* ${{ runner.temp }}/coverage"},
 		{"coverage judges the floor on the joined profiles under the id its output reads", join["id"] + " " + join["env.FLOOR"], "coverage ${{ inputs.coverage-floor }}"},
+		{"coverage judges the unreached spec.reaches entries of several shards joined, below the coverage floor too", reaches["if"] + " " + reaches["env.SHARDS"] + " " + reaches["run"], `${{ !cancelled() && inputs.test-shards > 1 }} ${{ inputs.test-shards }} bash scripts/join-reaches.sh "$RUNNER_TEMP/coverage"`},
 		{"the report reads the coverage gate", fieldOf(ci, "jobs.report.needs"), "[source, build, coverage, govulncheck, image, security, push, sign]"},
 	})
 }

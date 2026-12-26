@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1170,6 +1171,220 @@ func TestJoinCoverage_JudgesTheFloorOnEveryShardsProfilesJoined(t *testing.T) {
 	wantNaming(t, "join-coverage.sh over one shard", text, exit, 1, "below the floor of 100%")
 	text, exit = g.run(nil, "join-coverage.sh", "0", t.TempDir())
 	wantNaming(t, "join-coverage.sh over no profile", text, exit, 1, "no coverage profile")
+}
+
+// reachingPackage is a package whose tests run under the kit's egress recorder: its manifest lists entries, each test calls the host it is mapped to, and more is Go code added as it stands.
+func reachingPackage(dir string, entries []string, calls map[string]string, more string) change {
+	var tests strings.Builder
+	for name, host := range calls {
+		fmt.Fprintf(&tests, "func %s(t *testing.T) { call(%q) }\n\n", name, host)
+	}
+	return writes(dir+"m_test.go", `package m
+
+import (
+	"net/http"
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/mitstack-eu/block-kit/verify/kittest"
+)
+
+const manifest = `+"`"+`apiVersion: mitstack/v1beta
+type: block
+metadata:
+  id: example
+  name: Example
+spec:
+  version: 1.0.0
+  resources: [example.thing]
+  lifecycle:
+    endpoint: https://example.com/hook
+    operations: [subscribe, unsubscribe]
+    contract: kit/v1
+  reaches: [`+strings.Join(entries, ", ")+"]\n`"+`
+
+var self = exec.Command(os.Args[0], "-test.run=TestFailsWhenAsked")
+
+func TestMain(m *testing.M) { os.Exit(kittest.RunRecordingEgress(m, []byte(manifest), nil)) }
+
+func call(host string) {
+	if resp, err := (&http.Client{Transport: kittest.EgressTransport()}).Get("https://" + host); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+`+tests.String()+more)
+}
+
+// requiringKit makes the module at dir require the kit found at kit, with the requirements the example block keeps in step with it.
+func requiringKit(t *testing.T, dir, module, kit string) []change {
+	t.Helper()
+	const example = "../examples/hetzner-firewall/"
+	requirements := strings.NewReplacer("module github.com/mitstack-eu/block-kit/examples/hetzner-firewall\n", "module "+module+"\n", "=> ../..\n", "=> "+kit+"\n").Replace(readFile(t, example+"go.mod"))
+	return []change{writes(dir+"go.mod", requirements), writes(dir+"go.sum", readFile(t, example+"go.sum"))}
+}
+
+func thisKit(t *testing.T) string {
+	t.Helper()
+	kit, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kit
+}
+
+// runShards runs build-go.sh once per shard, each into the folder its artifact is downloaded to, and returns that folder's parent and what every shard printed.
+func (g *gateRun) runShards(wantExits []int, env ...string) (shards, text string) {
+	g.t.Helper()
+	shards = g.t.TempDir()
+	for i, want := range wantExits {
+		shard := strconv.Itoa(i + 1)
+		split := append([]string{"SHARDS=" + strconv.Itoa(len(wantExits)), "SHARD=" + shard}, env...)
+		out, exit := g.run(split, "build-go.sh", g.repo, "0", filepath.Join(shards, "ci-go-coverage-"+shard))
+		wantNaming(g.t, "build-go.sh shard "+shard, out, exit, want)
+		text += out
+	}
+	return shards, text
+}
+
+func unreachedLine(entry string) string {
+	return fmt.Sprintf("FAIL: spec.reaches check: spec.reaches lists %q, which no test called; remove it, or test the call that needs it\n", entry)
+}
+
+func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
+	const a, b, stale = "a.example.com", "b.example.com", "stale.example.com"
+	oneEach := map[string]string{"TestA": a, "TestB": b}
+	cases := []struct {
+		name       string
+		packages   []change
+		env        []string
+		shards     []int
+		lost       string
+		exit       int
+		naming     []string
+		stayingOff string
+		shardNames string
+	}{
+		{name: "entries each reached by another shard pass, a shard holding no test included",
+			packages: []change{reachingPackage("", []string{a, b}, oneEach, "")}, shards: []int{0, 0, 0}, exit: 0, naming: []string{"example.com/m"}},
+		{name: "an entry no shard reached fails with the line one runner prints, and a reached one is not named",
+			packages: []change{reachingPackage("", []string{a, b, stale}, oneEach, "")}, shards: []int{0, 0}, exit: 1, naming: []string{"example.com/m", unreachedLine(stale)}, stayingOff: a},
+		{name: "a package's entry stays unreached when only another package calls the host",
+			packages: []change{reachingPackage("", []string{a}, map[string]string{"TestA": a}, ""), reachingPackage("sub/", []string{a, b}, map[string]string{"TestB": b}, "")}, shards: []int{0, 0}, exit: 1, naming: []string{"example.com/m/sub", unreachedLine(a)}, stayingOff: unreachedLine(b)},
+		{name: "a module's entry stays unreached when only another module of the same path calls the host",
+			packages: append(append(goModule("nested/", "example.com/m"), requiringKit(t, "nested/", "example.com/m", thisKit(t))...), reachingPackage("", []string{a}, map[string]string{"TestA": a}, ""), reachingPackage("nested/", []string{a, b}, map[string]string{"TestB": b}, "")), shards: []int{0, 0}, exit: 1, naming: []string{unreachedLine(a)}},
+		{name: "a host no entry lists fails the shard that called it",
+			packages: []change{reachingPackage("", []string{a}, map[string]string{"TestA": a, "TestB": b}, "")}, shards: []int{0, 1}, shardNames: "the tests called " + b + ":443, which no spec.reaches entry admits", exit: 0},
+		{name: "a shard whose test failed leaves the entries unjudged, as one runner does, and is named",
+			packages: []change{reachingPackage("", []string{a, stale}, map[string]string{"TestA": a}, "func TestB(t *testing.T) { t.Fatal(\"broken on purpose\") }\n")}, shards: []int{0, 1}, exit: 0, naming: []string{"not judged", "shard 2", "a test failed"}},
+		{name: "a -short run leaves the entries unjudged, as one runner does, and says so",
+			packages: []change{reachingPackage("", []string{a, b, stale}, oneEach, "")}, env: []string{"GOFLAGS=-short"}, shards: []int{0, 0}, exit: 0, naming: []string{"not judged", "-short"}},
+		{name: "a test that starts its own binary again, and fails there, leaves its package judged",
+			packages: []change{reachingPackage("", []string{a, stale}, map[string]string{"TestA": a}, `func TestB(t *testing.T) {
+	self.Env = append(os.Environ(), "FAIL_WHEN_ASKED=1")
+	if self.Run() == nil {
+		t.Fatal("the test binary started again passed; want it failed")
+	}
+}
+
+func TestFailsWhenAsked(t *testing.T) {
+	if os.Getenv("FAIL_WHEN_ASKED") != "" {
+		t.Fatal("failed as asked")
+	}
+}
+`)}, shards: []int{0, 0}, exit: 1, naming: []string{unreachedLine(stale)}},
+		{name: "a shard that handed over nothing fails and is named, though the other reached every entry",
+			packages: []change{reachingPackage("", []string{a}, map[string]string{"TestA": a}, "")}, shards: []int{0, 0}, lost: "2", exit: 1, naming: []string{"example.com/m", "shard 2"}},
+		{name: "a module that never calls RunRecordingEgress passes, a shard that handed over nothing included",
+			shards: []int{0, 0}, lost: "2", exit: 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit(t)), c.packages...)...)
+			shards, printed := g.runShards(c.shards, c.env...)
+			if !strings.Contains(printed, c.shardNames) {
+				t.Errorf("no shard's output names %q:\n%s", c.shardNames, printed)
+			}
+			if c.lost != "" {
+				if err := os.RemoveAll(filepath.Join(shards, "ci-go-coverage-"+c.lost)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			text, exit := g.run([]string{"SHARDS=" + strconv.Itoa(len(c.shards))}, "join-reaches.sh", shards)
+
+			wantNaming(t, "join-reaches.sh", text, exit, c.exit, c.naming...)
+			if c.stayingOff != "" && strings.Contains(text, c.stayingOff) {
+				t.Errorf("join-reaches.sh names %q, which a test reached:\n%s", c.stayingOff, text)
+			}
+		})
+	}
+}
+
+func TestJoinReaches_FailsWhenItCannotReadWhatTheShardsReached(t *testing.T) {
+	cases := []struct {
+		name, shards, report string
+		exit                 int
+		naming               string
+	}{
+		{"a folder no shard handed anything over to", "2", "", 1, "holds no shard's"},
+		{"a report cut short", "2", `{"shard":1,"reports":[`, 1, "cannot be read"},
+		{"a file holding no list of reports", "2", `{"shard":1}`, 1, "cannot be read"},
+		{"no shard count", "", "", 2, "SHARDS"},
+		{"a shard count that is no whole number", "x", "", 2, "SHARDS"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g, folder := newGateRun(t, "", nil), t.TempDir()
+			if c.report != "" {
+				writeFile(t, filepath.Join(folder, "reaches-1.json"), c.report)
+			}
+
+			text, exit := g.run([]string{"SHARDS=" + c.shards}, "join-reaches.sh", folder)
+
+			wantNaming(t, "join-reaches.sh", text, exit, c.exit, c.naming)
+		})
+	}
+}
+
+func TestBuildGo_JudgesEachUnreachedEntryItselfOnOneRunner(t *testing.T) {
+	g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit(t)), reachingPackage("", []string{"a.example.com", "stale.example.com"}, map[string]string{"TestA": "a.example.com"}, ""))...)
+
+	text, exit := g.run(nil, "build-go.sh", g.repo, "0", t.TempDir())
+
+	wantNaming(t, "build-go.sh", text, exit, 1, unreachedLine("stale.example.com"))
+}
+
+// kitWithoutReports is a kit whose RunRecordingEgress runs the tests and writes no report.
+const kitWithoutReports = `package kittest
+
+import (
+	"net/http"
+	"testing"
+)
+
+func EgressTransport() *http.Transport { return &http.Transport{} }
+
+func RunRecordingEgress(m *testing.M, _ []byte, _ func(string) (string, error)) int { return m.Run() }
+`
+
+func TestBuildGo_FailsAShardWhoseKitReportsNoReachedEntries(t *testing.T) {
+	for shards, want := range map[string]struct {
+		exit   int
+		naming []string
+	}{"1": {0, nil}, "2": {1, []string{"example.com/m", "RunRecordingEgress", "go.mod"}}} {
+		changes := append(requiringKit(t, "", "example.com/m", "./testdata/kit"),
+			writes("testdata/kit/go.mod", "module github.com/mitstack-eu/block-kit\n\ngo 1.26.0\n"),
+			writes("testdata/kit/verify/kittest/kittest.go", kitWithoutReports),
+			reachingPackage("", []string{"stale.example.com"}, nil, ""))
+		g := newBuildRun(t, changes...)
+
+		text, exit := g.run([]string{"SHARDS=" + shards, "SHARD=1"}, "build-go.sh", g.repo, "0", t.TempDir())
+
+		wantNaming(t, "build-go.sh shard 1 of "+shards, text, exit, want.exit, want.naming...)
+	}
 }
 
 // govulncheckStub answers like govulncheck: a directory holding no Go file matches no package, which it reports as an error.
