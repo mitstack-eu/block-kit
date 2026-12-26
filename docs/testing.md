@@ -302,9 +302,10 @@ A `Stop` is an `http.RoundTripper` around the transport you hand
 `StopAtEachCall`. Give it to the first instance, and give the second one that
 transport itself, which stops nothing. Here that is
 `kittest.EgressTransport()`. Over https it trusts only an
-`EgressRecorder`, a server in your test that answers in the provider's place, so
-such a call never reaches a real provider. The last `second.subscribe()` is
-mitstack sending the call again.
+`EgressRecorder`, which `kittest.StartEgressRecorder` starts. That is a server
+in your test that answers in the provider's place, so such a call never reaches
+a real provider. The last `second.subscribe()` is mitstack sending the call
+again.
 
 `Between` runs its first function until that instance stops, then its second
 function to the end, and then lets the first one finish. Call it once for each

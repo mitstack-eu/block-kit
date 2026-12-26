@@ -95,10 +95,7 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.stop(); s.cutOff {
 			return cutOff(r)
 		}
-		// The call was sent before the stop, so a deadline or a client's Timeout, which closes Cancel, cannot take it back.
-		late := r.WithContext(context.WithoutCancel(r.Context()))
-		late.Cancel = nil
-		return s.inner.RoundTrip(late)
+		return s.inner.RoundTrip(beyondRecall(r))
 	}
 	resp, err := s.inner.RoundTrip(r)
 	if s.stop(); s.cutOff {
@@ -108,6 +105,15 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return resp, err
+}
+
+// beyondRecall is r without its deadline or its client's Timeout, which a copy of r would carry along, since neither takes back a call already sent.
+func beyondRecall(r *http.Request) *http.Request {
+	sent := http.Request{
+		Method: r.Method, URL: r.URL, Host: r.Host, Header: r.Header, Trailer: r.Trailer, Close: r.Close,
+		Body: r.Body, GetBody: r.GetBody, ContentLength: r.ContentLength, TransferEncoding: r.TransferEncoding,
+	}
+	return sent.WithContext(context.WithoutCancel(r.Context()))
 }
 
 func (s *Stop) stop() {

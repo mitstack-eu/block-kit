@@ -3898,7 +3898,7 @@ marked:
 creator := ghapi.Creator{Client: client, SubscriptionID: d.SubscriptionID}
 ours, err := creator.AsCreated(ctx, "acme/widget")
 if errors.Is(err, ghapi.ErrRepoRenamed) {
-	return handler.Refuse("repository-renamed", "%v; give it the name acme/widget again", err)
+	return handler.Refuse("repository-renamed", "%v; give it the name acme/widget again, or order under another name", err)
 }
 if errors.Is(err, ghapi.ErrRepoNotFound) {
 	ours, err = true, creator.CreateRepo(ctx, "acme", "widget")
