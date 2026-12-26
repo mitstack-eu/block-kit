@@ -104,7 +104,7 @@ func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *test
 func TestServe_AStopEndsTheOpenFetchAndStartsNoOtherSoAJobPlacedOnceItIsGoneStaysUntouched(t *testing.T) {
 	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 	ctx, stop := context.WithCancel(context.Background())
-	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 2 * time.Second})
+	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: platform.config("code-1", keyFile(t)), StopLimit: 500 * time.Millisecond})
 	await(t, platform.fetches, 1, "fetches reached the platform")
 
 	stop()
@@ -112,7 +112,7 @@ func TestServe_AStopEndsTheOpenFetchAndStartsNoOtherSoAJobPlacedOnceItIsGoneStay
 	err := <-served
 
 	fetches, sent, left := len(platform.requests("/v1/agent/fetch")), len(platform.requests("/v1/agent/send")), len(platform.jobs)
-	require(t, err == nil && fetches == 1 && sent == 0 && left == 1, "after the stop Serve returned %v with %d fetches, %d messages sent and %d jobs left; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 left untouched", err, fetches, sent, left)
+	require(t, err == nil && fetches == 1 && sent == 0 && left == 1, "after the stop Serve returned %v with %d fetches, %d messages sent and %d jobs left; want nil within the 500ms stop limit, only the fetch held before the stop, and job_1 left untouched", err, fetches, sent, left)
 }
 
 // endingLate keeps a request open past the end of its context, as one is until the stop reaches it.
