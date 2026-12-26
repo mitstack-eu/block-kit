@@ -514,7 +514,7 @@ func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *
 func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx, pending := h.ctx, deposited(t, h, "read", "exit 0\n"+hardwareRead)
-	refused := refuseOnce(t, h, func(r *http.Request) bool {
+	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
 		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/reset/")
 	})
 
@@ -536,7 +536,7 @@ func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testin
 	ctx := context.Background()
 	pending, _ := beginAndRender(t, h, "read")
 	direct := h.helper.Robot
-	refused := refuseOnce(t, h, func(r *http.Request) bool {
+	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/boot/")
 	})
 
@@ -796,19 +796,14 @@ const maxStageCalls = 6
 
 // launch calls Begin as the operator does, once per call, with Robot settling between calls, and answers the first
 // answer other than Settling, once the rescue window settled as it does while the helper boots.
-func launch(t *testing.T, h *helperHarness, args ...string) (robot.Pending, error) {
+func launch(t *testing.T, h *helperHarness, args ...string) (pending robot.Pending, err error) {
 	t.Helper()
-	for range maxStageCalls {
-		h.robot.NewCall()
-		pending, err := h.helper.Begin(h.ctx, h.target, args...)
-		h.robot.Settle()
-		var settling *robot.Settling
-		if !errors.As(err, &settling) {
-			return pending, err
-		}
+	err = untilSettled(h.robot, func() error { pending, err = h.helper.Begin(h.ctx, h.target, args...); return err })
+	h.robot.Settle()
+	if (stageCall{err: err}).settling() {
+		t.Fatalf("Begin still answered Settling after %d calls with Robot settling between them", maxStageCalls)
 	}
-	t.Fatalf("Begin still answered Settling after %d calls with Robot settling between them", maxStageCalls)
-	return robot.Pending{}, nil
+	return pending, err
 }
 
 func beginAndRender(t *testing.T, h *helperHarness, args ...string) (robot.Pending, string) {
@@ -1053,14 +1048,8 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 	}
 }
 
-// refuseOnce sends the helper's Robot calls through a proxy that answers the first request that fails matches with a
-// 409 after Robot made it, and reports whether it did.
-func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) *atomic.Bool {
-	t.Helper()
-	return refuseOnceAs(t, h, "CONFLICT", fails)
-}
-
-// refuseOnceAs is refuseOnce answering the 409 with Robot's error code.
+// refuseOnceAs sends the helper's Robot calls through a proxy that answers the first request that fails matches with a
+// 409 of Robot's error code after Robot made it, and reports whether it did.
 func refuseOnceAs(t *testing.T, h *helperHarness, code string, fails func(*http.Request) bool) *atomic.Bool {
 	t.Helper()
 	var refused atomic.Bool
@@ -1242,12 +1231,7 @@ func TestHelper_ABeginWhoseServerRobotReadsFailedOnItsVSwitchAnswersAnErrorNamin
 	h.robot.PutVSwitchServer(id, number, "failed")
 
 	var last stageCall
-	for range maxStageCalls {
-		if last = callBegin(t, h); !last.settling() {
-			break
-		}
-		h.robot.Settle()
-	}
+	_ = untilSettled(h.robot, func() error { last = callBegin(t, h); return last.err })
 
 	if last.err == nil || last.settling() || !strings.Contains(last.err.Error(), "failed") {
 		t.Errorf("Begin answered %v, want an error saying Robot reads the server failed on its vSwitch, since no later call would see it settle", last.err)

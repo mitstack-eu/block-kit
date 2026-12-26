@@ -95,13 +95,14 @@ type Rule struct {
 	Name, IPVersion, SrcIP, DstIP, Protocol, SrcPort, DstPort, TCPFlags, Action string
 }
 
-// VSwitch carries its servers only when read by id.
+// VSwitch carries its servers, the addresses of its booked subnets and its Cloud networks only when read by id.
 type VSwitch struct {
 	ID            int64
 	Name          string
 	VLAN          int
 	Cancelled     bool
 	Servers       []VSwitchServer
+	Subnets       []string
 	CloudNetworks []int64
 }
 
@@ -239,7 +240,7 @@ func (c *Client) ListKeys(ctx context.Context) ([]Key, error) {
 		Key Key `json:"key"`
 	}
 	err := c.do(ctx, http.MethodGet, "/key", nil, &answer)
-	if ErrorCode(err) == "NOT_FOUND" {
+	if ErrorCode(err) == codeNotFound {
 		return nil, nil
 	}
 	keys := make([]Key, 0, len(answer))
@@ -260,7 +261,7 @@ func (c *Client) CreateKey(ctx context.Context, name, publicKey string) (Key, er
 // DeleteKey treats a key Robot no longer holds as deleted.
 func (c *Client) DeleteKey(ctx context.Context, fingerprint string) error {
 	err := c.do(ctx, http.MethodDelete, "/key/"+url.PathEscape(fingerprint), nil, nil)
-	if ErrorCode(err) == "NOT_FOUND" {
+	if ErrorCode(err) == codeNotFound {
 		return nil
 	}
 	return err

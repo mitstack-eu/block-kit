@@ -1,7 +1,9 @@
 package robot
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,8 +19,12 @@ const (
 	LastVLAN  = 4091
 )
 
-// codeVSwitchInProcess is Robot's refusal of a server added to or taken off a vSwitch while another update runs.
-const codeVSwitchInProcess = "VSWITCH_IN_PROCESS"
+const (
+	// codeVSwitchInProcess is Robot's refusal of a server added to or taken off a vSwitch while another update runs.
+	codeVSwitchInProcess = "VSWITCH_IN_PROCESS"
+	// codeNotFound is Robot's answer for a vSwitch or key it does not hold.
+	codeNotFound = "NOT_FOUND"
+)
 
 type vswitchAnswer struct {
 	ID        int64  `json:"id"`
@@ -29,6 +35,9 @@ type vswitchAnswer struct {
 		Number int64  `json:"server_number"`
 		Status string `json:"status"`
 	} `json:"server"`
+	Subnet []struct {
+		IP string `json:"ip"`
+	} `json:"subnet"`
 	CloudNetwork []struct {
 		ID int64 `json:"id"`
 	} `json:"cloud_network"`
@@ -38,6 +47,9 @@ func (a vswitchAnswer) vswitch() VSwitch {
 	v := VSwitch{ID: a.ID, Name: a.Name, VLAN: a.VLAN, Cancelled: a.Cancelled}
 	for _, s := range a.Server {
 		v.Servers = append(v.Servers, VSwitchServer{Number: s.Number, Status: s.Status})
+	}
+	for _, s := range a.Subnet {
+		v.Subnets = append(v.Subnets, s.IP)
 	}
 	for _, n := range a.CloudNetwork {
 		v.CloudNetworks = append(v.CloudNetworks, n.ID)
@@ -77,20 +89,20 @@ func (c *Client) RemoveVSwitchServer(ctx context.Context, id, number int64) erro
 	return c.do(ctx, http.MethodDelete, numbered("/vswitch/", id)+"/server", url.Values{"server[]": {strconv.FormatInt(number, 10)}}, nil)
 }
 
-// CancelVSwitch cancels the vSwitch at once, which deletes it, and treats one already cancelled as done.
+// CancelVSwitch cancels the vSwitch at once, which deletes it, and treats one already cancelled or gone as done.
 func (c *Client) CancelVSwitch(ctx context.Context, id int64) error {
 	err := c.do(ctx, http.MethodDelete, numbered("/vswitch/", id), url.Values{"cancellation_date": {"now"}}, nil)
-	if ErrorCode(err) == "CONFLICT" {
+	if code := ErrorCode(err); code == "CONFLICT" || code == codeNotFound {
 		return nil
 	}
 	return err
 }
 
-// Couple finds the one vSwitch named name, or creates it on the lowest free VLAN, adds the server and waits until
-// Robot reads the server ready on it.
+// Couple finds the oldest vSwitch named name, or creates it on the lowest free VLAN, adds the server, waits until
+// Robot reads the server ready on it and cancels each younger one of the name once the oldest carries a Cloud network.
 func (c *Client) Couple(ctx context.Context, name string, number int64) (VSwitch, error) {
 	ctx = afresh(ctx)
-	vs, err := c.namedVSwitch(ctx, name)
+	vs, spares, err := c.namedVSwitch(ctx, name)
 	if err != nil {
 		return vs, err
 	}
@@ -103,25 +115,35 @@ func (c *Client) Couple(ctx context.Context, name string, number int64) (VSwitch
 		vs = read
 		i := slices.IndexFunc(vs.Servers, func(s VSwitchServer) bool { return s.Number == number })
 		if i < 0 && !added {
+			err := c.AddVSwitchServer(ctx, vs.ID, number)
+			if ErrorCode(err) == codeVSwitchInProcess {
+				return false, nil
+			}
 			added = true
-			return false, c.AddVSwitchServer(ctx, vs.ID, number)
+			return false, err
 		}
 		return i >= 0 && vs.Servers[i].Status == "ready", nil
 	})
-	return vs, err
+	if err != nil {
+		return vs, err
+	}
+	return vs, c.cancelSpares(ctx, vs, spares)
 }
 
 // startCouple finds or creates the vSwitch as Couple does and adds the server to it once, answering *Settling while
 // Robot applies a change to the vSwitch, so it waits on nothing.
 func (c *Client) startCouple(ctx context.Context, name string, number int64) error {
 	ctx = afresh(ctx)
-	named, err := c.namedVSwitch(ctx, name)
+	named, spares, err := c.namedVSwitch(ctx, name)
 	if err != nil {
 		return err
 	}
 	vs, err := c.GetVSwitch(ctx, named.ID)
 	if err != nil {
 		return fmt.Errorf("reading vSwitch %d: %w", named.ID, err)
+	}
+	if err := c.cancelSpares(ctx, vs, spares); err != nil {
+		return err
 	}
 	joining := &Settling{What: fmt.Sprintf("server %d joining vSwitch %d", number, vs.ID)}
 	i := slices.IndexFunc(vs.Servers, func(s VSwitchServer) bool { return s.Number == number })
@@ -143,28 +165,86 @@ func (c *Client) startCouple(ctx context.Context, name string, number int64) err
 	return nil
 }
 
-// namedVSwitch is the one vSwitch named name, created on the lowest free VLAN when there is none.
-func (c *Client) namedVSwitch(ctx context.Context, name string) (VSwitch, error) {
+// namedVSwitch is the oldest vSwitch named name, created on the lowest free VLAN when there is none, and the unused
+// younger ones, since Robot documents no refusal of a second one that another instance creates at the same moment.
+func (c *Client) namedVSwitch(ctx context.Context, name string) (oldest VSwitch, spares []VSwitch, err error) {
 	all, err := c.ListVSwitches(ctx)
 	if err != nil {
-		return VSwitch{}, fmt.Errorf("listing vSwitches: %w", err)
+		return VSwitch{}, nil, fmt.Errorf("listing vSwitches: %w", err)
 	}
+	named := VSwitchesNamed(name, all)
+	if len(named) == 0 {
+		if named, err = c.createVSwitch(ctx, name, all); err != nil {
+			return VSwitch{}, nil, err
+		}
+	}
+	oldest, spares = named[0], named[1:]
+	for _, spare := range spares {
+		if err := c.refuseUsed(ctx, spare); err != nil {
+			return VSwitch{}, nil, err
+		}
+	}
+	return oldest, spares, nil
+}
+
+// VSwitchesNamed are the vSwitches of all that carry name and are not cancelled, the lowest id first, which is the one
+// Couple uses. A block puts its Cloud network on that one, and its removal cancels them all.
+func VSwitchesNamed(name string, all []VSwitch) []VSwitch {
 	named := slices.DeleteFunc(slices.Clone(all), func(v VSwitch) bool { return v.Name != name || v.Cancelled })
-	switch len(named) {
-	case 0:
-		vlan, ok := freeVLAN(all)
-		if !ok {
-			return VSwitch{}, handler.Refuse("vlan-exhausted", "every VLAN from %d to %d is taken by a vSwitch in this Robot account, so no vSwitch could be created", FirstVLAN, LastVLAN)
-		}
-		vs, err := c.CreateVSwitch(ctx, name, vlan)
-		if err != nil {
-			return vs, fmt.Errorf("creating vSwitch %s: %w", name, err)
-		}
-		return vs, nil
-	case 1:
-		return named[0], nil
+	slices.SortFunc(named, func(a, b VSwitch) int { return cmp.Compare(a.ID, b.ID) })
+	return named
+}
+
+// createVSwitch creates one and lists again, also after a refused create, so an instance that lost the race takes the
+// other's.
+func (c *Client) createVSwitch(ctx context.Context, name string, all []VSwitch) ([]VSwitch, error) {
+	vlan, ok := freeVLAN(all)
+	if !ok {
+		return nil, handler.Refuse("vlan-exhausted", "every VLAN from %d to %d is taken by a vSwitch in this Robot account, so no vSwitch could be created", FirstVLAN, LastVLAN)
 	}
-	return VSwitch{}, handler.Refuse("ambiguous-vswitch", "%d vSwitches are named %s, so nothing was changed; cancel the extra ones in Robot and retry", len(named), name)
+	created, createErr := c.CreateVSwitch(ctx, name, vlan)
+	all, err := c.ListVSwitches(ctx)
+	if err != nil {
+		return nil, errors.Join(createErr, fmt.Errorf("listing vSwitches after creating %s: %w", name, err))
+	}
+	if named := VSwitchesNamed(name, all); len(named) > 0 {
+		return named, nil
+	}
+	if createErr != nil {
+		return nil, fmt.Errorf("creating vSwitch %s: %w", name, createErr)
+	}
+	return nil, fmt.Errorf("vSwitch %d named %s was created, and Robot does not list it", created.ID, name)
+}
+
+// refuseUsed reads the younger vSwitch again and refuses one that holds a server, a booked subnet or a Cloud network.
+func (c *Client) refuseUsed(ctx context.Context, younger VSwitch) error {
+	read, err := c.GetVSwitch(ctx, younger.ID)
+	if ErrorCode(err) == codeNotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading vSwitch %d: %w", younger.ID, err)
+	}
+	if len(read.Servers)+len(read.Subnets)+len(read.CloudNetworks) == 0 {
+		return nil
+	}
+	return handler.Refuse("ambiguous-vswitch", "vSwitch %d is in use and is not the only one named %s, so it was left as it is; cancel the extra ones in Robot and retry", younger.ID, younger.Name)
+}
+
+// cancelSpares waits for the Cloud network on the oldest, since until then the network may still take a younger one.
+func (c *Client) cancelSpares(ctx context.Context, oldest VSwitch, spares []VSwitch) error {
+	if len(oldest.CloudNetworks) == 0 {
+		return nil
+	}
+	for _, spare := range spares {
+		if err := c.refuseUsed(ctx, spare); err != nil {
+			return err
+		}
+		if err := c.CancelVSwitch(ctx, spare.ID); err != nil {
+			return fmt.Errorf("cancelling the unused vSwitch %d: %w", spare.ID, err)
+		}
+	}
+	return nil
 }
 
 // freeVLAN counts a cancelled vSwitch's VLAN as taken, since Robot may hold it until the cancellation completes.
