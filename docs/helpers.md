@@ -608,7 +608,9 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    [Cleaning up after a call ended](#cleaning-up-after-a-call-ended)
    describes. With `hostexec.WithDetachedPoll`, the wait for a command that
    already runs on a host does not end with the claim. It goes on as long as
-   that command's timeouts allow.
+   that command's timeouts allow. `OpenBao.Verify` also discards its scratch
+   copy after the claim ended, because that copy holds every secret of the live
+   store.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
@@ -634,10 +636,13 @@ err := deleteServer(cleanUp, id)
 `ctx` is the handler's context or one made from it, and `deleteServer` is the
 block's own. When the block ends `ctx` itself, for example with a shorter time
 limit for one step, the clean-up goes on, for five minutes at most. When the
-copy loses the job, the clean-up ends too. That happens when the copy stops the
-job, when the platform answers that the claim is gone, when the handler's call
-limit passes, and when the platform refuses the handler's answer or has not
-taken it five seconds before the claim lapses. Once the platform took the
+copy loses the job, the clean-up ends too. That happens when nothing has renewed
+the claim until five seconds before it lapses, when the platform answers that
+the claim is gone, when the handler's call limit passes, and when the platform
+refuses the handler's answer or has not taken it five seconds before the claim
+lapses. It also happens when the copy itself shuts down with the job still
+running, because nothing renews the claim from then on. Under `sender.Serve`
+that is once `StopLimit` has passed. Once the platform took the
 answer, no other copy gets that job. The clean-up of work the handler left
 running then goes on, even though the platform refuses that work's later
 events. In a call the platform makes over HTTP there is no claim, so only the

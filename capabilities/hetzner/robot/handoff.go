@@ -89,8 +89,8 @@ type Installer struct {
 	RescueAddress func(ip string) string
 }
 
-// Install runs from adoption to the reset that boots the written disk, longer than a subscribe waits, so a block runs it in the background, under claim.CleanUp, since another copy may take the job.
-// It refuses a server outside Locations before any write.
+// Install refuses a server outside Locations before any write, and runs longer than a subscribe waits,
+// so a block runs it in the background, under claim.CleanUp, since another copy may take the job.
 func (i Installer) Install(ctx context.Context, t Target, handOff func(hw Hardware, vlan int, location string) (HandOff, error)) error {
 	if handOff == nil {
 		return fmt.Errorf("the install of server %d names no hand-off, so it would write nothing", t.Server)

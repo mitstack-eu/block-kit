@@ -12,7 +12,7 @@ func With(ctx context.Context) context.Context {
 	return context.WithValue(ctx, claimKey{}, ctx)
 }
 
-// CleanUp returns a context for a clean-up that goes on after ctx ended, for limit at most, and ends with the claim With recorded, since another copy may then work on the same resources; after a claim already gone it starts ended, so not even its first call goes out. It is the claim's own child and reads the call's values beside, so that it and each context derived from it end in the same moment as the claim.
+// CleanUp returns a context for a clean-up that goes on after ctx ended, for limit at most, as a child of the claim With recorded, so that it ends in the same moment as the claim, since another copy may then work on the same resources.
 func CleanUp(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	claim, held := ctx.Value(claimKey{}).(context.Context)
 	if !held {
