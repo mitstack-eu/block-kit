@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,8 +47,6 @@ type fakePlatform struct {
 	codes            map[string]bool
 	keys             map[string]ed25519.PublicKey
 	taken            []taken
-	handedOut        int
-	answered         int
 	fetchedWhileFull bool
 	// fetchAnswers and enrolAnswers answer the first fetches or enrolments with these statuses, at once, a 429 naming retryAfter.
 	fetchAnswers, enrolAnswers []int
@@ -58,8 +57,9 @@ type fakePlatform struct {
 	// renewHold, when set, holds each renewal until the test sends on it or closes it, telling renewsHeld as one arrives.
 	renewHold, renewsHeld chan struct{}
 	moved                 string
-	held                  int
-	released              *sync.Cond
+	closed                *sync.Cond
+	// connections counts each one until its last handler has returned, which is when the server calls it closed.
+	connections, handedOut, answered int
 
 	jobs     chan fakeJob
 	fetches  chan struct{}
@@ -74,8 +74,10 @@ func newFakePlatform(t *testing.T, valid ...string) *fakePlatform {
 	for _, c := range valid {
 		p.codes[c] = true
 	}
-	p.released = sync.NewCond(&p.mu)
-	p.srv = httptest.NewTLSServer(http.HandlerFunc(p.serve))
+	p.closed = sync.NewCond(&p.mu)
+	p.srv = httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
+	p.srv.Config.ConnState = p.countConnection
+	p.srv.StartTLS()
 	t.Cleanup(p.srv.Close)
 	return p
 }
@@ -98,11 +100,19 @@ func (p *fakePlatform) clockedConfig(t *testing.T, code string) (sender.Config, 
 
 func (p *fakePlatform) place(j fakeJob) { p.jobs <- j }
 
-// placeAfterStop waits out the held fetches of a stopped copy first, since one that has not yet seen its client leave would take j and lose it.
-func (p *fakePlatform) placeAfterStop(j fakeJob) {
+func (p *fakePlatform) countConnection(_ net.Conn, state http.ConnState) {
 	p.mu.Lock()
-	for p.held > 0 {
-		p.released.Wait()
+	defer p.mu.Unlock()
+	p.connections += map[http.ConnState]int{http.StateNew: 1, http.StateClosed: -1}[state]
+	p.closed.Broadcast()
+}
+
+// placeAfterStop waits until every connection of a stopped copy has closed, since a fetch still open there would take j.
+func (p *fakePlatform) placeAfterStop(j fakeJob) {
+	p.srv.Client().CloseIdleConnections()
+	p.mu.Lock()
+	for p.connections > 0 {
+		p.closed.Wait()
 	}
 	p.mu.Unlock()
 	p.place(j)
@@ -214,14 +224,7 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	if p.handedOut-p.answered >= sender.MaxJobs {
 		p.fetchedWhileFull = true
 	}
-	p.held++
 	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.held--
-		p.released.Broadcast()
-		p.mu.Unlock()
-	}()
 	p.fetches <- struct{}{}
 	if p.answeredAtOnce(w, &p.fetchAnswers) {
 		return

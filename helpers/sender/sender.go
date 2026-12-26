@@ -106,10 +106,10 @@ type ReleaseNamer interface {
 
 // Run serves the jobs of the copy's release through h until ctx ends, and returns nil at once when the copy has no enrolment.
 func Run(ctx context.Context, h http.Handler, cfg Config) error {
-	return run(ctx, ctx, h, cfg)
+	return run(ctx, ctx, h, cfg, newInFlight())
 }
 
-func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config) error {
+func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config, held *inFlight) error {
 	cfg = cfg.withDefaults()
 	stored, err := loadKey(cfg.KeyFile)
 	if err != nil {
@@ -135,7 +135,7 @@ func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config) error {
 			return err
 		}
 	}
-	c := &copyClient{cfg: cfg, origin: origin, byToken: byToken}
+	c := &copyClient{cfg: cfg, origin: origin, byToken: byToken, held: held}
 	switch {
 	case stored == nil:
 	case cfg.EnrolmentCode != "" && stored.CodeHash != codeHash(cfg.EnrolmentCode):
@@ -199,6 +199,7 @@ type copyClient struct {
 	cfg     Config
 	origin  string
 	byToken bool
+	held    *inFlight
 
 	// tokenMu guards key too, since a token copy enrols again while its jobs sign with the key.
 	tokenMu sync.Mutex
@@ -207,11 +208,12 @@ type copyClient struct {
 	expires time.Time
 }
 
-// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, on the wait a 429 names, or on a back-off after another answer it could not use.
+// fetchLoop asks for a job whenever the copy holds fewer than MaxJobs; between answers it waits only on the platform's held fetch, on the wait a 429 names, or on a back-off after another answer it could not use; it looks at ctx again after the select, which picks at random when a slot is free as ctx ends.
 func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) error {
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
+	defer close(c.held.asked)
 	backOff := backOff{clock: c.cfg.Clock}
 	for {
 		select {
@@ -219,10 +221,20 @@ func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) err
 		case <-ctx.Done():
 			return nil
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		asked := c.cfg.Clock.Now()
-		j, err := c.fetch(ctx)
+		j, err := c.fetch(ctx, jobsCtx)
 		switch {
+		case j != nil && jobsCtx.Err() != nil:
+			c.cfg.Logf("sender: fetch: job %s arrived as this copy ended its jobs, so it is not started here and its claim lapses", j.Job)
+			return nil
+		case j != nil:
 		case ctx.Err() != nil:
+			if cut := (cutOff{}); errors.As(err, &cut) {
+				c.cfg.Logf("sender: fetch: %v", cut)
+			}
 			return nil
 		case errors.Is(err, errRetry):
 			<-slots
@@ -259,9 +271,11 @@ func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) err
 			continue
 		}
 		jobs.Add(1)
+		c.held.add(j.Job)
 		go func() {
 			defer jobs.Done()
 			defer func() { <-slots }()
+			defer c.held.remove(j.Job)
 			c.serve(jobsCtx, h, *j)
 		}()
 	}

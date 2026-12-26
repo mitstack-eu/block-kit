@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +32,39 @@ type job struct {
 	KeyID          string `json:"keyId"`
 	Signature      string `json:"signature"`
 	IdempotencyKey string `json:"idempotencyKey"`
+}
+
+// inFlight holds the ids of the jobs a copy started and has not finished, so a stop that ends them can name them; asked closes once the copy asks for no more and has logged a job that arrived too late to start.
+type inFlight struct {
+	asked chan struct{}
+	mu    sync.Mutex
+	ids   []string
+}
+
+func newInFlight() *inFlight { return &inFlight{asked: make(chan struct{})} }
+
+func (f *inFlight) add(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = append(f.ids, id)
+}
+
+func (f *inFlight) remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if i := slices.Index(f.ids, id); i >= 0 {
+		f.ids = slices.Delete(f.ids, i, i+1)
+	}
+}
+
+// named answers the ids after a colon, to end an error with, and nothing when no job runs.
+func (f *inFlight) named() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ids) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(f.ids, ", ")
 }
 
 // running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.
@@ -55,14 +92,40 @@ func (c *copyClient) claimLeft(r *running) time.Duration {
 	return r.renewed.Add(ClaimLifetime).Sub(c.cfg.Clock.Now())
 }
 
-// fetch carries nothing but the copy's token, so the platform alone decides which line the copy reaches; it answers nil when the hold ends empty.
-func (c *copyClient) fetch(ctx context.Context) (*job, error) {
+// cutOff is a job whose answer did not arrive whole, which the platform counts as handed out all the same.
+type cutOff struct {
+	arrived []byte
+	err     error
+}
+
+// arrivedID reads the job's id, which the platform writes first, from as much of an answer as arrived.
+var arrivedID = regexp.MustCompile(`^\{"job":"([^"\\]+)"`)
+
+func (c cutOff) Error() string {
+	named := "a job whose id did not arrive"
+	if id := arrivedID.FindSubmatch(c.arrived); id != nil {
+		named = "job " + string(id[1])
+	}
+	return fmt.Sprintf("%s was cut off on its way, so it is not started here and its claim lapses: %v", named, c.err)
+}
+
+func (c cutOff) Unwrap() error { return errRetry }
+
+// fetch carries nothing but the copy's token, so the platform alone decides which line the copy reaches; it answers nil when the hold ends empty, and reads an answer that began before ctx ended until jobsCtx ends, since the platform counts its job as handed out.
+func (c *copyClient) fetch(ctx, jobsCtx context.Context) (*job, error) {
 	token, err := c.copyToken()
 	if err != nil {
 		return nil, fmt.Errorf("sender: signing the copy token: %w", err)
 	}
-	a, err := c.post(ctx, "/v1/agent/fetch", token, nil, fetchHold+callTimeout)
+	asking, cancel := context.WithCancel(jobsCtx)
+	defer cancel()
+	letFinish := context.AfterFunc(ctx, cancel)
+	defer letFinish()
+	asking = httptrace.WithClientTrace(asking, &httptrace.ClientTrace{GotFirstResponseByte: func() { letFinish() }})
+	a, err := c.post(asking, "/v1/agent/fetch", token, nil, fetchHold+callTimeout)
 	switch {
+	case err != nil && a.status == http.StatusOK:
+		return nil, cutOff{arrived: a.raw, err: err}
 	case err != nil:
 		return nil, fmt.Errorf("%w: %v", errRetry, err)
 	case a.status == http.StatusNoContent:
