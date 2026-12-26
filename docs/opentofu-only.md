@@ -59,8 +59,11 @@ flowchart TD
    Leave `aws-region` at its default, `eu-central-1`, the only region that holds
    the operator image. [Where CI runs it](block-checks.md#where-ci-runs-it)
    explains the other lines.
-3. Build your `Dockerfile` on the operator image. Write its full name with a tag
-   or digest and no variable in it, or the `base image` job fails.
+3. Build your `Dockerfile` on the operator image. Write its full name, with the
+   tag or digest, on one line: in `FROM`, or as the default of an `ARG` that
+   `FROM` uses. The `base image` job pulls each such name as it is written, so it
+   fails when a variable fills in part of one, as in
+   `mitstack-opentofu-operator:${VERSION}`.
 4. Require the same checks on `main` as any other block. `block / conformance`
    keeps its name.
 
