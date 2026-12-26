@@ -31,8 +31,9 @@ import (
 )
 
 const (
-	number = int64(1234567)
-	name   = "mitstack-sub_0123456789ab"
+	number  = int64(1234567)
+	name    = "mitstack-sub_0123456789ab"
+	network = 4711
 )
 
 func newFake(t *testing.T, edit ...func(*robottest.Server)) (*robottest.Fake, *robot.Client) {
@@ -108,10 +109,7 @@ func TestAdopt_ReturnsARetryableErrorForAServerNotReadyYet(t *testing.T) {
 
 func TestBootRescue_AdmitsTheOneTimeKeyAloneAndLeaveRescueDeletesIt(t *testing.T) {
 	f, c := newFake(t)
-	key, err := robot.NewRescueKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key, _ := robot.NewRescueKey()
 	ctx := context.Background()
 
 	session, err := c.BootRescue(ctx, number, name+"-install", key)
@@ -146,11 +144,8 @@ func TestCouple_CreatesTheVSwitchOnTheLowestFreeVLANAndWaitsUntilTheServerIsRead
 	if err != nil {
 		t.Fatalf("Couple: %v", err)
 	}
-	if vs.VLAN != robot.FirstVLAN+2 || vs.Name != name {
-		t.Errorf("Couple made vSwitch %q on VLAN %d, want %q on %d", vs.Name, vs.VLAN, name, robot.FirstVLAN+2)
-	}
-	if !slices.Equal(vs.Servers, []robot.VSwitchServer{{Number: number, Status: "ready"}}) {
-		t.Errorf("Couple returned the servers %v, want the server ready", vs.Servers)
+	if vs.VLAN != robot.FirstVLAN+2 || vs.Name != name || !slices.Equal(vs.Servers, []robot.VSwitchServer{{Number: number, Status: "ready"}}) {
+		t.Errorf("Couple made %+v, want vSwitch %q on VLAN %d with the server ready", vs, name, robot.FirstVLAN+2)
 	}
 	again, err := c.Couple(context.Background(), name, number)
 	if err != nil || again.ID != vs.ID || len(f.VSwitches()) != 3 {
@@ -186,7 +181,6 @@ func standing(f *robottest.Fake) []robot.VSwitch {
 }
 
 func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t *testing.T) {
-	const network = 4711
 	for robotAnswers, refuses := range map[string]bool{"refuses": true, "accepts": false} {
 		for _, way := range vswitchCalls {
 			t.Run(way.name+" where Robot "+robotAnswers+" a second vSwitch on one VLAN", func(t *testing.T) {
@@ -220,7 +214,6 @@ func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t 
 }
 
 func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANetwork(t *testing.T) {
-	const network = 4711
 	for _, tc := range []struct {
 		name    string
 		coupled bool
@@ -264,12 +257,26 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (send transport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
 
+func TestCouple_ACreateRobotRefusesWhileNoVSwitchOfTheNameStandsEndsInRobotsOwnError(t *testing.T) {
+	f, c := newFake(t)
+	c.SetTransport(transport(func(r *http.Request) (*http.Response, error) {
+		f.SetRateLimited(r.Method == http.MethodPost)
+		return http.DefaultTransport.RoundTrip(r)
+	}))
+
+	_, err := c.Couple(context.Background(), name, number)
+
+	if robot.ErrorCode(err) != "RATE_LIMIT_EXCEEDED" {
+		t.Errorf("Couple = %v, want the RATE_LIMIT_EXCEEDED Robot answered the create", err)
+	}
+}
+
 func TestCouple_JudgesTheYoungerVSwitchAgainRightBeforeItCancelsIt(t *testing.T) {
 	for _, way := range vswitchCalls {
 		t.Run(way.name, func(t *testing.T) {
 			f, c := newFake(t)
 			oldest, taken, gone := f.AddVSwitch(name, robot.FirstVLAN, false), f.AddVSwitch(name, robot.FirstVLAN+1, false), f.AddVSwitch(name, robot.FirstVLAN+2, false)
-			f.CoupleVSwitch(oldest, 4711)
+			f.CoupleVSwitch(oldest, network)
 			c.SetTransport(transport(func(r *http.Request) (*http.Response, error) {
 				answer, err := http.DefaultTransport.RoundTrip(r)
 				if r.URL.Path == fmt.Sprintf("/vswitch/%d", taken) && len(standing(f)) == 3 {

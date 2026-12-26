@@ -514,7 +514,7 @@ func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *
 func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
 	h := newHelper(t, "FSN1-DC14")
 	ctx, pending := h.ctx, deposited(t, h, "read", "exit 0\n"+hardwareRead)
-	refused := refuseOnce(t, h, func(r *http.Request) bool {
+	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
 		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/reset/")
 	})
 
@@ -536,7 +536,7 @@ func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testin
 	ctx := context.Background()
 	pending, _ := beginAndRender(t, h, "read")
 	direct := h.helper.Robot
-	refused := refuseOnce(t, h, func(r *http.Request) bool {
+	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/boot/")
 	})
 
@@ -1048,14 +1048,8 @@ func TestHelper_ABeginThatFailsAtTheRescueBootOrItsWindowLeavesNothingRunning(t 
 	}
 }
 
-// refuseOnce sends the helper's Robot calls through a proxy that answers the first request that fails matches with a
-// 409 after Robot made it, and reports whether it did.
-func refuseOnce(t *testing.T, h *helperHarness, fails func(*http.Request) bool) *atomic.Bool {
-	t.Helper()
-	return refuseOnceAs(t, h, "CONFLICT", fails)
-}
-
-// refuseOnceAs is refuseOnce answering the 409 with Robot's error code.
+// refuseOnceAs sends the helper's Robot calls through a proxy that answers the first request that fails matches with a
+// 409 of Robot's error code after Robot made it, and reports whether it did.
 func refuseOnceAs(t *testing.T, h *helperHarness, code string, fails func(*http.Request) bool) *atomic.Bool {
 	t.Helper()
 	var refused atomic.Bool
