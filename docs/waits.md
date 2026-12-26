@@ -76,7 +76,8 @@ return &handler.Waiting{
 
 mitstack then asks no earlier on its own account, waits at most an hour at a
 time, and does not let the settle budget end the subscription before that time.
-A report or another event can still bring the call forward, so answer an early
+A report or another event does not end such a wait. Name no time when a signal
+should. An Update or a removal can still send a call earlier, so answer an early
 call correctly. The time is a lower bound: the next answer may be a wait again.
 
 Set `Redrive: true` for a `WaitForSignal` with a time, and `Removal: true` for a
