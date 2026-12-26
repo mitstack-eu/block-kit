@@ -115,30 +115,55 @@ func TestServe_AStopEndsTheFetchingSoAJobPlacedAfterItIsNeitherFetchedNorAnswere
 	require(t, err == nil && fetches == 1 && sent == 0, "after the stop Serve returned %v with %d fetches and %d messages sent; want nil within the 2s stop limit, only the fetch held before the stop, and job_1 never answered", err, fetches, sent)
 }
 
-// stopping ends the copy once it has read the first `after` bytes of a job's answer, and then fails the read when that ended the request, as net/http's transport may.
+// stopping ends the copy once it has read the first `after` bytes of a job's answer, or the whole of a shorter one, and then fails the read when that ended the request, as net/http's transport may; with stall set, the rest never comes.
 type stopping struct {
 	http.RoundTripper
 	stop  context.CancelFunc
 	after int64
+	stall bool
 }
 
 type readFunc func([]byte) (int, error)
 
 func (f readFunc) Read(b []byte) (int, error) { return f(b) }
 
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }
+
 func (s stopping) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := s.RoundTripper.RoundTrip(r)
 	if err == nil && r.URL.Path == "/v1/agent/fetch" {
+		answer, first := resp.Body, &io.LimitedReader{R: resp.Body, N: s.after}
 		stop := readFunc(func([]byte) (int, error) {
+			if first.N > 0 {
+				return 0, io.EOF
+			}
 			s.stop()
+			if s.stall {
+				<-r.Context().Done()
+			}
 			return 0, cmp.Or(r.Context().Err(), io.EOF)
 		})
 		resp.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(io.LimitReader(resp.Body, s.after), stop, resp.Body), resp.Body}
+		}{io.MultiReader(first, stop, answer), closeFunc(func() error { s.stop(); return answer.Close() })}
 	}
 	return resp, err
+}
+
+func TestServe_AJobWhoseAnswerStallsPastTheStopLimitIsLoggedByItsIDBeforeServeReturns(t *testing.T) {
+	platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
+	ctx, stop := context.WithCancel(context.Background())
+	cfg := platform.config("code-1", keyFile(t))
+	cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, 30, true}}
+	logged := captureLog(&cfg)
+	platform.place(op.job("job_1", op.body(nil)))
+	_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: cfg, StopLimit: 100 * time.Millisecond})
+
+	err := <-served
+	require(t, err != nil && strings.Contains(err.Error(), "within 100ms of the stop") && logged.has("job_1", "not started"), "Serve returned %v with %q logged; want the 100ms limit named, and job_1 logged as not started", err, logged.all())
 }
 
 func TestServe_AJobWhoseAnswerBeganBeforeAStopDeliversItsResultAndIsTheLastFetched(t *testing.T) {
@@ -146,7 +171,7 @@ func TestServe_AJobWhoseAnswerBeganBeforeAStopDeliversItsResultAndIsTheLastFetch
 		platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 		ctx, stop := context.WithCancel(context.Background())
 		cfg := platform.config("code-1", keyFile(t))
-		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read}}
+		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read, false}}
 		platform.place(op.job("job_1", op.body(nil)))
 		_, served := serve(ctx, t, sender.Serving{Server: server(op.h), Release: op.h, Config: cfg, StopLimit: 5 * time.Second})
 
@@ -161,7 +186,7 @@ func TestRun_AJobWhoseAnswerTheEndOfTheRunCutsOffIsNotStartedAndIsLoggedByWhatAr
 		platform, op := newFakePlatform(t, "code-1"), newPlainOperator(t)
 		ctx, stop := context.WithCancel(context.Background())
 		cfg := platform.config("code-1", keyFile(t))
-		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read}}
+		cfg.Client = &http.Client{Transport: stopping{platform.srv.Client().Transport, stop, read, false}}
 		logged := captureLog(&cfg)
 		job := op.job("job_1", op.body(nil))
 		platform.place(job)
