@@ -18,7 +18,10 @@
 #
 # A module under a testdata or vendor directory is left out, and so is one holding no package, such as a
 # module that only pins tools. Each module's coverage profile is written to <out>/coverage-<n>.out, and a
-# shard holding none of a module's tests still writes one, of every statement uncovered.
+# shard holding none of a module's tests still writes one, of every statement uncovered. A shard also writes
+# <out>/reaches-<SHARD>.json, the spec.reaches entries its tests left unreached in each package that calls
+# kittest.RunRecordingEgress, for join-reaches.sh to judge, and fails a module that calls it with a kit
+# writing no such report.
 #
 # Why this exists. A repository with several modules is gated whole, with the kit's golangci-lint
 # configuration rather than any the repository carries.
@@ -36,6 +39,39 @@ step() {
   fi
 }
 
+# egress_recording_files prints each Go file of the module at <dir> that calls RunRecordingEgress, of those the
+# build takes in.
+egress_recording_files() {
+  local dir="$1" files
+  shift
+  # shellcheck disable=SC2016 # go list expands its own variables
+  files=$(go -C "$dir" list -e "$@" -f '{{$dir := .Dir}}{{range .GoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}' ./...) || return 1
+  # The pattern takes any import name, and leaves out a comment and the function's own declaration.
+  grep . <<<"$files" | xargs -r -d '\n' grep -lE '^[^/]*[[:alnum:]_]\.RunRecordingEgress\b' || true
+}
+
+# require_reports fails a module whose tests passed and wrote no report although it calls RunRecordingEgress,
+# since nothing would then judge an entry no shard reached.
+require_reports() {
+  local module="$1" dir="$2" reports="$3" callers
+  shift 3
+  [ -z "$(find "$reports" -name '*.json' -print -quit)" ] || return 0
+  callers=$(egress_recording_files "$dir" "$@") || { echo "FAIL: $module: go list failed"; return 1; }
+  [ -n "$callers" ] || return 0
+  echo "FAIL: $module: these files call kittest.RunRecordingEgress, and the tests wrote no report of the spec.reaches entries they reached; raise block-kit in go.mod to the release the workflow's uses: line names:"
+  printf '%s\n' "$callers"
+  return 1
+}
+
+# collect_reports joins the reports under <folder>/<module number>/ into <file>, naming the module by its number,
+# since two modules of one repository may share a path.
+collect_reports() {
+  local shard="$1" folder="$2" file="$3" reports=()
+  mapfile -t reports < <(find "$folder" -name '*.json' | LC_ALL=C sort)
+  jq -n --argjson shard "$shard" \
+    '{shard: $shard, reports: [inputs | . + {module:(input_filename | split("/")[-2])}]}' "${reports[@]}" < /dev/null > "$file"
+}
+
 main() {
   [ "$#" -eq 3 ] || { echo "Usage: build-go.sh <repository> <coverage floor in percent> <out dir>" >&2; exit 2; }
   local repo floor="$2" out="$3" lint status=0 n=0 dir module packages names share
@@ -51,7 +87,8 @@ main() {
     echo "FAIL: golangci-lint could not be fetched at its pin"
     exit 1
   fi
-  local profiles=() race=() run=()
+  local profiles=() race=() run=() reporting=() reaches="$out/reaches"
+  rm -rf "$reaches"
   [ "${RACE:-false}" != true ] || race=(-race)
   local test=(test -count=1 -covermode=atomic "${race[@]}")
   while IFS= read -r dir; do
@@ -86,8 +123,14 @@ main() {
         echo "shard $shard of $shards runs $(wc -l <<<"$share") of $module's tests"
         run=(-run "^($(paste -sd '|' - <<<"$share"))\$")
       fi
+      mkdir -p "$reaches/$n" || exit 1
+      reporting=(env "KITTEST_REACHES_REPORT_DIR=$reaches/$n")
     fi
-    step "$module" "go test" go -C "$dir" "${test[@]}" "${run[@]}" -coverprofile="$out/coverage-$n.out" ./... || status=1
+    if ! step "$module" "go test" "${reporting[@]}" go -C "$dir" "${test[@]}" "${run[@]}" -coverprofile="$out/coverage-$n.out" ./...; then
+      status=1
+    elif [ "$shards" -gt 1 ]; then
+      require_reports "$module" "$dir" "$reaches/$n" "${race[@]}" || status=1
+    fi
     [ ! -s "$out/coverage-$n.out" ] || profiles+=("$out/coverage-$n.out")
   done < <(git -C "$repo" ls-files | grep -E '(^|/)go\.mod$' | grep -Ev '(^|/)(testdata|vendor)/' | xargs -r -n1 dirname)
   if [ "$n" -eq 0 ]; then
@@ -99,6 +142,8 @@ main() {
     exit 1
   fi
   if [ "$shards" -gt 1 ]; then
+    collect_reports "$shard" "$reaches" "$out/reaches-$shard.json" || { echo "FAIL: the reports of unreached spec.reaches entries could not be joined"; status=1; }
+    echo "== spec.reaches: shard $shard of $shards leaves each entry its tests did not reach to join-reaches.sh, which judges every shard joined"
     echo "== coverage: shard $shard of $shards leaves the floor of $floor% to join-coverage.sh, which judges every shard's profiles joined"
     exit "$status"
   fi

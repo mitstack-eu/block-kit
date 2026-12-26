@@ -270,14 +270,41 @@ job of the example above and one shard, the build job's check is
 `go / build and test`. A rule naming the build job must therefore list each
 shard's check, and must change whenever `test-shards` does. The coverage job
 has one check whatever the number of shards, `go / coverage`. It judges only
-the floor and runs after a failed shard too, so it passes with a failing test
-and cannot stand in for the shards' checks.
+what the shards leave to it, the floor and the `spec.reaches` entries described
+below. It runs after a failed shard too, so it can pass with a failing test and
+cannot stand in for the shards' checks.
 
 Each shard uploads its coverage profiles as an artifact named after its
 number, `ci-go-coverage-1`, `ci-go-coverage-2` and so on, even when one of its
 tests failed. The coverage job downloads every one, joins them, counts a
 statement as covered when any shard covered it, and judges your floor once, so
 the figure is the same as one runner would report.
+
+The same artifact carries what a mitstack block's tests reached. A block lists
+the hosts it calls under `spec.reaches` in its manifest, and
+[`kittest.RunRecordingEgress`](testing.md#recording-the-hosts-your-tests-call)
+compares that list with the hosts its tests called. An unlisted host fails the
+shard that called it. An entry a shard's tests did not reach goes into that
+shard's report, and the coverage job judges the reports of each package
+together:
+
+- An entry that any shard reached passes.
+- An entry that no shard reached fails the job, with the line a run on one
+  runner prints.
+- A shard that handed over no report of a package another shard reported fails
+  the job, named by its number.
+- When a shard's test failed, or `-skip` or `-short` left tests out, the job
+  says so and judges none of that package's entries. A run on one runner
+  leaves them unjudged too.
+
+A module that never calls `RunRecordingEgress` is not judged.
+
+The two halves come from two places: your `go.mod` picks the `kittest` that
+writes the report, and your `uses:` line picks the workflow that joins the
+reports. Name the same block-kit release in both. When the release in `go.mod`
+is too old to write a report, each shard fails and says to raise it. When the
+release in `uses:` is too old to join them, no unreached entry is judged and
+nothing in the run says so.
 
 ## Building a frontend your Go code embeds
 
@@ -797,6 +824,7 @@ This digest is the sha256 of the tarball. It differs from the one in the
 | Finding and building each frontend the Go code embeds | `scripts/embedded-frontends.sh` |
 | Building, vetting, linting and testing, or testing one shard's share | `scripts/build-go.sh` |
 | The coverage floor, judged on every shard's profiles joined | `scripts/join-coverage.sh` |
+| The `spec.reaches` entries no shard's tests reached | `scripts/join-reaches.sh` |
 | Each source scanner's run | `scripts/scan-source.sh` and `scripts/scan-govulncheck.sh` |
 | The image build, scan, SBOM, writable folders, base images and stored digests | `scripts/image-gates.sh` |
 | The comparison of a stored file with its digest | `compare_stored` in `scripts/template-lib.sh` |

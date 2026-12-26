@@ -651,6 +651,14 @@ the check fails the package for each of these:
 - an entry no test called, judged only after a whole run that passed, since a
   run filtered by `-run`, `-skip` or `-short` leaves calls out.
 
+When [`test-shards`](ci-template.md#splitting-slow-tests-across-runners) splits
+your tests across several runners, each runner still fails on a host no entry
+admits. It cannot judge an entry its own tests left unreached, since a test on
+another runner may call that host, so it reports the entry instead. The
+`coverage` job joins the reports and fails on each entry that every runner left
+unreached. For this, require the same block-kit release in `go.mod` as your
+workflow's `uses:` line names.
+
 Call it from your package's `TestMain`, passing the manifest your operator
 embeds:
 

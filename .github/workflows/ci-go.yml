@@ -277,7 +277,9 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: ci-go-coverage-${{ matrix.shard }}
-          path: ${{ runner.temp }}/build/coverage-*.out
+          path: |
+            ${{ runner.temp }}/build/coverage-*.out
+            ${{ runner.temp }}/build/reaches-*.json
           if-no-files-found: error
           retention-days: 1
       # A self-hosted runner keeps the home folder docker stores the login in.
@@ -285,8 +287,9 @@ jobs:
         if: always() && inputs.repository == ''
         run: docker logout ghcr.io
 
-  # Each shard's profile holds only what its share of the tests covered, so the floor holds for them joined. It runs
-  # after a failed shard too, so the coverage output holds a figure whenever a test ran.
+  # Each shard's profile and report hold only what its share of the tests covered and reached, so the floor and the
+  # spec.reaches entries are judged on them joined. It runs after a failed shard too, so the coverage output holds a
+  # figure whenever a test ran.
   coverage:
     name: coverage
     needs: [source, build]
@@ -315,6 +318,11 @@ jobs:
         env:
           FLOOR: ${{ inputs.coverage-floor }}
         run: bash scripts/join-coverage.sh "$FLOOR" "$RUNNER_TEMP/coverage"
+      - name: Judge each spec.reaches entry on every shard's tests joined
+        if: ${{ !cancelled() && inputs.test-shards > 1 }}
+        env:
+          SHARDS: ${{ inputs.test-shards }}
+        run: bash scripts/join-reaches.sh "$RUNNER_TEMP/coverage"
 
   govulncheck:
     name: govulncheck
