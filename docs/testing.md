@@ -328,7 +328,7 @@ even when the call's deadline or its client's `Timeout` has passed by then.
 
 Print the `Stop` in a failure, since its text names the call and the way.
 `stop.CutOff()` is true when the first instance is lost. A test that sends the
-order again then sends it to the second instance.
+same request once more after `Between` then sends it to the second instance.
 
 `StopAtEachCall` panics in two cases, because the runs would then prove nothing:
 
@@ -351,12 +351,15 @@ and so does each new one unless the instance is cut off.
 
 Give each instance its own locks and its own memory. Two instances that share a
 `sync.Mutex` in the test never meet, and the second waits forever for the
-stopped one. The kit's own GitHub client shares two things within one process:
-the pace of its writes, and which file contents it has uploaded. Set
-`Client.Pace` on each instance's client, and use a new address or repository
-name in each run, so that no run skips an upload an earlier one made. In
-`Between`, report failures with `t.Errorf` from the first
-instance, since `t.Fatal` works only in the test's own goroutine.
+stopped one. The kit's own GitHub client remembers two things for the whole
+process: the pace of its writes, and which file contents it has uploaded. It
+remembers both by the address it calls, `Client.Base`. So give each instance an
+address of its own in each run, such as an `httptest.Server` per instance in
+front of the one stand-in they share. Otherwise an instance waits for the
+other's writes, or skips an upload the other made.
+
+In `Between`, report failures with `t.Errorf` from the first instance, since
+`t.Fatal` works only in the test's own goroutine.
 
 ## Proving a block that lands files
 

@@ -167,7 +167,7 @@ func (c *Client) createRepo(ctx context.Context, org, name, description string) 
 	return out.FullName, nil
 }
 
-// createRefused is errRepoStands for a 422 whose repository then reads as there, and keeps a taken name whose repository reads missing retryable rather than refused.
+// createRefused wraps errRepoStands with GitHub's words for a 422 whose repository then reads as there under that very name, and keeps a taken name whose repository reads missing retryable rather than refused.
 func (c *Client) createRefused(ctx context.Context, route, repo string, resp *http.Response) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if err != nil {
@@ -177,14 +177,15 @@ func (c *Client) createRefused(ctx context.Context, route, repo string, resp *ht
 		return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)
 	}
 	text := safe.LogSafe(answerMessage(raw), c.Token)
-	exists, err := c.repoExists(ctx, repo)
-	if err != nil {
+	standing, err := c.ReadRepository(ctx, repo)
+	missing := errors.Is(err, ErrRepoNotFound)
+	if err != nil && !missing {
 		return fmt.Errorf("ghapi: github %s returned %d: %s; reading %s after it: %w", route, resp.StatusCode, text, repo, err)
 	}
-	if exists {
-		return errRepoStands
+	if strings.EqualFold(standing.FullName, repo) {
+		return fmt.Errorf("%w: %s", errRepoStands, text)
 	}
-	if strings.Contains(strings.ToLower(text), "already exists") {
+	if missing && strings.Contains(strings.ToLower(text), "already exists") {
 		return fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, resp.StatusCode, repo, text)
 	}
 	return AnswerError(route, resp.StatusCode, resp.Header, raw, c.Token)

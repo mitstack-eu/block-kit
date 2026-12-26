@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -16,6 +17,9 @@ const (
 	firstCommit = "Initial commit"
 	githubEmail = "noreply@github.com"
 )
+
+// signatureUnchecked are the reasons GitHub gives when its own check of a signature did not answer, which say nothing about the commit.
+var signatureUnchecked = []string{"gpgverify_error", "gpgverify_unavailable"}
 
 // CreationDescription is the description CreateRepoFor gives a repository, which GitHub stores in the same request that creates it.
 func CreationDescription(subscriptionID string) string {
@@ -40,12 +44,12 @@ func (c *Client) CreateRepoFor(ctx context.Context, org, name, subscriptionID st
 	}
 	_, err = c.createRepo(ctx, org, name, CreationDescription(subscriptionID))
 	if errors.Is(err, errRepoStands) {
-		return &handler.Waiting{Detail: fmt.Sprintf("GitHub did not create the repository %s, because it exists; the next try reads whose it is", repo), Redrive: true}
+		return &handler.Waiting{Detail: fmt.Sprintf("GitHub refused to create %s, and %v; the next try reads whose it is", repo, err), Redrive: true}
 	}
 	return err
 }
 
-// AsCreatedFor is whether a repository still has CreateRepoFor's description for subscriptionID, no other subscription's topic, no second branch and no commit but GitHub's first; its error wraps ErrRepoNotFound when the name answers 404 or leads to a renamed repository.
+// AsCreatedFor is whether a repository still has CreateRepoFor's description for subscriptionID, no other subscription's topic, no second branch and no commit on its branch but GitHub's first; its error wraps ErrRepoNotFound when the name answers 404, and ErrRepoRenamed when it leads to a repository of another name.
 func (c *Client) AsCreatedFor(ctx context.Context, repoFullName, subscriptionID string) (bool, error) {
 	if err := checkSubscriptionID(subscriptionID); err != nil {
 		return false, err
@@ -54,15 +58,12 @@ func (c *Client) AsCreatedFor(ctx context.Context, repoFullName, subscriptionID 
 	if err != nil {
 		return false, err
 	}
-	var about struct {
-		FullName    string `json:"full_name"`
-		Description string `json:"description"`
-	}
-	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &about); err != nil {
+	about, err := c.ReadRepository(ctx, repo)
+	if err != nil {
 		return false, err
 	}
 	if !strings.EqualFold(about.FullName, repo) {
-		return false, fmt.Errorf("ghapi: GitHub answers %s with %q, so it was renamed or moved: %w", repo, about.FullName, ErrRepoNotFound)
+		return false, fmt.Errorf("GitHub answers %s with %q: %w", repo, about.FullName, ErrRepoRenamed)
 	}
 	if about.Description != CreationDescription(subscriptionID) {
 		return false, nil
@@ -87,7 +88,8 @@ func (c *Client) holdsOnlyFirstCommit(ctx context.Context, repo string) (bool, e
 				Email string `json:"email"`
 			} `json:"committer"`
 			Verification struct {
-				Verified bool `json:"verified"`
+				Verified bool   `json:"verified"`
+				Reason   string `json:"reason"`
 			} `json:"verification"`
 		} `json:"commit"`
 	}
@@ -98,5 +100,8 @@ func (c *Client) holdsOnlyFirstCommit(ctx context.Context, repo string) (bool, e
 		return false, fmt.Errorf("ghapi: GitHub lists a branch of %s but no commit on it", repo)
 	}
 	first := commits[0].Commit
+	if slices.Contains(signatureUnchecked, first.Verification.Reason) {
+		return false, fmt.Errorf("ghapi: GitHub could not check the signature of %s's newest commit for now: %s", repo, first.Verification.Reason)
+	}
 	return len(commits) == 1 && first.Message == firstCommit && first.Committer.Email == githubEmail && first.Verification.Verified, nil
 }
