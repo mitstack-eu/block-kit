@@ -1198,11 +1198,7 @@ var again = exec.Command(os.Args[0], "-test.run=TestB")
 
 func TestMain(m *testing.M) { os.Exit(kittest.RunRecordingEgress(m, []byte(manifest), nil)) }
 
-func call(host string) {
-	if resp, err := (&http.Client{Transport: kittest.EgressTransport()}).Get("https://" + host); err == nil {
-		_ = resp.Body.Close()
-	}
-}
+func call(host string) { _, _ = (&http.Client{Transport: kittest.EgressTransport()}).Get("https://" + host) }
 
 `+tests.String()+more)
 }
