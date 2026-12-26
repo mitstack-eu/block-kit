@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/claim"
+	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
 
 const (
@@ -153,6 +155,131 @@ func TestCouple_CreatesTheVSwitchOnTheLowestFreeVLANAndWaitsUntilTheServerIsRead
 	again, err := c.Couple(context.Background(), name, number)
 	if err != nil || again.ID != vs.ID || len(f.VSwitches()) != 3 {
 		t.Errorf("a second Couple gave vSwitch %d (%v) among %d, want the same %d among 3", again.ID, err, len(f.VSwitches()), vs.ID)
+	}
+}
+
+// vswitchCalls are the two ways the kit puts a server on its named vSwitch.
+var vswitchCalls = []struct {
+	name string
+	call func(context.Context, *robot.Client) error
+}{
+	{"Couple", func(ctx context.Context, c *robot.Client) error {
+		_, err := c.Couple(ctx, name, number)
+		return err
+	}},
+	{"the call that waits on nothing", func(ctx context.Context, c *robot.Client) error { return c.StartCouple(ctx, name, number) }},
+}
+
+// untilSettled repeats call as the platform does while it answers *robot.Settling, letting Robot settle in between.
+func untilSettled(f *robottest.Fake, call func() error) error {
+	var settling *robot.Settling
+	err := call()
+	for calls := 1; errors.As(err, &settling) && calls < maxStageCalls; calls++ {
+		f.Settle()
+		err = call()
+	}
+	return err
+}
+
+// standing are the vSwitches of the name under test that Robot has not cancelled, oldest first.
+func standing(f *robottest.Fake) []robot.VSwitch {
+	return slices.DeleteFunc(f.VSwitches(), func(v robot.VSwitch) bool { return v.Name != name || v.Cancelled })
+}
+
+func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t *testing.T) {
+	const network = 4711
+	for _, robotAnswers := range []struct {
+		name         string
+		refusesTaken bool
+	}{
+		{"Robot refuses a second vSwitch on one VLAN", true},
+		{"Robot accepts a second vSwitch on one VLAN", false},
+	} {
+		for _, way := range vswitchCalls {
+			t.Run(way.name+" where "+robotAnswers.name, func(t *testing.T) {
+				for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
+					f, second := newFake(t)
+					f.RefuseTakenVLAN = robotAnswers.refusesTaken
+					first := f.Client()
+					first.SetTransport(stop)
+					var secondErr error
+
+					stop.Between(
+						func() { _ = way.call(context.Background(), first) },
+						func() {
+							secondErr = untilSettled(f, func() error { return way.call(context.Background(), second) })
+						})
+
+					if secondErr != nil {
+						t.Fatalf("the second instance answered %v, want the server on its vSwitch", secondErr)
+					}
+					oldest := standing(f)[0]
+					f.CoupleVSwitch(oldest.ID, network)
+					if err := untilSettled(f, func() error { return way.call(context.Background(), second) }); err != nil {
+						t.Fatalf("the order sent again answered %v, want nil", err)
+					}
+					want := []robot.VSwitch{{ID: oldest.ID, Name: name, VLAN: oldest.VLAN, CloudNetworks: []int64{network},
+						Servers: []robot.VSwitchServer{{Number: number, Status: "ready"}}}}
+					if got := standing(f); !reflect.DeepEqual(got, want) {
+						t.Fatalf("the order sent again leaves the vSwitches %+v, want %+v", got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANetwork(t *testing.T) {
+	const network = 4711
+	for _, tc := range []struct {
+		name  string
+		use   func(f *robottest.Fake, oldest, younger int64)
+		class string
+		stand int
+	}{
+		{"the oldest carries the network and nothing uses the younger", func(f *robottest.Fake, oldest, _ int64) { f.CoupleVSwitch(oldest, network) }, "", 1},
+		{"the oldest carries no network yet", func(*robottest.Fake, int64, int64) {}, "", 2},
+		{"the younger holds a server", func(f *robottest.Fake, oldest, younger int64) {
+			f.CoupleVSwitch(oldest, network)
+			f.PutVSwitchServer(younger, number+1, "ready")
+		}, "ambiguous-vswitch", 2},
+		{"the younger carries a network", func(f *robottest.Fake, oldest, younger int64) {
+			f.CoupleVSwitch(oldest, network)
+			f.CoupleVSwitch(younger, network+1)
+		}, "ambiguous-vswitch", 2},
+	} {
+		for _, way := range vswitchCalls {
+			t.Run(tc.name+", by "+way.name, func(t *testing.T) {
+				f, c := newFake(t)
+				oldest, younger := f.AddVSwitch(name, robot.FirstVLAN, false), f.AddVSwitch(name, robot.FirstVLAN+1, false)
+				tc.use(f, oldest, younger)
+
+				err := untilSettled(f, func() error { return way.call(context.Background(), c) })
+
+				if got := refusedClass(err); got != tc.class || (tc.class == "" && err != nil) {
+					t.Errorf("the call answered class %q (%v), want class %q", got, err, tc.class)
+				}
+				if got := standing(f); len(got) != tc.stand || got[0].ID != oldest {
+					t.Errorf("the call leaves the vSwitches %+v, want %d with %d the oldest", got, tc.stand, oldest)
+				}
+				if w := f.Writes(); tc.class != "" && len(w) != 0 {
+					t.Errorf("the refused call wrote %v, want nothing", w)
+				}
+			})
+		}
+	}
+}
+
+func TestCouple_WaitsWhileRobotStillUpdatesTheVSwitchForAnotherCall(t *testing.T) {
+	f, c := newFake(t)
+	f.JoinReads = 3
+	id := f.AddVSwitch(name, robot.FirstVLAN, false)
+	f.PutVSwitchServer(id, number+1, "in process")
+
+	vs, err := c.Couple(context.Background(), name, number)
+
+	if err != nil || !slices.Contains(vs.Servers, robot.VSwitchServer{Number: number, Status: "ready"}) {
+		t.Errorf("Couple = %+v, %v, want the server ready once Robot took the change", vs, err)
 	}
 }
 
