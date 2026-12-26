@@ -1,83 +1,49 @@
 # Reporting a check on an app's commit
 
-This page is for a block author whose workflow checks an app's pull request from
-another repository than the app's. It covers the three GitHub actions that
-block-kit, this repository, holds for that: one gets a token to the app's
-repository, one opens a check on the commit, and one closes it with the result.
+This page is for a block author whose workflow checks an app's pull request but
+runs in another repository than the app's. GitHub gives such a job no access to
+the app's repository. Three actions in block-kit solve that, with no stored
+secret.
 
-A block is a building block that people add to their app on the platform. The
-app's subscription to a block is the record that it was added.
+A block first
+[offers the check to the app's CI pipeline](github.md#offering-a-check-to-an-apps-ci-pipeline).
+The picture shows what the job then does, read from the scripts in
+`scripts/check-actions`. The dispatcher is the part of the platform that starts
+the pipeline.
 
-## Why a workflow needs them
+```mermaid
+%%{init: {"themeVariables": {"fontSize": "14px"}}}%%
+sequenceDiagram
+    participant J as Your workflow's job
+    participant G as GitHub
+    participant D as Dispatcher
+    D->>G: start the app's pipeline
+    G->>J: run your workflow with the repository and commit
+    J->>G: repository-token asks who am I
+    G-->>J: identity token
+    J->>D: send the identity token
+    D-->>J: token to the app's repository, or 403
+    J->>G: open-check on the commit
+    G-->>J: the check's id
+    J->>G: read the app's code
+    J->>G: close-check with the result
+```
 
-A block can offer a check to an app's CI pipeline, as [Offering a check to an
-app's CI pipeline](helpers.md#offering-a-check-to-an-apps-ci-pipeline) explains.
-The pipeline may run in a repository of its own, and GitHub gives a job a token
-to the repository it runs in and to no other. So the job can neither read the
-app's private code nor show its result on the app's pull request.
+## Before you start
 
-The platform's CI dispatcher, the service that starts such a pipeline, hands out
-a token to the app's repository. With it the job can read the code and report a
-check. The job proves who it is with GitHub's identity token, so nobody stores a
-secret for it. The token stops working after an hour at most, so a job that runs
-longer cannot close its check.
+- Set `NeedsAppRepo` in the check your block offers. Without it, your workflow
+  is not told the app's repository and commit.
+- End the check's `Uses` in `@main`. The dispatcher answers 403 to a workflow
+  offered at a tag, a commit or another branch.
+- Expect 403 while the app's subscription to your block is being added or
+  updated. Run the job again once it is active.
+- Keep the job under an hour. The token then stops working, and the check can no
+  longer be closed.
 
-Your block asks for the app's repository and commit by setting `NeedsAppRepo` in
-the check it offers. Without it, the pipeline passes neither to your workflow.
+## The workflow
 
-The dispatcher gives a token only to a workflow that a block offers the app, and
-only while the app's subscription to that block is active. While the block is
-being added or updated, the dispatcher answers 403, and the job can run again
-once that is done.
-
-The `Uses` of the check your block offers has to end in `@main`. The dispatcher
-answers 403 every time to a workflow offered at a tag, a commit or another
-branch.
-
-## The three actions
-
-| Action | What it does | What it answers |
-|---|---|---|
-| `repository-token` | Asks GitHub for the job's identity token, and hands it to the dispatcher for a token to one repository | `token` |
-| `open-check` | Opens a check on a commit, which GitHub shows as running | `id`, the check's id |
-| `close-check` | Closes that check with a result, a title and a summary | Nothing |
-
-Every input is required.
-
-| Action | Input | What to pass |
-|---|---|---|
-| All three | `repository` | The app's repository, as `owner/name` |
-| `repository-token` | `dispatcher` | The dispatcher's base address with its path, such as `https://dispatch.example.com/ci`. The action adds `/repo-token` and posts there |
-| `repository-token` | `audience` | The name the dispatcher expects in the identity token as the service it is meant for. Whoever runs the dispatcher tells you both |
-| `repository-token` | `when-refused` | A sentence for the reader of the log on what to do when the dispatcher answers 403, its answer to a job that may not have the token now |
-| `open-check`, `close-check` | `token` | The first action's output |
-| `open-check` | `commit` | The pull request's newest commit, by its 40 characters |
-| `open-check` | `name` | The check's name, as the pull request lists it |
-| `close-check` | `check` | The second action's output |
-| `close-check` | `conclusion` | `${{ job.status }}`, which is `success`, `failure` or `cancelled` |
-| `close-check` | `title` | The title above the summary |
-| `close-check` | `report` | The file that holds the summary, which GitHub shows as Markdown. The action sends its first 60,000 characters, since GitHub takes 65,535 at most |
-
-When the report is empty, missing or unreadable, the summary is one line that
-gives the job's result and points at its log. Keep the report outside the app's
-checkout, since a symbolic link there could point its path at another file.
-
-An action whose call is refused or gets no answer fails its step, with an error
-that names the service and its status. It also fails, before it calls anyone,
-when `audience` is empty, or when `repository`, `dispatcher`, `commit` or `check`
-has another form than the table gives. The id in `check` is a number. The
-dispatcher's address has to start with `https://`, since the identity token
-travels to it.
-
-The first action masks both tokens before it uses them, so the runner replaces
-each with `***` in the log. No token sits on a command line, and none stays on
-the disk.
-
-## Calling them from a workflow
-
-This workflow fails a pull request while a file of the app holds the word FIXME.
-The pipeline that calls it passes `repo` and `headSha` as JSON strings, which
-`fromJSON` decodes, and `prTitle` and `baseRef`, which it does not use.
+This one fails a pull request while a file of the app holds the word FIXME. The
+pipeline passes `repo` and `headSha` as JSON strings.
 
 ```yaml
 on:
@@ -127,31 +93,48 @@ jobs:
           report: ${{ runner.temp }}/lint.txt
 ```
 
-- **The release.** `v1.2.3` stands for a block-kit release, listed at
-  https://github.com/mitstack-eu/block-kit/tags.
-- **The dispatcher.** Ask whoever runs it for its audience, and write that in
-  place of `the-audience-you-were-told`. Ask also which variable holds its
-  address, and write that name in place of `DISPATCHER`. GitHub reads `vars` from
-  the repository whose pipeline calls your workflow, so a variable you set in
-  your own repository is not found.
-- **The permission.** Without `id-token: write` GitHub offers the job no identity
-  token. The job that calls your workflow has to grant it too, which the block
-  that writes the app's pipeline takes care of.
-- **The app's code.** Read it, and do not run it. A program from a pull request
-  could ask for the same token as the job.
-- **Links in the app's code.** `git grep` with `HEAD` reads the commit and not
-  the files that were checked out. A pull request can hold a symbolic link to a
-  file of the runner, and a tool that follows it could copy a secret into the
-  report.
-- **The last step.** It carries `always()`, so the runner closes the check after
-  a failed or cancelled run too. Without it, the check stays open on the pull
-  request. The second half of the condition skips the step when no check was
-  opened.
+When you adapt it:
 
-## Where the code is
+1. Replace `v1.2.3` with a
+   [block-kit release](https://github.com/mitstack-eu/block-kit/tags).
+2. Ask whoever runs the dispatcher for its audience and for the name of the
+   variable that holds its address. GitHub reads that variable from the
+   repository whose pipeline calls your workflow, not from yours.
+3. Keep `id-token: write`, without which GitHub gives no identity token. The
+   calling job needs it too, and the block that writes the app's pipeline grants
+   it.
+4. Never run the app's code. A program from a pull request could ask for the
+   same token as the job.
+5. Read the commit, as `git grep` with `HEAD` does, and not the checked-out
+   files. A pull request can hold a symbolic link to a file of the runner, and
+   following it could copy a secret into the report.
+6. Write the report outside the app's checkout, where such a link could point
+   its path at another file.
+7. Keep `always()` on the last step. Without it, a failed or cancelled run
+   leaves the check open on the pull request.
 
-All of it is in `scripts/check-actions`. Each action has a folder of its name
-with its `action.yml`, which runs the script beside that folder:
-`repository-token.sh`, `open-check.sh` or `close-check.sh`. They share `lib.sh`,
-and `actions_test.go` runs each action's own command against a stand-in for
-`curl`.
+## Inputs
+
+Every input is required.
+
+| Action | Input | What to pass |
+|---|---|---|
+| All three | `repository` | The app's repository, as `owner/name` |
+| `repository-token` | `dispatcher` | The dispatcher's `https://` address with its path, such as `https://dispatch.example.com/ci`. The action adds `/repo-token` |
+| `repository-token` | `audience` | The service name the dispatcher expects in the identity token |
+| `repository-token` | `when-refused` | What the log should tell a reader to do after a 403 |
+| `open-check`, `close-check` | `token` | The output `token` of `repository-token` |
+| `open-check` | `commit` | The pull request's newest commit, all 40 characters |
+| `open-check` | `name` | The check's name on the pull request |
+| `close-check` | `check` | The output `id` of `open-check`, a number |
+| `close-check` | `conclusion` | `${{ job.status }}`, which is `success`, `failure` or `cancelled` |
+| `close-check` | `title` | The title above the summary |
+| `close-check` | `report` | The file with the summary, in Markdown. Only its first 60,000 characters are sent |
+
+When the report is empty, missing or unreadable, the summary is one line with
+the result and a pointer to the log.
+
+An action fails its step when a call is refused or gets no answer, and names the
+service and its status. It fails before any call when `audience` is empty or
+another value has the wrong form. Both tokens are masked in the log, and neither
+is put on a command line or left on the disk.
