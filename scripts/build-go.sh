@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# build-go.sh builds, vets, lints and tests every Go module of a repository, and fails the run when their
-# joined statement coverage is below the floor.
+# build-go.sh builds, vets, lints and tests every Go module of a repository, and holds their joined statement
+# coverage to a floor.
 #
 # Usage: build-go.sh <repository> <coverage floor in percent> <out dir>
 #
@@ -9,19 +9,19 @@
 #   SHARD          the run this one is, from 1 to SHARDS: it tests its share of each module's test names, sorted
 #                  and dealt out in turn, and leaves the floor to join-coverage.sh; only the first builds, vets
 #                  and lints
-#   GITHUB_OUTPUT  when set, the joined coverage is appended to it as coverage=<percent>, whether or not it
-#                  meets the floor
+#   GITHUB_OUTPUT  when set and SHARDS is 1, the joined coverage is appended to it as coverage=<percent>,
+#                  whether or not it meets the floor
 #
-#   exit 0  every module built, vetted, linted and tested, and coverage meets the floor
+#   exit 0  every step this run takes passed and, when SHARDS is 1, coverage meets the floor
 #   exit 1  a step failed, each named, or coverage is below the floor
 #   exit 2  the arguments, SHARD or SHARDS are wrong
 #
 # A module under a testdata or vendor directory is left out, and so is one holding no package, such as a
 # module that only pins tools. Each module's coverage profile is written to <out>/coverage-<n>.out, and a
-# shard holding none of a module's tests still writes one, of every statement uncovered. A shard also writes
+# shard holding none of a module's tests still writes one, listing every statement. A shard also writes
 # <out>/reaches-<SHARD>.json, the spec.reaches entries its tests left unreached in each package that calls
-# kittest.RunRecordingEgress, for join-reaches.sh to judge, and fails a module that calls it with a kit
-# writing no such report.
+# kittest.RunRecordingEgress, for join-reaches.sh to judge, and fails a module that calls it from a kit too
+# old to report them.
 #
 # Why this exists. A repository with several modules is gated whole, with the kit's golangci-lint
 # configuration rather than any the repository carries.
@@ -29,6 +29,10 @@ set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
+
+readonly KITTEST=github.com/mitstack-eu/block-kit/verify/kittest
+# A kit whose kittest reads this setting writes the reports.
+readonly REPORT_SETTING=KITTEST_REACHES_REPORT_DIR
 
 step() {
   local module="$1" what="$2"
@@ -39,26 +43,30 @@ step() {
   fi
 }
 
-# egress_recording_files prints each Go file of the module at <dir> that calls RunRecordingEgress, of those the
-# build takes in.
-egress_recording_files() {
-  local dir="$1" files
+# callers_unable_to_report prints each file that names RunRecordingEgress among those the module's test binaries
+# are built from, helpers of another module included, when the kit they are built with writes no report.
+callers_unable_to_report() {
+  local dir="$1" files kit=() others=()
   shift
   # shellcheck disable=SC2016 # go list expands its own variables
-  files=$(go -C "$dir" list -e "$@" -f '{{$dir := .Dir}}{{range .GoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}' ./...) || return 1
-  # The pattern takes any import name, and leaves out a comment and the function's own declaration.
-  grep . <<<"$files" | xargs -r -d '\n' grep -lE '^[^/]*[[:alnum:]_]\.RunRecordingEgress\b' || true
+  files=$(go -C "$dir" list -deps -test "$@" -f '{{if not .Standard}}{{$p := .}}{{range .GoFiles}}{{$p.ImportPath}}{{"\t"}}{{$p.Dir}}/{{.}}{{"\n"}}{{end}}{{end}}' ./...) || return 1
+  mapfile -t kit < <(awk -F '\t' -v kit="$KITTEST" '$1 == kit { print $2 }' <<<"$files")
+  [ "${#kit[@]}" -gt 0 ] || return 0
+  ! grep -q "$REPORT_SETTING" "${kit[@]}" || return 0
+  # Go generates the main file of each package whose import path ends in .test, so it is no file to search.
+  mapfile -t others < <(awk -F '\t' -v kit="$KITTEST" '$1 != kit && $1 !~ /\.test$/ { print $2 }' <<<"$files" | LC_ALL=C sort -u)
+  grep -l RunRecordingEgress "${others[@]}" < /dev/null || [ "$?" -eq 1 ]
 }
 
-# require_reports fails a module whose tests passed and wrote no report although it calls RunRecordingEgress,
-# since nothing would then judge an entry no shard reached.
+# require_reports fails a module whose tests passed and wrote no report because its kit cannot write one, since
+# nothing would then judge an entry no shard reached.
 require_reports() {
   local module="$1" dir="$2" reports="$3" callers
   shift 3
   [ -z "$(find "$reports" -name '*.json' -print -quit)" ] || return 0
-  callers=$(egress_recording_files "$dir" "$@") || { echo "FAIL: $module: go list failed"; return 1; }
+  callers=$(callers_unable_to_report "$dir" "$@") || { echo "FAIL: $module: the files its tests are built from could not be read"; return 1; }
   [ -n "$callers" ] || return 0
-  echo "FAIL: $module: these files call kittest.RunRecordingEgress, and the tests wrote no report of the spec.reaches entries they reached; raise block-kit in go.mod to the release the workflow's uses: line names:"
+  echo "FAIL: $module: these files call kittest.RunRecordingEgress from a block-kit release too old to report the spec.reaches entries a shard reached; raise block-kit in the module's go.mod to the release the workflow's uses: line names:"
   printf '%s\n' "$callers"
   return 1
 }
@@ -124,7 +132,7 @@ main() {
         run=(-run "^($(paste -sd '|' - <<<"$share"))\$")
       fi
       mkdir -p "$reaches/$n" || exit 1
-      reporting=(env "KITTEST_REACHES_REPORT_DIR=$reaches/$n")
+      reporting=(env "$REPORT_SETTING=$reaches/$n")
     fi
     if ! step "$module" "go test" "${reporting[@]}" go -C "$dir" "${test[@]}" "${run[@]}" -coverprofile="$out/coverage-$n.out" ./...; then
       status=1

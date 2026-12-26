@@ -292,7 +292,8 @@ together:
 - An entry that no shard reached fails the job, with the line a run on one
   runner prints.
 - A shard that handed over no report of a package another shard reported fails
-  the job, named by its number.
+  the job, named by its number. A test that panics or runs into its timeout
+  ends the run before the report, so its shard is named here too.
 - When a shard's test failed, or `-skip` or `-short` left tests out, the job
   says so and judges none of that package's entries. A run on one runner
   leaves them unjudged too.
@@ -304,7 +305,9 @@ writes the report, and your `uses:` line picks the workflow that joins the
 reports. Name the same block-kit release in both. When the release in `go.mod`
 is too old to write a report, each shard fails and says to raise it. When the
 release in `uses:` is too old to join them, no unreached entry is judged and
-nothing in the run says so.
+nothing in the run says so. The pull request that raises the kit in your
+repository changes only the `go.mod` at its root, so raise the kit yourself in
+the `go.mod` of any other module whose tests call `RunRecordingEgress`.
 
 ## Building a frontend your Go code embeds
 

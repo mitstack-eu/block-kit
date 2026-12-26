@@ -17,8 +17,7 @@ type reachesReport struct {
 	Package string `json:"package"`
 	// Unreached holds the line that fails the build for each entry, should every other shard leave it unreached too.
 	Unreached []string `json:"unreached"`
-	// Unjudged says why this run cannot tell an entry no test needs from one whose test did not get to its call.
-	Unjudged string `json:"unjudged,omitempty"`
+	Unjudged  string   `json:"unjudged,omitempty"`
 }
 
 // takeReachesReportFolder clears the setting, so a test that starts its own test binary again gets no second report.
