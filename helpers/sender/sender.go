@@ -106,7 +106,7 @@ type ReleaseNamer interface {
 
 // Run serves the jobs of the copy's release through h until ctx ends, and returns nil at once when the copy has no enrolment.
 func Run(ctx context.Context, h http.Handler, cfg Config) error {
-	return run(ctx, ctx, h, cfg, &inFlight{})
+	return run(ctx, ctx, h, cfg, newInFlight())
 }
 
 func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config, held *inFlight) error {
@@ -213,6 +213,7 @@ func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) err
 	slots := make(chan struct{}, MaxJobs)
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
+	defer close(c.held.asked)
 	backOff := backOff{clock: c.cfg.Clock}
 	for {
 		select {
@@ -226,6 +227,9 @@ func (c *copyClient) fetchLoop(ctx, jobsCtx context.Context, h http.Handler) err
 		asked := c.cfg.Clock.Now()
 		j, err := c.fetch(ctx, jobsCtx)
 		switch {
+		case j != nil && jobsCtx.Err() != nil:
+			c.cfg.Logf("sender: fetch: job %s arrived as this copy ended its jobs, so it is not started here and its claim lapses", j.Job)
+			return nil
 		case j != nil:
 		case ctx.Err() != nil:
 			if cut := (cutOff{}); errors.As(err, &cut) {

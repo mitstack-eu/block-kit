@@ -2,7 +2,6 @@ package sender
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,11 +34,14 @@ type job struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-// inFlight holds the ids of the jobs a copy fetched and has not finished, so a stop that ends them can name them.
+// inFlight holds the ids of the jobs a copy started and has not finished, so a stop that ends them can name them; asked closes once the copy asks for no more and has logged a job that arrived too late to start.
 type inFlight struct {
-	mu  sync.Mutex
-	ids []string
+	asked chan struct{}
+	mu    sync.Mutex
+	ids   []string
 }
+
+func newInFlight() *inFlight { return &inFlight{asked: make(chan struct{})} }
 
 func (f *inFlight) add(id string) {
 	f.mu.Lock()
@@ -55,10 +57,14 @@ func (f *inFlight) remove(id string) {
 	}
 }
 
-func (f *inFlight) String() string {
+// named answers the ids after a colon, to end an error with, and nothing when no job runs.
+func (f *inFlight) named() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return cmp.Or(strings.Join(f.ids, ", "), "none whose id is known")
+	if len(f.ids) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(f.ids, ", ")
 }
 
 // running is a job this copy serves; any message the platform accepts about it renews its claim, and renewed is when the last of those was sent, since only the platform knows when it took one.

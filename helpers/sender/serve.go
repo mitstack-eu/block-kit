@@ -28,7 +28,7 @@ func Serve(ctx context.Context, s Serving) error {
 	defer endJobs()
 	fetching, endFetching := context.WithCancel(ctx)
 	defer endFetching()
-	held := &inFlight{}
+	held := newInFlight()
 	fetched := startSender(fetching, jobs, s.Server.Handler, cfg, held)
 	served := make(chan error, 1)
 	go func() { served <- s.Server.Serve(s.Listener) }()
@@ -45,7 +45,12 @@ func Serve(ctx context.Context, s Serving) error {
 	if err := s.Server.Shutdown(limit); err != nil {
 		failed = errors.Join(failed, fmt.Errorf("sender: the calls in flight did not answer within %s of the stop: %w", s.StopLimit, err))
 	}
-	return errors.Join(failed, s.awaitFetched(limit, fetched, held))
+	late := s.awaitFetched(limit, fetched, held)
+	if late != nil {
+		endJobs()
+		held.awaitLogged(fetched)
+	}
+	return errors.Join(failed, late)
 }
 
 // check refuses a Serving that cannot serve, and returns its Config with the release Release or Server.Handler names.
@@ -95,6 +100,18 @@ func (s Serving) awaitFetched(limit context.Context, fetched <-chan struct{}, he
 	case <-fetched:
 		return nil
 	default:
-		return fmt.Errorf("sender: the jobs this copy fetched did not deliver their results within %s of the stop: %s", s.StopLimit, held)
+		return fmt.Errorf("sender: the jobs this copy fetched did not deliver their results within %s of the stop%s", s.StopLimit, held.named())
+	}
+}
+
+// loggedWithin bounds the wait for a cut-off job's log line, which needs no call, so a client that ignores its context cannot hold the stop.
+const loggedWithin = time.Second
+
+// awaitLogged waits for the line that names a job still arriving as the jobs end, since the process may exit once Serve returns.
+func (f *inFlight) awaitLogged(fetched <-chan struct{}) {
+	select {
+	case <-f.asked:
+	case <-fetched:
+	case <-time.After(loggedWithin):
 	}
 }
