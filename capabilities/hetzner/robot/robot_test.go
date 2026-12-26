@@ -196,12 +196,12 @@ func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t 
 					first := f.Client()
 					first.SetTransport(stop)
 					order := func() error { return way.call(context.Background(), second) }
-					var secondErr error
+					var firstErr, secondErr error
 
-					stop.Between(func() { _ = way.call(context.Background(), first) }, func() { secondErr = untilSettled(f, order) })
+					stop.Between(func() { firstErr = way.call(context.Background(), first) }, func() { secondErr = untilSettled(f, order) })
 
-					if secondErr != nil {
-						t.Fatalf("the second instance answered %v, want the server on its vSwitch", secondErr)
+					if robot.ErrorCode(firstErr) != "" || secondErr != nil {
+						t.Fatalf("the instances answered %v and %v, want no refusal of Robot's and the server on its vSwitch", firstErr, secondErr)
 					}
 					oldest := standing(f)[0]
 					f.CoupleVSwitch(oldest.ID, network)
@@ -237,6 +237,10 @@ func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANe
 			f.CoupleVSwitch(oldest, network)
 			f.CoupleVSwitch(younger, network+1)
 		}, "ambiguous-vswitch", 2},
+		{"the younger holds a booked subnet", func(f *robottest.Fake, oldest, younger int64) {
+			f.CoupleVSwitch(oldest, network)
+			f.BookVSwitchSubnet(younger, "203.0.113.64")
+		}, "ambiguous-vswitch", 2},
 	} {
 		for _, way := range vswitchCalls {
 			t.Run(tc.name+", by "+way.name, func(t *testing.T) {
@@ -257,6 +261,41 @@ func TestCouple_CancelsASecondVSwitchOnlyWhenNothingUsesItAndTheOldestCarriesANe
 				}
 			})
 		}
+	}
+}
+
+// onceRead is a transport that runs then after the first answer to a read of path.
+type onceRead struct {
+	path string
+	then func()
+}
+
+func (o *onceRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := http.DefaultTransport.RoundTrip(r)
+	if r.URL.Path == o.path && o.then != nil {
+		o.then()
+		o.then = nil
+	}
+	return answer, err
+}
+
+func TestCouple_JudgesTheYoungerVSwitchAgainRightBeforeItCancelsIt(t *testing.T) {
+	for _, way := range vswitchCalls {
+		t.Run(way.name, func(t *testing.T) {
+			f, c := newFake(t)
+			oldest, taken, gone := f.AddVSwitch(name, robot.FirstVLAN, false), f.AddVSwitch(name, robot.FirstVLAN+1, false), f.AddVSwitch(name, robot.FirstVLAN+2, false)
+			f.CoupleVSwitch(oldest, 4711)
+			c.SetTransport(&onceRead{path: fmt.Sprintf("/vswitch/%d", taken), then: func() {
+				f.PutVSwitchServer(taken, number+1, "ready")
+				f.ForgetVSwitch(gone)
+			}})
+
+			err := untilSettled(f, func() error { return way.call(context.Background(), c) })
+
+			if got := standing(f); refusedClass(err) != "ambiguous-vswitch" || len(got) != 2 {
+				t.Errorf("the call answered %v and left %+v, want it to refuse and leave the vSwitch another server joined meanwhile", err, got)
+			}
+		})
 	}
 }
 
@@ -310,6 +349,10 @@ func TestUncouple_TakesTheServerOffOnceAndAnswersSettlingWithoutAPollUntilRobotN
 	}
 	if got := f.VSwitches()[0]; !got.Cancelled || len(got.Servers) != 0 {
 		t.Errorf("the vSwitch reads %+v, want it cancelled with no server", got)
+	}
+	f.ForgetVSwitch(vs.ID)
+	if err := c.CancelVSwitch(ctx, vs.ID); err != nil {
+		t.Errorf("CancelVSwitch of one Robot no longer holds = %v, want it read as done", err)
 	}
 }
 

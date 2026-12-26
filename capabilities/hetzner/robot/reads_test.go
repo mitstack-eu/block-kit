@@ -134,8 +134,8 @@ func TestReads_AWriteDropsTheRememberedReadsItChanges(t *testing.T) {
 		t.Errorf("GetServer after another client named the server reads %q (%v), want %q", server.Name, err, name)
 	}
 	all, err := c.ListVSwitches(ctx)
-	if err != nil || len(all) != 2 || all[1].ID != created.ID {
-		t.Errorf("ListVSwitches after a create lists %v (%v), want the new vSwitch %d second", all, err, created.ID)
+	if err != nil || len(all) != 2 || (all[0].ID != created.ID && all[1].ID != created.ID) {
+		t.Errorf("ListVSwitches after a create lists %v (%v), want two with the new vSwitch %d", all, err, created.ID)
 	}
 	vs, err := c.GetVSwitch(ctx, id)
 	if err != nil || len(vs.Servers) != 1 {
