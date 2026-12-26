@@ -1,6 +1,6 @@
 package landing_test
 
-// Two instances given one order at once, or one taking over where the other stopped, leave what one undisturbed instance leaves.
+// Two instances given one order at once, or one taking over where the other stopped, leave what one undisturbed instance leaves, bar at most one spare pull request.
 
 import (
 	"context"
@@ -98,13 +98,9 @@ func (o overlapping) leftByOneAlone(t *testing.T) ending {
 // allows one pull request more than an undisturbed instance leaves, which is closed or, where GitHub opens a second one, merges with no change in it.
 func (o overlapping) allows(got, undisturbed ending) bool {
 	extra := got.merged - undisturbed.merged
-	if extra != 0 && !o.secondOpens {
-		return false
-	}
-	got.merged = undisturbed.merged
 	spare := extra + got.closed
-	got.closed = 0
-	return got == undisturbed && extra >= 0 && spare <= 1
+	got.merged, got.closed = undisturbed.merged, 0
+	return got == undisturbed && spare <= 1 && (extra == 0 || extra == 1 && o.secondOpens)
 }
 
 // instanceOf reaches f at an address of its own, since the kit paces writes and remembers uploads by address for the whole process.

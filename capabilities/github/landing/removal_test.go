@@ -84,11 +84,7 @@ func TestUnsubscribe_UnderARequiredCheckReachesMainOnlyThroughItsPullRequest(t *
 
 // The platform reads the trailer to start no build for the merge and to still check the teardown's own pull request.
 func TestUnsubscribe_TheRemovalCommitAndItsSquashCarryTheSubscriptionTrailer(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
-	f.RequireCheck("managed-ci")
-	_, err := remove(client(f), rec)
-	waiting(t, err, "managed-ci")
+	f, rec := waitingRemoval(t)
 	head := f.Message("mitstack/" + subscription + "/remove")
 	f.ReportCheck("managed-ci", "success")
 
@@ -187,11 +183,7 @@ func TestUnsubscribe_AnswersAnUnreadableRepositoryUnknownWithNoWrite(t *testing.
 }
 
 func TestUnsubscribe_RebuildsItsRemovalOntoMainWhenTheAppChangesAFileWhileItWaits(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
-	f.RequireCheck("managed-ci")
-	_, err := remove(client(f), rec)
-	waiting(t, err, "managed-ci")
+	f, rec := waitingRemoval(t)
 
 	f.Edit("index.html", "<h1>my weather</h1>\n")
 	f.ReportCheck("managed-ci", "success")
@@ -229,14 +221,10 @@ func TestUnsubscribe_WaitsWhileGitHubRefusesTheMerge(t *testing.T) {
 }
 
 func TestUnsubscribe_OpensTheRemovalAgainWhenSomeoneClosedIt(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
-	f.RequireCheck("managed-ci")
-	_, err := remove(client(f), rec)
-	waiting(t, err, "managed-ci")
+	f, rec := waitingRemoval(t)
 	f.ClosePull(1)
 
-	_, err = remove(client(f), rec)
+	_, err := remove(client(f), rec)
 	waiting(t, err, "("+f.PullURL(2)+")")
 	if strings.Contains(err.Error(), f.PullURL(1)+")") {
 		t.Errorf("Remove waits on %q, want the closed pull request %s left unnamed", err, f.PullURL(1))
@@ -522,18 +510,21 @@ func TestUnsubscribeAndObserver_NameThePullRequestUnderTheHostGitHubServesItsPag
 }
 
 func TestObserver_ReadsNoRemovingWhenNoReviewHoldsTheRemovalBack(t *testing.T) {
+	reviewHeld := func(t *testing.T) (*landingtest.Fake, landing.Record) { return reviewHeldRemoval(t, 1) }
 	for _, tc := range []struct {
 		name    string
+		waiting func(t *testing.T) (*landingtest.Fake, landing.Record)
 		arrange func(f *landingtest.Fake)
 	}{
-		{"the required review was given", func(f *landingtest.Fake) { f.Review(1, "ana", "APPROVED") }},
-		{"a reviewer approved, then another only commented", func(f *landingtest.Fake) {
+		{"main requires no review", waitingRemoval, func(f *landingtest.Fake) { f.ReportCheck("managed-ci", "success") }},
+		{"the required review was given", reviewHeld, func(f *landingtest.Fake) { f.Review(1, "ana", "APPROVED") }},
+		{"a reviewer approved, then another only commented", reviewHeld, func(f *landingtest.Fake) {
 			f.Review(1, "ana", "APPROVED")
 			f.Review(1, "bo", "COMMENTED")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, rec := reviewHeldRemoval(t, 1)
+			f, rec := tc.waiting(t)
 			tc.arrange(f)
 
 			obs := observeRemoval(t, f, rec, true)
@@ -543,16 +534,6 @@ func TestObserver_ReadsNoRemovingWhenNoReviewHoldsTheRemovalBack(t *testing.T) {
 			}
 		})
 	}
-	t.Run("main requires no review", func(t *testing.T) {
-		f, rec := waitingRemoval(t)
-		f.ReportCheck("managed-ci", "success")
-
-		obs := observeRemoval(t, f, rec, true)
-
-		if obs.State != contract.Present || obs.Removing != nil {
-			t.Errorf("observe with no review required = %s with removing %+v (%s), want present with no removing", obs.State, obs.Removing, obs.StatusDetail)
-		}
-	})
 }
 
 func TestObserver_ReadsUnknownNamingTheReviewReadThatFailed(t *testing.T) {
