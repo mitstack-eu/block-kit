@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -173,6 +174,79 @@ func serveOneCall(t *testing.T, conn net.Conn, provider http.RoundTripper) {
 		return
 	}
 	_ = resp.Write(conn)
+}
+
+func TestStopAtEachCall_LetsEachRunHaveASynctestBubbleOfItsOwn(t *testing.T) {
+	provider := &callRecorder{}
+	for stop := range kittest.StopAtEachCall(provider) {
+		provider.carriedOut = nil
+		synctest.Test(t, func(t *testing.T) {
+			stop.Between(func() {
+				time.Sleep(time.Second)
+				callEach(t, stop, "create")
+			}, func() { callEach(t, provider, "SECOND") })
+		})
+		if !slices.Contains(provider.carriedOut, "SECOND") {
+			t.Errorf("%s: the provider carried out %q, want the second instance's call among them", stop, provider.carriedOut)
+		}
+	}
+}
+
+// oneAtATime is a provider that carries out no call while an earlier answer is not read to its end.
+type oneAtATime struct{ busy chan struct{} }
+
+func (p oneAtATime) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.busy <- struct{}{}
+	near, far := io.Pipe()
+	go func() {
+		defer func() { <-p.busy }()
+		_, err := io.WriteString(far, r.URL.Path[1:])
+		_ = far.CloseWithError(err)
+	}()
+	return &http.Response{StatusCode: http.StatusOK, Body: near, Request: r}, nil
+}
+
+func TestStopAtEachCall_LeavesAProviderThatAnswersOneCallAtATimeFreeForTheSecondInstance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := oneAtATime{busy: make(chan struct{}, 1)}
+		for stop := range kittest.StopAtEachCall(provider) {
+			var second []string
+
+			stop.Between(func() { callEach(t, stop, "create") }, func() { second = callEach(t, provider, "SECOND") })
+
+			if len(second) != 0 {
+				t.Errorf("%s: the second instance's calls %q failed, want each answered", stop, second)
+			}
+		}
+	})
+}
+
+// breaksOff is a provider whose every answer breaks off after its first bytes.
+type breaksOff struct{}
+
+func (breaksOff) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader("cre"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
+}
+
+func TestStopAtEachCall_HandsAnAnswerThatBrokeOffToTheFirstInstanceAsItCame(t *testing.T) {
+	for stop := range kittest.StopAtEachCall(breaksOff{}) {
+		var got []byte
+		var broke error
+
+		stop.Between(func() {
+			resp, err := (&http.Client{Transport: stop}).Get("https://provider.example/create")
+			if err != nil {
+				return // The instance was cut off.
+			}
+			got, broke = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+		}, func() {})
+
+		if !stop.CutOff() && (string(got) != "cre" || !errors.Is(broke, io.ErrUnexpectedEOF)) {
+			t.Errorf("%s: the answer read %q, %v, want its first bytes and then the break", stop, got, broke)
+		}
+	}
 }
 
 func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
