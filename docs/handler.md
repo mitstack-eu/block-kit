@@ -773,11 +773,19 @@ answer and sends nothing. By the time the engine reads an answer, its time may
 already have passed, and the time then says only that the answer may already
 have changed.
 
-The engine does not read `lookAgainAt`. It asks again on the schedule it keeps
-for every pending answer, which [What brings a parked job
+The engine acts on a time that is still ahead when it reads the answer. It asks
+again once that time comes, or after an hour when the time is further off. Until
+then it does not count the wait against the settle budget. On a `validate` that
+also asks for a re-drive, it does not send the `subscribe` again before that
+time either.
+
+So name a time only when the wait has a fixed end that you know. A wait that
+names now plus 30 seconds in every answer always has its time ahead, so it never
+fails when the settle budget runs out, and a repair its `validate` asks for is
+never sent. To look again soon, name no time. The engine then asks on the
+schedule it keeps for every pending answer, which [What brings a parked job
 forward](https://github.com/mitstack-eu/mitstack/blob/main/docs/reference/operator-settle-and-recovery.md#what-brings-a-parked-job-forward)
-in the platform repository sets out. The field is advice on when to ask again,
-so an answer is valid with or without it.
+in the platform repository sets out.
 
 One wait answers a call, unless your code joins several. Which wait that is
 depends on the call:
