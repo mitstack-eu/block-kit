@@ -1190,21 +1190,11 @@ import (
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
 
-const manifest = `+"`"+`apiVersion: mitstack/v1beta
-type: block
-metadata:
-  id: example
-  name: Example
-spec:
-  version: 1.0.0
-  resources: [example.thing]
-  lifecycle:
-    endpoint: https://example.com/hook
-    operations: [subscribe, unsubscribe]
-    contract: kit/v1
-  reaches: [`+strings.Join(entries, ", ")+"]\n`"+`
+const manifest = `+"`"+`{apiVersion: mitstack/v1beta, type: block, metadata: {id: example, name: Example}, spec: {
+  version: 1.0.0, resources: [example.thing], reaches: [`+strings.Join(entries, ", ")+`],
+  lifecycle: {endpoint: "https://example.com/hook", operations: [subscribe, unsubscribe], contract: kit/v1}}}`+"`"+`
 
-var self = exec.Command(os.Args[0], "-test.run=TestFailsWhenAsked")
+var again = exec.Command(os.Args[0], "-test.run=TestB")
 
 func TestMain(m *testing.M) { os.Exit(kittest.RunRecordingEgress(m, []byte(manifest), nil)) }
 
@@ -1225,14 +1215,7 @@ func requiringKit(t *testing.T, dir, module, kit string) []change {
 	return []change{writes(dir+"go.mod", requirements), writes(dir+"go.sum", readFile(t, example+"go.sum"))}
 }
 
-func thisKit(t *testing.T) string {
-	t.Helper()
-	kit, err := filepath.Abs("..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return kit
-}
+var thisKit, _ = filepath.Abs("..")
 
 // runShards runs build-go.sh once per shard, each into the folder its artifact is downloaded to, and returns that folder's parent and what every shard printed.
 func (g *gateRun) runShards(wantExits []int, env ...string) (shards, text string) {
@@ -1256,15 +1239,11 @@ func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
 	const a, b, stale = "a.example.com", "b.example.com", "stale.example.com"
 	oneEach := map[string]string{"TestA": a, "TestB": b}
 	cases := []struct {
-		name       string
-		packages   []change
-		env        []string
-		shards     []int
-		lost       string
-		exit       int
-		naming     []string
-		stayingOff string
-		shardNames string
+		name, lost, stayingOff, shardNames string
+		packages                           []change
+		env, naming                        []string
+		shards                             []int
+		exit                               int
 	}{
 		{name: "entries each reached by another shard pass, a shard holding no test included",
 			packages: []change{reachingPackage("", []string{a, b}, oneEach, "")}, shards: []int{0, 0, 0}, exit: 0, naming: []string{"example.com/m"}},
@@ -1273,7 +1252,7 @@ func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
 		{name: "a package's entry stays unreached when only another package calls the host",
 			packages: []change{reachingPackage("", []string{a}, map[string]string{"TestA": a}, ""), reachingPackage("sub/", []string{a, b}, map[string]string{"TestB": b}, "")}, shards: []int{0, 0}, exit: 1, naming: []string{"example.com/m/sub", unreachedLine(a)}, stayingOff: unreachedLine(b)},
 		{name: "a module's entry stays unreached when only another module of the same path calls the host",
-			packages: append(append(goModule("nested/", "example.com/m"), requiringKit(t, "nested/", "example.com/m", thisKit(t))...), reachingPackage("", []string{a}, map[string]string{"TestA": a}, ""), reachingPackage("nested/", []string{a, b}, map[string]string{"TestB": b}, "")), shards: []int{0, 0}, exit: 1, naming: []string{unreachedLine(a)}},
+			packages: append(append(goModule("nested/", "example.com/m"), requiringKit(t, "nested/", "example.com/m", thisKit)...), reachingPackage("", []string{a}, map[string]string{"TestA": a}, ""), reachingPackage("nested/", []string{a, b}, map[string]string{"TestB": b}, "")), shards: []int{0, 0}, exit: 1, naming: []string{unreachedLine(a)}},
 		{name: "a host no entry lists fails the shard that called it",
 			packages: []change{reachingPackage("", []string{a}, map[string]string{"TestA": a, "TestB": b}, "")}, shards: []int{0, 1}, shardNames: "the tests called " + b + ":443, which no spec.reaches entry admits", exit: 0},
 		{name: "a shard whose test failed leaves the entries unjudged, as one runner does, and is named",
@@ -1282,15 +1261,9 @@ func TestJoinReaches_FailsOnEachEntryNoShardsTestsReached(t *testing.T) {
 			packages: []change{reachingPackage("", []string{a, b, stale}, oneEach, "")}, env: []string{"GOFLAGS=-short"}, shards: []int{0, 0}, exit: 0, naming: []string{"not judged", "-short"}},
 		{name: "a test that starts its own binary again, and fails there, leaves its package judged",
 			packages: []change{reachingPackage("", []string{a, stale}, map[string]string{"TestA": a}, `func TestB(t *testing.T) {
-	self.Env = append(os.Environ(), "FAIL_WHEN_ASKED=1")
-	if self.Run() == nil {
-		t.Fatal("the test binary started again passed; want it failed")
-	}
-}
-
-func TestFailsWhenAsked(t *testing.T) {
-	if os.Getenv("FAIL_WHEN_ASKED") != "" {
-		t.Fatal("failed as asked")
+	again.Env = append(os.Environ(), "STARTED_AGAIN=1")
+	if os.Getenv("STARTED_AGAIN") != "" || again.Run() == nil {
+		t.Fatal("the binary started again fails, and the one that started it wants that")
 	}
 }
 `)}, shards: []int{0, 0}, exit: 1, naming: []string{unreachedLine(stale)}},
@@ -1302,15 +1275,13 @@ func TestFailsWhenAsked(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit(t)), c.packages...)...)
+			g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit), c.packages...)...)
 			shards, printed := g.runShards(c.shards, c.env...)
 			if !strings.Contains(printed, c.shardNames) {
 				t.Errorf("no shard's output names %q:\n%s", c.shardNames, printed)
 			}
-			if c.lost != "" {
-				if err := os.RemoveAll(filepath.Join(shards, "ci-go-coverage-"+c.lost)); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.RemoveAll(filepath.Join(shards, "ci-go-coverage-"+c.lost)); err != nil {
+				t.Fatal(err)
 			}
 
 			text, exit := g.run([]string{"SHARDS=" + strconv.Itoa(len(c.shards))}, "join-reaches.sh", shards)
@@ -1350,7 +1321,7 @@ func TestJoinReaches_FailsWhenItCannotReadWhatTheShardsReached(t *testing.T) {
 }
 
 func TestBuildGo_JudgesEachUnreachedEntryItselfOnOneRunner(t *testing.T) {
-	g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit(t)), reachingPackage("", []string{"a.example.com", "stale.example.com"}, map[string]string{"TestA": "a.example.com"}, ""))...)
+	g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", thisKit), reachingPackage("", []string{"a.example.com", "stale.example.com"}, map[string]string{"TestA": "a.example.com"}, ""))...)
 
 	text, exit := g.run(nil, "build-go.sh", g.repo, "0", t.TempDir())
 
