@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"sort"
 
@@ -36,13 +37,31 @@ type Repository interface {
 	Changed(ctx context.Context, revision string) (string, []string, error)
 }
 
+// File is one path as a revision holds it, where Held is false for a path it does not hold.
+type File struct {
+	Path    string
+	Content []byte
+	Held    bool
+}
+
+// ReadFiles reads at most four of paths at once from a repo that is safe for it, and yields them in the order given, a failed read with its Path and ReadFile's own error.
+func ReadFiles(ctx context.Context, repo Repository, revision string, paths []string) iter.Seq2[File, error] {
+	return sideBySide(paths, func(path string) (File, error) {
+		if revision == "" {
+			return File{Path: path}, nil
+		}
+		content, held, err := repo.ReadFile(ctx, revision, path)
+		return File{Path: path, Content: content, Held: held}, err
+	})
+}
+
 // CommitManifests refuses a file carrying a secret, then commits the files that differ from head, retrying a moved tip a bounded number of times, and returns the block's own last commit when none differ.
 // The guard matches a value only verbatim or as its own standard base64, and none shorter than safe.ShortestSecretScrubbed, so a block must never render secret material in any form.
 func CommitManifests(ctx context.Context, repo Repository, files map[string][]byte, message string, secrets []string) (string, bool, error) {
 	if err := refuseSecrets(files, secrets); err != nil {
 		return "", false, err
 	}
-	return commitFiles(ctx, repo, files, message)
+	return commitFiles(ctx, repo, files, message, func(context.Context, string) error { return nil })
 }
 
 // ErrHeadMoved is wrapped by Revert when a commit after the failed revision changed a file the block owns, since that commit waits for its own verdict.
@@ -311,7 +330,8 @@ func refuseSecrets(files map[string][]byte, secrets []string) error {
 	return nil
 }
 
-func commitFiles(ctx context.Context, repo Repository, files map[string][]byte, message string) (string, bool, error) {
+// commitFiles asks allow about each head it is about to commit on, and commits nothing on one allow refuses.
+func commitFiles(ctx context.Context, repo Repository, files map[string][]byte, message string, allow func(ctx context.Context, head string) error) (string, bool, error) {
 	var err error
 	for range maxCommitTries {
 		var head string
@@ -326,6 +346,9 @@ func commitFiles(ctx context.Context, repo Repository, files map[string][]byte, 
 		if len(changes) == 0 {
 			own, err := LastChanged(ctx, repo, head, sortedPaths(files))
 			return own, false, err
+		}
+		if err := allow(ctx, head); err != nil {
+			return "", false, err
 		}
 		var rev string
 		rev, err = repo.Commit(ctx, head, changes, message)

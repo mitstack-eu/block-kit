@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -218,13 +217,9 @@ func TestCheck_SharedRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := gitopstest.NewRepository()
 			var revisions []string
-			for i, files := range tc.history {
+			for _, files := range tc.history {
 				head, _ := repo.Head(context.Background())
-				rev, err := repo.Commit(context.Background(), head, files, "commit "+strconv.Itoa(i))
-				if err != nil {
-					t.Fatal(err)
-				}
-				revisions = append(revisions, rev)
+				revisions = append(revisions, landOn(t, repo, head, files))
 			}
 			notes, reports := gitopstest.NewNotifications(), gitopstest.NewNodeReports()
 			if tc.notified >= 0 {

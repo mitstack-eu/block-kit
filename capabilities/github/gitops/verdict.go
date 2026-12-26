@@ -129,7 +129,7 @@ func (j judgement) fromReport(ctx context.Context) (Outcome, error) {
 	if j.notice.holds {
 		out.Notification = j.notice.n
 	}
-	app, why, err := observe.NodeReported{API: j.d.NodeReports}.ArgoCDApplication(ctx, j.d.Desired, j.d.Cluster, j.d.Application)
+	app, why, err := observe.NodeReported{API: j.d.NodeReports, Newest: 2}.ArgoCDApplication(ctx, j.d.Desired, j.d.Cluster, j.d.Application)
 	if err != nil {
 		return out, fmt.Errorf("gitops: reading the node reports of %s: %w", j.d.Cluster, err)
 	}

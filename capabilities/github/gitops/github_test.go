@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops"
 	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
 var _ gitops.Repository = (*gitops.GitHubRepository)(nil)
@@ -26,7 +27,7 @@ func newGitHubRepo(t *testing.T) (*gitops.GitHubRepository, *fakeGitHub) {
 	return &gitops.GitHubRepository{Client: ghapi.NewClient(srv.URL, githubToken, srv.Client()), Repo: fakeRepo}, f
 }
 
-func landOn(t *testing.T, repo *gitops.GitHubRepository, parent string, changes map[string][]byte) string {
+func landOn(t *testing.T, repo gitops.Repository, parent string, changes map[string][]byte) string {
 	t.Helper()
 	rev, err := repo.Commit(context.Background(), parent, changes, "seed")
 	if err != nil {
@@ -96,19 +97,23 @@ func TestGitHubRepository_ACommitOnAParentNoLongerTheTipWrapsErrStaleBaseAndLand
 	}
 }
 
-func TestGitHubRepository_ReadsAtARevision(t *testing.T) {
-	ctx := context.Background()
-	repo, _ := newGitHubRepo(t)
+func TestGitHubRepository_ReadsAtARevisionAndAsksOnceARequestWhetherItExists(t *testing.T) {
+	ctx := reqcache.With(context.Background())
+	repo, f := newGitHubRepo(t)
 	first := landOn(t, repo, "", map[string][]byte{"a.yaml": []byte("a\n")})
 	const neverHeld = "a8db2ef26f6eba24af5a02f74ca37d18a198b309"
 
-	absent, ok, absentErr := repo.ReadFile(ctx, first, "missing.yaml")
+	before := f.received()
+	for absent, err := range gitops.ReadFiles(ctx, repo, first, strings.Fields("1 2 3 4 5")) {
+		if err != nil || absent.Held || absent.Content != nil {
+			t.Errorf("ReadFile of an absent path = %+v, %v, want nothing held and no error", absent, err)
+		}
+	}
+	if got := f.received() - before; got != 5+1 {
+		t.Errorf("five absent files cost %d requests, want one each and one for the revision", got)
+	}
 	_, unknownOK, unknownErr := repo.ReadFile(ctx, neverHeld, "a.yaml")
 	_, _, changedErr := repo.Changed(ctx, neverHeld)
-
-	if absentErr != nil || ok || absent != nil {
-		t.Errorf("ReadFile of an absent path = (%q, %v, %v), want (nil, false, nil)", absent, ok, absentErr)
-	}
 	if unknownErr == nil || changedErr == nil {
 		t.Errorf("ReadFile (ok %v) and Changed at a revision never held = %v, %v; want errors, as Repository says", unknownOK, unknownErr, changedErr)
 	}

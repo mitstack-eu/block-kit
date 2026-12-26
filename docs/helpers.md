@@ -778,7 +778,7 @@ says more.
 
 | What is read | Kept for |
 |---|---|
-| A file of a commit, present or absent, and the files a commit changed | The request, since a commit never changes |
+| A file of a commit, present or absent, the files a commit changed, and that GitHub knows the commit | The request, since a commit never changes |
 | A cluster's node reports, and an app's newest Argo CD notification at a revision | The snapshot of one pass |
 | The repository's head | The snapshot of one pass in a read-only `validate` |
 
@@ -796,7 +796,10 @@ requests.
 A block with a source of its own calls `reqcache.Immutable(ctx, key, read)` for
 data that cannot change, and `reqcache.Viewed` for data that changes but may
 be read once in a pass. Both read every time when the context carries no
-cache.
+cache. Callers that ask for the same key at the same moment share one read. When
+that read fails, one of the others reads again, so no caller gets another's
+failure. A caller whose own context ends stops waiting. A `read` must not ask
+for its own key, since it would wait for itself.
 
 ## Holding a short-lived credential
 
@@ -5086,7 +5089,9 @@ this rule.
 
 `capabilities/hetzner/cloud/cloudtest` holds a fake of the API's servers,
 firewalls and primary IPs for your block's tests. `cloudtest.New(t, token)`
-returns a `Fake` that keeps state and refuses what Hetzner refuses. `Fake.Drop`
+returns a `Fake` that keeps state and refuses what Hetzner refuses. That
+includes a second server, firewall or primary IP under a name the project
+already holds, which it answers with 409 `uniqueness_error`. `Fake.Drop`
 deletes a server behind your block's back, so a test can watch the next
 `EnsureResources` bring it back on the same address. `cloud.NewAt(fake.URL(),
 token)` points the client at the fake. Set `Fake.Hook`, a

@@ -233,6 +233,16 @@ is:
 - The report names no such Application, or carries no list of its objects, as
   a report cut to fit its size does.
 
+`Check` asks the platform for the two newest reports. It reads every report
+only when it got fewer than two, or when a report left out may have been made
+later than those two, as
+[`Newest` in observe.md](observe.md#a-cluster-that-has-sent-no-report)
+describes. For this, `Deployment.NodeReports` must implement
+`observe.NewestClusterReportsAPI`, as `observe.NodeReportsClient` does. Any
+other one is asked for every report. A type of your own that embeds
+`NodeReportsClient` to leave out some reports must leave them out in both its
+`NewestClusterReports` and its `ClusterReports`, since `Check` calls either.
+
 ### What each verdict means
 
 | What the counting report shows | Verdict | What `Detail` names |
@@ -344,6 +354,99 @@ at most 50 commits instead. When none of them changed the files and the history
 goes on past them, `Deploy` cannot tell whether an older commit held them. The
 verdict then stays pending until the context ends, and `Deploy` returns the
 context's error.
+
+## Reading several files at one revision
+
+The platform's dry run stops waiting for a block's `validate`
+[after 5 seconds by default](handler.md#the-line-of-a-validate-whose-request-ended),
+and the dry run then has no answer from that block. A block that reads its
+files one after another waits for GitHub once per file. The first file that is
+not there costs one more wait, in which `GitHubRepository` asks whether the
+revision itself exists. `gitops.ReadFiles` reads the files in groups of four, and
+the files of a group at the same moment, so a group takes about as long as its
+slowest file:
+
+```go
+head, err := repo.Head(ctx)
+if err != nil {
+	return nil, err
+}
+held := map[string][]byte{}
+for file, err := range gitops.ReadFiles(ctx, repo, head, paths) {
+	if err != nil {
+		return nil, fmt.Errorf("reading %s at %s: %w", file.Path, head, err)
+	}
+	if file.Held {
+		held[file.Path] = file.Content
+	}
+}
+```
+
+- The files arrive in the order of `paths`, whichever read ends first.
+- `Held` is `false` for a file the revision does not hold. With the revision
+  `""`, which `Head` returns for an empty repository, every path still arrives,
+  with `Held` false, and nothing is read.
+- A failed read arrives with its `Path` and the repository's own error, so you
+  word the message yourself. The other files still arrive if you stay in the
+  loop. When you leave it, the rest of that file's group was already read, and
+  no further group is.
+
+A `Repository` of your own must take several `ReadFile` calls at once, as
+`GitHubRepository` and `gitopstest.Repository` do. The code is in
+`capabilities/github/gitops/repository.go`.
+
+## Committing files planned from an earlier read
+
+Some blocks read their files from the repository first and work out the new
+ones from what they find. An example is a block that keeps the number of
+instances the repository holds. The platform may send one call to two instances
+of such a block, and both then plan from the same revision.
+`gitops.CommitManifests` looks only at the newest revision when it commits, so
+the slower instance would write its outdated files over those of the faster one.
+
+`gitops.CommitPlanned` refuses that. You hand it a `gitops.PlannedCommit`,
+whose fields are:
+
+| Field | What it holds |
+|---|---|
+| `From` | The revision you read, or `""` when the repository was empty |
+| `Read` | The files your plan depends on and does not write, whether they were there or not |
+| `Files` | The files to commit, where a `nil` content removes the file |
+| `Message` | The commit message |
+| `Secrets` | The values no file may carry, from `gitops.SecretValues(d)` |
+
+The answer depends on what the newest revision holds:
+
+- When it already holds every file in `Files` as planned, nothing is committed.
+  You get the commit that last changed them, as `CommitManifests` returns it.
+- When it holds every file in `Read` and `Files` as `From` does, the files are
+  committed on it. Another block's commit in between stays as it is. A file
+  that was changed and put back since `From` counts as unchanged.
+- When it holds one of them otherwise, nothing is committed. The error wraps
+  `gitops.ErrPlanOutdated` and names the first such file.
+
+After `ErrPlanOutdated`, read the repository again and plan from the new
+revision:
+
+```go
+func (b *block) place(ctx context.Context, d contract.Desired) (revision string, err error) {
+	for range 3 {
+		var plan gitops.PlannedCommit
+		if plan, err = b.plan(ctx, d); err != nil {
+			return "", err
+		}
+		revision, _, err = gitops.CommitPlanned(ctx, b.repo, plan)
+		if !errors.Is(err, gitops.ErrPlanOutdated) {
+			return revision, err
+		}
+	}
+	return "", err
+}
+```
+
+`gitops.MovedPath` answers the same question without a commit. It returns the
+first of the paths you name that two revisions hold differently, or `""`. The
+code is in `capabilities/github/gitops/planned.go`.
 
 ## Reverting a failed deploy
 
@@ -484,7 +587,8 @@ keep it. The walk is `walkLineage` in
 `GitHubRepository` reads each file of a revision, each revision's changed paths
 and each answer about its history once per request the platform sends the block.
 The passes a block makes over its files therefore cost one call to GitHub per
-distinct path, or two for an absent one. It reads the head once in a read-only
+distinct path, and one more per revision that lacks a path, to confirm that
+GitHub knows the revision. It reads the head once in a read-only
 `validate`, where the kit's GitHub client refuses every write, and on every call
 in any other request. That way a commit retried after the branch moved sees the
 new head.
@@ -508,10 +612,10 @@ does not provide. A notification looks like this:
 
 ## Keeping secrets out of the repository
 
-`gitops.CommitManifests`, and `gitops.Deploy` through it, refuses a file that
-carries any of the request's secrets, verbatim or base64-encoded on its own,
-with `gitops.ErrSecretInManifest` before anything is written. That check is a
-backstop. A secret encoded inside a larger value, such as the token in a
+`gitops.CommitManifests`, `gitops.Deploy` through it, and `gitops.CommitPlanned`
+refuse a file that carries any of the request's secrets, verbatim or
+base64-encoded on its own, with `gitops.ErrSecretInManifest` before anything is
+written. That check is a backstop. A secret encoded inside a larger value, such as the token in a
 `.dockerconfigjson` auth field, passes it, and so does a secret in raw or
 URL-safe base64 or any other encoding. A block therefore never renders secret
 material into a file it commits. A secret reaches the app's workloads through
@@ -543,14 +647,15 @@ and anything else is refused before a request goes out. A SHA read from
 GitHub's answer must have the same form, so a call whose answer does not
 decode or carries any other SHA fails and names the request it sent. File
 content must be UTF-8, because the Git Data API carries it as a JSON string. A
-commit whose parent is no longer the tip lands nothing, so `CommitManifests`
-and `Revert` retry it on a fresh head a bounded number of times.
+commit whose parent is no longer the tip lands nothing, so `CommitManifests`,
+`CommitPlanned` and `Revert` retry it on a fresh head a bounded number of times.
 
 Called with a context the handler marked read-only, the repository still
 reads, and its `Commit` lands nothing and returns an error wrapping
-`contract.ErrReadOnly`. `CommitManifests`, which `Deploy` commits through, and
-`Revert` return that error when they reach a commit, and `CommitManifests`
-returns none when the files already stand as asked. [A validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
+`contract.ErrReadOnly`. `CommitManifests`, which `Deploy` commits through,
+`CommitPlanned` and `Revert` return that error when they reach a commit.
+`CommitManifests` and `CommitPlanned` return none when the files already stand
+as asked. [A validate that must write nothing](handler.md#a-validate-that-must-write-nothing)
 says which requests are read-only and what your block checks itself.
 
 In tests, `gitopstest.NewRepository` and `gitopstest.NewNotifications` give

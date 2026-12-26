@@ -34,6 +34,15 @@ func (f *fakeTagging) ResourceARNs(_ context.Context, d contract.Desired, tagKey
 	return f.arns, f.err
 }
 
+func listTagged(t *testing.T, lister observe.TaggedLister, d contract.Desired, subscription string) []observe.Tagged {
+	t.Helper()
+	got, err := lister.ListTagged(context.Background(), d, subscription)
+	if err != nil {
+		t.Fatalf("ListTagged(%s): %v", subscription, err)
+	}
+	return got
+}
+
 func TestAWSTagged_ListsEachTaggedARNAsItsType(t *testing.T) {
 	api := &fakeTagging{arns: []string{
 		"arn:aws:ec2:eu-central-1:123456789012:instance/i-0abc",
@@ -46,10 +55,7 @@ func TestAWSTagged_ListsEachTaggedARNAsItsType(t *testing.T) {
 		"arn:aws:sqs:eu-central-1:123456789012:stray-queue",
 	}}
 	d := contract.Desired{Identity: contract.Identity{SubscriptionID: "sub-1"}}
-	got, err := observe.AWSTagged{API: api}.ListTagged(context.Background(), d, "sub-1")
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
+	got := listTagged(t, observe.AWSTagged{API: api}, d, "sub-1")
 	want := []observe.Tagged{
 		{Type: "aws.ec2-instance", ID: "i-0abc"},
 		{Type: "aws.vpc", ID: "vpc-0abc"},
@@ -77,11 +83,8 @@ func TestAWSTagged_ListsEachPartARNAsItsCatalogueType(t *testing.T) {
 		"arn:aws:ssm:eu-central-1:123456789012:document/mitstack-app-myapp-edge-config",
 	}}
 
-	got, err := observe.AWSTagged{API: api}.ListTagged(context.Background(), contract.Desired{}, "sub-1")
+	got := listTagged(t, observe.AWSTagged{API: api}, contract.Desired{}, "sub-1")
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	want := []observe.Tagged{
 		{Type: "aws.iam-instance-profile", ID: "mitstack-app-myapp-profile"},
 		{Type: "aws.elastic-ip", ID: "eipalloc-0abc"},
@@ -100,11 +103,8 @@ func TestAWSTagged_ListsAnSSMParameterByTheNameItWasPutUnder(t *testing.T) {
 		"arn:aws:ssm:eu-central-1:123456789012:parameter/flat-name",
 	}}
 
-	got, err := observe.AWSTagged{API: api}.ListTagged(context.Background(), contract.Desired{}, "sub-1")
+	got := listTagged(t, observe.AWSTagged{API: api}, contract.Desired{}, "sub-1")
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	want := []observe.Tagged{
 		{Type: "aws.ssm-parameter", ID: "/mitstack-app/myapp/postgres-db/sub-1/password"},
 		{Type: "aws.ssm-parameter", ID: "flat-name"},
@@ -142,10 +142,7 @@ func TestHetznerLabelled_ListsEachLabelledObjectAsItsType(t *testing.T) {
 		{Kind: "network", ID: "77"},
 		{Kind: "load_balancer", ID: "31"},
 	}}
-	got, err := observe.HetznerLabelled{API: api}.ListTagged(context.Background(), contract.Desired{}, "sub-1")
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
+	got := listTagged(t, observe.HetznerLabelled{API: api}, contract.Desired{}, "sub-1")
 	want := []observe.Tagged{
 		{Type: "hetzner.server", ID: "4711"},
 		{Type: "hetzner.primary-ip", ID: "99"},
@@ -380,11 +377,8 @@ func TestGitHubTagged_ListsWhatCountsAsTheSubscriptions(t *testing.T) {
 			lister := ghLister(ghWorld())
 			lister.CommitType = tc.commitType
 
-			got, err := lister.ListTagged(context.Background(), ghDesired(), ghSub)
+			got := listTagged(t, lister, ghDesired(), ghSub)
 
-			if err != nil {
-				t.Fatalf("ListTagged(%s): %v", ghSub, err)
-			}
 			wantListed := 0
 			for _, r := range tc.rows {
 				if r.listed {
@@ -404,11 +398,8 @@ func TestGitHubTagged_ListsWhatCountsAsTheSubscriptions(t *testing.T) {
 func TestGitHubTagged_AsksForTheSubscriptionsTopic(t *testing.T) {
 	api := ghWorld()
 
-	_, err := ghLister(api).ListTagged(context.Background(), ghDesired(), ghSub)
+	listTagged(t, ghLister(api), ghDesired(), ghSub)
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	if want := []string{"mitstack-sub-9e8d7c6b5a40"}; !reflect.DeepEqual(api.asked, want) {
 		t.Errorf("asked for repositories with topics %q; want %q", api.asked, want)
 	}
@@ -418,11 +409,8 @@ func TestGitHubTagged_ReportsATaggedRepositoryAsTheTypeTheBlockNames(t *testing.
 	lister := ghLister(ghWorld())
 	lister.RepositoryType = "github.gitops-repository"
 
-	got, err := lister.ListTagged(context.Background(), ghDesired(), ghSub)
+	got := listTagged(t, lister, ghDesired(), ghSub)
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	if countTagged(got, observe.Tagged{Type: "github.gitops-repository", ID: "acme/app-ci"}) != 1 || countTagged(got, observe.Tagged{Type: "github.repository", ID: "acme/app-ci"}) != 0 {
 		t.Errorf("with RepositoryType github.gitops-repository, ListTagged = %+v; want acme/app-ci reported once, as that type alone", got)
 	}
@@ -434,11 +422,8 @@ func TestGitHubTagged_CountsNoBoundWebhookWithoutAProcessorURL(t *testing.T) {
 	lister := ghLister(api)
 	lister.ProcessorURL = ""
 
-	got, err := lister.ListTagged(context.Background(), ghDesired(), ghSub)
+	got := listTagged(t, lister, ghDesired(), ghSub)
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	for _, tg := range got {
 		if tg.Type == "github.repository-webhook" && strings.HasPrefix(tg.ID, "acme/app#") {
 			t.Errorf("with no ProcessorURL, ListTagged counted %+v on the bound repository; want no webhook there counted", tg)
@@ -450,11 +435,8 @@ func TestGitHubTagged_ReadsOnlyTaggedRepositoriesWithNoGitHubRepositoryRequireme
 	d := ghDesired()
 	d.RequirementTypes = map[string]string{"runner": "github.self-hosted-runner"}
 
-	got, err := ghLister(ghWorld()).ListTagged(context.Background(), d, ghSub)
+	got := listTagged(t, ghLister(ghWorld()), d, ghSub)
 
-	if err != nil {
-		t.Fatalf("ListTagged: %v", err)
-	}
 	for _, tg := range got {
 		if !strings.HasPrefix(tg.ID, "acme/app-ci") {
 			t.Errorf("with no github.repository requirement, ListTagged listed %+v; want only what sits on acme/app-ci", tg)

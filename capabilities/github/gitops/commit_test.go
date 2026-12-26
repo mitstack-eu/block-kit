@@ -89,9 +89,7 @@ func TestCommitManifests(t *testing.T) {
 			}},
 		{"files already at head, where head is a sibling's commit, return the block's own last commit and not head", func(t *testing.T, repo *gitopstest.Repository) string {
 			own := mustCommit(t, repo, alphaFiles())
-			if _, err := repo.Commit(ctx, own, foreign, "app-beta"); err != nil {
-				t.Fatal(err)
-			}
+			landOn(t, repo, own, foreign)
 			return own
 		}, alphaFiles(), nil, false, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -101,13 +99,8 @@ func TestCommitManifests(t *testing.T) {
 				}
 			}},
 		{"a removal of files no commit ever held returns the oldest commit read, from which head holds them as they are", func(t *testing.T, repo *gitopstest.Repository) string {
-			first, err := repo.Commit(ctx, "", foreign, "app-beta")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := repo.Commit(ctx, first, map[string][]byte{betaPath: []byte("beta 2\n")}, "app-beta again"); err != nil {
-				t.Fatal(err)
-			}
+			first := landOn(t, repo, "", foreign)
+			landOn(t, repo, first, map[string][]byte{betaPath: []byte("beta 2\n")})
 			return first
 		}, map[string][]byte{nsPath: nil}, nil, false, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -116,9 +109,7 @@ func TestCommitManifests(t *testing.T) {
 				}
 			}},
 		{"one changed file commits on top of head and keeps every other path", func(t *testing.T, repo *gitopstest.Repository) string {
-			if _, err := repo.Commit(ctx, "", foreign, "app-beta"); err != nil {
-				t.Fatal(err)
-			}
+			landOn(t, repo, "", foreign)
 			return mustCommit(t, repo, alphaFiles())
 		}, with(alphaFiles(), saPath, []byte("kind: ServiceAccount\nlabels: {tier: web}\n")), nil, true, nil,
 			func(t *testing.T, repo *gitopstest.Repository, seeded, rev string, _ error) {
@@ -248,11 +239,7 @@ type revertHistory struct {
 func (h *revertHistory) commit(changes map[string][]byte) string {
 	h.t.Helper()
 	head, _ := h.repo.Head(context.Background())
-	rev, err := h.repo.Commit(context.Background(), head, changes, "seed")
-	if err != nil {
-		h.t.Fatalf("seeding a commit: %v", err)
-	}
-	return rev
+	return landOn(h.t, h.repo, head, changes)
 }
 
 func (h *revertHistory) judgedHealthy(rev string) string {
@@ -652,6 +639,42 @@ func TestTheLastChangesOfABlocksFilesAreReadFourAtATimeAndJudgedInOrder(t *testi
 	}
 }
 
+// gatedFiles notes each read and holds it until the gate opens, holds no file f1 and fails to read f4.
+type gatedFiles struct {
+	gitops.Repository
+	asked chan string
+	gate  chan struct{}
+}
+
+func (r gatedFiles) ReadFile(_ context.Context, revision, path string) ([]byte, bool, error) {
+	r.asked <- path
+	<-r.gate
+	if path == "f4" {
+		return nil, false, errors.New("GitHub answered 502")
+	}
+	return []byte(path + " at " + revision), path != "f1", nil
+}
+
+func TestReadFiles_ReadsFourAtOnceAndYieldsEachFileInOrderWithItsOwnErrorAskingAnEmptyRepositoryNothing(t *testing.T) {
+	for revision, want := range map[string]string{"c1": "f0 at c1 true <nil>, f1 at c1 false <nil>, f2 at c1 true <nil>, f3 at c1 true <nil>, f4  false GitHub answered 502, ", "": "f0  false <nil>, f1  false <nil>, f2  false <nil>, f3  false <nil>, f4  false <nil>, "} {
+		synctest.Test(t, func(t *testing.T) {
+			repo, got := gatedFiles{asked: make(chan string, 5), gate: make(chan struct{})}, ""
+			go func() {
+				for file, err := range gitops.ReadFiles(t.Context(), repo, revision, strings.Fields("f0 f1 f2 f3 f4")) {
+					got += fmt.Sprintf("%s %s %t %v, ", file.Path, strings.TrimPrefix(string(file.Content), file.Path+" "), file.Held, err)
+				}
+			}()
+			synctest.Wait()
+			together := len(repo.asked)
+			close(repo.gate)
+			synctest.Wait()
+			if got != want || together != 4*min(1, len(revision)) {
+				t.Errorf("ReadFiles at revision %q opened %d reads at once and yielded %q; want 4, or none at the empty revision, and %q", revision, together, got, want)
+			}
+		})
+	}
+}
+
 func TestLastChanged(t *testing.T) {
 	ctx := context.Background()
 	foreign := map[string][]byte{betaPath: []byte("beta\n")}
@@ -659,19 +682,14 @@ func TestLastChanged(t *testing.T) {
 	t.Run("a sibling's commit at head leads back to the block's own commit", func(t *testing.T) {
 		repo := gitopstest.NewRepository()
 		own := mustCommit(t, repo, alphaFiles())
-		head, err := repo.Commit(ctx, own, foreign, "app-beta")
-		if err != nil {
-			t.Fatal(err)
-		}
+		head := landOn(t, repo, own, foreign)
 		if got, err := gitops.LastChanged(ctx, repo, head, paths); err != nil || got != own {
 			t.Errorf("LastChanged(%s) = %q, %v; want the block's own commit %q", head, got, err, own)
 		}
 	})
 	t.Run("the block's own commit at head is head", func(t *testing.T) {
 		repo := gitopstest.NewRepository()
-		if _, err := repo.Commit(ctx, "", foreign, "app-beta"); err != nil {
-			t.Fatal(err)
-		}
+		landOn(t, repo, "", foreign)
 		own := mustCommit(t, repo, alphaFiles())
 		if got, err := gitops.LastChanged(ctx, repo, own, paths); err != nil || got != own {
 			t.Errorf("LastChanged(%s) = %q, %v; want head", own, got, err)

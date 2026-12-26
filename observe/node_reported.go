@@ -154,7 +154,7 @@ func (c NodeReportsClient) readReports(ctx context.Context, base, token, subscri
 // An identity holding argocdApplication is matched instead against the objects that Argo CD Application applied, and an object it does not list is absent only when that report has a madeAt after the verb and shows the Application Synced.
 type NodeReported struct {
 	API NodeReportsAPI
-	// Newest is how many of the last received reports, 1 to 50, to ask an API that is also a NewestClusterReportsAPI for, which judge as every report does while reports arrive in the order they were made; 0 asks for every one.
+	// Newest is how many of the last received reports, 1 to 50, to ask an API that is also a NewestClusterReportsAPI for; from 2 up they judge as every report does, 1 only while reports arrive in the order they were made, and 0 asks for every one.
 	Newest int
 }
 
@@ -341,11 +341,17 @@ func (o NodeReported) readNewest(ctx context.Context, d contract.Desired, cluste
 		if body.MadeAt != nil {
 			at = *body.MadeAt
 		}
-		if at.After(d.VerbAt) && (newest == nil || at.After(newestAt)) {
+		if newest == nil || at.After(newestAt) {
 			newest, newestAt = &body, at
 		}
 	}
-	if newest == nil {
+	// A report the platform left out arrived before the last of the number asked for, so none is newer than a newest made since then; a shorter list came from an API that may have dropped that last one.
+	_, limits := o.API.(NewestClusterReportsAPI)
+	if n := len(got.Reports); limits && o.Newest > 1 && (n < o.Newest || n == o.Newest && newestAt.Before(got.Reports[n-1].ReceivedAt)) {
+		o.Newest = 0
+		return o.readNewest(ctx, d, cluster)
+	}
+	if !newestAt.After(d.VerbAt) {
 		return nil, "no node report made since the verb has arrived" + enrolled(cluster, got.Enrolment), nil
 	}
 	return newest, "", nil
