@@ -549,7 +549,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) (int, any) {
 	switch {
 	case method == http.MethodGet && rest == "":
-		return http.StatusOK, map[string]any{"full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
+		return http.StatusOK, map[string]any{"node_id": repositoryID, "full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
 	case method == http.MethodGet && rest == "/commits":
 		return f.listCommits(r.URL.Query().Get("sha"), r.URL.Query().Get("per_page"), r.URL.Query().Get("path"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/ref/"):
@@ -831,6 +831,11 @@ func (f *Fake) openPull(body map[string]any) (int, any) {
 	if _, ok := f.refs["heads/"+branch]; !ok || str(body["base"]) != "main" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"}
 	}
+	if slices.ContainsFunc(f.pulls, func(p *Pull) bool { return p.Open && p.Branch == branch }) {
+		owner, _, _ := strings.Cut(f.Repo, "/")
+		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed",
+			"errors": []any{map[string]any{"resource": "PullRequest", "code": "custom", "message": "A pull request already exists for " + owner + ":" + branch + "."}}}
+	}
 	p := &Pull{Number: len(f.pulls) + 1, Branch: branch, Title: str(body["title"]), Body: str(body["body"]), Open: true}
 	f.pulls = append(f.pulls, p)
 	return http.StatusCreated, f.pullBody(p)
@@ -1076,7 +1081,7 @@ func (f *Fake) changed(sha, path string) bool {
 }
 
 func (f *Fake) pullBody(p *Pull) map[string]any {
-	return map[string]any{"number": p.Number, "state": map[bool]string{true: "open", false: "closed"}[p.Open], "html_url": f.pullURL(p.Number), "head": map[string]any{"ref": p.Branch, "sha": f.refs["heads/"+p.Branch]}}
+	return map[string]any{"number": p.Number, "state": map[bool]string{true: "open", false: "closed"}[p.Open], "html_url": f.pullURL(p.Number), "head": map[string]any{"ref": p.Branch, "sha": f.refs["heads/"+p.Branch]}, "base": map[string]any{"ref": "main", "sha": f.refs["heads/main"]}}
 }
 
 func (f *Fake) storeTree(tree map[string]string) string {

@@ -3,7 +3,9 @@ package landingtest
 import (
 	"cmp"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 )
 
 // mergeQueue is main's merge queue, whose method is empty while main has none.
@@ -126,7 +128,10 @@ func (f *Fake) pushed(branch string) {
 
 func (f *Fake) graph(query bool, body map[string]any) map[string]any {
 	variables, _ := body["variables"].(map[string]any)
-	if !query {
+	switch {
+	case !query && strings.Contains(str(body["query"]), "updateRefs"):
+		return f.updateRefs(variables)
+	case !query:
 		return f.enqueue(variables)
 	}
 	number, _ := variables["number"].(float64)
@@ -171,6 +176,31 @@ func (f *Fake) enqueue(variables map[string]any) map[string]any {
 }
 
 func refusedQueueing(kind, message string) map[string]any {
-	return map[string]any{"data": map[string]any{"enqueuePullRequest": nil},
-		"errors": []any{map[string]any{"type": kind, "path": []any{"enqueuePullRequest"}, "message": message}}}
+	return refusedMutation("enqueuePullRequest", kind, message)
+}
+
+func refusedMutation(name, kind, message string) map[string]any {
+	return map[string]any{"data": map[string]any{name: nil},
+		"errors": []any{map[string]any{"type": kind, "path": []any{name}, "message": message}}}
+}
+
+// repositoryID is the node ID the repository answers, which updateRefs takes in place of its name.
+const repositoryID = "R_landingtest"
+
+// updateRefs moves the one branch the mutation's input variable names, refusing it, as GitHub does, unless the branch points at beforeOid.
+func (f *Fake) updateRefs(variables map[string]any) map[string]any {
+	input, _ := variables["input"].(map[string]any)
+	updates, _ := input["refUpdates"].([]any)
+	if input["repositoryId"] != repositoryID || len(updates) != 1 {
+		return refusedMutation("updateRefs", "NOT_FOUND", fmt.Sprintf("Could not resolve to a node with the global id of %q", input["repositoryId"]))
+	}
+	update, _ := updates[0].(map[string]any)
+	ref, qualified := strings.CutPrefix(str(update["name"]), "refs/")
+	if current, ok := f.refs[ref]; !qualified || !ok || str(update["beforeOid"]) != current {
+		return refusedMutation("updateRefs", "UNPROCESSABLE", "The ref does not point at beforeOid")
+	}
+	if status, answer := f.updateRef(ref, map[string]any{"sha": update["afterOid"], "force": update["force"]}); status != http.StatusOK {
+		return refusedMutation("updateRefs", "UNPROCESSABLE", fmt.Sprint(answer))
+	}
+	return map[string]any{"data": map[string]any{"updateRefs": map[string]any{"clientMutationId": nil}}}
 }
