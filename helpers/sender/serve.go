@@ -28,7 +28,8 @@ func Serve(ctx context.Context, s Serving) error {
 	defer endJobs()
 	fetching, endFetching := context.WithCancel(ctx)
 	defer endFetching()
-	fetched := startSender(fetching, jobs, s.Server.Handler, cfg)
+	held := &inFlight{}
+	fetched := startSender(fetching, jobs, s.Server.Handler, cfg, held)
 	served := make(chan error, 1)
 	go func() { served <- s.Server.Serve(s.Listener) }()
 
@@ -44,7 +45,7 @@ func Serve(ctx context.Context, s Serving) error {
 	if err := s.Server.Shutdown(limit); err != nil {
 		failed = errors.Join(failed, fmt.Errorf("sender: the calls in flight did not answer within %s of the stop: %w", s.StopLimit, err))
 	}
-	return errors.Join(failed, s.awaitFetched(limit, fetched))
+	return errors.Join(failed, s.awaitFetched(limit, fetched, held))
 }
 
 // check refuses a Serving that cannot serve, and returns its Config with the release Release or Server.Handler names.
@@ -71,12 +72,12 @@ func (s Serving) check() (Config, error) {
 }
 
 // startSender runs the sender through the server's own handler, so a fetched job is answered as the same call to /hook is, and the channel closes once it has returned.
-func startSender(fetching, jobs context.Context, h http.Handler, cfg Config) <-chan struct{} {
+func startSender(fetching, jobs context.Context, h http.Handler, cfg Config, held *inFlight) <-chan struct{} {
 	logf := cfg.withDefaults().Logf
 	fetched := make(chan struct{})
 	go func() {
 		defer close(fetched)
-		err := run(fetching, jobs, h, cfg)
+		err := run(fetching, jobs, h, cfg, held)
 		if err != nil && (!errors.Is(err, context.Canceled) || fetching.Err() == nil) {
 			logf("sender: stopped, so this copy fetches no job until it restarts and answers only the platform's calls: %v", err)
 		}
@@ -85,7 +86,7 @@ func startSender(fetching, jobs context.Context, h http.Handler, cfg Config) <-c
 }
 
 // awaitFetched looks at fetched again once the limit has passed, since select picks at random between ready cases and jobs that delivered before a passed limit did not fail.
-func (s Serving) awaitFetched(limit context.Context, fetched <-chan struct{}) error {
+func (s Serving) awaitFetched(limit context.Context, fetched <-chan struct{}, held *inFlight) error {
 	select {
 	case <-fetched:
 	case <-limit.Done():
@@ -94,6 +95,6 @@ func (s Serving) awaitFetched(limit context.Context, fetched <-chan struct{}) er
 	case <-fetched:
 		return nil
 	default:
-		return fmt.Errorf("sender: the jobs this copy fetched did not deliver their results within %s of the stop", s.StopLimit)
+		return fmt.Errorf("sender: the jobs this copy fetched did not deliver their results within %s of the stop: %s", s.StopLimit, held)
 	}
 }
