@@ -766,22 +766,23 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 }
 
 func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimitAndTheClaim(t *testing.T) {
-	for name, tc := range map[string]struct{ refusal, wantResult int }{
-		"the platform takes the answer and then no event": {0, http.StatusAccepted},
-		"the platform says the claim is gone":             {http.StatusConflict, 0},
-		"the platform refuses the answer":                 {http.StatusBadRequest, 0},
-		"the platform is down until the claim ends":       {http.StatusServiceUnavailable, 0},
-		"the call limit passes":                           {0, http.StatusGatewayTimeout},
+	for name, tc := range map[string]struct{ refusal, wantResult, limit int }{
+		"the platform takes the answer and then no event": {0, http.StatusAccepted, 1},
+		"the platform says the claim is gone":             {http.StatusConflict, 0, 1},
+		"the platform refuses the answer":                 {http.StatusBadRequest, 0, 1},
+		"the platform is down until the claim ends":       {http.StatusServiceUnavailable, 0, 1},
+		"the call limit passes":                           {0, http.StatusGatewayTimeout, 1},
+		"the copy stops":                                  {0, 0, 60},
 	} {
 		t.Run(name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
 			platform.refuse = map[string][]int{"result": {tc.refusal}, "progress": {http.StatusConflict}}
 			op := newPlainOperator(t)
-			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": tc.limit})))
 			started := make(chan context.Context, 1)
 			cfg, clock := platform.clockedConfig(t, "code-1")
 
-			startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			stop := startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				cleanUp, end := claim.CleanUp(context.WithoutCancel(r.Context()), 5*time.Second)
 				t.Cleanup(end)
 				// The renewal loop asks for its own timers before the time moves, so that none of them is the one fired below.
@@ -789,7 +790,7 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 				}
 				clock.offset.Add(int64(10 * time.Second))
 				started <- cleanUp
-				if tc.wantResult == http.StatusGatewayTimeout {
+				if tc.wantResult == http.StatusGatewayTimeout || tc.limit > 1 {
 					<-r.Context().Done()
 				}
 				w.WriteHeader(http.StatusAccepted)
@@ -801,6 +802,9 @@ func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCa
 			cleanUp, goesOn := <-started, tc.wantResult == http.StatusAccepted
 			if tc.refusal == http.StatusServiceUnavailable {
 				clock.fire(t, 45*time.Second)
+			}
+			if tc.limit > 1 {
+				_ = stop()
 			}
 			if goesOn {
 				require(t, events.EmitProgress(cleanUp, "still installing") != nil, "the platform took an event of a job it had an answer to; want it refused")
