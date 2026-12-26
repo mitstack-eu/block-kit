@@ -97,6 +97,8 @@ type Fake struct {
 	// once holds the statuses AnswerNext set, each spent by the one request it answers.
 	once  map[string]int
 	queue mergeQueue
+	// secondPulls is true once AcceptSecondPulls allows two open pull requests from one branch.
+	secondPulls bool
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -230,6 +232,13 @@ func (f *Fake) ClosePull(number int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls[number-1].Open = false
+}
+
+// AcceptSecondPulls opens a second pull request from a branch that has one open, as GitHub may for two callers at the same moment.
+func (f *Fake) AcceptSecondPulls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secondPulls = true
 }
 
 func (f *Fake) Pulls() []Pull {
@@ -831,7 +840,7 @@ func (f *Fake) openPull(body map[string]any) (int, any) {
 	if _, ok := f.refs["heads/"+branch]; !ok || str(body["base"]) != "main" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"}
 	}
-	if slices.ContainsFunc(f.pulls, func(p *Pull) bool { return p.Open && p.Branch == branch }) {
+	if !f.secondPulls && slices.ContainsFunc(f.pulls, func(p *Pull) bool { return p.Open && p.Branch == branch }) {
 		owner, _, _ := strings.Cut(f.Repo, "/")
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed",
 			"errors": []any{map[string]any{"resource": "PullRequest", "code": "custom", "message": "A pull request already exists for " + owner + ":" + branch + "."}}}

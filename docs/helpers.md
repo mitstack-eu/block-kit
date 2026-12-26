@@ -5129,7 +5129,9 @@ that keeps state guards it.
 The fake refuses the writes that GitHub refuses when two instances of a block
 overlap: a second open pull request from one branch, a ref that already exists,
 and an `updateRefs` whose `beforeOid` the branch has left. So a block's test can
-run two instances against one fake at once.
+run two instances against one fake at once. GitHub does not document whether it
+also refuses the second of two pull requests opened at the same moment, so
+`AcceptSecondPulls()` makes the fake open both.
 
 The fake also holds the repository's releases, for a block that reads them.
 In each call below, `f` is the fake a test makes with
