@@ -1,6 +1,7 @@
 package kittest_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"runtime"
@@ -37,7 +38,7 @@ func callEach(t *testing.T, through http.RoundTripper, paths ...string) (failed 
 	return failed
 }
 
-func TestStopAtEachCall_LetsTheSecondInstanceWorkWhileTheFirstIsStoppedAtEachOfItsCallsInEachWay(t *testing.T) {
+func TestStopAtEachCall_RunsOnceWithoutAStopAndThenStopsTheFirstInstanceAtEachOfItsCallsInEachWay(t *testing.T) {
 	var got []string
 	provider := &callRecorder{}
 	for stop := range kittest.StopAtEachCall(provider) {
@@ -53,50 +54,92 @@ func TestStopAtEachCall_LetsTheSecondInstanceWorkWhileTheFirstIsStoppedAtEachOfI
 	}
 
 	want := []string{
+		"not stopped: look create SECOND; failed: ",
 		"stopped before call 1 is carried out, going on later: SECOND look create; failed: ",
 		"stopped before call 2 is carried out, going on later: look SECOND create; failed: ",
-		"stopped before call 3 is carried out, going on later: look create SECOND; failed: ",
 		"stopped before call 1 is carried out, cut off: SECOND; failed: look create",
 		"stopped before call 2 is carried out, cut off: look SECOND; failed: create",
-		"stopped before call 3 is carried out, cut off: look create SECOND; failed: ",
 		"stopped after call 1 is carried out, going on later: look SECOND create; failed: ",
 		"stopped after call 2 is carried out, going on later: look create SECOND; failed: ",
-		"stopped after call 3 is carried out, going on later: look create SECOND; failed: ",
 		"stopped after call 1 is carried out, cut off: look SECOND; failed: look create",
 		"stopped after call 2 is carried out, cut off: look create SECOND; failed: create",
-		"stopped after call 3 is carried out, cut off: look create SECOND; failed: ",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the runs were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func TestStopAtEachCall_PanicsWhenTheFirstInstanceSendsNoCallThroughIt(t *testing.T) {
-	provider := &callRecorder{}
-	defer func() {
-		if said, _ := recover().(string); !strings.Contains(said, "no call") {
-			t.Errorf("a first instance that kept its own transport ended with %q, want a panic saying it sent no call", said)
-		}
-	}()
-	for stop := range kittest.StopAtEachCall(provider) {
-		stop.Between(func() { callEach(t, provider, "look") }, func() {})
+func TestStopAtEachCall_PanicsWhenItsRunsWouldProveNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name, says string
+		sends      func(run int) []string
+	}{
+		{"the first instance sends no call through its Stop", "no call", func(int) []string { return nil }},
+		{"the first instance finds its work done by an earlier run", "ended before call 2", func(run int) []string { return []string{"look", "create"}[:max(1, 3-run)] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if said, _ := recover().(string); !strings.Contains(said, tc.says) {
+					t.Errorf("the runs ended with %q, want a panic that says %q", said, tc.says)
+				}
+			}()
+			run := 0
+			for stop := range kittest.StopAtEachCall(&callRecorder{}) {
+				run++
+				stop.Between(func() { callEach(t, stop, tc.sends(run)...) }, func() {})
+			}
+		})
 	}
 }
 
 func TestStopAtEachCall_LetsTheFirstInstanceEndWhenTheSecondEndsItsTest(t *testing.T) {
 	provider := &callRecorder{}
 	for stop := range kittest.StopAtEachCall(provider) {
+		provider.carriedOut = nil
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
 			stop.Between(func() { callEach(t, stop, "look") }, runtime.Goexit)
 		}()
 		<-ended
-		break
+		if want := []string{"look"}; !stop.CutOff() && !slices.Equal(provider.carriedOut, want) {
+			t.Errorf("%s: the provider carried out %q, want %q once the second instance had ended", stop, provider.carriedOut, want)
+		}
 	}
-	if want := []string{"look"}; !slices.Equal(provider.carriedOut, want) {
-		t.Errorf("the provider carried out %q, want %q once the second instance had ended", provider.carriedOut, want)
+}
+
+func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWasStopped(t *testing.T) {
+	provider := &callRecorder{}
+	for stop := range kittest.StopAtEachCall(refusesAnEndedContext{provider}) {
+		provider.carriedOut = nil
+		ctx, expire := context.WithCancel(t.Context())
+		defer expire()
+
+		stop.Between(func() {
+			r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://provider.example/create", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if resp, err := stop.RoundTrip(r); err == nil {
+				_ = resp.Body.Close()
+			}
+		}, expire)
+
+		if !stop.CutOff() && len(provider.carriedOut) != 1 {
+			t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)
+		}
 	}
+}
+
+// refusesAnEndedContext sends nothing once the call's context has ended, as a real transport does.
+type refusesAnEndedContext struct{ http.RoundTripper }
+
+func (p refusesAnEndedContext) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	return p.RoundTripper.RoundTrip(r)
 }
 
 func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
@@ -114,8 +157,8 @@ func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
 			t.Errorf("%s: the provider carried out %q and %q failed, want the token before Between answered and the later call lost only with its instance", stop, provider.carriedOut, failed)
 		}
 	}
-	if want := 8; runs != want {
-		t.Errorf("one call inside Between made %d runs, want %d, two in each of the four ways", runs, want)
+	if want := 5; runs != want {
+		t.Errorf("one call inside Between made %d runs, want %d, one without a stop and one in each of the four ways", runs, want)
 	}
 }
 
