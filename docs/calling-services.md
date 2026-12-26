@@ -169,6 +169,7 @@ outputs. `Evaluate(ctx, outputs)` returns the result, and
 
 - A status below 500 counts as serving, and so does a failure of certificate
   trust alone. Outputs without an `appUrl` count as reachable.
+- Each request waits at most 5 seconds for its answer.
 - While the hostname does not resolve, it probes the `publicIp` output.
 - It connects only to a host under mitstack's public apps domain,
   `apps.mitstack.dev`, a custom domain that `reach.VerifiedCustomDomain`
