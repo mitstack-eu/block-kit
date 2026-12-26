@@ -273,6 +273,12 @@ single test over the limit still fails. The template's guide explains the split
 and how to choose the number, under
 [Splitting slow tests across runners](ci-template.md#splitting-slow-tests-across-runners).
 
+A `spec.reaches` entry that no test on any of the runners called fails the
+`block / go / coverage` check, when your tests run through
+[`kittest.RunRecordingEgress`](testing.md#recording-the-hosts-your-tests-call).
+Name the same block-kit release in `go.mod` as in `uses:`, since the first
+writes each runner's report and the second judges the reports.
+
 With one runner and a calling job named `block`, the check that builds and
 tests your block is `block / go / build and test`. With three it becomes
 `block / go / build and test 1` to `block / go / build and test 3`. The
