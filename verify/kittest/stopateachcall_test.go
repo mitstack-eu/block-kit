@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 )
@@ -109,37 +111,37 @@ func TestStopAtEachCall_LetsTheFirstInstanceEndWhenTheSecondEndsItsTest(t *testi
 }
 
 func TestStopAtEachCall_CarriesOutALateCallWhoseDeadlinePassedWhileItsInstanceWasStopped(t *testing.T) {
-	provider := &callRecorder{}
-	for stop := range kittest.StopAtEachCall(refusesAnEndedContext{provider}) {
-		provider.carriedOut = nil
-		ctx, expire := context.WithCancel(t.Context())
-		defer expire()
+	synctest.Test(t, func(t *testing.T) {
+		provider := &callRecorder{}
+		for stop := range kittest.StopAtEachCall(refusesAnEndedCall{provider}) {
+			provider.carriedOut = nil
+			client := &http.Client{Transport: stop, Timeout: time.Second}
 
-		stop.Between(func() {
-			r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://provider.example/create", nil)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			if resp, err := stop.RoundTrip(r); err == nil {
-				_ = resp.Body.Close()
-			}
-		}, expire)
+			stop.Between(func() {
+				if resp, err := client.Get("https://provider.example/create"); err == nil {
+					_ = resp.Body.Close()
+				}
+			}, func() { time.Sleep(2 * client.Timeout) })
 
-		if !stop.CutOff() && len(provider.carriedOut) != 1 {
-			t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)
+			if !stop.CutOff() && len(provider.carriedOut) != 1 {
+				t.Errorf("%s: the provider carried out %q, want the late call to reach it", stop, provider.carriedOut)
+			}
 		}
-	}
+	})
 }
 
-// refusesAnEndedContext sends nothing once the call's context has ended, as a real transport does.
-type refusesAnEndedContext struct{ http.RoundTripper }
+// refusesAnEndedCall sends nothing once the call's context has ended or its client's timeout has cancelled it, as a real transport does.
+type refusesAnEndedCall struct{ http.RoundTripper }
 
-func (p refusesAnEndedContext) RoundTrip(r *http.Request) (*http.Response, error) {
-	if err := r.Context().Err(); err != nil {
-		return nil, err
+func (p refusesAnEndedCall) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-r.Cancel:
+		return nil, context.Canceled
+	default:
+		return p.RoundTripper.RoundTrip(r)
 	}
-	return p.RoundTripper.RoundTrip(r)
 }
 
 func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
@@ -159,6 +161,17 @@ func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
 	}
 	if want := 5; runs != want {
 		t.Errorf("one call inside Between made %d runs, want %d, one without a stop and one in each of the four ways", runs, want)
+	}
+}
+
+func TestStopAtEachCall_SaysSoWhenARunNeverCallsBetween(t *testing.T) {
+	defer func() {
+		if said, _ := recover().(string); !strings.Contains(said, "never called Between") {
+			t.Errorf("a run without Between ended with %q, want a panic that says so", said)
+		}
+	}()
+	for stop := range kittest.StopAtEachCall(&callRecorder{}) {
+		callEach(t, stop, "look")
 	}
 }
 

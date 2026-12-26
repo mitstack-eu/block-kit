@@ -1,6 +1,6 @@
 package ghapi_test
 
-// A repository's description names the subscription that created it, so an order cut off right after the create can finish it, and one anybody else made or wrote to stays theirs.
+// A repository's description names the subscription that created it, so an order cut off right after the create can finish it, and one anybody else made, or added a commit or branch to, stays theirs.
 
 import (
 	"context"
@@ -20,15 +20,27 @@ import (
 
 const creator = "sub_first"
 
-var branchesPath = get(widget + "/branches?per_page=2")
+var (
+	branchesPath = get(widget + "/branches?per_page=2")
+	newestTwo    = get(widget + "/commits?per_page=2")
+)
+
+func about(fullName, description string) string {
+	return fmt.Sprintf(`{"full_name":%q,"description":%s}`, fullName, description)
+}
+
+// commitBy is one listed commit, whose signature GitHub verified or not.
+func commitBy(email, message string, verified bool) string {
+	return fmt.Sprintf(`[{"commit":{"message":%q,"committer":{"email":%q},"verification":{"verified":%t}}}]`, message, email, verified)
+}
 
 // asCreated is what GitHub answers about a repository nobody touched since creator's create, with some answers replaced.
 func asCreated(replaced map[string]string) map[string][]reply {
 	routes := map[string][]reply{
-		get(widget):        {{0, fmt.Sprintf(`{"description":%q}`, ghapi.CreationDescription(creator))}},
-		get(topicsPath):    topicsAnswer(),
-		branchesPath:       {{0, `[{"name":"main"}]`}},
-		commitsPage(1, ""): {{0, `[{"commit":{"message":"Initial commit"}}]`}},
+		get(widget):     {{0, about("Acme/widget", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}},
+		get(topicsPath): topicsAnswer(),
+		branchesPath:    {{0, `[{"name":"main"}]`}},
+		newestTwo:       {{0, commitBy("noreply@github.com", "Initial commit", true)}},
 	}
 	for route, body := range replaced {
 		routes[route] = []reply{{0, body}}
@@ -43,26 +55,29 @@ func asCreatedFor(subscriptionID string) func(*ghapi.Client) (any, error) {
 }
 
 func TestAsCreatedFor_IsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscriptionsOwnCreate(t *testing.T) {
-	reads := []string{get(widget), get(topicsPath), branchesPath, commitsPage(1, "")}
+	reads := []string{get(widget), get(topicsPath), branchesPath, newestTwo}
 	described := func(description string) map[string]string {
-		return map[string]string{get(widget): fmt.Sprintf(`{"description":%s}`, description)}
+		return map[string]string{get(widget): about("acme/widget", description)}
 	}
+	commits := func(listed string) map[string]string { return map[string]string{newestTwo: listed} }
 	topics := func(names ...string) map[string]string {
 		return map[string]string{get(topicsPath): topicsAnswer(names...)[0].body}
 	}
-	empty := asCreated(map[string]string{branchesPath: `[]`})
-	empty[commitsPage(1, "")] = []reply{{http.StatusConflict, `{"message":"Git Repository is empty."}`}}
 	cases := []apiCase{
 		{name: "one cut off before its mark", routes: asCreated(nil), want: true, requests: reads},
-		{name: "one that holds no commit yet", routes: empty, want: true, requests: reads},
+		{name: "one that holds no commit yet", routes: asCreated(map[string]string{branchesPath: `[]`}), want: true, requests: reads[:3]},
 		{name: "one that already carries the subscription's mark", routes: asCreated(topics("mitstack-widgets", observe.GitHubSubscriptionTopic(creator))), want: true, requests: reads},
 		{name: "one a person made", routes: asCreated(described(`"Our widgets"`)), want: false, requests: reads[:1]},
 		{name: "one with no description", routes: asCreated(described("null")), want: false, requests: reads[:1]},
 		{name: "one a longer subscription id created", routes: asCreated(described(fmt.Sprintf("%q", ghapi.CreationDescription(creator+"_2")))), want: false, requests: reads[:1]},
 		{name: "one another subscription marked since", routes: asCreated(topics(observe.GitHubSubscriptionTopic("sub_second"))), want: false, requests: reads[:2]},
 		{name: "one with work on a second branch", routes: asCreated(map[string]string{branchesPath: `[{"name":"main"},{"name":"work"}]`}), want: false, requests: reads[:3]},
-		{name: "one written to since", routes: asCreated(map[string]string{commitsPage(1, ""): messagePage(1, 2)}), want: false, requests: reads},
-		{name: "one whose history was replaced by one commit", routes: asCreated(map[string]string{commitsPage(1, ""): messagePage(1, 1)}), want: false, requests: reads},
+		{name: "one written to since", routes: asCreated(commits(messagePage(1, 2))), want: false, requests: reads},
+		{name: "one whose first commit a person amended", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", false))), want: false, requests: reads},
+		{name: "one whose history a person replaced by a signed commit", routes: asCreated(commits(commitBy("ada@example.com", "Initial commit", true))), want: false, requests: reads},
+		{name: "one whose history was replaced on GitHub's own pages", routes: asCreated(commits(commitBy("noreply@github.com", "Our start", true))), want: false, requests: reads},
+		{name: "one whose branch lists no commit", routes: asCreated(commits(`[]`)), want: false, err: errAny, errHas: "no commit", retryable: true, requests: reads},
+		{name: "one a person renamed, which GitHub answers under its old name", routes: asCreated(map[string]string{get(widget): about("acme/kept", fmt.Sprintf("%q", ghapi.CreationDescription(creator)))}), want: false, err: ghapi.ErrRepoNotFound, errHas: "acme/kept", requests: reads[:1]},
 		{name: "none is there", want: false, err: ghapi.ErrRepoNotFound, requests: reads[:1]},
 	}
 	for i, failing := range reads {
@@ -99,6 +114,9 @@ func TestCreateRepoFor(t *testing.T) {
 			call: createFor(ctx, "widget", creator), err: errAny, refused: true, errHas: "Validation Failed", requests: thenRead},
 		{name: "a taken name that still reads missing stays retryable", routes: answering(http.StatusUnprocessableEntity, nameAnswer),
 			call: createFor(ctx, "widget", creator), err: errAny, retryable: true, errHas: nameTaken, requests: thenRead},
+		{name: "a refusal cut off on its way stays retryable", routes: answering(http.StatusUnprocessableEntity, invalidAnswer),
+			headers: map[string]http.Header{post(createRepos): {"Content-Length": {"4000"}}},
+			call:    createFor(ctx, "widget", creator), err: errAny, retryable: true, errHas: "returned 422", requests: create},
 		{name: "a name that is no repository's is refused before any request", call: createFor(ctx, "../widget", creator), err: errAny},
 		{name: "an empty subscription id is refused before any request", call: createFor(ctx, "widget", ""), err: errAny, errHas: "subscription"},
 		{name: "a subscription id that breaks the line is refused before any request", call: createFor(ctx, "widget", creator+"\nx"), err: errAny, errHas: "subscription"},
