@@ -3883,6 +3883,11 @@ as that create left them:
 It reads nothing else, so a tag, an issue or a changed setting leaves it true. A
 tag does so even when it holds commits that are on no branch.
 
+It knows that first commit as github.com writes and signs it. A GitHub
+Enterprise host may write it otherwise, and nobody has checked that. `AsCreated`
+could then be false there for your own repository, and your block treats it as
+it treats any other repository without a mark.
+
 GitHub still answers under the old name of a repository that somebody renamed.
 `AsCreated` returns `ErrRepoRenamed` then, for your own repository and for
 anybody else's, so that your block does not make a second one under the old

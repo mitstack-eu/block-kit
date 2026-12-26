@@ -95,7 +95,8 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.stop(); s.cutOff {
 			return cutOff(r)
 		}
-		return s.inner.RoundTrip(beyondRecall(r))
+		resp, err := s.inner.RoundTrip(beyondRecall(r))
+		return inTime(r, resp, err)
 	}
 	resp, err := s.inner.RoundTrip(r)
 	if s.stop(); s.cutOff {
@@ -104,7 +105,17 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, io.ErrUnexpectedEOF
 	}
-	return resp, err
+	return inTime(r, resp, err)
+}
+
+// inTime is the answer to r, or what ended r when its instance stopped waiting before the answer came.
+func inTime(r *http.Request, resp *http.Response, err error) (*http.Response, error) {
+	ended := r.Context().Err()
+	if err != nil || ended == nil {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, ended
 }
 
 // beyondRecall is r without its deadline or its client's Timeout, which a copy of r would carry along, since neither takes back a call already sent.

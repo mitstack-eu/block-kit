@@ -327,7 +327,9 @@ finished it. Four runs follow for each of those calls:
 A cut-off instance gets an error for that call and each one after it, and the
 provider sees none of the later calls. To the provider that looks the same as an
 instance that was killed. An instance that goes on later still sends its call,
-even when the call's deadline or its client's `Timeout` has passed by then.
+even when the call's deadline or its client's `Timeout` has passed by then. It
+then gets that deadline as an error in place of the provider's answer, as it
+would from a real provider.
 
 Print the `Stop` in a failure, since its text names the call and the way.
 `stop.CutOff()` is true when the first instance is lost. The sample does not need
