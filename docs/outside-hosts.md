@@ -24,8 +24,8 @@ flowchart TD
     parser[Manifest parser]
     mitstack{{mitstack: fills each<br/>template}}
     values[Values of each<br/>subscription]
-    guard[Egress guard]
     operator[Your operator]
+    guard[Egress guard]
     host(Host outside)
     author -- lists hosts for --> parser
     parser -- refuses a wrong<br/>entry to --> author

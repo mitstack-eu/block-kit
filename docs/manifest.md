@@ -28,9 +28,9 @@ flowchart TD
     mitstack[mitstack's catalogue]
     user([User])
     author -- writes --> manifest
-    author -- copies the types<br/>into --> snapshot
     checks -- judges --> manifest
     checks -- looks types<br/>up in --> snapshot
+    author -- copies the types<br/>into --> snapshot
     checks -- compares your copy<br/>with --> mitstack
     handler -- reads the operations<br/>and resources of --> manifest
     mitstack -- judges at<br/>publishing --> manifest

@@ -18,6 +18,7 @@ that has an arrow to them.
 
 ```mermaid
 flowchart TB
+    host -- calls GitHub<br/>through ghapi --> clients
     code{{Your block's code}}
     start[operator, sender:<br/>start the program]
     core[handler, observe:<br/>answer the platform]
@@ -34,7 +35,6 @@ flowchart TB
     core -- calls for<br/>each request --> code
     code -- creates and<br/>reads through --> build
     repo -- calls GitHub<br/>through ghapi --> clients
-    host -- calls GitHub<br/>through ghapi --> clients
     clients -- pause calls<br/>with --> hold
     clients -- log with --> log
     build -- refuse or<br/>wait with --> core
