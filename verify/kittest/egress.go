@@ -354,8 +354,13 @@ func admitAll(templates []contract.ReachTemplate, target string, reached []bool)
 	return admitted
 }
 
-// RunRecordingEgress runs the tests through an EgressRecorder and fails the run for each host spec.reaches lacks, and after a whole passing run for each entry no test reached.
+// RunRecordingEgress runs the tests through an EgressRecorder and fails the run for each host spec.reaches lacks, and after a whole passing run for each entry no test reached, which a shard of a split run reports for the shards to be judged joined.
 func RunRecordingEgress(m *testing.M, manifest []byte, answer func(target string) (string, error)) int {
+	reportFolder, err := takeReachesReportFolder()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		return 1
+	}
 	recorder, err := StartEgressRecorder(answer)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
@@ -369,7 +374,7 @@ func RunRecordingEgress(m *testing.M, manifest []byte, answer func(target string
 	code := m.Run()
 	check, err := CheckReaches(manifest, recorder.Targets())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: spec.reaches check: %v\n", err)
+		fmt.Fprintln(os.Stderr, reachesFailure(err.Error()))
 		return 1
 	}
 	problems := unlistedProblems(check)
@@ -377,7 +382,13 @@ func RunRecordingEgress(m *testing.M, manifest []byte, answer func(target string
 		problems = append(problems, unreachedProblems(check)...)
 	}
 	for _, problem := range problems {
-		fmt.Fprintf(os.Stderr, "FAIL: spec.reaches check: %s\n", problem)
+		fmt.Fprintln(os.Stderr, reachesFailure(problem))
+	}
+	if reportFolder != "" {
+		if err := writeReachesReport(reportFolder, check, code); err != nil {
+			fmt.Fprintln(os.Stderr, reachesFailure(err.Error()))
+			return 1
+		}
 	}
 	if len(problems) > 0 && code == 0 {
 		return 1
@@ -397,6 +408,8 @@ func routeHTTPSThrough(proxyURL string) error {
 	return nil
 }
 
+func reachesFailure(problem string) string { return "FAIL: spec.reaches check: " + problem }
+
 func unlistedProblems(check ReachesCheck) []string {
 	var problems []string
 	for _, target := range check.Unlisted {
@@ -414,11 +427,14 @@ func unreachedProblems(check ReachesCheck) []string {
 }
 
 // wholeRun reports whether every test ran, since a filtered or short run leaves calls out that the block still makes.
-func wholeRun() bool {
-	for _, name := range []string{"test.run", "test.skip", "test.list"} {
-		if f := flag.Lookup(name); f != nil && f.Value.String() != "" {
-			return false
-		}
-	}
-	return !testing.Short()
+func wholeRun() bool { return !flagSet("test.run") && everyTestAskedForRan() }
+
+// everyTestAskedForRan leaves -run out, since that is how a shard is handed its share.
+func everyTestAskedForRan() bool {
+	return !flagSet("test.skip") && !flagSet("test.list") && !testing.Short()
+}
+
+func flagSet(name string) bool {
+	f := flag.Lookup(name)
+	return f != nil && f.Value.String() != ""
 }
