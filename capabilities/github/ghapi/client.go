@@ -2,6 +2,7 @@ package ghapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,9 +109,11 @@ func (c *Client) EnsureRepo(ctx context.Context, org, name, appID string) (strin
 		return "", err
 	}
 	if !exists {
-		if fullName, err = c.createRepo(ctx, org, name, repo); err != nil {
+		created, err := c.createRepo(ctx, org, name, "")
+		if err != nil && !errors.Is(err, errRepoStands) {
 			return "", err
 		}
+		fullName = cmp.Or(created, fullName)
 	}
 	if err := c.ensureRuleset(ctx, repo, app); err != nil {
 		return "", err
@@ -135,13 +138,16 @@ func (c *Client) repoExists(ctx context.Context, repo string) (bool, error) {
 	return resp.StatusCode == http.StatusOK, nil
 }
 
-// createRepo reads the repository again after a 422, which GitHub also sends when another call created it first, and returns a retryable error when the name is taken but the repository still reads missing.
-func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string, error) {
-	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", map[string]any{
-		"name":      name,
-		"private":   true,
-		"auto_init": true,
-	})
+// errRepoStands is GitHub's refusal of a create whose repository reads as there right after, since another call may have created it first.
+var errRepoStands = errors.New("the repository stands already")
+
+// createRepo reads the repository again after a 422, and returns errRepoStands when it is there and a retryable error when the name is taken but the repository still reads missing.
+func (c *Client) createRepo(ctx context.Context, org, name, description string) (string, error) {
+	repo, wanted := org+"/"+name, map[string]any{"name": name, "private": true, "auto_init": true}
+	if description != "" {
+		wanted["description"] = description
+	}
+	cresp, err := c.doJSON(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/repos", wanted)
 	if err != nil {
 		return "", err
 	}
@@ -150,10 +156,14 @@ func (c *Client) createRepo(ctx context.Context, org, name, repo string) (string
 	if cresp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4<<10))
 		if cresp.StatusCode == http.StatusUnprocessableEntity {
-			if exists, err := c.repoExists(ctx, repo); err != nil || exists {
-				return org + "/" + name, err
+			exists, err := c.repoExists(ctx, repo)
+			if err != nil {
+				return "", err
 			}
-			if text := safe.LogSafe(answerMessage(raw), c.Token); saysNameTaken(text) {
+			if exists {
+				return "", errRepoStands
+			}
+			if text := safe.LogSafe(answerMessage(raw), c.Token); strings.Contains(strings.ToLower(text), "already exists") {
 				return "", fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", route, cresp.StatusCode, repo, text)
 			}
 		}

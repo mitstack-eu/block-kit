@@ -4,33 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/block-kit/helpers/safe"
+	"github.com/mitstack-eu/block-kit/observe"
 )
 
-// RepoState is what a repository's name leads to for one subscription.
-type RepoState int
-
-const (
-	// RepoForeign is not the subscription's, and the zero value, so an answer nobody decided changes nothing.
-	RepoForeign RepoState = iota
-	RepoMissing
-	// RepoUnfinished is one CreateRepoFor made for the subscription that nobody marked or wrote to since.
-	RepoUnfinished
-	RepoMarked
-)
-
-// RepoMark is whose a repository is, with the topics read to decide it.
-type RepoMark struct {
-	State  RepoState
-	Topics []string
-}
+// firstCommit is the message of the commit GitHub writes as it creates a repository with auto_init.
+const firstCommit = "Initial commit"
 
 // CreationDescription is the description CreateRepoFor gives a repository, which GitHub stores in the same request that creates it.
 func CreationDescription(subscriptionID string) string {
@@ -44,7 +26,7 @@ func checkSubscriptionID(id string) error {
 	return nil
 }
 
-// CreateRepoFor creates a private repository that names subscriptionID from its first moment, and answers a taken name with a wait, after which the next subscribe reads whose the repository is.
+// CreateRepoFor creates a private repository that names subscriptionID from its first moment, and answers one that stands already with a wait, after which the next subscribe reads whose it is.
 func (c *Client) CreateRepoFor(ctx context.Context, org, name, subscriptionID string) error {
 	if err := checkSubscriptionID(subscriptionID); err != nil {
 		return err
@@ -53,99 +35,46 @@ func (c *Client) CreateRepoFor(ctx context.Context, org, name, subscriptionID st
 	if err != nil {
 		return err
 	}
-	path := "/orgs/" + url.PathEscape(org) + "/repos"
-	status, header, raw, err := c.sendJSON(ctx, http.MethodPost, path, map[string]any{
-		"name":        name,
-		"private":     true,
-		"auto_init":   true,
-		"description": CreationDescription(subscriptionID),
-	})
-	if err != nil {
-		return err
+	_, err = c.createRepo(ctx, org, name, CreationDescription(subscriptionID))
+	if errors.Is(err, errRepoStands) {
+		return &handler.Waiting{Detail: fmt.Sprintf("GitHub did not create the repository %s, because it exists; the next try reads whose it is", repo), Redrive: true}
 	}
-	if status == http.StatusCreated {
-		return nil
-	}
-	if text := safe.LogSafe(answerMessage([]byte(raw)), c.Token); status == http.StatusUnprocessableEntity && saysNameTaken(text) {
-		return &handler.Waiting{Detail: fmt.Sprintf("the repository %s appeared while this call was creating it: %s", repo, text), Redrive: true}
-	}
-	return AnswerError("POST "+path, status, header, []byte(raw), c.Token)
+	return err
 }
 
-func saysNameTaken(message string) bool {
-	return strings.Contains(strings.ToLower(message), "already exists")
-}
-
-// ReadRepoMark says whose a repository is for subscriptionID, where every topic of mark together marks it. A repository without them is unfinished only while its description names the subscription and it holds no commit past its first, so one whose mark a person took off stays foreign.
-func (c *Client) ReadRepoMark(ctx context.Context, repoFullName, subscriptionID string, mark ...string) (RepoMark, error) {
+// AsCreatedFor is whether nobody has written to a repository, or marked it for another subscription, since CreateRepoFor made it for subscriptionID; its error wraps ErrRepoNotFound when the repository answers 404.
+func (c *Client) AsCreatedFor(ctx context.Context, repoFullName, subscriptionID string) (bool, error) {
 	if err := checkSubscriptionID(subscriptionID); err != nil {
-		return RepoMark{}, err
+		return false, err
 	}
-	if len(mark) == 0 {
-		return RepoMark{}, fmt.Errorf("ghapi: reading whose %s is needs a mark of at least one topic, since every repository carries an empty one", repoFullName)
-	}
-	read, err := c.readRepoMark(ctx, repoFullName, subscriptionID, mark)
-	if errors.Is(err, ErrRepoNotFound) {
-		return RepoMark{State: RepoMissing}, nil
-	}
-	return read, err
-}
-
-func (c *Client) readRepoMark(ctx context.Context, repoFullName, subscriptionID string, mark []string) (RepoMark, error) {
-	description, err := c.description(ctx, repoFullName)
-	if err != nil {
-		return RepoMark{}, err
-	}
-	read, err := c.markByTopics(ctx, repoFullName, mark)
-	if err != nil || read.State == RepoMarked || description != CreationDescription(subscriptionID) {
-		return read, err
-	}
-	untouched, err := c.untouched(ctx, repoFullName)
-	if err != nil {
-		return RepoMark{}, err
-	}
-	if untouched {
-		return RepoMark{State: RepoUnfinished, Topics: read.Topics}, nil
-	}
-	// Another instance may have marked and written to it since the topics were read, and it marks before it writes.
-	return c.markByTopics(ctx, repoFullName, mark)
-}
-
-func (c *Client) markByTopics(ctx context.Context, repoFullName string, mark []string) (RepoMark, error) {
-	topics, err := c.Topics(ctx, repoFullName)
-	if err != nil {
-		return RepoMark{}, err
-	}
-	for _, topic := range mark {
-		if !slices.Contains(topics, topic) {
-			return RepoMark{State: RepoForeign, Topics: topics}, nil
-		}
-	}
-	return RepoMark{State: RepoMarked, Topics: topics}, nil
-}
-
-func (c *Client) description(ctx context.Context, repoFullName string) (string, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	var answer struct {
+	var about struct {
 		Description string `json:"description"`
 	}
-	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &answer); err != nil {
-		return "", err
+	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &about); err != nil || about.Description != CreationDescription(subscriptionID) {
+		return false, err
 	}
-	return answer.Description, nil
+	topics, err := c.Topics(ctx, repo)
+	if err != nil || len(observe.GitHubClaim{SubscriptionID: subscriptionID}.OtherSubscriptionTopics(topics)) > 0 {
+		return false, err
+	}
+	return c.neverWrittenTo(ctx, repo)
 }
 
-// untouched is whether a repository holds at most the one commit GitHub writes as it creates it.
-func (c *Client) untouched(ctx context.Context, repoFullName string) (bool, error) {
+func (c *Client) neverWrittenTo(ctx context.Context, repo string) (bool, error) {
+	var branches []struct{}
+	if err := c.ReadJSON(ctx, "/repos/"+repo+"/branches?per_page=2", maxRepoBody, &branches); err != nil || len(branches) > 1 {
+		return false, err
+	}
 	commits := 0
-	for _, err := range c.CommitMessages(ctx, repoFullName, "") {
+	for message, err := range c.CommitMessages(ctx, repo, "") {
 		if err != nil {
 			return false, err
 		}
-		if commits++; commits > 1 {
+		if commits++; commits > 1 || message != firstCommit {
 			return false, nil
 		}
 	}

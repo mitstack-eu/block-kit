@@ -937,6 +937,10 @@ judged, and "another" holder or subscription is one that is not its own.
 | `GitHubTopicOnly` | The commit names another subscription, and a topic names this claim's | Write. Refuse a delete and ask a person, because someone may have removed the other subscription's topic by hand |
 | `GitHubUnmarked` | No commit names anyone, and at most one of this claim's two topics is there, which a person can add by mistake. A repository a person made looks like this | Your block decides whether to take it. Refuse a delete, unless your block recorded that it created the repository |
 
+An unmarked repository can also be one your block created right before it was
+stopped. [`client.AsCreatedFor`](helpers.md#calling-the-github-api) recognises
+that one, and your block may then mark it or delete it.
+
 Your own commit changes the answer. Once a claim has marked a `GitHubTopicOnly`
 or `GitHubUnmarked` repository, it reads `GitHubOwn`, which allows a delete. If
 your block must still ask a person before that delete, record the first answer

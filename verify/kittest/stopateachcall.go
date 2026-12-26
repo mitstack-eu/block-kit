@@ -1,6 +1,7 @@
 package kittest
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"iter"
@@ -18,23 +19,42 @@ type Stop struct {
 	stopped, goOn      chan struct{}
 }
 
-// StopAtEachCall yields one Stop for each call the first instance sends inside Between, before and after inner carries that call out, and with that instance then cut off or going on later; it panics when the first instance sends no call through the Stop.
+// StopAtEachCall yields one Stop that never stops, and then four for each call the first instance sent inside that one's Between, before and after inner carries the call out and with the instance cut off or going on later; it panics when a run would prove nothing.
 func StopAtEachCall(inner http.RoundTripper) iter.Seq[*Stop] {
 	return func(yield func(*Stop) bool) {
+		whole := newStop(inner, 0, 0)
+		if !yield(whole) {
+			return
+		}
+		calls := whole.calls.Load()
+		if calls == 0 {
+			panic("kittest: the first instance sent no call through its Stop; give the Stop to that instance's client as its transport, and run both through Between")
+		}
 		for way := range 4 {
-			for at := int64(1); ; at++ {
-				s := &Stop{inner: inner, at: at, carriedOut: way&2 != 0, cutOff: way&1 != 0, stopped: make(chan struct{}), goOn: make(chan struct{})}
+			for at := range calls {
+				s := newStop(inner, at+1, way)
 				if !yield(s) {
 					return
 				}
-				if s.calls.Load() == 0 {
-					panic("kittest: the first instance sent no call through its Stop; give the Stop to that instance's client as its transport, and run both through Between")
-				}
-				if s.calls.Load() < at {
-					break
+				if !s.hasStopped() {
+					panic(fmt.Sprintf("kittest: the first instance ended before call %d of the %d it sent when nothing stopped it; give each run a new provider and new instances", s.at, calls))
 				}
 			}
 		}
+	}
+}
+
+// newStop stops at no call when at is 0.
+func newStop(inner http.RoundTripper, at int64, way int) *Stop {
+	return &Stop{inner: inner, at: at, carriedOut: way&2 != 0, cutOff: way&1 != 0, stopped: make(chan struct{}), goOn: make(chan struct{})}
+}
+
+func (s *Stop) hasStopped() bool {
+	select {
+	case <-s.stopped:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -61,7 +81,6 @@ func (s *Stop) Between(first, second func()) {
 	second()
 }
 
-// RoundTrip carries the call out unless the instance is cut off, and stops at the one call inside Between that s names.
 func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.lost.Load() {
 		return cutOff(r)
@@ -73,7 +92,8 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.stop(); s.cutOff {
 			return cutOff(r)
 		}
-		return s.inner.RoundTrip(r)
+		// The call was sent before the stop, so a deadline that passed since cannot take it back.
+		return s.inner.RoundTrip(r.WithContext(context.WithoutCancel(r.Context())))
 	}
 	resp, err := s.inner.RoundTrip(r)
 	if s.stop(); s.cutOff {
@@ -102,6 +122,9 @@ func cutOff(r *http.Request) (*http.Response, error) {
 func (s *Stop) CutOff() bool { return s.cutOff }
 
 func (s *Stop) String() string {
+	if s.at == 0 {
+		return "not stopped"
+	}
 	when, then := "before", "going on later"
 	if s.carriedOut {
 		when = "after"

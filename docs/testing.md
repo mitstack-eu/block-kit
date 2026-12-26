@@ -277,8 +277,8 @@ the guard fails the block.
 `AssertBlock` cannot choose at which point of one instance's work another one
 starts. When a start at the wrong point could delete or double a resource, try
 every point with `kittest.StopAtEachCall`. It repeats your test, and in each
-run the first instance stops at another of its provider calls. The second
-instance then works to its end, and the first one goes on.
+later run the first instance stops at another of its provider calls. The second
+instance then works to its end, and after that the first one goes on.
 
 ```go
 func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
@@ -299,9 +299,10 @@ func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
 
 `newFakeProvider`, `newInstance` and `subscribe` stand for your own test code.
 A `Stop` is an `http.RoundTripper` around the transport you hand
-`StopAtEachCall`. Give it to the first instance, and give the second one a
-plain transport. The last `second.subscribe()` is mitstack sending the call
-again.
+`StopAtEachCall`. Give it to the first instance, and give the second one that
+transport itself, which stops nothing. Here that is
+`kittest.EgressTransport()`, which reaches only your test's stand-ins. The last `second.subscribe()` is mitstack sending
+the call again.
 
 `Between` runs its first function until that instance stops, then its second
 function to the end, and then lets the first one finish. Call it once for each
@@ -309,21 +310,31 @@ function to the end, and then lets the first one finish. Call it once for each
 client may fetch its token while you create it. They are carried out, except
 after `Between` when the instance was cut off.
 
-The runs cover four ways to stop, each pair of these two choices:
+The first run stops nothing. It shows how many calls the first instance sends,
+and the second instance then repeats a finished order. Four runs follow for each
+of those calls:
 
-- The provider has not carried out the call yet, or it has and its answer is on
-  the way.
-- The first instance goes on later, or it is cut off. A cut-off instance gets
-  an error for that call and each one after it, and the provider sees none of
-  the later calls.
+| The provider | The first instance |
+|---|---|
+| has not carried out the call yet | goes on later |
+| has not carried out the call yet | is cut off |
+| has carried it out, and its answer is on the way | goes on later |
+| has carried it out, and its answer is on the way | is cut off |
 
-The last run of each way names one call more than the first instance sends. So
-that instance ends without a stop, and the second one starts after it. Print
-the `Stop` in a failure, since its text names the call and the way. The method
-`stop.CutOff()` tells your test whether the first instance is lost, for a test
-in which mitstack's next call then goes to the second one. The test panics
-when the first instance sends no call through its `Stop` inside `Between`,
-because the runs would then prove nothing.
+A cut-off instance gets an error for that call and each one after it, and the
+provider sees none of the later calls. To the provider that looks the same as an
+instance that was killed. An instance that goes on later still sends its call,
+even when the call's own deadline has passed by then.
+
+Print the `Stop` in a failure, since its text names the call and the way.
+`stop.CutOff()` is true when the first instance is lost. A test that sends the
+order again then sends it to the second instance.
+
+`StopAtEachCall` panics when its runs would prove nothing. That happens when the
+first instance sends no call through its `Stop` inside `Between`. It also
+happens when a later run ends before the call it should stop at, for example
+because it found the work of an earlier run. Build a new provider and new
+instances in each run.
 
 `StopAtEachCall` is for an instance that sends its provider calls one at a
 time. Only the call named stops. A call already under way beside it goes on,

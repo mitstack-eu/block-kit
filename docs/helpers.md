@@ -3855,51 +3855,54 @@ call's deadline.
 - If GitHub turns the create away for a rate limit, the call returns that
   answer at once, without another list.
 
-A block that marks its repository with topics makes two calls, one that creates
-it and one that marks it. When the block is stopped between them, the repository
-stands without its mark, and it looks like one a person made. Two calls of
-`ghapi.Client` let the next subscribe finish it instead of refusing it.
+A block often creates a repository in one request, and marks it as its own in a
+later one. When the block is stopped between the two, the repository stands
+without a mark, and it looks like one a person made. `CreateRepoFor` and
+`AsCreatedFor` let the next subscribe recognise it and carry on.
 
 `CreateRepoFor(ctx, org, name, subscriptionID)` creates a private repository
 whose description names the subscription. GitHub stores the description in the
-same request, so there is no moment without it. When the name is already taken,
-the call returns a `handler.Waiting` that has the engine send the subscribe
-again. Pass that error on, because the next subscribe reads whose the
-repository is.
+same request, so there is no moment without it. When GitHub refuses the create
+and the repository then turns out to exist, the call returns a
+`handler.Waiting`, which has the engine send the subscribe again. Pass that
+error on, because the next subscribe reads whose the repository is.
 
-`ReadRepoMark(ctx, repo, subscriptionID, topics...)` answers one of four states.
-`topics` are all the topics that together mark the repository as your block's:
+`AsCreatedFor(ctx, repo, subscriptionID)` is true while the repository is still
+as that create left it. Its description names the subscription, and no topic
+names another one. It has no second branch, and no commit but the first one,
+which GitHub writes and calls "Initial commit".
+
+Ask `AsCreatedFor` first, and read
+[whose the repository is](observe.md#telling-whose-a-github-repository-is)
+after it:
 
 ```go
-mark := []string{"acme-widgets", observe.GitHubSubscriptionTopic(d.SubscriptionID)}
-read, err := client.ReadRepoMark(ctx, "acme/widget", d.SubscriptionID, mark...)
+ours, err := client.AsCreatedFor(ctx, "acme/widget", d.SubscriptionID)
+if errors.Is(err, ghapi.ErrRepoNotFound) {
+	ours, err = true, client.CreateRepoFor(ctx, "acme", "widget", d.SubscriptionID)
+}
 if err != nil {
 	return err
 }
-switch read.State {
-case ghapi.RepoForeign:
-	return handler.Refuse("repository-not-marked", "acme/widget is not this subscription's repository")
-case ghapi.RepoMissing:
-	if err := client.CreateRepoFor(ctx, "acme", "widget", d.SubscriptionID); err != nil {
-		return err
-	}
-}
-if _, err := ghapi.AddTopics(ctx, client, "acme/widget", read.Topics, mark...); err != nil {
+marks, err := ghapi.ReadMarks(ctx, client, "acme/widget", observe.GitHubClaimOf(d), "seed: first files")
+if err != nil {
 	return err
 }
-// write its files only now
+if !ours && marks.Ownership != observe.GitHubOwn {
+	return handler.Refuse("repository-not-ours", "acme/widget is not this subscription's repository")
+}
+// mark it, then write the rest of its files
 ```
 
-| State | What it means | On a subscribe | On a removal |
-|---|---|---|---|
-| `RepoMissing` | GitHub answers 404, for a repository that is not there or that the token may not see | Create it, then mark it | Nothing is left to delete |
-| `RepoUnfinished` | Its description names this subscription, a topic is missing, and it holds no commit past the first one, which GitHub writes | Mark it | Delete it |
-| `RepoMarked` | It carries every topic of the mark | Carry on | Delete it |
-| `RepoForeign` | Anything else | Refuse it, and change nothing | Leave it standing |
+The order matters when two instances work on one subscription. The first thing
+your block writes has to name the subscription, either with its topics or with a
+commit that carries its trailers. `AsCreatedFor` is then false only once such a
+mark is there, so the marks read after it show it.
 
-Mark the repository before you write to it. A repository with a second commit
-and no mark reads as foreign, because a person then took the mark off to keep
-it.
+A removal may delete a repository for which `AsCreatedFor` is true. A person who
+wants to keep one that your block never wrote to therefore changes its
+description. Taking a topic off is not enough there. Once your block has
+written to it, the marks alone decide.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
