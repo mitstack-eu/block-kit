@@ -383,9 +383,9 @@ In `Between`, report failures with `t.Errorf` from the first instance, since
 An operator that waits between its calls makes these runs slow. Go's
 `testing/synctest` package gives a test a clock that skips such waits, but only
 when the stand-in answers in memory: an `http.RoundTripper` of your own that
-opens no connection. With an `httptest.Server` that clock stands still and the
-test hangs. For a stand-in without connections, call `synctest.Test` inside the
-loop for each run, or once around the whole loop.
+opens no connection. With a server from `httptest.NewServer` that clock stands
+still and the test hangs. For a stand-in without connections, call
+`synctest.Test` inside the loop for each run, or once around the whole loop.
 
 ## Proving a block that lands files
 

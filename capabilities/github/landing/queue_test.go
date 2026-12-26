@@ -59,12 +59,12 @@ func TestPropose_JoinsTheMergeQueueOfAMainThatHasOneOnceAndIsDoneWhenTheQueueMer
 			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 			requireQueue(f)
 			f.RequireCheck(requiredCheck)
-			proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1")
+			waiting(t, propose(f, "COMMIT=1\n"), "pull request #1")
 			wantQueued(t, f)
 			f.ReportCheck(requiredCheck, "success")
 
 			for range 2 {
-				proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1", f.PullURL(1), "merge queue")
+				waiting(t, propose(f, "COMMIT=1\n"), "pull request #1", f.PullURL(1), "merge queue")
 			}
 
 			wantQueued(t, f, 1)
@@ -83,7 +83,7 @@ func TestPropose_MergesDirectlyAndAsksNothingOfAQueueWhereMainHasNone(t *testing
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.RequireCheck(requiredCheck)
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1")
+	waiting(t, propose(f, "COMMIT=1\n"), "pull request #1")
 	f.ReportCheck(requiredCheck, "success")
 
 	err := propose(f, "COMMIT=1\n")
@@ -101,7 +101,7 @@ func TestPropose_TheCommitTheQueueMergesCarriesTheTrailerHoweverGitHubBuildsItsM
 			f := queueing(t, tc.method)
 			f.DefaultMessages(tc.squash, tc.merge)
 
-			proposalWaits(t, propose(f, "COMMIT=1\n"), "merge queue")
+			waiting(t, propose(f, "COMMIT=1\n"), "merge queue")
 			f.RunQueue()
 
 			if read := kitobserve.GitHubTrailers(f.Message("main")); read.SubscriptionID != subscription {
@@ -137,7 +137,7 @@ func TestPropose_QueuesNothingWhereTheRepositorysSettingWouldDropTheTrailer(t *t
 
 func TestProposeAndReadProposal_KeepAQueuedCommitWhenMainMovesAndReplaceItForNewerFiles(t *testing.T) {
 	f := queueing(t, "SQUASH")
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=1\n"), "merge queue")
 	queued, _ := branchHead(t, f, standingProposal)
 	f.Edit("Dockerfile", "FROM alpine\n")
 
@@ -145,12 +145,12 @@ func TestProposeAndReadProposal_KeepAQueuedCommitWhenMainMovesAndReplaceItForNew
 	if err != nil || state.Changes() || !strings.Contains(state.WaitsOn, "merge queue") {
 		t.Errorf("ReadProposal after main moved = %+v, %v; want it waiting on the merge queue", state, err)
 	}
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=1\n"), "merge queue")
 	if kept, _ := branchHead(t, f, standingProposal); kept != queued {
 		t.Errorf("the queued branch moved from %s to %s; want it kept, since a push takes it out of the queue", queued, kept)
 	}
 
-	proposalWaits(t, propose(f, "COMMIT=2\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=2\n"), "merge queue")
 	wantQueued(t, f, 1)
 	f.RunQueue()
 	wantMain(t, f, map[string]string{"Dockerfile": "FROM alpine\n", pointer: "COMMIT=2\n"})
@@ -158,25 +158,25 @@ func TestProposeAndReadProposal_KeepAQueuedCommitWhenMainMovesAndReplaceItForNew
 
 func TestProposeAndReadProposal_LeaveAPullRequestTheQueueDroppedOutOfItUntilItsBranchMoves(t *testing.T) {
 	f := queueing(t, "SQUASH")
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=1\n"), "merge queue")
 	f.DropFromQueue(1, "failed_checks")
 
 	state, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
 	if err != nil || state.Changes() || !strings.Contains(state.WaitsOn, "failed_checks") {
 		t.Errorf("ReadProposal = %+v, %v; want it waiting and naming why the queue dropped the pull request", state, err)
 	}
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1", "failed_checks")
+	waiting(t, propose(f, "COMMIT=1\n"), "pull request #1", "failed_checks")
 	wantQueued(t, f)
 
 	f.Edit("Dockerfile", "FROM alpine\n")
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=1\n"), "merge queue")
 	wantQueued(t, f, 1)
 }
 
 func TestProposeAndReadProposal_OfWhatMainAlreadyHoldsEndAnEarlierProposalTheQueueWouldStillMerge(t *testing.T) {
 	f := queueing(t, "SQUASH")
 	f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-	proposalWaits(t, propose(f, "COMMIT=2\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=2\n"), "merge queue")
 
 	for _, leftOpen := range []bool{true, false} {
 		state, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
@@ -198,7 +198,7 @@ func TestUnsubscribe_TakesTheSubscriptionsProposalOutOfTheMergeQueueBeforeItsRem
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	rec := land(t, f, map[string]string{pointer: "COMMIT=1\n"}, landing.Record{})
 	f.RequireMergeQueue("SQUASH")
-	proposalWaits(t, propose(f, "COMMIT=2\n"), "merge queue")
+	waiting(t, propose(f, "COMMIT=2\n"), "merge queue")
 
 	_, err := remove(client(f), rec)
 
@@ -220,7 +220,7 @@ func TestUnsubscribe_TakesTheSubscriptionsProposalOutOfTheMergeQueueWhileItsRemo
 			f := landingtest.New(t, repo)
 			rec := land(t, f, map[string]string{pointer: "COMMIT=1\n"}, landing.Record{})
 			f.RequireMergeQueue("SQUASH")
-			proposalWaits(t, propose(f, "COMMIT=2\n"), "merge queue")
+			waiting(t, propose(f, "COMMIT=2\n"), "merge queue")
 			f.RequireCheck(requiredCheck)
 			hold(f)
 
@@ -267,6 +267,35 @@ func TestPropose_WaitsOnlyOnAPullRequestThatCannotBeQueuedYetAndReportsEveryOthe
 	})
 }
 
+func TestPropose_AsksToBeSentAgainWhenItsPullRequestChangesJustBeforeItMergesOrIsQueued(t *testing.T) {
+	closed := func(f *landingtest.Fake) {
+		f.ClosePull(1)
+		f.Answer(http.MethodPut, "/repos/"+repo+"/pulls/1/merge", http.StatusMethodNotAllowed)
+	}
+	for _, tc := range []struct {
+		name, method, write string
+		meanwhile           func(*landingtest.Fake)
+	}{
+		{"closed before it merges", "", "/merge", closed},
+		{"closed before it is queued", "SQUASH", "/graphql", closed},
+		{"its branch moved before it is queued", "SQUASH", "/graphql", func(f *landingtest.Fake) { f.Branch(standingProposal) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := queueing(t, tc.method)
+			f.BeforeWrite(func(_, path string) error {
+				if strings.HasSuffix(path, tc.write) {
+					tc.meanwhile(f)
+				}
+				return nil
+			})
+
+			if w := waiting(t, propose(f, "COMMIT=1\n"), "pull request #1"); !w.Redrive {
+				t.Errorf("Propose = %#v; want a wait that is sent again", w)
+			}
+		})
+	}
+}
+
 func TestPropose_WaitsOutTheRateLimitThatRefusesItsPlaceInTheQueueWhenItsClientHoldsTokens(t *testing.T) {
 	f := queueing(t, "SQUASH")
 	f.RefuseQueueing("RATE_LIMITED", "API rate limit exceeded")
@@ -282,8 +311,7 @@ func TestPropose_WaitsOutTheRateLimitThatRefusesItsPlaceInTheQueueWhenItsClientH
 }
 
 func TestUnsubscribeAndObserver_WaitOnTheMergeQueueAsARemovalAndFinishOnceItMerges(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
+	f, rec := landed(t)
 	f.RequireCheck(requiredCheck)
 	_, err := remove(client(f), rec)
 	waiting(t, err, requiredCheck)

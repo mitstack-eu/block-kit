@@ -12,7 +12,6 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 )
 
 const (
@@ -25,8 +24,7 @@ var keptFiles = map[string]string{"CLAUDE.md": threeFiles["CLAUDE.md"], "index.h
 // landedWithProposal is a main holding threeFiles as the returned record has them, beside another branch the subscription keeps open.
 func landedWithProposal(t *testing.T) (*landingtest.Fake, landing.Record) {
 	t.Helper()
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
+	f, rec := landed(t)
 	f.Branch(standingProposal)
 	return f, rec
 }
@@ -37,14 +35,8 @@ func withdraw(f *landingtest.Fake, files map[string]string, prior landing.Record
 
 func withdrawalWaits(t *testing.T, err error, words ...string) {
 	t.Helper()
-	var w *handler.Waiting
-	if !errors.As(err, &w) || w.Removal {
-		t.Fatalf("Withdraw = %#v, want a handler.Waiting that is no removal wait, since nothing is unsubscribing", err)
-	}
-	for _, word := range words {
-		if !strings.Contains(w.Detail, word) {
-			t.Errorf("Withdraw waits with %q, want it to name %q", w.Detail, word)
-		}
+	if w := waiting(t, err, words...); w.Removal {
+		t.Fatalf("Withdraw = %#v, want no removal wait, since nothing is unsubscribing", w)
 	}
 }
 
@@ -351,20 +343,22 @@ func TestWithdraw_AfterItsPullRequestWasClosedAndMainMovedOpensAnotherWithoutWri
 	}
 }
 
-func TestWithdraw_KeepsAnEditTheAppMakesWhileItBuildsItsCommit(t *testing.T) {
-	f, rec := landedWithProposal(t)
-	f.BeforeWrite(func(_, path string) error {
-		if strings.HasSuffix(path, "/git/trees") {
-			f.Edit("Dockerfile", "FROM scratch\n")
+func TestWithdraw_KeepsAnEditTheAppMakesWhileItRuns(t *testing.T) {
+	for before, wait := range map[string]string{"/git/trees": "main of acme/weather changed", "/merge": "has not merged"} {
+		f, rec := landedWithProposal(t)
+		f.BeforeWrite(func(_, path string) error {
+			if strings.HasSuffix(path, before) {
+				f.Edit("Dockerfile", "FROM scratch\n")
+			}
+			return nil
+		})
+
+		_, err := withdraw(f, keptFiles, rec)
+
+		withdrawalWaits(t, err, wait)
+		if got := f.Main()["Dockerfile"]; got != "FROM scratch\n" {
+			t.Errorf("main's Dockerfile after an edit just before %s = %q, want the app's edit", before, got)
 		}
-		return nil
-	})
-
-	_, err := withdraw(f, keptFiles, rec)
-
-	withdrawalWaits(t, err, "has not merged")
-	if got := f.Main()["Dockerfile"]; got != "FROM scratch\n" {
-		t.Errorf("main's Dockerfile = %q, want the app's edit", got)
 	}
 }
 

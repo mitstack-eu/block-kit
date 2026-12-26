@@ -3,7 +3,9 @@ package landingtest
 import (
 	"cmp"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 )
 
 // mergeQueue is main's merge queue, whose method is empty while main has none.
@@ -126,7 +128,10 @@ func (f *Fake) pushed(branch string) {
 
 func (f *Fake) graph(query bool, body map[string]any) map[string]any {
 	variables, _ := body["variables"].(map[string]any)
-	if !query {
+	switch {
+	case !query && strings.Contains(str(body["query"]), "updateRefs"):
+		return f.updateRefs(variables)
+	case !query:
 		return f.enqueue(variables)
 	}
 	number, _ := variables["number"].(float64)
@@ -135,12 +140,19 @@ func (f *Fake) graph(query bool, body map[string]any) map[string]any {
 		return map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}},
 			"errors": []any{map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", n)}}}
 	}
-	events := f.queue.events[n]
+	events, p := f.queue.events[n], f.pulls[n-1]
+	state := "CLOSED"
+	switch {
+	case p.Open:
+		state = "OPEN"
+	case p.Merged:
+		state = "MERGED"
+	}
 	return map[string]any{"data": map[string]any{"repository": map[string]any{
 		"squashMergeCommitMessage": cmp.Or(f.queue.squashDefault, "COMMIT_MESSAGES"),
 		"mergeCommitMessage":       cmp.Or(f.queue.mergeDefault, "PR_TITLE"),
 		"mergeQueue":               map[string]any{"configuration": map[string]any{"mergeMethod": f.queue.method}},
-		"pullRequest": map[string]any{"id": pullID(n), "body": f.pulls[n-1].Body, "isInMergeQueue": slices.Contains(f.queue.entries, n), "isMergeQueueEnabled": f.queue.method != "",
+		"pullRequest": map[string]any{"id": pullID(n), "state": state, "headRefOid": f.refs["heads/"+p.Branch], "body": p.Body, "isInMergeQueue": slices.Contains(f.queue.entries, n), "isMergeQueueEnabled": f.queue.method != "",
 			"timelineItems": map[string]any{"nodes": append([]any{}, events[max(0, len(events)-2):]...)}}}}}
 }
 
@@ -171,6 +183,31 @@ func (f *Fake) enqueue(variables map[string]any) map[string]any {
 }
 
 func refusedQueueing(kind, message string) map[string]any {
-	return map[string]any{"data": map[string]any{"enqueuePullRequest": nil},
-		"errors": []any{map[string]any{"type": kind, "path": []any{"enqueuePullRequest"}, "message": message}}}
+	return refusedMutation("enqueuePullRequest", kind, message)
+}
+
+func refusedMutation(name, kind, message string) map[string]any {
+	return map[string]any{"data": map[string]any{name: nil},
+		"errors": []any{map[string]any{"type": kind, "path": []any{name}, "message": message}}}
+}
+
+// repositoryID is the node ID the repository answers, which updateRefs takes in place of its name.
+const repositoryID = "R_landingtest"
+
+// updateRefs moves the one branch the mutation's input variable names, refusing it, as GitHub does without a type or a reason, unless the branch points at beforeOid.
+func (f *Fake) updateRefs(variables map[string]any) map[string]any {
+	input, _ := variables["input"].(map[string]any)
+	updates, _ := input["refUpdates"].([]any)
+	if input["repositoryId"] != repositoryID || len(updates) != 1 {
+		return refusedMutation("updateRefs", "NOT_FOUND", fmt.Sprintf("Could not resolve to a node with the global id of %q", input["repositoryId"]))
+	}
+	update, _ := updates[0].(map[string]any)
+	ref, qualified := strings.CutPrefix(str(update["name"]), "refs/")
+	if current, ok := f.refs[ref]; !qualified || !ok || str(update["beforeOid"]) != current {
+		return refusedMutation("updateRefs", "", "Something went wrong while executing your query. Please include `0000:000000` when reporting this issue.")
+	}
+	if status, answer := f.updateRef(ref, map[string]any{"sha": update["afterOid"], "force": update["force"]}); status != http.StatusOK {
+		return refusedMutation("updateRefs", "UNPROCESSABLE", fmt.Sprint(answer))
+	}
+	return map[string]any{"data": map[string]any{"updateRefs": map[string]any{"clientMutationId": nil}}}
 }

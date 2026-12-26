@@ -141,7 +141,7 @@ func Wait(format string, args ...any) error {
 	return &Waiting{Detail: fmt.Sprintf(format, args...)}
 }
 
-// WaitForSignal is Wait for a call that changed nothing and waits on something another subscription reports, such as a host's node report.
+// WaitForSignal is Wait for a call that must run again from its start, since it waits on what another subscription reports, such as a host's node report, or another call overtook it, and the next run must carry on from whatever this one wrote.
 func WaitForSignal(format string, args ...any) error {
 	return &Waiting{Detail: fmt.Sprintf(format, args...), Redrive: true}
 }

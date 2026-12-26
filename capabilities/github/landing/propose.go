@@ -117,7 +117,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 	if err != nil {
 		return err
 	}
-	pr, found, err := a.pullRequest(ctx, s.branch, p.Title, body)
+	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, title: p.Title, body: body})
 	if err != nil {
 		return err
 	}
@@ -315,10 +315,7 @@ func (a api) proposalCommit(ctx context.Context, s standing, message string, p P
 	if err != nil {
 		return "", err
 	}
-	if s.current == "" {
-		return built.SHA, a.repos(ctx, http.MethodPost, "/git/refs", map[string]any{"ref": "refs/heads/" + s.branch, "sha": built.SHA}, nil)
-	}
-	return built.SHA, a.repos(ctx, http.MethodPatch, "/git/refs/heads/"+s.branch, map[string]any{"sha": built.SHA, "force": true}, nil)
+	return built.SHA, a.moveBranch(ctx, ghapi.BranchMove{Branch: s.branch, From: s.current, To: built.SHA})
 }
 
 func proposalBody(files map[string]string, removed []string) string {

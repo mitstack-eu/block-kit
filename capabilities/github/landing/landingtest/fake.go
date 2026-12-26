@@ -97,6 +97,8 @@ type Fake struct {
 	// once holds the statuses AnswerNext set, each spent by the one request it answers.
 	once  map[string]int
 	queue mergeQueue
+	// secondPulls is true once AcceptSecondPulls allows two open pull requests from one branch.
+	secondPulls bool
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -230,6 +232,13 @@ func (f *Fake) ClosePull(number int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls[number-1].Open = false
+}
+
+// AcceptSecondPulls opens a second pull request from a branch that has one open, as GitHub may for two callers at the same moment.
+func (f *Fake) AcceptSecondPulls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secondPulls = true
 }
 
 func (f *Fake) Pulls() []Pull {
@@ -549,7 +558,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) (int, any) {
 	switch {
 	case method == http.MethodGet && rest == "":
-		return http.StatusOK, map[string]any{"full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
+		return http.StatusOK, map[string]any{"node_id": repositoryID, "full_name": cmp.Or(f.renamed, f.Repo), "private": f.private, "default_branch": "main"}
 	case method == http.MethodGet && rest == "/commits":
 		return f.listCommits(r.URL.Query().Get("sha"), r.URL.Query().Get("per_page"), r.URL.Query().Get("path"))
 	case method == http.MethodGet && strings.HasPrefix(rest, "/git/ref/"):
@@ -831,6 +840,11 @@ func (f *Fake) openPull(body map[string]any) (int, any) {
 	if _, ok := f.refs["heads/"+branch]; !ok || str(body["base"]) != "main" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed"}
 	}
+	if !f.secondPulls && slices.ContainsFunc(f.pulls, func(p *Pull) bool { return p.Open && p.Branch == branch }) {
+		owner, _, _ := strings.Cut(f.Repo, "/")
+		return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed",
+			"errors": []any{map[string]any{"resource": "PullRequest", "code": "custom", "message": "A pull request already exists for " + owner + ":" + branch + "."}}}
+	}
 	p := &Pull{Number: len(f.pulls) + 1, Branch: branch, Title: str(body["title"]), Body: str(body["body"]), Open: true}
 	f.pulls = append(f.pulls, p)
 	return http.StatusCreated, f.pullBody(p)
@@ -853,10 +867,13 @@ func squashMessage(p *Pull, body map[string]any) string {
 
 func (f *Fake) mergePull(number string, body map[string]any) (int, any) {
 	n, _ := strconv.Atoi(number)
-	if n < 1 || n > len(f.pulls) || !f.pulls[n-1].Open {
+	if n < 1 || n > len(f.pulls) {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	p := f.pulls[n-1]
+	if !p.Open {
+		return http.StatusMethodNotAllowed, map[string]any{"message": "Pull Request is not mergeable"}
+	}
 	head := f.refs["heads/"+p.Branch]
 	if sha := str(body["sha"]); sha != "" && sha != head {
 		return http.StatusConflict, map[string]any{"message": "Head branch was modified. Review and try the merge again."}
@@ -916,26 +933,41 @@ func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
 	return http.StatusOK, f.pullBody(p)
 }
 
-// squash applies what head changed against its parent onto main, refusing a path main has changed since that parent.
+// squash applies onto main what head changed since it left main, refusing a path both changed differently, though GitHub also merges two edits of one file that do not touch.
 func (f *Fake) squash(head string) (map[string]string, bool) {
-	changed := f.commits[head].tree
-	base := f.commits[f.commits[head].parent].tree
-	tree := maps.Clone(f.commits[f.refs["heads/main"]].tree)
-	for path, was := range base {
-		if _, kept := changed[path]; kept {
-			continue
-		}
-		if tree[path] != was {
+	main := f.refs["heads/main"]
+	base, theirs := f.commits[f.mergeBase(head, main)].tree, f.commits[head].tree
+	ours := f.commits[main].tree
+	tree := maps.Clone(ours)
+	paths := maps.Clone(base)
+	maps.Copy(paths, theirs)
+	for path := range paths {
+		was, held := base[path]
+		content, kept := theirs[path]
+		onMain, stands := ours[path]
+		switch {
+		case kept == held && content == was, kept == stands && content == onMain:
+		case stands != held || onMain != was:
 			return nil, false
-		}
-		delete(tree, path)
-	}
-	for path, content := range changed {
-		if base[path] != content {
+		case kept:
 			tree[path] = content
+		default:
+			delete(tree, path)
 		}
 	}
 	return tree, true
+}
+
+// mergeBase is the newest commit both a and b descend from, or are, and "" for two without one.
+func (f *Fake) mergeBase(a, b string) string {
+	reached := map[string]bool{}
+	for sha := b; sha != ""; sha = f.commits[sha].parent {
+		reached[sha] = true
+	}
+	for a != "" && !reached[a] {
+		a = f.commits[a].parent
+	}
+	return a
 }
 
 func (f *Fake) readBranch() (int, any) {
@@ -1076,7 +1108,7 @@ func (f *Fake) changed(sha, path string) bool {
 }
 
 func (f *Fake) pullBody(p *Pull) map[string]any {
-	return map[string]any{"number": p.Number, "state": map[bool]string{true: "open", false: "closed"}[p.Open], "html_url": f.pullURL(p.Number), "head": map[string]any{"ref": p.Branch, "sha": f.refs["heads/"+p.Branch]}}
+	return map[string]any{"number": p.Number, "state": map[bool]string{true: "open", false: "closed"}[p.Open], "html_url": f.pullURL(p.Number), "head": map[string]any{"ref": p.Branch, "sha": f.refs["heads/"+p.Branch]}, "base": map[string]any{"ref": "main", "sha": f.refs["heads/main"]}}
 }
 
 func (f *Fake) storeTree(tree map[string]string) string {
