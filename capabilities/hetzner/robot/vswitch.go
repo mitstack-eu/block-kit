@@ -30,6 +30,9 @@ type vswitchAnswer struct {
 		Number int64  `json:"server_number"`
 		Status string `json:"status"`
 	} `json:"server"`
+	Subnet []struct {
+		IP string `json:"ip"`
+	} `json:"subnet"`
 	CloudNetwork []struct {
 		ID int64 `json:"id"`
 	} `json:"cloud_network"`
@@ -39,6 +42,9 @@ func (a vswitchAnswer) vswitch() VSwitch {
 	v := VSwitch{ID: a.ID, Name: a.Name, VLAN: a.VLAN, Cancelled: a.Cancelled}
 	for _, s := range a.Server {
 		v.Servers = append(v.Servers, VSwitchServer{Number: s.Number, Status: s.Status})
+	}
+	for _, s := range a.Subnet {
+		v.Subnets = append(v.Subnets, s.IP)
 	}
 	for _, n := range a.CloudNetwork {
 		v.CloudNetworks = append(v.CloudNetworks, n.ID)

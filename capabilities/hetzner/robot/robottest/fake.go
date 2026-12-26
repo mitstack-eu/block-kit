@@ -253,6 +253,20 @@ func (f *Fake) CoupleVSwitch(id, network int64) {
 	f.vswitches[id].CloudNetworks = append(f.vswitches[id].CloudNetworks, network)
 }
 
+// BookVSwitchSubnet lists the subnet of address ip on vSwitch id, as Robot does for one its owner booked for it.
+func (f *Fake) BookVSwitchSubnet(id int64, ip string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vswitches[id].Subnets = append(f.vswitches[id].Subnets, ip)
+}
+
+// ForgetVSwitch drops vSwitch id, so every later call for it answers NOT_FOUND.
+func (f *Fake) ForgetVSwitch(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.vswitches, id)
+}
+
 // PutVSwitchServer lists server number on vSwitch id as Robot reads it: "ready", "in process", joining for JoinReads
 // reads, or "failed" until it is taken off.
 func (f *Fake) PutVSwitchServer(id, number int64, status string) {
@@ -602,14 +616,17 @@ func (v *vswitch) settle() {
 func vswitchAnswer(v robot.VSwitch, full bool) map[string]any {
 	out := map[string]any{"id": v.ID, "name": v.Name, "vlan": v.VLAN, "cancelled": v.Cancelled}
 	if full {
-		servers, networks := []any{}, []any{}
+		servers, subnets, networks := []any{}, []any{}, []any{}
 		for _, s := range v.Servers {
 			servers = append(servers, map[string]any{"server_number": s.Number, "status": s.Status})
 		}
 		for _, id := range v.CloudNetworks {
 			networks = append(networks, map[string]any{"id": id})
 		}
-		out["server"], out["subnet"], out["cloud_network"] = servers, []any{}, networks
+		for _, ip := range v.Subnets {
+			subnets = append(subnets, map[string]any{"ip": ip})
+		}
+		out["server"], out["subnet"], out["cloud_network"] = servers, subnets, networks
 	}
 	return out
 }
@@ -618,8 +635,9 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 	if len(parts) == 1 {
 		switch method {
 		case http.MethodGet:
+			// Robot documents no order, so the youngest comes first here and a caller that takes the first is caught.
 			out := []any{}
-			for _, id := range slices.Sorted(maps.Keys(f.vswitches)) {
+			for _, id := range slices.Backward(slices.Sorted(maps.Keys(f.vswitches))) {
 				out = append(out, vswitchAnswer(f.vswitches[id].VSwitch, false))
 			}
 			answer(w, out)

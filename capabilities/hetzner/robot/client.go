@@ -95,13 +95,14 @@ type Rule struct {
 	Name, IPVersion, SrcIP, DstIP, Protocol, SrcPort, DstPort, TCPFlags, Action string
 }
 
-// VSwitch carries its servers only when read by id.
+// VSwitch carries its servers, the addresses of its booked subnets and its Cloud networks only when read by id.
 type VSwitch struct {
 	ID            int64
 	Name          string
 	VLAN          int
 	Cancelled     bool
 	Servers       []VSwitchServer
+	Subnets       []string
 	CloudNetworks []int64
 }
 
