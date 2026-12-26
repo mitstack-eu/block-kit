@@ -163,19 +163,18 @@ var vswitchCalls = []struct {
 	name string
 	call func(context.Context, *robot.Client) error
 }{
-	{"Couple", func(ctx context.Context, c *robot.Client) error {
-		_, err := c.Couple(ctx, name, number)
-		return err
-	}},
+	{"Couple", func(ctx context.Context, c *robot.Client) error { _, err := c.Couple(ctx, name, number); return err }},
 	{"the call that waits on nothing", func(ctx context.Context, c *robot.Client) error { return c.StartCouple(ctx, name, number) }},
 }
 
 // untilSettled repeats call as the platform does while it answers *robot.Settling, letting Robot settle in between.
 func untilSettled(f *robottest.Fake, call func() error) error {
 	var settling *robot.Settling
+	f.NewCall()
 	err := call()
 	for calls := 1; errors.As(err, &settling) && calls < maxStageCalls; calls++ {
 		f.Settle()
+		f.NewCall()
 		err = call()
 	}
 	return err
@@ -188,34 +187,25 @@ func standing(f *robottest.Fake) []robot.VSwitch {
 
 func TestCouple_TwoInstancesGivenOneOrderEndOnOneVSwitchWhereverTheFirstStops(t *testing.T) {
 	const network = 4711
-	for _, robotAnswers := range []struct {
-		name         string
-		refusesTaken bool
-	}{
-		{"Robot refuses a second vSwitch on one VLAN", true},
-		{"Robot accepts a second vSwitch on one VLAN", false},
-	} {
+	for robotAnswers, refuses := range map[string]bool{"refuses": true, "accepts": false} {
 		for _, way := range vswitchCalls {
-			t.Run(way.name+" where "+robotAnswers.name, func(t *testing.T) {
+			t.Run(way.name+" where Robot "+robotAnswers+" a second vSwitch on one VLAN", func(t *testing.T) {
 				for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
 					f, second := newFake(t)
-					f.RefuseTakenVLAN = robotAnswers.refusesTaken
+					f.RefuseTakenVLAN = refuses
 					first := f.Client()
 					first.SetTransport(stop)
+					order := func() error { return way.call(context.Background(), second) }
 					var secondErr error
 
-					stop.Between(
-						func() { _ = way.call(context.Background(), first) },
-						func() {
-							secondErr = untilSettled(f, func() error { return way.call(context.Background(), second) })
-						})
+					stop.Between(func() { _ = way.call(context.Background(), first) }, func() { secondErr = untilSettled(f, order) })
 
 					if secondErr != nil {
 						t.Fatalf("the second instance answered %v, want the server on its vSwitch", secondErr)
 					}
 					oldest := standing(f)[0]
 					f.CoupleVSwitch(oldest.ID, network)
-					if err := untilSettled(f, func() error { return way.call(context.Background(), second) }); err != nil {
+					if err := untilSettled(f, order); err != nil {
 						t.Fatalf("the order sent again answered %v, want nil", err)
 					}
 					want := []robot.VSwitch{{ID: oldest.ID, Name: name, VLAN: oldest.VLAN, CloudNetworks: []int64{network},
@@ -339,20 +329,12 @@ func TestUncouple_TakesOffAServerRobotReadsFailedOrRefusesWhileAnotherServerJoin
 			f.JoinReads = 3
 			id := f.AddVSwitch(name, robot.FirstVLAN, false)
 			tc.state(f, id)
-			var settling *robot.Settling
 
-			for call := 1; ; call++ {
-				f.NewCall()
-				err := c.Uncouple(context.Background(), id, number)
-				if err == nil {
-					break
-				}
-				if !errors.As(err, &settling) || call > maxStageCalls {
-					t.Fatalf("call %d of Uncouple answered %v, want *robot.Settling until Robot no longer lists the server", call, err)
-				}
-				f.Settle()
+			err := untilSettled(f, func() error { return c.Uncouple(context.Background(), id, number) })
+
+			if err != nil {
+				t.Fatalf("Uncouple answered %v, want *robot.Settling until Robot no longer lists the server", err)
 			}
-
 			if servers := f.VSwitches()[0].Servers; slices.ContainsFunc(servers, func(s robot.VSwitchServer) bool { return s.Number == number }) {
 				t.Errorf("after Uncouple the vSwitch lists %v, want the server gone", servers)
 			}
@@ -719,16 +701,9 @@ func TestRelease_OfAServerWhoseFirewallRobotStillAppliesAnswersSettlingWithNoWri
 	if f.Polls() != 0 {
 		t.Errorf("Release polled Robot %d times, want none", f.Polls())
 	}
-	for call := 1; ; call++ {
-		f.Settle()
-		f.NewCall()
-		err := c.Release(ctx, number, name)
-		if err == nil {
-			break
-		}
-		if !errors.As(err, &settling) || call > 2 {
-			t.Fatalf("call %d of Release once the firewall settled answered %v, want *robot.Settling until Robot reads the released firewall applied", call, err)
-		}
+	f.Settle()
+	if err := untilSettled(f, func() error { return c.Release(ctx, number, name) }); err != nil {
+		t.Fatalf("Release once the firewall settled answered %v, want *robot.Settling until Robot reads the released firewall applied", err)
 	}
 	if got := f.State(number); got.Name != "" || f.Polls() != 0 {
 		t.Errorf("the later Release left the name %q and polled %d times, want the name cleared and no poll", got.Name, f.Polls())

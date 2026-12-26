@@ -796,19 +796,14 @@ const maxStageCalls = 6
 
 // launch calls Begin as the operator does, once per call, with Robot settling between calls, and answers the first
 // answer other than Settling, once the rescue window settled as it does while the helper boots.
-func launch(t *testing.T, h *helperHarness, args ...string) (robot.Pending, error) {
+func launch(t *testing.T, h *helperHarness, args ...string) (pending robot.Pending, err error) {
 	t.Helper()
-	for range maxStageCalls {
-		h.robot.NewCall()
-		pending, err := h.helper.Begin(h.ctx, h.target, args...)
-		h.robot.Settle()
-		var settling *robot.Settling
-		if !errors.As(err, &settling) {
-			return pending, err
-		}
+	err = untilSettled(h.robot, func() error { pending, err = h.helper.Begin(h.ctx, h.target, args...); return err })
+	h.robot.Settle()
+	if (stageCall{err: err}).settling() {
+		t.Fatalf("Begin still answered Settling after %d calls with Robot settling between them", maxStageCalls)
 	}
-	t.Fatalf("Begin still answered Settling after %d calls with Robot settling between them", maxStageCalls)
-	return robot.Pending{}, nil
+	return pending, err
 }
 
 func beginAndRender(t *testing.T, h *helperHarness, args ...string) (robot.Pending, string) {
@@ -1242,12 +1237,7 @@ func TestHelper_ABeginWhoseServerRobotReadsFailedOnItsVSwitchAnswersAnErrorNamin
 	h.robot.PutVSwitchServer(id, number, "failed")
 
 	var last stageCall
-	for range maxStageCalls {
-		if last = callBegin(t, h); !last.settling() {
-			break
-		}
-		h.robot.Settle()
-	}
+	_ = untilSettled(h.robot, func() error { last = callBegin(t, h); return last.err })
 
 	if last.err == nil || last.settling() || !strings.Contains(last.err.Error(), "failed") {
 		t.Errorf("Begin answered %v, want an error saying Robot reads the server failed on its vSwitch, since no later call would see it settle", last.err)
