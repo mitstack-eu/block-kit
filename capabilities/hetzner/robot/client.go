@@ -240,7 +240,7 @@ func (c *Client) ListKeys(ctx context.Context) ([]Key, error) {
 		Key Key `json:"key"`
 	}
 	err := c.do(ctx, http.MethodGet, "/key", nil, &answer)
-	if ErrorCode(err) == "NOT_FOUND" {
+	if ErrorCode(err) == codeNotFound {
 		return nil, nil
 	}
 	keys := make([]Key, 0, len(answer))
@@ -261,7 +261,7 @@ func (c *Client) CreateKey(ctx context.Context, name, publicKey string) (Key, er
 // DeleteKey treats a key Robot no longer holds as deleted.
 func (c *Client) DeleteKey(ctx context.Context, fingerprint string) error {
 	err := c.do(ctx, http.MethodDelete, "/key/"+url.PathEscape(fingerprint), nil, nil)
-	if ErrorCode(err) == "NOT_FOUND" {
+	if ErrorCode(err) == codeNotFound {
 		return nil
 	}
 	return err
