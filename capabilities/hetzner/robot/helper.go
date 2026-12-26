@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 )
 
@@ -217,7 +218,7 @@ func (h Helper) Abandon(ctx context.Context, t Target, p Pending) error {
 }
 
 func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handOffCleanupTimeout)
+	ctx, cancel := claim.CleanUp(ctx, handOffCleanupTimeout)
 	defer cancel()
 	var errs []error
 	if p.Helper != 0 {

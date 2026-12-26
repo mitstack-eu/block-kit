@@ -15,6 +15,7 @@ package has [a page of its own](gitops.md).
 | `helpers/callhold` | Calls a service that refuses calls sent too fast, and must hold every call made with that API token or key pair until the pause ends |
 | `helpers/guardedhttp` | Is a capability operator that calls its vendor with an org's credential |
 | `helpers/events` | Reports progress during long work, or reads a platform route |
+| `helpers/claim` | Runs a clean-up that goes on after its call ended, as [Cleaning up after a call ended](#cleaning-up-after-a-call-ended) describes |
 | `helpers/reqcache` | Wants a read repeated within one request to cost one call, for a source of its own that cannot change under the request |
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
@@ -600,17 +601,66 @@ takes a job holds a claim on it, a numbered hold that lapses unless renewed.
    was the third claim on it that lapsed, or when the job hands out a
    credential, which the stopped copy may have created already. Pass that
    context to every call your handler makes, since a call without it runs on.
-   A few clean-ups in the kit leave the context on purpose, so that a stopped
-   job leaves nothing half done. The one in `capabilities/hetzner/robot`, after
-   the installation of a dedicated server, may call the provider for ten more
-   minutes. With `hostexec.WithDetachedPoll`, the wait for a command that
-   already runs on a host goes on as long as that command's timeouts allow.
+   A few clean-ups in the kit leave the context on purpose, so that a failed
+   job leaves nothing half done. The clean-ups of `robot.Helper`,
+   `robot.Installer` and `OpenRescueWindow` still end with the claim, because
+   they use `claim.CleanUp`, which
+   [Cleaning up after a call ended](#cleaning-up-after-a-call-ended)
+   describes. With `hostexec.WithDetachedPoll`, the wait for a command that
+   already runs on a host does not end with the claim. It goes on as long as
+   that command's timeouts allow. `OpenBao.Verify` also discards its scratch
+   copy after the claim ended, because that copy holds every secret of the live
+   store.
 5. The sender sends your handler's status and body back as the job's result,
    a `result` message to `POST /v1/agent/send`, which the platform treats as
    the lifecycle call's answer.
 
 A copy holds at most eight jobs, `sender.MaxJobs`, and asks for no other until
 it answers one.
+
+### Cleaning up after a call ended
+
+A call that fails because its context ended may still have to undo what it
+began, so its clean-up needs a context that goes on. A plain
+`context.WithoutCancel` goes on too long. Once the copy's claim on the job has
+ended, another copy may work on the same resources, and a late clean-up would
+delete what that copy uses. `claim.CleanUp` from `helpers/claim` gives a
+context that ends then:
+
+```go
+cleanUp, end := claim.CleanUp(ctx, 5*time.Minute)
+defer end()
+err := deleteServer(cleanUp, id)
+```
+
+`ctx` is the handler's context or one made from it, and `deleteServer` is the
+block's own. When the block ends `ctx` itself, for example with a shorter time
+limit for one step, the clean-up goes on, for five minutes at most. When the
+copy loses the job, the clean-up ends too. That happens when nothing has renewed
+the claim until five seconds before it lapses, when the platform answers that
+the claim is gone, when the handler's call limit passes, and when the platform
+refuses the handler's answer or has not taken it five seconds before the claim
+lapses. It also happens when the copy itself shuts down with the job still
+running, because nothing renews the claim from then on. Under `sender.Serve`
+that is once `StopLimit` has passed. Once the platform took the
+answer, no other copy gets that job. The clean-up of work the handler left
+running then goes on, even though the platform refuses that work's later
+events. In a call the platform makes over HTTP there is no claim, so only the
+five minutes count.
+
+Work that a handler leaves running after its answer needs such a context for
+itself, not only for its clean-up. Under a plain
+`context.WithoutCancel(ctx)` it goes on when the copy lost the job. Start it
+under `claim.CleanUp(ctx, limit)` instead, with a limit long enough for the
+whole of it, and call the `end` it returns when the work is done.
+
+A clean-up that ended early leaves its resources standing, so the block has to
+find them in its next call and go on from there. That call comes when the
+platform puts the job back in line, or when the engine or a person, such as
+with Retry, sends the request again. Until then the resources stay. The
+platform does not put the job back after its third lapsed claim, after the
+first one of a job that hands out a credential, or after the call limit
+passed.
 
 ### What a copy sends while a job runs
 
@@ -5455,7 +5505,7 @@ recorded in the workspace note
 | `Couple(ctx, name, number)` | Finds or creates the vSwitch `name` on the lowest free VLAN and waits until Robot reads the server ready on it, which took under three minutes on the trial |
 | `Uncouple(ctx, id, number)` and `CancelVSwitch(ctx, id)` | `Uncouple` takes the server off once, whether Robot reads it `ready` or `failed`, and returns a `*robot.Settling` until Robot stops listing it, which took 152 seconds. While Robot refuses the change with `VSWITCH_IN_PROCESS`, because it still applies another update of the vSwitch, it returns a `*robot.Settling` too. The block calls it again on a later request until it returns nil. `CancelVSwitch` then cancels the vSwitch |
 | `WriteFirewall(ctx, number, fw)` | Waits out an earlier change, writes the firewall and waits until Robot reads it settled, which took 62 to 131 seconds. Each of the two waits gives up after five minutes, so a call under `context.WithoutCancel` still ends. The call then fails naming each field Robot reads back otherwise than written: the status, `filter_ipv6`, `whitelist_hos`, the input rules and the output rules. It never sends Robot's two internal mail-port rules back, since Robot keeps them ahead of every write |
-| `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found |
+| `OpenRescueWindow(ctx, number, installer)` | Adds one rule admitting SSH from the installer's address alone and admits Hetzner's own services. The function it returns writes back the firewall it found, under the context you give it. Take that context from [`claim.CleanUp`](#cleaning-up-after-a-call-ended), so that a copy that lost its claim writes nothing back |
 | `NewRescueKey()` and `BootRescue(ctx, number, keyName, key)` | Mints a one-time ed25519 key, registers it and resets the server into a rescue system that admits that key alone |
 | `ArmRescue(ctx, number, keyName, key)` | Registers the key and activates the rescue system for it, as `BootRescue` does, but resets nothing, so the server boots that system only at its next reset |
 | `LeaveRescue(ctx, session)` | Clears any activation Robot still holds and deletes the key, so the next reset boots the disk |
@@ -5495,6 +5545,24 @@ reported, and the installer's `Cloud`, the Hetzner Cloud calls the block
 supplies, creates it on the vSwitch. Whether the hand-off succeeds or fails,
 the install deletes the short-lived server and the rescue key, restores the
 firewall and resets the server into its disk.
+
+An install takes longer than a subscribe waits, so a block runs it in the
+background. Give it the context of
+[`claim.CleanUp(ctx, limit)`](#cleaning-up-after-a-call-ended), where `ctx` is
+the handler's context and `limit` is longer than an install. A copy that loses
+its claim on the job in the middle of such an install sends Robot and the Cloud
+nothing more, since another copy may already work on the same server. Under a
+plain `context.WithoutCancel(ctx)` the install itself would go on, and only its
+clean-up would end with the claim. A copy that lost its claim leaves what stood
+at that moment:
+
+- The dedicated server may still run the rescue system, with SSH open to the
+  installer's address. The next `Install` call deletes the old rescue key,
+  writes the target's firewall and boots the rescue system again.
+- The short-lived server may still run, and it holds the secret. No kit code
+  finds it again. Give it a name your block can work out from the
+  subscription, and delete a server of that name before `handOff` returns a
+  new one, and when the subscription is deleted.
 
 Sometimes the block's own process must never hold the secret the short-lived
 server serves. A cluster's join keys are one such secret, since they stay on
@@ -5756,6 +5824,53 @@ the clean-up deletes only its own key and leaves that server's boot and
 firewall alone. When the account no longer holds the server, nothing is left
 to clean there. A `Begin` whose clean-up failed returns `Left` as its
 `Pending`, and `Finish` still returns what the step printed.
+
+A copy that loses its claim on the job in the middle of a step sends Robot and
+the Cloud nothing more, so that it never disturbs the copy that gets the job
+next. That clean-up is then left to the next call. The same holds for a step
+that runs into its call limit. What the next call does depends on where the
+step was cut off:
+
+- During `Begin`, the block has no `Pending` of the step. It first deletes the
+  helper that `Begin` left, which it finds by the labels it gave its helpers.
+  Then it calls `Begin` again, which needs nothing from the cut-off one.
+  `Begin` deletes the old key, clears the old rescue activation, writes the
+  target's firewall and starts the step again. If this `Begin` fails before its
+  own reset, a server that the first one had reset stays in the rescue system.
+  `Abandon` with `Prepared` and `Booted` set puts it back on its disk.
+- During the clean-up of `Finish` or `Abandon`, the block still has the
+  `Pending` it recorded, and calls `Abandon` with it. `Finish` has taken the
+  step's output out of the mailbox by then, and no answer of the copy carried
+  it, so that output is lost. A block that needs it begins the step again.
+
+The list below says what the user finds until that next call. It comes from
+reading the kit's code and Hetzner's documentation. The tests show the calls
+the kit sends to a fake of Robot and the Cloud. No install on a real server was
+cut off to try it.
+
+- A server that was already reset stays in the rescue system, so what runs on
+  its disk is down. Hetzner's documentation says an activation counts for one
+  boot, so a reset by hand starts the disk again. A server that was not reset
+  yet runs on, and a restart within 60 minutes boots the rescue system.
+- The helper powers itself off after 20 minutes at most, and is not deleted.
+  Hetzner charges for it until it is.
+- The server's firewall holds the target's rules, and Hetzner's own services
+  are admitted if the target admits them. A step cut off after its last write
+  also left a rule that admits port 22 from the helper's IPv4 address alone,
+  and admits Hetzner's own services whatever the target says. Both stay until
+  the next call writes the firewall. Apart from those services, no other
+  address reaches the login if the target's own rules admit no port 22 and it
+  filters IPv6. The kit does not check either.
+- The rescue system takes a login with the step's one-time key, whose private
+  half exists only on the helper and in the start-up script the Cloud keeps
+  for it. Robot also names a root password for the rescue system, which the
+  kit neither reads nor keeps. Hetzner's documentation does not say whether
+  it works beside a key.
+- Once the helper is deleted, Hetzner may give its address to somebody else.
+  From then until Robot has applied the next firewall, that person could
+  reach the login, and would still need the key or the password. A clean-up
+  that runs to its end has the same short gap, since it deletes the helper
+  before it writes the firewall back.
 
 The helper holds the one-time key for at most 20 minutes, since it powers
 itself off then whatever its script does. The platform issues the mailbox's

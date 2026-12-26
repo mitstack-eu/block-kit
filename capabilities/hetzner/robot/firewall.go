@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 )
 
 const (
@@ -108,7 +110,7 @@ func (c *Client) SetFirewall(ctx context.Context, number int64, fw Firewall) err
 }
 
 // WriteFirewall writes want once an earlier change settles and returns once Robot reads every field as written, each
-// wait ending within firewallSettleTimeout, so a restore may pass context.WithoutCancel of its context.
+// wait ending within firewallSettleTimeout, so a restore may outlive its call.
 func (c *Client) WriteFirewall(ctx context.Context, number int64, want Firewall) error {
 	ctx = afresh(ctx)
 	current, err := c.settledFirewall(ctx, number)
@@ -253,7 +255,7 @@ func rescueWindow(found Firewall, serverIP string, installer netip.Addr) Firewal
 	return window
 }
 
-// OpenRescueWindow writes the rescue window and waits until Robot applies it; restore writes back the firewall it found.
+// OpenRescueWindow writes the rescue window and waits until Robot applies it; restore writes back the firewall it found, under the context its caller gives it.
 func (c *Client) OpenRescueWindow(ctx context.Context, number int64, installer netip.Addr) (restore func(context.Context) error, err error) {
 	if !installer.Is4() {
 		return nil, fmt.Errorf("the installer's address %s is no IPv4 address", installer)
@@ -271,8 +273,8 @@ func (c *Client) OpenRescueWindow(ctx context.Context, number int64, installer n
 	window := rescueWindow(found, server.IP, installer)
 	restore = func(ctx context.Context) error { return c.WriteFirewall(ctx, number, found) }
 	if err := c.WriteFirewall(ctx, number, window); err != nil {
-		// A write Robot took may still apply, so the rules found go back even once ctx ended.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firewallSettleTimeout)
+		// A write Robot took may still apply, so the rules found go back even once ctx ended, unless the claim did.
+		rctx, cancel := claim.CleanUp(ctx, firewallSettleTimeout)
 		defer cancel()
 		return nil, errors.Join(fmt.Errorf("opening port 22 for the rescue session: %w", err), restore(rctx))
 	}

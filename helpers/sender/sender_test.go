@@ -21,6 +21,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/sender"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
@@ -447,9 +448,7 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	progress := platform.nextMessage("progress")
 
-	if progress["text"] != chattyCut || progress["job"] != "job_1" || progress["claim"] != 1.0 {
-		t.Errorf("the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
-	}
+	require(t, progress["text"] == chattyCut && progress["job"] == "job_1" && progress["claim"] == 1.0, "the progress message was %v; want job_1 under claim 1 with text %q", progress, chattyCut)
 	for _, r := range platform.requests("/v1/agent/send") {
 		kittest.AssertNoSecret(t, "a message the copy sent", string(r.raw), secret)
 	}
@@ -457,26 +456,22 @@ func TestRun_AJobCarryingASecretValueHasItCutFromItsProgressTextBeforeItIsSent(t
 
 func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	var left time.Duration
+	var deadline time.Time
 	var hasDeadline bool
 	op := newPlainOperator(t, func(c *handler.Config) {
 		c.Manifest = []byte(logsManifest)
 		c.SubscriptionLogs = func(ctx context.Context, _ contract.Desired) ([]string, error) {
-			var deadline time.Time
 			deadline, hasDeadline = ctx.Deadline()
-			left = time.Until(deadline)
 			return []string{"line one"}, nil
 		}
 	})
-	platform.place(op.job("job_1", op.body(map[string]any{"operation": "logs", "idempotencyKey": "idem-logs",
-		"filters": map[string]any{"limit": 10}})))
+	platform.place(op.job("job_1", op.body(map[string]any{"operation": "logs", "idempotencyKey": "idem-logs", "filters": map[string]any{"limit": 10}})))
 
 	startSender(t, op.h, platform.config("code-1", keyFile(t)))
 	status, body := resultOf(t, platform.nextMessage("result"))
 
-	if status != http.StatusOK || !strings.Contains(string(body), "line one") {
-		t.Errorf("the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
-	}
+	require(t, status == http.StatusOK && strings.Contains(string(body), "line one"), "the logs job answered %d %s; want 200 carrying the subscription's lines", status, body)
+	left := time.Until(deadline)
 	require(t, hasDeadline && left > 0 && left <= sender.LogsDeadline, "the logs handler ran with deadline set %v and %v left; want at most %v", hasDeadline, left, sender.LogsDeadline)
 }
 
@@ -524,9 +519,8 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAnd
 		clock.fire(t, sender.RenewEvery)
 	}
 	for i := range 4 {
-		if r := platform.nextMessage("renew"); r["job"] != "job_1" || r["claim"] != 1.0 {
-			t.Errorf("renewal %d was %v; want job_1 under claim 1", i+1, r)
-		}
+		r := platform.nextMessage("renew")
+		require(t, r["job"] == "job_1" && r["claim"] == 1.0, "renewal %d was %v; want job_1 under claim 1", i+1, r)
 	}
 	held.release <- struct{}{}
 	clock.fire(t, sender.FirstBackOff)
@@ -554,7 +548,7 @@ func TestRun_AJobWhoseRenewalIsAnswered409IsStopped(t *testing.T) {
 func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingProviderCallAndSendsNoResult(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
-	proceed, called, cut := make(chan struct{}), make(chan struct{}, 1), make(chan struct{}, 1)
+	proceed, called, cut, cleaning := make(chan struct{}), make(chan struct{}, 1), make(chan struct{}, 1), make(chan error, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called <- struct{}{}
 		<-r.Context().Done()
@@ -573,6 +567,9 @@ func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingPr
 		_ = events.EmitProgress(r.Context(), "calling the provider")
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, provider.URL, nil)
 		_, _ = http.DefaultClient.Do(req)
+		cleanUp, end := claim.CleanUp(r.Context(), time.Minute)
+		defer end()
+		cleaning <- cleanUp.Err()
 	}), cfg)
 	clock.fire(t, sender.RenewEvery)
 	await(t, platform.renewsHeld, 1, "renewals reached the platform")
@@ -587,6 +584,7 @@ func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingPr
 	// The event sent at 22 seconds counts, not the renewal sent at 20 and answered at 27, so at 47 the copy has 30 left to 77.
 	clock.fire(t, 30*time.Second)
 	await(t, cut, 1, "provider calls were cut off")
+	require(t, <-cleaning != nil, "the handler's clean-up may still call the provider; want it ended with the claim")
 
 	platform.place(op.job("job_2", op.body(map[string]any{"subscriptionId": "sub-2", "idempotencyKey": "idem-2"})))
 	result := platform.nextMessage("result")
@@ -762,25 +760,60 @@ func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimit
 	next := platform.nextMessage("result")
 	nextStatus, _ := resultOf(t, next)
 
-	var resp contract.Response
-	require(t, status == http.StatusGatewayTimeout && json.Unmarshal(body, &resp) == nil && strings.Contains(resp.Error, "30s"),
+	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), `"error":"the operator did not answer within 30s"`),
 		"the job whose handler never answered was answered %d %s; want 504 with an error naming its 30s limit", status, body)
 	require(t, next["job"] == "job_next" && nextStatus == http.StatusOK, "after a stuck job passed its limit the copy answered %v with %d; want job_next answered 200", next["job"], nextStatus)
 }
 
-func TestRun_AHandlerThatReturnsAsItsContextEndsAtItsCallLimitIsAnswered504(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
-	op := newTestOperator(t, &kittest.FakeResource{}, &kittest.FakeResource{})
-	cfg, _ := platform.clockedConfig(t, "code-1")
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": 1})))
+func TestRun_ABackgroundCleanUpGoesOnOnlyWhenThePlatformTookTheAnswerWithinTheCallLimitAndTheClaim(t *testing.T) {
+	for name, tc := range map[string]struct{ refusal, wantResult, limit int }{
+		"the platform takes the answer and then no event": {0, http.StatusAccepted, 1},
+		"the platform says the claim is gone":             {http.StatusConflict, 0, 1},
+		"the platform refuses the answer":                 {http.StatusBadRequest, 0, 1},
+		"the platform is down until the claim ends":       {http.StatusServiceUnavailable, 0, 1},
+		"the call limit passes":                           {0, http.StatusGatewayTimeout, 1},
+		"the copy stops":                                  {0, 0, 60},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform := newFakePlatform(t, "code-1")
+			platform.refuse = map[string][]int{"result": {tc.refusal}, "progress": {http.StatusConflict}}
+			op := newPlainOperator(t)
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "answerWithin": tc.limit})))
+			started := make(chan context.Context, 1)
+			cfg, clock := platform.clockedConfig(t, "code-1")
 
-	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-		http.Error(w, r.Context().Err().Error(), http.StatusInternalServerError)
-	}), cfg)
-	status, body := resultOf(t, platform.nextMessage("result"))
-
-	require(t, status == http.StatusGatewayTimeout && strings.Contains(string(body), "1s"), "the handler that returned as its 1s limit ended was answered %d %s; want 504 naming the limit", status, body)
+			stop := startSender(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cleanUp, end := claim.CleanUp(context.WithoutCancel(r.Context()), 5*time.Second)
+				t.Cleanup(end)
+				// The renewal loop asks for its own timers before the time moves, so that none of them is the one fired below.
+				for (<-clock.asked).d < 50*time.Second {
+				}
+				clock.offset.Add(int64(10 * time.Second))
+				started <- cleanUp
+				if tc.wantResult == http.StatusGatewayTimeout || tc.limit > 1 {
+					<-r.Context().Done()
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}), cfg)
+			if tc.wantResult != 0 {
+				status, body := resultOf(t, platform.nextMessage("result"))
+				require(t, status == tc.wantResult && strings.Contains(string(body), "1s") == (status == http.StatusGatewayTimeout), "the job was answered %d %s; want %d, and a 504 that names the 1s limit", status, body, tc.wantResult)
+			}
+			cleanUp, goesOn := <-started, tc.wantResult == http.StatusAccepted
+			if tc.refusal == http.StatusServiceUnavailable {
+				clock.fire(t, 45*time.Second)
+			}
+			if tc.limit > 1 {
+				_ = stop()
+			}
+			if goesOn {
+				require(t, events.EmitProgress(cleanUp, "still installing") != nil, "the platform took an event of a job it had an answer to; want it refused")
+			} else {
+				<-cleanUp.Done()
+			}
+			require(t, goesOn && cleanUp.Err() == nil || !goesOn && errors.Is(cleanUp.Err(), context.Canceled), "the background clean-up reads %v; want it to go on: %v", cleanUp.Err(), goesOn)
+		})
+	}
 }
 
 func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCallback(t *testing.T) {
@@ -799,11 +832,8 @@ func TestRun_TodaysCallCutsEachSecretValueOfTheRequestFromAnEventItPostsToTheCal
 	op.call(op.body(map[string]any{"secretInputs": map[string]any{"dbPassword": secret},
 		"eventsCallback": map[string]any{"url": callback.URL + "/v1/webhooks/operator-events", "token": "evt-token"}}))
 
-	var got string
-	select {
-	case got = <-details:
-	default:
-	}
+	close(details)
+	got := <-details
 	require(t, got == chattyCut, "today's callback took progress %q; want %q", got, chattyCut)
 }
 

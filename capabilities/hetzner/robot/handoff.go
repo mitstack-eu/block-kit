@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 )
 
 // Locations are where a Robot server's vSwitch reaches a Cloud network.
@@ -88,8 +89,8 @@ type Installer struct {
 	RescueAddress func(ip string) string
 }
 
-// Install runs once from adoption to the reset that boots the written disk, which takes longer than a subscribe
-// waits, so a block runs it in the background. It refuses a server outside Locations before any write.
+// Install refuses a server outside Locations before any write, and runs longer than a subscribe waits,
+// so a block runs it in the background, under claim.CleanUp, since another copy may take the job.
 func (i Installer) Install(ctx context.Context, t Target, handOff func(hw Hardware, vlan int, location string) (HandOff, error)) error {
 	if handOff == nil {
 		return fmt.Errorf("the install of server %d names no hand-off, so it would write nothing", t.Server)
@@ -242,9 +243,9 @@ func (j *install) run(ctx context.Context) error {
 }
 
 // cleanUp runs after every run, handed off or failed: it deletes the short-lived server and the rescue key, restores
-// the firewall and, once the rescue boot began, resets the server so it boots its disk.
+// the firewall and, once the rescue boot began, resets the server so it boots its disk, all only while the copy holds its claim.
 func (j *install) cleanUp(ctx context.Context, restore func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handOffCleanupTimeout)
+	ctx, cancel := claim.CleanUp(ctx, handOffCleanupTimeout)
 	defer cancel()
 	var errs []error
 	if j.serverID != 0 {
