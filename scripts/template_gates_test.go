@@ -1344,24 +1344,28 @@ func EgressTransport() *http.Transport { return &http.Transport{} }
 func RunRecordingEgress(m *testing.M, _ []byte, _ func(string) (string, error)) int { return m.Run() }
 `
 
-func TestBuildGo_FailsAShardWhoseKitReportsNoReachedEntries(t *testing.T) {
+func TestBuildGo_FailsAShardOnlyWhenItsKitCannotReportItsCalls(t *testing.T) {
 	const imports = "package m\n\nimport (\n\t\"testing\"\n\n\t%s \"github.com/mitstack-eu/block-kit/verify/kittest\"\n)\n\n"
 	calling := reachingPackage("", []string{"stale.example.com"}, nil, "")
 	callingByDotImport := writes("m_test.go", fmt.Sprintf(imports, ".")+"func TestMain(m *testing.M) { RunRecordingEgress(m, nil, nil) }\n")
 	helperNoTestRuns := writes("helper.go", fmt.Sprintf(imports, "kittest")+"func Run(m *testing.M) int { return kittest.RunRecordingEgress(m, nil, nil) }\n")
 	naming := []string{"example.com/m", "RunRecordingEgress", "go.mod"}
+	oldKit := []change{writes("testdata/kit/go.mod", "module github.com/mitstack-eu/block-kit\n\ngo 1.26.0\n"), writes("testdata/kit/verify/kittest/kittest.go", kitWithoutReports)}
 	for _, c := range []struct {
-		shards, kit string
-		code        change
-		naming      []string
-	}{{"1", "./testdata/kit", calling, nil}, {"2", "./testdata/kit", calling, naming}, {"2", "./testdata/kit", callingByDotImport, naming}, {"2", thisKit, helperNoTestRuns, nil}} {
-		g := newBuildRun(t, append(requiringKit(t, "", "example.com/m", c.kit), c.code,
-			writes("testdata/kit/go.mod", "module github.com/mitstack-eu/block-kit\n\ngo 1.26.0\n"),
-			writes("testdata/kit/verify/kittest/kittest.go", kitWithoutReports))...)
-
-		text, exit := g.run([]string{"SHARDS=" + c.shards, "SHARD=1"}, "build-go.sh", g.repo, "0", t.TempDir())
-
-		wantNaming(t, "build-go.sh shard 1 of "+c.shards+" on the kit at "+c.kit, text, exit, min(len(c.naming), 1), c.naming...)
+		name, shards, kit string
+		code              change
+		naming            []string
+	}{
+		{"one runner passes on a kit that cannot report", "1", "./testdata/kit", calling, nil},
+		{"a shard fails on a kit that cannot report", "2", "./testdata/kit", calling, naming},
+		{"a shard fails on a kit that cannot report, called through a dot import", "2", "./testdata/kit", callingByDotImport, naming},
+		{"a shard passes on a current kit whose only caller is a helper no test runs", "2", thisKit, helperNoTestRuns, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newBuildRun(t, append(append(requiringKit(t, "", "example.com/m", c.kit), c.code), oldKit...)...)
+			text, exit := g.run([]string{"SHARDS=" + c.shards, "SHARD=1"}, "build-go.sh", g.repo, "0", t.TempDir())
+			wantNaming(t, "build-go.sh", text, exit, min(len(c.naming), 1), c.naming...)
+		})
 	}
 }
 
