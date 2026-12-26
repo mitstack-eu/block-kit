@@ -31,8 +31,10 @@ On SSM a script that fails gives a `*hostexec.CommandFailed` with the exit code 
 the output. The kit does not remove secrets from that output, so do it with
 [`safe.Scrub`](calling-services.md#secrets-in-logs-and-hosts-in-requests).
 
-> Never put a secret in an SSM script. AWS keeps the text of each command in its
-> audit log, CloudTrail.
+> Never put a secret in an SSM script. AWS keeps the text of each command for up to
+> [30 days](https://docs.aws.amazon.com/systems-manager/latest/userguide/running-commands.html),
+> and anyone who may call `list-commands` in the account can read it there. The SSM
+> agent also writes it to files on the server.
 
 On SSM the call asks for the result every five seconds, for up to ten minutes or
 longer when your time limits say so. Four options change it:
