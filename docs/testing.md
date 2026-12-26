@@ -356,9 +356,11 @@ It cannot see every mistake, so four things are up to your test:
   keeps calling after the instance was cut off.
 - Never give the `Stop` to the second instance. It would wait for itself, and
   the test would hang.
-- Let the stand-in answer every call by itself. One that holds an answer back
-  until the client gives up hangs the run in which the first instance goes on
-  later, since that late call no longer ends at its deadline.
+- Let the stand-in answer every call by itself, and to its end. One that holds
+  an answer back until the client gives up hangs the run in which the first
+  instance goes on later, since that late call no longer ends at its deadline.
+  An answer without an end hangs too, since a stop after a call reads the whole
+  answer first.
 
 `StopAtEachCall` is for an instance that sends its provider calls one at a
 time. Only the call named stops. A call already under way beside it goes on,
@@ -375,6 +377,10 @@ other's writes, or skips an upload the other made.
 
 In `Between`, report failures with `t.Errorf` from the first instance, since
 `t.Fatal` works only in the test's own goroutine.
+
+An operator that waits between its calls makes these runs slow. Go's
+`testing/synctest` package gives a test a clock that skips such waits. Call
+`synctest.Test` inside the loop for each run, or once around the whole loop.
 
 ## Proving a block that lands files
 

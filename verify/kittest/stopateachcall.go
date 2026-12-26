@@ -1,6 +1,8 @@
 package kittest
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ type Stop struct {
 	carriedOut, cutOff bool
 	calls              atomic.Int64
 	ran, inside, lost  atomic.Bool
+	hasStopped         atomic.Bool
 	stopped, goOn      chan struct{}
 }
 
@@ -39,7 +42,7 @@ func StopAtEachCall(inner http.RoundTripper) iter.Seq[*Stop] {
 				if !yield(s) {
 					return
 				}
-				if !s.hasStopped() {
+				if !s.hasStopped.Load() {
 					panic(fmt.Sprintf("kittest: the first instance ended before call %d of the %d it sent when nothing stopped it; give each run a new provider and new instances", s.at, calls))
 				}
 			}
@@ -49,16 +52,7 @@ func StopAtEachCall(inner http.RoundTripper) iter.Seq[*Stop] {
 
 // newStop stops at no call when at is 0.
 func newStop(inner http.RoundTripper, at int64, way int) *Stop {
-	return &Stop{inner: inner, at: at, carriedOut: way&2 != 0, cutOff: way&1 != 0, stopped: make(chan struct{}), goOn: make(chan struct{})}
-}
-
-func (s *Stop) hasStopped() bool {
-	select {
-	case <-s.stopped:
-		return true
-	default:
-		return false
-	}
+	return &Stop{inner: inner, at: at, carriedOut: way&2 != 0, cutOff: way&1 != 0}
 }
 
 // Between runs first until it stops or ends, then second to its end, and then lets first go on to its own end; a second Between on the same Stop panics.
@@ -66,6 +60,8 @@ func (s *Stop) Between(first, second func()) {
 	if s.ran.Swap(true) {
 		panic("kittest: a Stop runs one Between; put the whole scene of the two instances inside it")
 	}
+	// Made here, since a synctest bubble counts only a wait on its own channels as idle.
+	s.stopped, s.goOn = make(chan struct{}), make(chan struct{})
 	s.inside.Store(true)
 	ended := make(chan struct{})
 	go func() {
@@ -102,14 +98,26 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		return inTime(r, resp, err)
 	}
 	resp, err := s.inner.RoundTrip(r)
+	if err == nil {
+		readWhole(resp)
+	}
 	if s.stop(); s.cutOff {
-		if err == nil {
-			_ = resp.Body.Close()
-		}
 		return nil, io.ErrUnexpectedEOF
 	}
 	return inTime(r, resp, err)
 }
+
+// readWhole takes the answer off the provider's hands before its instance stops, since a provider still writing it may keep the second instance waiting.
+func readWhole(resp *http.Response) {
+	read, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), endOfRead{err}))
+}
+
+// endOfRead ends an answer as the provider's own did, with err or whole when err is nil.
+type endOfRead struct{ err error }
+
+func (e endOfRead) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
 
 // inTime is the answer to r, or what ended r when its instance stopped waiting before the answer came.
 func inTime(r *http.Request, resp *http.Response, err error) (*http.Response, error) {
@@ -132,6 +140,7 @@ func beyondRecall(r *http.Request) *http.Request {
 
 func (s *Stop) stop() {
 	s.lost.Store(s.cutOff)
+	s.hasStopped.Store(true)
 	close(s.stopped)
 	<-s.goOn
 }
