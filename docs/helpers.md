@@ -442,11 +442,14 @@ no `Release`, `Serve` takes them from the server's handler when that handler is
 the kit's own. `Config.BlockID` and `Config.Version`, when you set them, win
 over both. `sender.ConfigFromEnv` leaves those two fields empty.
 
-When `ctx` ends, `Serve` fetches no new job. The calls in flight still get
-their answers and the jobs in flight still send their results to the platform,
-for up to `StopLimit`. The platform hands out a job in its answer to a fetch.
-When that answer had begun to arrive as `ctx` ended, `Serve` goes on reading it
-and serves the job, both within `StopLimit`. `Serve` returns nil once everything
+When `ctx` ends, `Serve` ends the fetch it has open and starts no other. The
+calls in flight still get their answers and the jobs in flight still send their
+results to the platform, for up to `StopLimit`. The platform hands out a job in
+its answer to a fetch. When that answer had begun to arrive as `ctx` ended,
+`Serve` goes on reading it and serves the job, both within `StopLimit`. A job
+handed out just after `ctx` ended is served too, when its whole answer arrives
+before the open fetch has ended. So a job the platform receives after the stop
+may still be answered by this copy. `Serve` returns nil once everything
 in flight has finished. At the limit it cancels the jobs still running and
 returns an error naming the limit and the ids of those jobs. A job still
 arriving at the limit is not started. `Serve` logs its id, or that the id had

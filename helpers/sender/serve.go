@@ -18,7 +18,7 @@ type Serving struct {
 	Release   ReleaseNamer
 }
 
-// Serve answers calls on s.Listener and fetches the copy's jobs until ctx ends, then fetches no more and lets the calls and jobs in flight answer and deliver their results for up to s.StopLimit, ending the jobs still running at that limit; a sender that stops leaves the copy answering calls.
+// Serve answers calls on s.Listener and fetches the copy's jobs until ctx ends, then ends the open fetch, starts no other and lets the calls and jobs in flight answer and deliver their results for up to s.StopLimit, ending the jobs still running at that limit; a sender that stops leaves the copy answering calls.
 func Serve(ctx context.Context, s Serving) error {
 	cfg, err := s.check()
 	if err != nil {
