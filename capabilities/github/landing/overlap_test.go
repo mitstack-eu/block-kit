@@ -74,8 +74,7 @@ func (o overlapping) settle(c *ghapi.Client, rec landing.Record) error {
 	return fmt.Errorf("never settled: %w", err)
 }
 
-// undisturbed is what one instance alone leaves.
-func (o overlapping) undisturbed(t *testing.T) string {
+func (o overlapping) leftByOneAlone(t *testing.T) string {
 	f, rec := o.github(t)
 	if err := o.settle(client(f), rec); err != nil {
 		t.Fatalf("one undisturbed instance %v", err)
@@ -114,7 +113,7 @@ func leftOn(f *landingtest.Fake) (left string, closed int) {
 func TestOverlap_AnOrderEndsAsAnUndisturbedOneWhereverAnInstanceStops(t *testing.T) {
 	for _, o := range overlaps {
 		t.Run(o.name, func(t *testing.T) {
-			want, runs, extra := o.undisturbed(t), 0, 0
+			want, runs, extra := o.leftByOneAlone(t), 0, 0
 			for stop := range kittest.StopAtEachCall(kittest.EgressTransport()) {
 				f, rec := o.github(t)
 				first, second := instanceOf(t, f, stop), instanceOf(t, f, kittest.EgressTransport())
@@ -141,7 +140,7 @@ func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	const rounds = 60
 	for _, o := range overlaps {
 		t.Run(o.name, func(t *testing.T) {
-			want, wrong, extra := o.undisturbed(t), 0, 0
+			want, wrong, extra := o.leftByOneAlone(t), 0, 0
 			for range rounds {
 				f, rec := o.github(t)
 				var errs [2]error
