@@ -47,11 +47,12 @@ A text file marked -diff or binary is judged like any other. A file whose
 reviewer looks at such a line. A binary file, one with a zero byte in its first
 8000 bytes, holds no line to judge.
 
-A time.Sleep in a _test.go file that imports testing/synctest is left to the
+A time.Sleep in a _test.go file that uses testing/synctest is left to the
 reviewer, and the run names its line, since a sleep inside synctest.Test only
-moves that test's own clock and takes no real time. checkpolls cannot see which
-function calls it, so the reviewer confirms that each named line runs only
-inside synctest.Test, and refuses the change where one does not.
+moves that test's own clock and takes no real time. A sleep written in a Test
+function that does not use the package itself still fails. checkpolls cannot
+see whether a named line runs inside synctest.Test, so the reviewer confirms
+that it runs only there, and refuses the change where it does not.
 
 It cannot see a timer reset inside a loop, a time.After in a select, a new
 runEvery loop in the engine or a cron schedule. Review judges those against
@@ -132,7 +133,7 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		files[l.path] = true
 		switch {
 		case ok && l.synctest && f.label == goSleep:
-			fmt.Fprintf(stdout, "%s:%d: left to the reviewer, since this test file imports testing/synctest: %s\n", l.path, l.number, strings.TrimSpace(l.text))
+			fmt.Fprintf(stdout, "%s:%d: left to the reviewer, since this test file uses testing/synctest: %s\n", l.path, l.number, strings.TrimSpace(l.text))
 			onTestClock++
 		case ok:
 			fmt.Fprintf(stdout, "%s:%d: adds %s: %s\n", l.path, l.number, f.label, strings.TrimSpace(l.text))

@@ -336,7 +336,8 @@ then gets that deadline as an error in place of the provider's answer, as it
 would from a real provider. A call whose context had ended before the instance
 made it is never sent and not counted.
 
-Print the `Stop` in a failure, since its text names the call and the way.
+Print the `Stop` in a failure, since its text names the call and which of the
+four stops of the table it was.
 `stop.CutOff()` is true when the first instance is lost. The sample does not need
 it, since the second instance gets the last request in every run. A test that
 sends its last request to the first instance checks `CutOff` before it does, and
@@ -358,7 +359,8 @@ It cannot see every mistake, so four things are up to your test:
   the test would hang.
 - Let the stand-in answer every call by itself, and to its end. One that holds
   an answer back until the client gives up hangs the run in which the first
-  instance goes on later, since that late call no longer ends at its deadline.
+  instance goes on later. The `Stop` sends that late call without its deadline,
+  so the client never gives up.
   An answer without an end hangs too, since a stop after a call reads the whole
   answer first.
 
@@ -379,8 +381,11 @@ In `Between`, report failures with `t.Errorf` from the first instance, since
 `t.Fatal` works only in the test's own goroutine.
 
 An operator that waits between its calls makes these runs slow. Go's
-`testing/synctest` package gives a test a clock that skips such waits. Call
-`synctest.Test` inside the loop for each run, or once around the whole loop.
+`testing/synctest` package gives a test a clock that skips such waits, but only
+when the stand-in answers in memory: an `http.RoundTripper` of your own that
+opens no connection. With an `httptest.Server` that clock stands still and the
+test hangs. For a stand-in without connections, call `synctest.Test` inside the
+loop for each run, or once around the whole loop.
 
 ## Proving a block that lands files
 

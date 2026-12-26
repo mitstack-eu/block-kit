@@ -697,7 +697,7 @@ and names it. A `Test` function that does not use the package itself runs on the
 real clock, so a sleep written in it still fails.
 
 ```text
-order_test.go:41: left to the reviewer, since this test file imports testing/synctest: time.Sleep(time.Hour)
+order_test.go:41: left to the reviewer, since this test file uses testing/synctest: time.Sleep(time.Hour)
 checkpolls: judged 60 added lines in 2 files, and left 1 sleep to the reviewer; no other line sleeps or polls on a timer
 ```
 

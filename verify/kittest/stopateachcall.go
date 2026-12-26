@@ -94,10 +94,10 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.stop(); s.cutOff {
 			return unsent(r, io.ErrUnexpectedEOF)
 		}
-		resp, err := s.inner.RoundTrip(beyondRecall(r))
+		resp, err := s.send(beyondRecall(r))
 		return inTime(r, resp, err)
 	}
-	resp, err := s.inner.RoundTrip(r)
+	resp, err := s.send(r)
 	if err == nil {
 		readWhole(resp)
 	}
@@ -105,6 +105,15 @@ func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return inTime(r, resp, err)
+}
+
+// send gives an answer without a body an empty one, as http.Client does, so it can be read and closed.
+func (s *Stop) send(r *http.Request) (*http.Response, error) {
+	resp, err := s.inner.RoundTrip(r)
+	if err == nil && resp.Body == nil {
+		resp.Body = http.NoBody
+	}
+	return resp, err
 }
 
 // readWhole takes the answer off the provider's hands before its instance stops, since a provider still writing it may keep the second instance waiting.
