@@ -90,8 +90,7 @@ func TestBlockLevel_AnUnsubscribeTheAppsDeleteSendsLeavesTheLandedFilesClosesIts
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := landingtest.New(t, repo)
-			rec := land(t, f, threeFiles, landing.Record{})
+			f, rec := landed(t)
 			f.Branch("mitstack/" + subscription + "/land")
 			f.Branch("feature/app-work")
 			tc.arrange(t, f, rec)

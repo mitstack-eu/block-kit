@@ -36,6 +36,13 @@ func land(t *testing.T, f *landingtest.Fake, files map[string]string, prior land
 	return mustLand(t, f, landing.Landing{Repository: repo, Message: "mitstack: land the starter", Files: files, Prior: prior})
 }
 
+// landed is a repository whose main holds threeFiles as the returned record has them.
+func landed(t *testing.T) (*landingtest.Fake, landing.Record) {
+	t.Helper()
+	f := landingtest.New(t, repo)
+	return f, land(t, f, threeFiles, landing.Record{})
+}
+
 // marked is a landing of files for the resource starter, with no record of an earlier one.
 func marked(files map[string]string) landing.Landing {
 	return landing.Landing{Repository: repo, Message: "mitstack: land the starter", Files: files, Subscription: subscription, Resource: "starter"}
@@ -81,8 +88,7 @@ func TestBlobHash_IsGitsBlobHash(t *testing.T) {
 }
 
 func TestLand_RecordsEachFileItCreatedInTheIdentityShapeADR0107Gives(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
+	f, rec := landed(t)
 
 	identity, err := rec.Identity()
 	if err != nil {
@@ -113,8 +119,7 @@ func TestLand_RecordsEachFileItCreatedInTheIdentityShapeADR0107Gives(t *testing.
 }
 
 func TestUnsubscribe_RemovesEveryUnchangedLandedFileAndNamesTheChangedOneKept(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
+	f, rec := landed(t)
 	f.Edit("index.html", "<h1>my weather</h1>\n")
 	if obs := observe(t, client(f), rec); obs.State != contract.Present {
 		t.Fatalf("observe before unsubscribe = %s (%s), want present while main carries two landed files unchanged", obs.State, obs.StatusDetail)
@@ -663,8 +668,7 @@ func TestOfferObserver_AnInstallationListPastItsBoundIsUnknownNamingTheCallAndTh
 }
 
 func TestLandAndRemove_LandNothingForAContextMarkedReadOnly(t *testing.T) {
-	f := landingtest.New(t, repo)
-	rec := land(t, f, threeFiles, landing.Record{})
+	f, rec := landed(t)
 	writes := len(f.Writes())
 	ctx := contract.WithReadOnly(context.Background())
 

@@ -95,19 +95,6 @@ func filesAt(t *testing.T, f *landingtest.Fake, commit string, paths ...string) 
 	return held
 }
 
-func proposalWaits(t *testing.T, err error, words ...string) {
-	t.Helper()
-	var w *handler.Waiting
-	if !errors.As(err, &w) {
-		t.Fatalf("Propose = %v; want a handler.Waiting, so the step stays unsettled and is re-driven", err)
-	}
-	for _, word := range words {
-		if !strings.Contains(w.Detail, word) {
-			t.Errorf("Propose waits with %q; want it to name %q", w.Detail, word)
-		}
-	}
-}
-
 func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
 	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
 		t.Run(name, func(t *testing.T) {
@@ -145,9 +132,9 @@ func TestPropose_MergesItsPullRequestUnderTheSubscriptionTrailerOnlyOnceItsRequi
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.RequireCheck("managed-ci")
 
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1", f.PullURL(1), `"managed-ci" has not reported`)
+	waiting(t, propose(f, "COMMIT=1\n"), "pull request #1", f.PullURL(1), `"managed-ci" has not reported`)
 	f.ReportCheck("managed-ci", "failure")
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1", `"managed-ci" failed`, f.RunURL("managed-ci"))
+	waiting(t, propose(f, "COMMIT=1\n"), "pull request #1", `"managed-ci" failed`, f.RunURL("managed-ci"))
 	if _, ok := f.Main()[pointer]; ok {
 		t.Fatalf("main carries %s while its required check failed; want main untouched", pointer)
 	}
@@ -227,7 +214,7 @@ func TestProposeAndReadProposal_RefuseAMalformedProposalBeforeAnyRequest(t *test
 func opened(t *testing.T, f *landingtest.Fake, content string) {
 	t.Helper()
 	f.RequireCheck("managed-ci")
-	proposalWaits(t, propose(f, content), "pull request #1")
+	waiting(t, propose(f, content), "pull request #1")
 }
 
 func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) {
@@ -393,7 +380,7 @@ func TestProposeAndReadProposal_NewerFilesOnAMainThatRequiresAReviewWaitOnItAndM
 	if err != nil || held.Changes() || held.WaitsOn == "" {
 		t.Errorf("ReadProposal while the review is missing = %+v, %v; want it waiting on the review and changing nothing", held, err)
 	}
-	proposalWaits(t, proposeErr, held.WaitsOn, "The wait ends once an approving review is given")
+	waiting(t, proposeErr, held.WaitsOn, "The wait ends once an approving review is given")
 	if approvedErr != nil || !approved.Changes() {
 		t.Errorf("ReadProposal once the review is given = %+v, %v; want a change, since Propose merges", approved, approvedErr)
 	}
@@ -424,7 +411,7 @@ func TestProposeAndReadProposal_AReviewThatCannotBeReadIsNamedRatherThanTakenAsG
 			_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
 
 			for _, err := range []error{proposeErr, readErr} {
-				proposalWaits(t, err, "pull request #1", tc.path, fmt.Sprint(tc.status))
+				waiting(t, err, "pull request #1", tc.path, fmt.Sprint(tc.status))
 			}
 		})
 	}
@@ -435,7 +422,7 @@ func TestPropose_AMainHeldByARulesetAloneTakesTheFilesWithItsProtectionRefused(t
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/branches/main/protection", http.StatusForbidden)
 	f.RequireCheckByRuleset("unit")
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "pull request #1")
+	waiting(t, propose(f, "COMMIT=1\n"), "pull request #1")
 	f.ReportCheck("unit", "success")
 
 	err := propose(f, "COMMIT=1\n")
@@ -488,7 +475,7 @@ func TestReadProposal_ARepositoryWithNoMainBranchYetWaitsOnItsFirstPushAsPropose
 	if err != nil || state.Changes() || !strings.Contains(state.WaitsOn, "has no main branch yet") {
 		t.Errorf("ReadProposal = %+v, %v; want it waiting on main's first push and changing nothing", state, err)
 	}
-	proposalWaits(t, propose(f, "COMMIT=1\n"), "has no main branch yet")
+	waiting(t, propose(f, "COMMIT=1\n"), "has no main branch yet")
 }
 
 func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAndTakesNoWrite(t *testing.T) {
@@ -500,8 +487,8 @@ func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAnd
 	_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
 	proposeErr := propose(f, "COMMIT=1\n")
 
-	proposalWaits(t, readErr, repo)
-	proposalWaits(t, proposeErr, repo)
+	waiting(t, readErr, repo)
+	waiting(t, proposeErr, repo)
 	if got := len(f.Writes()); got != writes {
 		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}
@@ -542,7 +529,7 @@ func TestPropose_MainHoldingAPathToRemoveGetsOneCommitThatWritesTheFilesAndDelet
 	head := f.Head()
 	f.RequireCheck("managed-ci")
 
-	proposalWaits(t, proposeMove(f, "COMMIT=1\n"), "pull request #1")
+	waiting(t, proposeMove(f, "COMMIT=1\n"), "pull request #1")
 	commit, parent := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
 	f.ReportCheck("managed-ci", "success")
 	err := proposeMove(f, "COMMIT=1\n")
@@ -589,11 +576,11 @@ func TestProposeAndReadProposal_KeepTheOpenPullRequestsCommitOnlyWhileItChangesT
 			f := landingtest.New(t, repo)
 			f.Seed(map[string]string{oldPointer: "COMMIT=0\n"})
 			f.RequireCheck("build")
-			proposalWaits(t, landing.Propose(context.Background(), client(f), tc.earlier), "pull request #1")
+			waiting(t, landing.Propose(context.Background(), client(f), tc.earlier), "pull request #1")
 			earlier, _ := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
 
 			state, err := landing.ReadProposal(context.Background(), client(f), tc.wanted)
-			proposalWaits(t, landing.Propose(context.Background(), client(f), tc.wanted), "pull request #1")
+			waiting(t, landing.Propose(context.Background(), client(f), tc.wanted), "pull request #1")
 
 			commit, _ := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
 			if err != nil || state.Changes() == tc.kept || (commit == earlier) != tc.kept {
@@ -616,12 +603,12 @@ func TestPropose_AfterAnotherMergeMovedMainToTheOlderFilesTheOpenProposalIsRebui
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n", oldPointer: "COMMIT=0\n"})
 	f.RequireCheck("managed-ci")
-	proposalWaits(t, proposeMove(f, "COMMIT=1\n"), "pull request #1")
-	proposalWaits(t, proposeMove(f, "COMMIT=2\n"), "pull request #1")
+	waiting(t, proposeMove(f, "COMMIT=1\n"), "pull request #1")
+	waiting(t, proposeMove(f, "COMMIT=2\n"), "pull request #1")
 	f.Seed(map[string]string{"Dockerfile": "FROM alpine\n", pointer: "COMMIT=1\n"})
 	f.Remove(oldPointer)
 
-	proposalWaits(t, proposeMove(f, "COMMIT=2\n"), "pull request #1")
+	waiting(t, proposeMove(f, "COMMIT=2\n"), "pull request #1")
 	commit, parent := branchHead(t, f, landing.BranchPrefix(subscription)+"upstream")
 	f.ReportCheck("managed-ci", "success")
 	err := proposeMove(f, "COMMIT=2\n")

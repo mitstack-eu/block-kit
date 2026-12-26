@@ -182,25 +182,50 @@ func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	})
 }
 
-func TestOverlap_AProposalWhoseBranchIsDeletedMeanwhileLandsNothing(t *testing.T) {
-	f := landingtest.New(t, repo)
-	f.Seed(map[string]string{"README.md": "# weather\n"})
-	f.BeforeWrite(func(method, path string) error {
-		if method == http.MethodPost && strings.HasSuffix(path, "/pulls") {
+func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t *testing.T) {
+	removeBesideUnread := func(c *ghapi.Client, rec landing.Record) error {
+		_, err := remove(c, rec, landing.Record{Repository: "acme/hidden", Files: rec.Files})
+		return err
+	}
+	for _, tc := range []struct {
+		name, write string
+		order       func(c *ghapi.Client, rec landing.Record) error
+		meanwhile   func(f *landingtest.Fake)
+		branches    []string
+		open        int
+	}{
+		{"a proposal whose branch an unsubscribe deletes", "/pulls", proposeSecond, func(f *landingtest.Fake) {
 			if _, err := remove(client(f), landing.Record{Repository: repo}); err != nil {
 				t.Errorf("setup: the unsubscribe that overtakes the proposal = %v", err)
 			}
-		}
-		return nil
-	})
+		}, nil, 0},
+		{"a proposal another instance opens first while main requires a check", "/pulls", proposeSecond, func(f *landingtest.Fake) {
+			f.RequireCheck(requiredCheck)
+			_ = propose(f, "COMMIT=2\n")
+		}, []string{standingProposal}, 1},
+		{"a proposal whose branch moves before it merges", "/merge", proposeSecond, func(f *landingtest.Fake) { f.Branch(standingProposal) },
+			[]string{standingProposal}, 1},
+		{"a removal whose main moves, beside a repository that cannot be read", "/pulls", removeBesideUnread, func(f *landingtest.Fake) {
+			f.CoverSelectedRepositories()
+			f.Edit("Dockerfile", dockerfile)
+		}, []string{"mitstack/" + subscription + "/remove"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec := landed(t)
+			f.BeforeWrite(func(_, path string) error {
+				if strings.HasSuffix(path, tc.write) {
+					f.BeforeWrite(nil)
+					tc.meanwhile(f)
+				}
+				return nil
+			})
 
-	err := propose(f, "COMMIT=1\n")
-
-	var w *handler.Waiting
-	if !errors.As(err, &w) || !w.Redrive {
-		t.Errorf("Propose whose branch an unsubscribe deleted = %v; want a wait that is sent again", err)
-	}
-	if got, want := leftOn(f), (ending{main: `map["README.md":"# weather\n"]`, branches: "[]"}); got != want {
-		t.Errorf("the proposal left %+v; want %+v", got, want)
+			if w := waiting(t, tc.order(client(f), rec)); !w.Redrive {
+				t.Errorf("the overtaken call answered %#v; want a wait that is sent again", w)
+			}
+			if got, want := leftOn(f), (ending{main: fmt.Sprintf("%q", threeFiles), branches: fmt.Sprintf("%q", tc.branches), open: tc.open}); got != want {
+				t.Errorf("the overtaken call left %+v; want %+v", got, want)
+			}
+		})
 	}
 }

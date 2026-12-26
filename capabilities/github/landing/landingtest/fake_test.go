@@ -159,6 +159,78 @@ func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
 	}
 }
 
+func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOtherwise(t *testing.T) {
+	type change = map[string]*string
+	to := func(s string) *string { return &s }
+	twoCommits := []change{{"first.txt": to("branch\n")}, {"second.txt": to("branch\n")}}
+	for _, tc := range []struct {
+		name   string
+		branch []change
+		main   func(f *landingtest.Fake)
+		// want is main once merged, or nil for a refused merge that leaves main as it was.
+		want map[string]string
+	}{
+		{"two commits, main unmoved", twoCommits, func(*landingtest.Fake) {},
+			map[string]string{"first.txt": "branch\n", "second.txt": "branch\n", "third.txt": "base\n"}},
+		{"two commits, main changed another path", twoCommits, func(f *landingtest.Fake) { f.Edit("third.txt", "main\n") },
+			map[string]string{"first.txt": "branch\n", "second.txt": "branch\n", "third.txt": "main\n"}},
+		{"main changed a path of the first commit", twoCommits, func(f *landingtest.Fake) { f.Edit("first.txt", "main\n") }, nil},
+		{"main changed a path of the last commit", twoCommits, func(f *landingtest.Fake) { f.Edit("second.txt", "main\n") }, nil},
+		{"main removed a path the branch changed", twoCommits, func(f *landingtest.Fake) { f.Remove("second.txt") }, nil},
+		{"both added one path differently", []change{{"new.txt": to("branch\n")}}, func(f *landingtest.Fake) { f.Edit("new.txt", "main\n") }, nil},
+		{"both added one path, one of them empty", []change{{"new.txt": to("branch\n")}}, func(f *landingtest.Fake) { f.Edit("new.txt", "") }, nil},
+		{"main changed a path the branch removes", []change{{"first.txt": nil}}, func(f *landingtest.Fake) { f.Edit("first.txt", "main\n") }, nil},
+		{"both made one change", []change{{"first.txt": to("same\n")}, {"second.txt": nil}}, func(f *landingtest.Fake) {
+			f.Edit("first.txt", "same\n")
+			f.Remove("second.txt")
+		}, map[string]string{"first.txt": "same\n", "third.txt": "base\n"}},
+		{"the last commit takes the first one back, and main changed that path", []change{twoCommits[0], {"first.txt": to("base\n")}},
+			func(f *landingtest.Fake) { f.Edit("first.txt", "main\n") }, map[string]string{"first.txt": "main\n", "second.txt": "base\n", "third.txt": "base\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{"first.txt": "base\n", "second.txt": "base\n", "third.txt": "base\n"})
+			head := f.Head()
+			for i, changes := range tc.branch {
+				built, err := client(f).BuildCommit(context.Background(), repo, head, fmt.Sprintf("branch commit %d", i+1), changes)
+				if err != nil {
+					t.Fatalf("setup: BuildCommit = %v", err)
+				}
+				head = built.SHA
+			}
+			if err := ghapi.MoveBranch(context.Background(), client(f), repo, ghapi.BranchMove{Branch: "work", To: head}); err != nil {
+				t.Fatalf("setup: MoveBranch = %v", err)
+			}
+			tc.main(f)
+			want, status := tc.want, http.StatusOK
+			if want == nil {
+				want, status = f.Main(), http.StatusMethodNotAllowed
+			}
+
+			send(t, f, http.MethodPost, "/repos/"+repo+"/pulls", `{"title":"work","head":"work","base":"main"}`)
+			got := send(t, f, http.MethodPut, "/repos/"+repo+"/pulls/1/merge", `{"merge_method":"squash"}`)
+
+			if got != status || f.Pulls()[0].Merged != (status == http.StatusOK) || !maps.Equal(f.Main(), want) {
+				t.Errorf("the merge answered %d with pull request %+v and main %q; want %d and main %q", got, f.Pulls()[0], f.Main(), status, want)
+			}
+		})
+	}
+}
+
+func send(t *testing.T, f *landingtest.Fake, method, path, body string) int {
+	t.Helper()
+	req, err := http.NewRequest(method, f.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	resp, err := f.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
 func TestFake_AnswersAPullRequestWithItsPageUnderTheHostItServesPagesOn(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"README.md": "host\n"})

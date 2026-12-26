@@ -64,6 +64,8 @@ func TestMoveBranch(t *testing.T) {
 			call: advance, err: errAny, notErr: ghapi.ErrBranchMoved, retryable: true, errHas: "/graphql", requests: readAgain},
 		{name: "a failed call is an error GitHub's status names", routes: moving(reply{http.StatusBadGateway, `{"message":"for {auth}"}`}),
 			call: advance, err: errAny, retryable: true, errHas: "returned 502", requests: compared},
+		{name: "a call GitHub forbids keeps GitHub's words", routes: moving(reply{http.StatusForbidden, `{"message":"Resource not accessible by integration for {auth}"}`}),
+			call: advance, err: errAny, notErr: ghapi.ErrBranchMoved, retryable: true, errHas: "returned 403: Resource not accessible by integration", requests: compared},
 		{name: "a repository without a node ID is not moved", routes: map[string][]reply{get(gitops): {{body: `{"full_name":"acme/gitops","default_branch":"main"}`}}},
 			call: advance, err: errAny, retryable: true, errHas: "node ID", requests: compared[:1]},
 		{name: "a short commit ID is refused before any request", call: move(ghapi.BranchMove{Branch: branch, From: "0b95b71", To: shaNewCommit}), err: errAny, errHas: "0b95b71"},
