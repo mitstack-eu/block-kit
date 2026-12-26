@@ -5843,6 +5843,13 @@ process for one read.
 `ready`, `in process` or `failed`. While a server of a vSwitch is in process,
 the fake refuses any join or leave on it with `VSWITCH_IN_PROCESS`, as
 Robot's documentation says it does.
+`fake.CoupleVSwitch(id, network)` lists a Cloud network on a vSwitch.
+
+The fake accepts a second vSwitch on a VLAN that another one holds. Robot
+documents its refusal, `VSWITCH_VLAN_NOT_UNIQUE`, for a change to a vSwitch and
+for a server added to one, and says nothing about a create. What Robot really
+answers there is unknown, so test your block both ways:
+`fake.RefuseTakenVLAN = true` makes the fake refuse the second one.
 
 ### Running the rescue script from a helper server
 

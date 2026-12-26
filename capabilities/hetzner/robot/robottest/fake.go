@@ -84,8 +84,10 @@ type Fake struct {
 	// SettleReads is how many reads a firewall stays in process after a write, one when zero.
 	SettleReads int
 	// JoinReads is how many reads a server joining a vSwitch stays in process after its add, one when zero.
-	JoinReads   int
-	rateLimited bool
+	JoinReads int
+	// RefuseTakenVLAN refuses a vSwitch created on a VLAN another one holds, which Robot documents for an edit alone.
+	RefuseTakenVLAN bool
+	rateLimited     bool
 	// inProcess holds each path a read of the current call answered in process, and polls counts the reads that
 	// repeated one.
 	inProcess map[string]bool
@@ -242,6 +244,13 @@ func (f *Fake) AddVSwitch(name string, vlan int, cancelled bool) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.addVSwitch(name, vlan, cancelled).ID
+}
+
+// CoupleVSwitch lists Cloud network on vSwitch id, as Robot does once the network has a subnet for that vSwitch.
+func (f *Fake) CoupleVSwitch(id, network int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vswitches[id].CloudNetworks = append(f.vswitches[id].CloudNetworks, network)
 }
 
 // PutVSwitchServer lists server number on vSwitch id as Robot reads it: "ready", "in process", joining for JoinReads
@@ -593,11 +602,14 @@ func (v *vswitch) settle() {
 func vswitchAnswer(v robot.VSwitch, full bool) map[string]any {
 	out := map[string]any{"id": v.ID, "name": v.Name, "vlan": v.VLAN, "cancelled": v.Cancelled}
 	if full {
-		servers := []any{}
+		servers, networks := []any{}, []any{}
 		for _, s := range v.Servers {
 			servers = append(servers, map[string]any{"server_number": s.Number, "status": s.Status})
 		}
-		out["server"], out["subnet"], out["cloud_network"] = servers, []any{}, []any{}
+		for _, id := range v.CloudNetworks {
+			networks = append(networks, map[string]any{"id": id})
+		}
+		out["server"], out["subnet"], out["cloud_network"] = servers, []any{}, networks
 	}
 	return out
 }
@@ -613,7 +625,7 @@ func (f *Fake) serveVSwitch(w http.ResponseWriter, method string, parts []string
 			answer(w, out)
 		case http.MethodPost:
 			vlan, _ := strconv.Atoi(form.Get("vlan"))
-			if slices.ContainsFunc(slices.Collect(maps.Values(f.vswitches)), func(v *vswitch) bool { return v.VLAN == vlan }) {
+			if f.RefuseTakenVLAN && slices.ContainsFunc(slices.Collect(maps.Values(f.vswitches)), func(v *vswitch) bool { return v.VLAN == vlan }) {
 				fail(w, http.StatusConflict, "VSWITCH_VLAN_NOT_UNIQUE")
 				return
 			}
