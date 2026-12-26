@@ -16,8 +16,7 @@ type form struct {
 
 const goSleep = "time.Sleep"
 
-// Shell hides in many file types, a workflow, a Go string or a template among them, so the shell form judges every file but prose, which describes a wait rather than running one.
-// goSleep stands last, so a line that also holds a form no test clock moves is judged by that one.
+// The shell form judges every file but prose, since shell hides in workflows, Go strings and templates, and goSleep stands last, so that a line which also holds another form fails for that one.
 var forms = []form{
 	{"time.Tick", goSource, regexp.MustCompile(`\btime\.Tick\(`), []string{"//"}},
 	{"time.NewTicker", goSource, regexp.MustCompile(`\btime\.NewTicker\(`), []string{"//"}},

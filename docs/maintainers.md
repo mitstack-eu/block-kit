@@ -692,15 +692,16 @@ binary when one of its first 8000 bytes is zero, the same test git uses.
 A test can run on a clock of its own. Go's `testing/synctest` package gives each
 test inside `synctest.Test` a clock that jumps ahead once every goroutine of that
 test waits, so a `time.Sleep` there takes no real time. The check leaves such a
-line to the reviewer, when it stands in a `_test.go` file that imports that
-package, and names it:
+line to the reviewer, when it stands in a `_test.go` file that uses that package,
+and names it. A `Test` function that does not use the package itself runs on the
+real clock, so a sleep written in it still fails.
 
 ```text
 order_test.go:41: left to the reviewer, since this test file imports testing/synctest: time.Sleep(time.Hour)
 checkpolls: judged 60 added lines in 2 files, and left 1 sleep to the reviewer; no other line sleeps or polls on a timer
 ```
 
-The check cannot tell whether such a line runs inside `synctest.Test`. The
+The check cannot tell whether a line it names runs inside `synctest.Test`. The
 reviewer confirms that it runs only there, and refuses the change where it does
 not. A ticker in such a file still fails, and so does a line that holds a ticker
 or a shell sleep beside its `time.Sleep`.

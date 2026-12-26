@@ -3891,10 +3891,9 @@ it treats any other repository without a mark.
 GitHub still answers under the old name of a repository that somebody renamed.
 `AsCreated` returns `ErrRepoRenamed` then, for your own repository and for
 anybody else's, so that your block does not make a second one under the old
-name. The sample below shows what a subscribe answers then. A removal that gets
-this error has deleted nothing, so it never reports the repository as gone. It
-refuses too, and asks a person to give the repository its old name back or to
-delete it.
+name. The sample below shows what a subscribe answers then. Have a removal that
+gets this error refuse too, since the repository still exists. Let it ask a
+person to give the repository its old name back or to delete it.
 
 Ask `AsCreated` first, and read
 [whose the repository is](observe.md#telling-whose-a-github-repository-is)
