@@ -80,7 +80,7 @@ func TestRun_LeavesOnlyATestFilesSleepOnSynctestsClockToTheReviewer(t *testing.T
 
 			stdout, stderr, code := run("-base", base)
 
-			named := strings.Contains(stdout, c.path+":6: left to the reviewer, since this test file imports testing/synctest: "+c.wait+"\n")
+			named := strings.Contains(stdout, c.path+":6: left to the reviewer, since this test file uses testing/synctest: "+c.wait+"\n")
 			if want := map[bool]int{true: 0, false: 1}[c.left]; code != want || named != c.left {
 				t.Errorf("exit %d, want %d, left to the reviewer %v, want %v\nstdout:\n%s\nstderr:\n%s", code, want, named, c.left, stdout, stderr)
 			}

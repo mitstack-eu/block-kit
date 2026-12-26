@@ -249,6 +249,44 @@ func TestStopAtEachCall_HandsAnAnswerThatBrokeOffToTheFirstInstanceAsItCame(t *t
 	}
 }
 
+// answersWithoutABody is a provider whose answers hold no body at all, which http.Client accepts.
+type answersWithoutABody struct{}
+
+func (answersWithoutABody) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusNoContent, Request: r}, nil
+}
+
+func TestStopAtEachCall_HandsOnAnAnswerWithoutABody(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		deadline time.Duration
+		want     error
+	}{
+		{"in time", time.Hour, nil},
+		{"after the call's deadline", time.Second, context.DeadlineExceeded},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				for stop := range kittest.StopAtEachCall(answersWithoutABody{}) {
+					client := &http.Client{Transport: stop, Timeout: c.deadline}
+					var failed error
+
+					stop.Between(func() {
+						resp, err := client.Get("https://provider.example/create")
+						if failed = err; err == nil {
+							_ = resp.Body.Close()
+						}
+					}, func() { time.Sleep(time.Minute) })
+
+					if late := strings.HasSuffix(stop.String(), "going on later"); late && !errors.Is(failed, c.want) {
+						t.Errorf("%s: the call ended with error %v, want %v", stop, failed, c.want)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestStopAtEachCall_LeavesTheCallsOutsideBetweenAlone(t *testing.T) {
 	provider, runs := &callRecorder{}, 0
 	for stop := range kittest.StopAtEachCall(provider) {
