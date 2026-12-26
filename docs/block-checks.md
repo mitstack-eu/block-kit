@@ -391,7 +391,8 @@ your block's directory on its own, and on a pull request it also runs
 `commentcheck`, which judges the comments the change adds, as [Maintaining
 the kit](maintainers.md#judging-the-comments-in-a-pull-request) explains. On
 a pull request it then runs `checkpolls`, which fails a change that adds a
-fixed sleep or a polling interval. To wait on provider work, your
+fixed sleep or a polling interval. It passes a `time.Sleep` in a test that uses
+Go's `testing/synctest` and names it for the reviewer. To wait on provider work, your
 `EnsureResources` starts it and returns, the subscribe answers `pending:true`,
 and the engine asks again later. Other code calls the waiter that the client of
 the system it waits on provides, a function that returns once that system

@@ -86,14 +86,17 @@ func (s *Stop) Between(first, second func()) {
 
 func (s *Stop) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.lost.Load() {
-		return cutOff(r)
+		return unsent(r, io.ErrUnexpectedEOF)
+	}
+	if ended := r.Context().Err(); ended != nil {
+		return unsent(r, ended)
 	}
 	if !s.inside.Load() || s.calls.Add(1) != s.at {
 		return s.inner.RoundTrip(r)
 	}
 	if !s.carriedOut {
 		if s.stop(); s.cutOff {
-			return cutOff(r)
+			return unsent(r, io.ErrUnexpectedEOF)
 		}
 		resp, err := s.inner.RoundTrip(beyondRecall(r))
 		return inTime(r, resp, err)
@@ -133,11 +136,11 @@ func (s *Stop) stop() {
 	<-s.goOn
 }
 
-func cutOff(r *http.Request) (*http.Response, error) {
+func unsent(r *http.Request, why error) (*http.Response, error) {
 	if r.Body != nil {
 		_ = r.Body.Close()
 	}
-	return nil, io.ErrUnexpectedEOF
+	return nil, why
 }
 
 // CutOff is true when the instance sends the provider no further call once it has stopped.

@@ -301,11 +301,15 @@ func TestSubscribe_LeavesOneBucketWhereverAnInstanceStops(t *testing.T) {
 A `Stop` is an `http.RoundTripper` around the transport you hand
 `StopAtEachCall`. Give it to the first instance, and give the second one that
 transport itself, which stops nothing. Here that is
-`kittest.EgressTransport()`. Over https it trusts only an
-`EgressRecorder`, which `kittest.StartEgressRecorder` starts. That is a server
-in your test that answers in the provider's place, so such a call never reaches
-a real provider. The last `second.subscribe()` is mitstack sending the call
-again.
+`kittest.EgressTransport()`. The last `second.subscribe()` is mitstack sending
+the call again.
+
+`newFakeProvider` can start a plain `httptest.Server` and hand the client that
+server's own `http://` address. When your client only calls the provider's
+https address, let an `EgressRecorder` send those calls to that server, as
+[Recording the hosts your tests call](#recording-the-hosts-your-tests-call)
+shows. Over https the transport trusts nothing else, so such a call never
+reaches a real provider.
 
 `Between` runs its first function until that instance stops, then its second
 function to the end, and then lets the first one finish. Call it once for each
@@ -329,7 +333,8 @@ provider sees none of the later calls. To the provider that looks the same as an
 instance that was killed. An instance that goes on later still sends its call,
 even when the call's deadline or its client's `Timeout` has passed by then. It
 then gets that deadline as an error in place of the provider's answer, as it
-would from a real provider.
+would from a real provider. A call whose context had ended before the instance
+made it is never sent and not counted.
 
 Print the `Stop` in a failure, since its text names the call and the way.
 `stop.CutOff()` is true when the first instance is lost. The sample does not need
@@ -343,7 +348,7 @@ sends it to the second one when that is true.
 - A later run ends before the call it should stop at, for example because it
   found the work of an earlier run.
 
-It cannot see every mistake, so three things are up to your test:
+It cannot see every mistake, so four things are up to your test:
 
 - Build a new provider and new instances in each run. An instance that finds
   its work done can send as many calls as before, and then nothing panics.
@@ -351,6 +356,9 @@ It cannot see every mistake, so three things are up to your test:
   keeps calling after the instance was cut off.
 - Never give the `Stop` to the second instance. It would wait for itself, and
   the test would hang.
+- Let the stand-in answer every call by itself. One that holds an answer back
+  until the client gives up hangs the run in which the first instance goes on
+  later, since that late call no longer ends at its deadline.
 
 `StopAtEachCall` is for an instance that sends its provider calls one at a
 time. Only the call named stops. A call already under way beside it goes on,

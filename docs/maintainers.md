@@ -697,13 +697,15 @@ package, and names it:
 
 ```text
 order_test.go:41: left to the reviewer, since this test file imports testing/synctest: time.Sleep(time.Hour)
+checkpolls: judged 60 added lines in 2 files, and left 1 sleep to the reviewer; no other line sleeps or polls on a timer
 ```
 
-The check cannot see which function calls the line. The reviewer confirms that it
-runs only inside `synctest.Test`, and refuses the change where it does not. A
-ticker in such a file still fails.
+The check cannot tell whether such a line runs inside `synctest.Test`. The
+reviewer confirms that it runs only there, and refuses the change where it does
+not. A ticker in such a file still fails, and so does a line that holds a ticker
+or a shell sleep beside its `time.Sleep`.
 
-It cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
+The check cannot see a timer reset inside a loop, a `time.After` in a `select`, or a
 cron schedule. Nor can it see a new loop on `runEvery`, the platform engine's
 function that runs a job on a fixed interval. A reviewer judges those against
 the same standard.

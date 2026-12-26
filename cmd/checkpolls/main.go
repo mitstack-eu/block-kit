@@ -117,7 +117,7 @@ func read(base string) (lines []addedLine, leftOut map[string]bool, err error) {
 
 func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 	files, unjudged := map[string]bool{}, map[string]int{}
-	judged, found := 0, 0
+	judged, found, onTestClock := 0, 0, 0
 	for _, l := range lines {
 		f, ok := match(l)
 		if leftOut[l.path] {
@@ -133,6 +133,7 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		switch {
 		case ok && l.synctest && f.label == goSleep:
 			fmt.Fprintf(stdout, "%s:%d: left to the reviewer, since this test file imports testing/synctest: %s\n", l.path, l.number, strings.TrimSpace(l.text))
+			onTestClock++
 		case ok:
 			fmt.Fprintf(stdout, "%s:%d: adds %s: %s\n", l.path, l.number, f.label, strings.TrimSpace(l.text))
 			found++
@@ -150,8 +151,12 @@ func report(stdout io.Writer, lines []addedLine, leftOut map[string]bool) int {
 		fmt.Fprintf(stdout, "checkpolls: found %d added %s holding a fixed sleep or a polling interval. %s\n", found, plural(found, "line"), advice)
 		return 1
 	}
-	fmt.Fprintf(stdout, "checkpolls: judged %d added %s in %d %s, and none sleeps or polls on a timer\n",
-		judged, plural(judged, "line"), len(files), plural(len(files), "file"))
+	outcome := "and none sleeps or polls on a timer"
+	if onTestClock > 0 {
+		outcome = fmt.Sprintf("and left %d %s to the reviewer; no other line sleeps or polls on a timer", onTestClock, plural(onTestClock, "sleep"))
+	}
+	fmt.Fprintf(stdout, "checkpolls: judged %d added %s in %d %s, %s\n",
+		judged, plural(judged, "line"), len(files), plural(len(files), "file"), outcome)
 	return 0
 }
 
