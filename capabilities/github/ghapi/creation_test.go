@@ -59,6 +59,7 @@ func TestCreator_AsCreatedIsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscript
 	described := func(description string) map[string]string {
 		return map[string]string{get(widget): about("acme/widget", description)}
 	}
+	first := commitBy("noreply@github.com", "Initial commit", "valid")
 	commits := func(listed string) map[string]string { return map[string]string{newestTwo: listed} }
 	topics := func(names ...string) map[string]string {
 		return map[string]string{get(topicsPath): topicsAnswer(names...)[0].body}
@@ -73,6 +74,7 @@ func TestCreator_AsCreatedIsTrueOnlyForARepositoryNobodyTouchedSinceTheSubscript
 		{name: "one another subscription marked since", routes: asCreated(topics(observe.GitHubSubscriptionTopic("sub_second"))), want: false, requests: reads[:2]},
 		{name: "one with work on a second branch", routes: asCreated(map[string]string{branchesPath: `[{"name":"main"},{"name":"work"}]`}), want: false, requests: reads[:3]},
 		{name: "one written to since", routes: asCreated(commits(messagePage(1, 2))), want: false, requests: reads},
+		{name: "one with a second commit GitHub signed under the first one's message", routes: asCreated(commits(strings.TrimSuffix(first, "]") + "," + strings.TrimPrefix(first, "["))), want: false, requests: reads},
 		{name: "one whose first commit a person amended", routes: asCreated(commits(commitBy("noreply@github.com", "Initial commit", "unsigned"))), want: false, requests: reads},
 		{name: "one whose history a person replaced by a signed commit", routes: asCreated(commits(commitBy("ada@example.com", "Initial commit", "valid"))), want: false, requests: reads},
 		{name: "one whose history was replaced on GitHub's own pages", routes: asCreated(commits(commitBy("noreply@github.com", "Our start", "valid"))), want: false, requests: reads},

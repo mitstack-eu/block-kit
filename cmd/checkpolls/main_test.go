@@ -71,6 +71,8 @@ func TestRun_LeavesOnlyATestFilesSleepOnSynctestsClockToTheReviewer(t *testing.T
 		{"a ticker in a test that imports synctest", "wait_test.go", fakeClock, tickerCall + "time.Hour)", false},
 		{"a sleep in a test that only mentions synctest", "wait_test.go", noClock, sleepCall + "time.Hour)", false},
 		{"a sleep outside a test, beside the import", "wait.go", fakeClock, sleepCall + "time.Hour)", false},
+		{"a shell sleep on a line that also names one on the test's clock", "wait_test.go", fakeClock, `run("` + shSleep + ` 30") // never ` + sleepCall + "x)", false},
+		{"a tick on the line of a sleep", "wait_test.go", fakeClock, "for range " + tickCall + "time.Hour) { " + sleepCall + "time.Hour) }", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir, base := repoAt(t, nil)
@@ -81,6 +83,9 @@ func TestRun_LeavesOnlyATestFilesSleepOnSynctestsClockToTheReviewer(t *testing.T
 			named := strings.Contains(stdout, c.path+":6: left to the reviewer, since this test file imports testing/synctest: "+c.wait+"\n")
 			if want := map[bool]int{true: 0, false: 1}[c.left]; code != want || named != c.left {
 				t.Errorf("exit %d, want %d, left to the reviewer %v, want %v\nstdout:\n%s\nstderr:\n%s", code, want, named, c.left, stdout, stderr)
+			}
+			if counted := strings.Contains(stdout, " left 1 sleep to the reviewer"); counted != c.left {
+				t.Errorf("the last line counts a sleep left to the reviewer: %v, want %v\nstdout:\n%s", counted, c.left, stdout)
 			}
 		})
 	}

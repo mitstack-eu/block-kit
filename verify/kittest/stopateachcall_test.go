@@ -230,6 +230,37 @@ func (b *closeNoter) Close() error {
 	return nil
 }
 
+func TestStop_NeverSendsACallThatHadEndedBeforeItWasMade(t *testing.T) {
+	ended, end := context.WithCancel(t.Context())
+	end()
+	provider, runs := &callRecorder{}, 0
+	for stop := range kittest.StopAtEachCall(provider) {
+		runs++
+		provider.carriedOut = nil
+		body := &closeNoter{Reader: strings.NewReader("a")}
+
+		stop.Between(func() {
+			callEach(t, stop, "create")
+			r, err := http.NewRequestWithContext(ended, http.MethodPost, "https://provider.example/undo", body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if resp, err := stop.RoundTrip(r); err == nil {
+				_ = resp.Body.Close()
+				t.Errorf("%s: a call that had ended was answered, want an error", stop)
+			}
+		}, func() {})
+
+		if slices.Contains(provider.carriedOut, "undo") || !body.closed {
+			t.Errorf("%s: the provider carried out %q, body closed %v, want the ended call kept from it and its body closed", stop, provider.carriedOut, body.closed)
+		}
+	}
+	if want := 5; runs != want {
+		t.Errorf("%d runs, want %d, since only the call that was sent is one to stop at", runs, want)
+	}
+}
+
 func TestStop_ClosesTheBodyOfACallItDoesNotCarryOut(t *testing.T) {
 	provider := &callRecorder{}
 	for stop := range kittest.StopAtEachCall(provider) {
