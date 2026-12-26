@@ -429,7 +429,7 @@ err := sender.Serve(ctx, sender.Serving{
 	Server:    &http.Server{Handler: routes, ReadHeaderTimeout: 10 * time.Second},
 	Listener:  ln,
 	Config:    sender.ConfigFromEnv(os.Getenv),
-	StopLimit: 30 * time.Second,
+	StopLimit: 25 * time.Second,
 	Release:   h,
 })
 ```
@@ -446,14 +446,16 @@ When `ctx` ends, `Serve` ends the fetch it has open and starts no other. The
 calls in flight still get their answers and the jobs in flight still send their
 results to the platform, for up to `StopLimit`. The platform hands out a job in
 its answer to a fetch. When that answer had begun to arrive as `ctx` ended,
-`Serve` goes on reading it and serves the job, both within `StopLimit`. A job
-handed out just after `ctx` ended is served too, when its whole answer arrives
-before the open fetch has ended. So a job the platform receives after the stop
-may still be answered by this copy. `Serve` returns nil once everything
-in flight has finished. At the limit it cancels the jobs still running and
-returns an error naming the limit and the ids of those jobs. A job still
-arriving at the limit is not started. `Serve` logs its id, or that the id had
-not arrived.
+`Serve` goes on reading it and serves the job, both within `StopLimit`. Ending
+the open fetch takes a moment. A job the platform hands out in that moment is
+served too, when its whole answer still arrives. So this copy may answer a job
+that was created just after the stop.
+
+`Serve` returns nil once everything in flight has finished. At the limit it
+stops waiting for the calls, cancels the jobs still running and returns an
+error naming the limit and the ids of those jobs. A job still arriving at the
+limit is not started. When the header lines of its answer had arrived, `Serve`
+logs the job's id, or that the id had not arrived.
 
 A copy holds a claim on each job it fetched, the hold it keeps by
 renewing it every 20 seconds. A cancelled job sends no result and stops
@@ -462,7 +464,7 @@ or fails it in the two cases that step 4 of
 [How a copy serves a job](#how-a-copy-serves-a-job) names. Give your process a
 few seconds more than `StopLimit` between the signal and its kill.
 
-One moment stays open. The platform may hand out a job in the moment before it
+A stopping copy can still miss a job. The platform may hand one out before it
 sees that the copy stopped asking. When the copy stops reading before the header
 lines of that answer have arrived, it cannot know of the job and logs nothing.
 The job waits until its claim lapses.
@@ -484,7 +486,8 @@ beside it, with `h` the kit's handler, which names its release, and `cfg` from
 `sender.ConfigFromEnv(os.Getenv)`. `sender.Run` blocks until `ctx` ends or
 the sender stops, so start it in its own goroutine. It cancels the jobs in flight as soon as `ctx`
 ends. It does not start a job that is still arriving then, or that it has not
-started yet. It logs that job's id, or that the id had not arrived.
+started yet. When the header lines of that job's answer had arrived, it logs the
+job's id, or that the id had not arrived.
 
 An org is the account on mitstack that owns your block, and each person in it
 holds a role. An org admin is a person whose role in the block's org is owner
