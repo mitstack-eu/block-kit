@@ -257,9 +257,11 @@ refused_to_anonymous() {
 # A keyless signature from a GitHub Actions run carries a certificate this issuer granted.
 readonly SIGNER_ISSUER=https://token.actions.githubusercontent.com
 
+# signed_as <cosign> <identity> <ref> [flag ...] hands cosign each further flag, such as one naming the caller's repository.
 signed_as() {
   local cosign="$1" identity="$2" ref="$3"
-  "$cosign" verify --certificate-identity "$identity" --certificate-oidc-issuer "$SIGNER_ISSUER" "$ref" >/dev/null
+  shift 3
+  "$cosign" verify --certificate-identity "$identity" --certificate-oidc-issuer "$SIGNER_ISSUER" "$@" "$ref" >/dev/null
 }
 
 tracked_count() {

@@ -1215,8 +1215,10 @@ jobs:
           docker push "${REGISTRY}/${REPOSITORY}:v${VERSION}"
           echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> "$GITHUB_ENV"
 
+      # A re-run of this job alone skips the template's check of a Go block's
+      # image, and the package may have been made public since.
       - name: Refuse an image an anonymous reader can read
-        if: inputs.opentofu-only && inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'
+        if: inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'
         run: |
           set -euo pipefail
           # shellcheck source=scripts/template-lib.sh
