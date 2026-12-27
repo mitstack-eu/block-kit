@@ -105,11 +105,9 @@ func TestUnsubscribe_LeavesNoBranchUnderTheSubscriptionsPrefix(t *testing.T) {
 	f.Branch("mitstack/" + subscription + "5/land")
 	f.Branch("feature/app-work")
 
-	if _, err := remove(client(f), rec); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	if want := []string{"feature/app-work", "mitstack/" + subscription + "5/land"}; !reflect.DeepEqual(f.Branches(), want) {
-		t.Errorf("branches = %v, want only those outside the subscription's prefix, %v", f.Branches(), want)
+	_, err := remove(client(f), rec)
+	if want := []string{"feature/app-work", "mitstack/" + subscription + "5/land"}; err != nil || !reflect.DeepEqual(f.Branches(), want) {
+		t.Errorf("Remove = %v and left the branches %v, want only those outside the subscription's prefix, %v", err, f.Branches(), want)
 	}
 }
 
@@ -121,11 +119,9 @@ func TestUnsubscribe_AnswersAProvenDeletedRepositoryAbsentWithNoWrite(t *testing
 	if obs := observe(t, client(f), rec); obs.State != contract.Absent {
 		t.Errorf("observe = %s (%s), want absent for a repository proven deleted", obs.State, obs.StatusDetail)
 	}
-	if _, err := remove(client(f), rec); err != nil {
-		t.Errorf("Remove = %v, want nothing left to remove", err)
-	}
-	if w := f.Writes()[mark:]; len(w) != 0 {
-		t.Errorf("writes = %+v, want none", w)
+	_, err := remove(client(f), rec)
+	if w := f.Writes()[mark:]; err != nil || len(w) != 0 {
+		t.Errorf("Remove = %v after the writes %+v, want nothing left to remove and no write", err, w)
 	}
 	if listing := (landingtest.Request{Method: http.MethodGet, Path: "/installation/repositories?per_page=1", Authorization: "Bearer " + token}); !slices.Contains(f.Requests(), listing) {
 		t.Errorf("requests = %+v, want the installation's repository list read with the same token, since a 404 alone proves no deletion", f.Requests())
@@ -596,11 +592,8 @@ func TestUnsubscribe_ForAnAppsDeleteLeavesEveryLandedFileChangedOrNotAndReportsN
 	if err != nil || len(got.Kept) != 0 {
 		t.Errorf("Remove for an app's delete = %+v, %v; want nothing kept, since the whole repository stays", got, err)
 	}
-	if !reflect.DeepEqual(f.Main(), main) {
-		t.Errorf("main = %v, want every landed file left as the app had it, %v", f.Main(), main)
-	}
-	if w := f.Writes()[mark:]; len(w) != 0 {
-		t.Errorf("writes = %+v, want none, with no removal open and no branch under the subscription's prefix", w)
+	if w := f.Writes()[mark:]; len(w) != 0 || !reflect.DeepEqual(f.Main(), main) {
+		t.Errorf("writes = %+v and main = %v, want no write, with no removal open and no branch under the subscription's prefix, and main as the app had it, %v", w, f.Main(), main)
 	}
 }
 

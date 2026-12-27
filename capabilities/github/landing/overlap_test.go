@@ -268,6 +268,14 @@ func TestOverlap_ALateCallDeletingTheSharedBranchFirstFailsNoCall(t *testing.T) 
 	}
 }
 
+func TestOverlap_AnUnsubscribeTakesItsBranchForGoneWhenGitHubAnswersItsDeletionWithA422(t *testing.T) {
+	f, rec := landed(t)
+	f.Answer(http.MethodDelete, "/repos/"+repo+"/git/refs/heads/mitstack/"+subscription+"/remove", http.StatusUnprocessableEntity)
+	if err := unsubscribe(client(f), rec); err != nil {
+		t.Errorf("the unsubscribe answered %v; want no error, since GitHub gives a 422 as well as a 404 for a branch that is gone", err)
+	}
+}
+
 // GitHub also answers 404 to a delete in a repository the token cannot see.
 func TestOverlap_AnUnsubscribeFailsWhenItsRepositoryGoesBeforeItDeletesItsBranch(t *testing.T) {
 	f, rec := landed(t)
