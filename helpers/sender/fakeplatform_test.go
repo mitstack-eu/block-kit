@@ -1,6 +1,7 @@
 package sender_test
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +39,14 @@ type taken struct {
 	raw               []byte
 	body              map[string]any
 	enrolment         string
+	// conn and server are the two ends of the connection it came over.
+	conn, server, proto string
 }
+
+// cutOff in place of a status ends a request with no answer.
+const cutOff = -1
+
+var protocols = []string{"HTTP/1.1", "HTTP/2.0"}
 
 // fakePlatform stands in for the platform's agent routes: it enrols with the codes and cluster tokens it holds, verifies each copy token, hands out the jobs a test places and records every message.
 type fakePlatform struct {
@@ -61,25 +71,50 @@ type fakePlatform struct {
 	// connections counts each one until its last handler has returned, which is when the server calls it closed.
 	connections, handedOut, answered int
 
-	jobs     chan fakeJob
-	fetches  chan struct{}
-	messages chan map[string]any
+	jobs        chan fakeJob
+	fetches     chan struct{}
+	messages    chan map[string]any
+	heldAnswers chan int
 }
 
 // newFakePlatform enrols a copy sending one of valid as its code or as its cluster token.
 func newFakePlatform(t *testing.T, valid ...string) *fakePlatform {
 	t.Helper()
 	p := &fakePlatform{t: t, codes: map[string]bool{}, keys: map[string]ed25519.PublicKey{},
-		jobs: make(chan fakeJob, 64), fetches: make(chan struct{}, 64), messages: make(chan map[string]any, 64)}
+		jobs: make(chan fakeJob, 64), fetches: make(chan struct{}, 64), messages: make(chan map[string]any, 64), heldAnswers: make(chan int)}
 	for _, c := range valid {
 		p.codes[c] = true
 	}
 	p.closed = sync.NewCond(&p.mu)
-	p.srv = httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
-	p.srv.Config.ConnState = p.countConnection
-	p.srv.StartTLS()
-	t.Cleanup(p.srv.Close)
+	p.srv = p.startServer(protocols[0])
 	return p
+}
+
+func (p *fakePlatform) startServer(proto string) *httptest.Server {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
+	srv.EnableHTTP2 = proto == "HTTP/2.0"
+	srv.Config.ConnState = p.countConnection
+	srv.StartTLS()
+	p.t.Cleanup(srv.Close)
+	return srv
+}
+
+// tunnelling is a proxy that opens each tunnel it is asked for with dial.
+func tunnelling(t *testing.T, dial func(ctx context.Context, network, address string) (net.Conn, error)) *url.URL {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up, dialled := dial(r.Context(), "tcp", r.Host)
+		down, _, taken := w.(http.Hijacker).Hijack()
+		if dialled != nil || taken != nil {
+			t.Errorf("opening a tunnel to %s: %v, %v", r.Host, dialled, taken)
+			return
+		}
+		_, _ = io.WriteString(down, "HTTP/1.1 200 OK\r\n\r\n")
+		go func() { _, _ = io.Copy(up, down); _ = up.Close() }()
+		_, _ = io.Copy(down, up)
+		_ = down.Close()
+	}))
+	t.Cleanup(proxy.Close)
+	return &url.URL{Scheme: "http", Host: proxy.Listener.Addr().String()}
 }
 
 // config is a sender config pointed at the fake, trusting its certificate.
@@ -110,35 +145,28 @@ func (p *fakePlatform) countConnection(_ net.Conn, state http.ConnState) {
 // placeAfterStop waits until every connection of a stopped copy has closed, since a fetch still open there would take j.
 func (p *fakePlatform) placeAfterStop(j fakeJob) {
 	p.srv.Client().CloseIdleConnections()
-	p.mu.Lock()
-	for p.connections > 0 {
-		p.closed.Wait()
-	}
-	p.mu.Unlock()
+	p.awaitOpen(0)
 	p.place(j)
 }
 
-func (p *fakePlatform) requests(path string) []taken {
+func (p *fakePlatform) awaitOpen(connections int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var out []taken
-	for _, r := range p.taken {
-		if path == "" || r.path == path {
-			out = append(out, r)
-		}
+	deadline := time.Now().Add(5 * time.Second)
+	defer time.AfterFunc(5*time.Second, func() { p.countConnection(nil, http.StateActive) }).Stop()
+	for p.connections != connections {
+		require(p.t, time.Now().Before(deadline), "the copy still had %d connections open after five seconds; want %d", p.connections, connections)
+		p.closed.Wait()
 	}
-	return out
 }
 
-func (p *fakePlatform) agentRequests() int {
-	var n int
-	for _, r := range p.requests("") {
-		if strings.HasPrefix(r.path, "/v1/agent/") {
-			n++
-		}
-	}
-	return n
+func (p *fakePlatform) requests(beneath string) []taken {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(p.taken), func(r taken) bool { return !strings.HasPrefix(r.path, beneath) })
 }
+
+func (p *fakePlatform) agentRequests() int { return len(p.requests("/v1/agent/")) }
 
 func (p *fakePlatform) nextMessage(kind string) map[string]any {
 	p.t.Helper()
@@ -157,7 +185,8 @@ func (p *fakePlatform) nextMessage(kind string) map[string]any {
 
 func (p *fakePlatform) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
-	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), header: r.Header.Clone(), raw: raw}
+	rec := taken{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), header: r.Header.Clone(), raw: raw,
+		conn: r.RemoteAddr, server: fmt.Sprint(r.Context().Value(http.LocalAddrContextKey)), proto: r.Proto}
 	_ = json.Unmarshal(raw, &rec.body)
 	if r.URL.Path != "/v1/agent/enrol" {
 		rec.enrolment = p.copyOf(r.Header.Get("Authorization"))
@@ -195,6 +224,9 @@ func (p *fakePlatform) answeredAtOnce(w http.ResponseWriter, answers *[]int) boo
 	if p.answeringAtOnce != nil {
 		p.answeringAtOnce()
 	}
+	if status == cutOff {
+		panic(http.ErrAbortHandler)
+	}
 	if status == http.StatusTooManyRequests && p.retryAfter != "" {
 		w.Header().Set("Retry-After", p.retryAfter)
 	}
@@ -221,9 +253,7 @@ func (p *fakePlatform) enrol(w http.ResponseWriter, body map[string]any) {
 
 func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
-	if p.handedOut-p.answered >= sender.MaxJobs {
-		p.fetchedWhileFull = true
-	}
+	p.fetchedWhileFull = p.fetchedWhileFull || p.handedOut-p.answered >= sender.MaxJobs
 	p.mu.Unlock()
 	p.fetches <- struct{}{}
 	if p.answeredAtOnce(w, &p.fetchAnswers) {
@@ -240,6 +270,8 @@ func (p *fakePlatform) fetch(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(j)
+	case status := <-p.heldAnswers:
+		w.WriteHeader(status)
 	case <-r.Context().Done():
 	}
 }
@@ -331,17 +363,20 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	return tm.fire
 }
 
-// fire takes a timer within half a second of d, since the time left to a deadline is measured on a clock that runs on.
 func (c *fakeClock) fire(t *testing.T, d time.Duration) {
+	t.Helper()
+	c.awaitAsked(t, d)()
+}
+
+// awaitAsked answers what fires a timer within half a second of d, since the time left to a deadline is measured on a clock that runs on.
+func (c *fakeClock) awaitAsked(t *testing.T, d time.Duration) (fire func()) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
 		case tm := <-c.asked:
 			if (tm.d - d).Abs() < 500*time.Millisecond {
-				c.offset.Add(int64(d))
-				tm.fire <- c.Now()
-				return
+				return func() { c.offset.Add(int64(d)); tm.fire <- c.Now() }
 			}
 		case <-deadline:
 			t.Fatalf("no timer of %v was asked for within five seconds", d)
