@@ -4732,6 +4732,16 @@ the change, or once another call has moved it, since another call then uses it.
 When the instance stops before it can delete the branch, a later call
 closes the pull request unmerged, or merges it while it still holds no change.
 
+A block that does not call `Propose` when main already holds its files would
+leave that pull request open. Such a block asks GitHub first, with one read:
+
+```go
+func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error)
+```
+
+The answer is `true` while a pull request of the proposal is open. The block
+then calls `Propose`, which closes or merges it.
+
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
 calls `Propose`.
