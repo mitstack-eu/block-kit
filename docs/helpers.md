@@ -5201,6 +5201,10 @@ same holds for a branch created twice at the same moment. `AcceptSecondRefs()`
 makes the fake answer both creates as a success, and the second one moves the
 branch.
 
+Like GitHub, the fake answers 404 to the deletion of a branch that is already
+gone, with the message `Reference does not exist`. For a repository that is gone,
+the message is `Not Found`.
+
 A merge in the fake lands everything the branch changed since it left main, over
 all its commits. It refuses with 405 when main has changed one of those paths
 differently since, and when the pull request is merged or closed already. GitHub

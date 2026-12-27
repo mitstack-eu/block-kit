@@ -824,7 +824,10 @@ func (f *Fake) updateRef(ref string, body map[string]any) (int, any) {
 }
 
 func (f *Fake) deleteRef(ref string) (int, any) {
-	if _, ok := f.refs[ref]; !ok || ref == "heads/main" {
+	if _, ok := f.refs[ref]; !ok {
+		return http.StatusNotFound, map[string]any{"message": "Reference does not exist", "documentation_url": "https://docs.github.com/rest/git/refs#delete-a-reference", "status": "404"}
+	}
+	if ref == "heads/main" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Reference does not exist"}
 	}
 	delete(f.refs, ref)
