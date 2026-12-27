@@ -3979,17 +3979,26 @@ return []contract.CreatedResource{{Name: resource, Type: resource, Identity: map
 beside a name means that the repository was made and the topic is still missing,
 so report the name then too. A resource's observe returns
 `repository.Observe(ctx)`, and its removal returns `repository.Delete(ctx)`.
+Both build `repository` as the sample does, with the `repo` of the identity they
+are asked about as `recorded`.
 
-These calls treat a repository as the subscription's own when two things say so:
+`Ensure` leaves the topic of the subscription's
+[holder](handler.md#the-holder-of-a-stack) out. A holder is whom a stack belongs
+to. A later request can come without one, and the holder's topic would then
+[count as another's](observe.md#when-the-request-names-no-holder) and your block
+would be refused on its own repository.
+
+These calls treat a repository as the subscription's own when both of these
+points hold:
 
 - **Who made it.** Your block recorded its name, or it has the description that
   the create gave it.
-- **It is still the subscription's.** It has the subscription's topic. Without
-  the topic, it still has that description, one branch at most and no commit but
-  GitHub's first.
+- **It is still the subscription's.** It has the subscription's topic. Or,
+  without the topic, it still has that description, one branch at most and no
+  commit but GitHub's first.
 
-A topic that names another subscription outweighs both. So does one that names
-another [holder](handler.md#the-holder-of-a-stack), whom a stack belongs to.
+A topic that names another subscription or another holder makes a repository
+fail the second point, whatever else it has.
 
 When the recorded repository is gone, `Ensure`, `Observe` and `Delete` look
 under `Name` instead. That finishes an `Ensure` which stopped halfway through
@@ -3999,7 +4008,7 @@ making a new one.
 |---|---|---|---|
 | A 404 | Creates it | Absent | Succeeds |
 | The subscription's own, also after a rename | Returns the name it has now | Present, with that name in the identity and in the output `repo` | Deletes it |
-| One that was made for the subscription, and is no longer shown to be its own | Refuses | Unknown, with `WaitingOnPerson` naming the topic to add | Refuses |
+| One that was made for the subscription, but fails the second point | Refuses | Unknown, [waiting on a person](observe.md#a-resource-waiting-on-a-person) who is asked to add the subscription's topic | Refuses |
 | One that was not made for the subscription | Refuses | Absent | Succeeds and leaves it |
 | One that was not, and that somebody renamed away from the name | Creates a new one under the name | Absent | Succeeds and leaves it |
 
