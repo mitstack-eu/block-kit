@@ -1113,8 +1113,8 @@ const completesOnlyTheHandedImage = "Refuse to complete the record of an image t
 func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T) {
 	steps := publishSteps(t)
 	i := indexOf(steps, completesOnlyTheHandedImage)
-	if i < 0 || i > indexOf(steps, "blockprov build") || ifOf(steps[i]["if"]) != "steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'" {
-		t.Fatalf("publish steps = %q, want %q before blockprov build, run only where a published image has no record", labels(steps), completesOnlyTheHandedImage)
+	if i < 0 || i > indexOf(steps, "blockprov build") || ifOf(steps[i]["if"]) != "steps.existing.outputs.published == 'true' && (steps.existing.outputs.record == 'false' || (steps.existing.outputs.built == 'true' && !inputs.opentofu-only))" {
+		t.Fatalf("publish steps = %q, want %q before blockprov build, run only where a published image has no record or a Go block's commit tag names it", labels(steps), completesOnlyTheHandedImage)
 	}
 	if env := steps[i]; env["env.OPENTOFU_ONLY"] != "${{ inputs.opentofu-only }}" || env["env.DIGESTS"] != "${{ needs.go.outputs.digests }}" {
 		t.Errorf("the step reads OPENTOFU_ONLY %q and DIGESTS %q, want the block's kind and the digests the Go template pushed", env["env.OPENTOFU_ONLY"], env["env.DIGESTS"])

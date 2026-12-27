@@ -4,6 +4,7 @@ package scripts_test
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -812,11 +813,12 @@ func TestPushImages_PushesByCommitTagAndReusesATagOnlyThisCommitsOwnRunSigned(t 
 	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
 	const ours, otherRepository, otherCommit = "example/app " + commit, "example/other " + commit, "example/app fedcba9876543210fedcba9876543210fedcba98"
 	cases := []struct {
-		name, login, existing, unread, signer string
-		exit                                  int
-		naming                                []string
-		pushed, verified                      bool
+		name, login, existing, unread, signer, runAt string
+		exit                                         int
+		naming                                       []string
+		pushed, verified                             bool
 	}{
+		{name: "an image of a commit the run did not start at is replaced, since its certificate names no built commit", login: "github-packages", existing: "sha256:bbbb", signer: otherCommit, runAt: "fedcba9876543210fedcba9876543210fedcba98", naming: []string{`"app":"ghcr.io/example/app@sha256:aaaa"`, "sha256:bbbb"}, pushed: true},
 		{name: "a new tag is pushed and its digest reported", login: "github-packages", unread: "MANIFEST_UNKNOWN", naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
 		{name: "a repository the registry answers NOT_FOUND for is pushed to", login: "github-packages", unread: "NOT_FOUND: repository example/app not found", naming: []string{"sha256:aaaa"}, pushed: true},
 		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", exit: 1, naming: []string{"cannot be read", "timeout"}},
@@ -839,7 +841,7 @@ func TestPushImages_PushesByCommitTagAndReusesATagOnlyThisCommitsOwnRunSigned(t 
 			g.stub("cosign", certificateStub)
 			g.stub("crane", craneStub)
 
-			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "SIGNER=" + c.signer, "GITHUB_REPOSITORY=example/app", "GITHUB_SHA=" + commit, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app": {"image": digestOf("image")}}.json()},
+			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "SIGNER=" + c.signer, "GITHUB_REPOSITORY=example/app", "GITHUB_SHA=" + cmp.Or(c.runAt, commit), "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app": {"image": digestOf("image")}}.json()},
 				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
