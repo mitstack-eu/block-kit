@@ -460,10 +460,11 @@ func (a api) deleteBranches(ctx context.Context, subscription string, keep ...st
 	return nil
 }
 
-// deleteBranch deletes the branch name, and one already gone, which GitHub answers 422, is no error.
+// deleteBranch deletes the branch name and takes one already gone for deleted, trusting a 404 only when its message says the branch is gone, since GitHub also answers 404 for a repository the token cannot see.
 func (a api) deleteBranch(ctx context.Context, name string) error {
 	err := a.repos(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
-	if statusOf(err) == http.StatusUnprocessableEntity {
+	switch status := statusOf(err); {
+	case status == http.StatusUnprocessableEntity, status == http.StatusNotFound && strings.Contains(err.Error(), "Reference does not exist"):
 		return nil
 	}
 	return err

@@ -4732,11 +4732,19 @@ The other call can also bring the change to main and delete the branch before
 this call writes it. This call's write then brings the branch back. It opens no
 pull request, and deletes the branch the same way.
 
-A late call deletes its own branch only once main holds the change. It also leaves
-a branch that another call has moved, since that call then uses it. When the
-instance stops before it can delete the branch, a later call closes the pull
-request unmerged, or merges it while it still holds no change. A removal may get
-no later call, and then the pull request stays open.
+A late call is one that finds, once it has written its branch, that another call
+has moved main. It deletes that branch only once main holds the change. It also
+leaves a branch that another call has moved, since that call then uses it.
+
+The pull request stays when the instance stops before it deletes the branch, and
+when GitHub refuses or does not answer the deletion. The late call's error then
+names what failed. A later call closes the pull request unmerged, or merges it
+while it still holds no change. A removal may get no later call, and then the
+pull request stays open.
+
+Two calls can delete the same branch. The second finds it gone and goes on,
+because GitHub says that the branch does not exist. When GitHub answers that it
+does not find the repository, the call returns that as an error.
 
 A block that does not call `Propose` when main already holds its files would
 leave that pull request open. Such a block asks GitHub first, with one read:
