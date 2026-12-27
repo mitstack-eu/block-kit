@@ -394,9 +394,11 @@ describes. `Main` does the rest, in this order:
    sender.
 
 `GET /` answers 200 as `/healthz` does, because a hosting platform may probe the
-root before it sends your operator any traffic. `Main` serves `GET /logs`, so
-blockverify asks your block for a test named `TestNoSecretLeak_LogsEndpoint`,
-as [Testing a block](testing.md#the-tests-blockverify-requires) shows.
+root before it sends your operator any traffic.
+
+Because `Main` serves `/logs`, blockverify asks your block for a test named
+`TestNoSecretLeak_LogsEndpoint`, to prove that no secret shows there.
+[Testing a block](testing.md#the-tests-blockverify-requires) lists it.
 
 On SIGTERM or an interrupt, `Main` lets the calls and jobs under way finish
 for up to 25 seconds, which leaves room within the 30 seconds Kubernetes gives
