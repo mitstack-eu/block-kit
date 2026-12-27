@@ -122,6 +122,10 @@ func runPush(args []string, stdout io.Writer) int {
 	}
 
 	tag := recordTag(*imageDigest)
+	if err := client.refuseHeldRecord(tag); err != nil {
+		fmt.Fprintf(stdout, "blockprov push: %v\n", err)
+		return 1
+	}
 	if err := client.putManifest(tag, manifestBytes); err != nil {
 		fmt.Fprintf(stdout, "blockprov push: %v\n", err)
 		return 1
@@ -293,6 +297,30 @@ func (c *ociClient) uploadBlob(data []byte) (digest string, err error) {
 		return "", fmt.Errorf("completing blob upload: registry returned %d", putResp.StatusCode)
 	}
 	return digest, nil
+}
+
+// refuseHeldRecord fails where tag already holds a record, on a registry that issued a token, since ghcr.io lets a push move a tag that ECR keeps.
+func (c *ociClient) refuseHeldRecord(tag string) error {
+	if c.token == "" {
+		return nil
+	}
+	req, err := c.request(http.MethodGet, c.base+"/v2/"+c.repo+"/manifests/"+tag, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", ociManifestType)
+	resp, err := c.send(req)
+	if err != nil {
+		return fmt.Errorf("reading whether %s holds a record: %w", tag, err)
+	}
+	defer drainAndClose(resp.Body)
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil
+	case resp.StatusCode/100 == 2:
+		return fmt.Errorf("%s already holds a record, which another version of this image may own; replacing it is refused", tag)
+	}
+	return fmt.Errorf("reading whether %s holds a record: registry returned %d", tag, resp.StatusCode)
 }
 
 func (c *ociClient) putManifest(tag string, manifest []byte) error {

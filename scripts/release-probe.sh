@@ -26,6 +26,11 @@ if [ "${REGISTRY:-}" = ghcr.io ]; then
     }
     echo "$answer"
   }
+  recorded_version() {
+    local layer
+    layer=$("$crane" manifest "$REGISTRY/$REPOSITORY:$1" | jq -er '.layers[0].digest') || return 1
+    "$crane" blob "$REGISTRY/$REPOSITORY@$layer" | jq -er '.payload.blockVersion'
+  }
 else
   probe() {
     aws ecr batch-get-image --repository-name "$REPOSITORY" --image-ids "imageTag=$1" --query 'images[0].imageId.imageDigest' --output text
@@ -65,6 +70,17 @@ else
 fi
 
 if [ -n "$RECORD" ] && [ "$RECORD" != "None" ]; then
+  # Two versions of one image share the record tag, so on ghcr.io the record may be the other version's.
+  if [ "${REGISTRY:-}" = ghcr.io ]; then
+    RECORDED=$(recorded_version "$RECORD_TAG") || {
+      echo "the record at ${RECORD_TAG} cannot be read; refusing to guess which version it describes" >&2
+      exit 1
+    }
+    if [ "$RECORDED" != "$VERSION" ]; then
+      echo "the record at ${RECORD_TAG} describes v${RECORDED}, whose image v${VERSION} shares, so v${VERSION} has no record of its own; release a new version whose image differs" >&2
+      exit 1
+    fi
+  fi
   echo "provenance record present at ${RECORD_TAG}"
   output "record=true"
   exit 0
