@@ -3928,8 +3928,8 @@ if !ours {
 	return handler.Refuse("repository-not-ours", "acme/widget is not this subscription's repository")
 }
 // commit to main before any other commit or branch, with a message that opens
-// with "seed: first files" and ends with the claim's trailers
-// then add the claim's topics with ghapi.AddTopics
+// with "seed: first files" and ends with the lines marks.Claim.Trailers() returns
+// then add the topics marks.Claim.Topics() lists with ghapi.AddTopics
 ```
 
 The first commit your block makes has to open with the subject you give
@@ -3956,45 +3956,67 @@ private repository, finds it again and deletes it. `SubscriptionRepositoryOf`
 names it after the subscription and the block, as in `acme/sub-1a2b-notes`. A
 block that names it otherwise fills in `Name` itself.
 
-In this sample, `client` is your block's GitHub client, and `recorded` is the
-name an earlier subscribe reported for the resource, or `""` when none did:
+This sample is the subscribe of a block whose manifest declares the resource
+`github.repository`. `client` is your block's GitHub client, and `d` is the
+request:
 
 ```go
+const resource = "github.repository"
+recorded := d.RecordedResources[resource].Identity["repo"] // "" on a first subscribe
 repository, err := ghapi.SubscriptionRepositoryOf(client, d, recorded)
 if err != nil {
-	return err
+	return nil, err
 }
 name, err := repository.Ensure(ctx)
-if name != "" {
-	// report name as the resource's identity, also when err is set
+if name == "" {
+	return nil, err
 }
+return []contract.CreatedResource{{Name: resource, Type: resource, Identity: map[string]string{"repo": name}}}, err
 ```
 
 `Ensure` adds the subscription's topic once the repository exists. An error
 beside a name means that the repository was made and the topic is still missing,
-so report the name then too.
+so report the name then too. A resource's observe returns
+`repository.Observe(ctx)`, and its removal returns `repository.Delete(ctx)`.
 
-The repository counts as the subscription's own when two things say so. The
-first is the name your block recorded, or the description the create gave it.
-The second is the subscription's topic, or that nobody has touched the
-repository since the create. A topic of another subscription or holder outweighs
-both.
+These calls treat a repository as the subscription's own when two things say so:
 
-When the recorded repository is gone, all three look under `Name` instead. An
-`Ensure` that stopped halfway through making a new one is finished that way.
+- **Who made it.** Your block recorded its name, or it has the description that
+  the create gave it.
+- **It is still the subscription's.** It has the subscription's topic. Without
+  the topic, it still has that description, one branch at most and no commit but
+  GitHub's first.
 
-| What GitHub holds under the name | `Ensure` | `Observe` | `Delete` |
+A topic that names another subscription, or another
+[holder](handler.md#the-holder-of-a-stack) of the stack, outweighs both.
+
+When the recorded repository is gone, `Ensure`, `Observe` and `Delete` look
+under `Name` instead. That finishes an `Ensure` which stopped halfway through
+making a new one.
+
+| What GitHub answers for the name | `Ensure` | `Observe` | `Delete` |
 |---|---|---|---|
-| No repository, or one the token cannot see | Creates it | Absent | Succeeds |
-| The subscription's own, also under a new name | Returns the name it has now | Present, with that name in the identity and in the output `repo` | Deletes it |
-| One it made that lost its second mark | Refuses | Unknown, and asks a person for the topic | Refuses |
-| Someone else's | Refuses | Absent | Succeeds and leaves it |
-| Someone else's that was renamed away from the name | Creates it under the name | Absent | Succeeds and leaves it |
+| A 404 | Creates it | Absent | Succeeds |
+| The subscription's own, also after a rename | Returns the name it has now | Present, with that name in the identity and in the output `repo` | Deletes it |
+| One that was made for the subscription, and is no longer shown to be its own | Refuses | Unknown, and asks a person for the topic | Refuses |
+| One that was not made for the subscription | Refuses | Absent | Succeeds and leaves it |
+| One that was not, and that somebody renamed away from the name | Creates a new one under the name | Absent | Succeeds and leaves it |
 
-GitHub gives the same 404 for a deleted repository and for one the token cannot
-see. So `Delete` leaves a repository standing once it is out of the GitHub App's
-reach, and `Ensure` then creates a second one. Say that in your block's docs.
 Any other failed read is an error, and never absence.
+
+GitHub also answers 404 for a repository that stands and that the token cannot
+see. Say in your block's docs what happens to one that left the GitHub App's
+reach:
+
+- `Delete` succeeds, and the repository stays.
+- `Ensure` cannot create a second one while the first still has the name. Each
+  try ends in an error with GitHub's words that the name exists, and the engine
+  keeps sending the subscribe.
+- When the first has another name or owner by then, `Ensure` creates a second
+  one.
+
+The repository is private when it is created. None of the calls notices when
+somebody makes it public later.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file

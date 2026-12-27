@@ -130,8 +130,8 @@ func (c Creator) holdsOnlyFirstCommit(ctx context.Context, repo string) (bool, e
 // errRepoStands is GitHub's refusal of a create whose repository reads as there right after, since another call may have created it first.
 var errRepoStands = errors.New("the repository stands already")
 
-// errNoOrganisation is GitHub's 404 for a create, which it answers for a personal account too.
-var errNoOrganisation = errors.New("GitHub knows no such organisation")
+// noOrganisation is GitHub's 404 for a create, which it answers for a personal account too.
+type noOrganisation struct{ error }
 
 // newRepo is a repository to create.
 type newRepo struct {
@@ -172,12 +172,13 @@ func (n newRepo) refused(ctx context.Context, resp *http.Response) error {
 	if err != nil {
 		return fmt.Errorf("ghapi: github %s returned %d, and its answer broke off: %w", n.route(), resp.StatusCode, err)
 	}
+	answered := AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token)
 	switch resp.StatusCode {
 	case http.StatusUnprocessableEntity:
 	case http.StatusNotFound:
-		return fmt.Errorf("%w: %w", errNoOrganisation, AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token))
+		return noOrganisation{answered}
 	default:
-		return AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token)
+		return answered
 	}
 	repo, text := n.org+"/"+n.name, safe.LogSafe(answerMessage(raw), n.client.Token)
 	standing, err := n.client.ReadRepository(ctx, repo)
@@ -191,5 +192,5 @@ func (n newRepo) refused(ctx context.Context, resp *http.Response) error {
 	if missing && strings.Contains(strings.ToLower(text), "already exists") {
 		return fmt.Errorf("ghapi: github %s returned %d and %s reads missing: %s", n.route(), resp.StatusCode, repo, text)
 	}
-	return AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token)
+	return answered
 }
