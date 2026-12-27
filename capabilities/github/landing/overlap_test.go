@@ -243,6 +243,40 @@ func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t 
 	}
 }
 
+func TestOverlap_ALateCallDeletingTheSharedBranchFirstFailsNoCall(t *testing.T) {
+	for branch, o := range map[string]overlapping{"/remove": overlaps[0], "/withdrawal": overlaps[1]} {
+		t.Run(o.name, func(t *testing.T) {
+			f, rec := o.github(t)
+			var late error
+			var lateCall sync.WaitGroup
+			opening, deleting := make(chan struct{}), make(chan struct{})
+			goOn := sync.OnceFunc(func() { close(deleting) })
+			beforeNextWriteTo(f, "/pulls", func() { close(opening); <-deleting })
+			lateCall.Go(func() { late = o.order(instanceOf(t, f, kittest.EgressTransport()), rec) })
+			<-opening
+			beforeNextWriteTo(f, branch, func() { goOn(); lateCall.Wait() })
+
+			err := o.order(instanceOf(t, f, kittest.EgressTransport()), rec)
+			goOn()
+			lateCall.Wait()
+
+			waiting(t, late, "it moved from")
+			if left := leftOn(f); err != nil || left.closed != 1 || !o.allows(left, o.leftByOneAlone(t)) {
+				t.Errorf("the call that landed the order answered %v and left %+v; want no error and the late pull request closed", err, left)
+			}
+		})
+	}
+}
+
+// GitHub also answers 404 to a delete in a repository the token cannot see.
+func TestOverlap_AnUnsubscribeFailsWhenItsRepositoryGoesBeforeItDeletesItsBranch(t *testing.T) {
+	f, rec := landed(t)
+	beforeNextWriteTo(f, "/remove", f.DeleteRepository)
+	if err := unsubscribe(client(f), rec); err == nil || !strings.Contains(err.Error(), "answered 404") {
+		t.Errorf("the unsubscribe answered %v; want GitHub's 404", err)
+	}
+}
+
 func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallUsesIt(t *testing.T) {
 	type order = func(c *ghapi.Client, rec landing.Record) error
 	newer := func(c *ghapi.Client, _ landing.Record) error {

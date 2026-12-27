@@ -1,10 +1,13 @@
 package landing_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,39 +53,29 @@ func TestUnsubscribe_UnderARequiredCheckReachesMainOnlyThroughItsPullRequest(t *
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := landed(t)
 			tc.require(f, "managed-ci")
-			mark := len(f.Requests())
+			mark := len(f.Writes())
 
 			_, err := remove(client(f), rec)
 			waiting(t, err, "managed-ci")
 			f.ReportCheck("managed-ci", "failure")
 			_, err = remove(client(f), rec)
 			waiting(t, err, "managed-ci")
-			if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Open {
-				t.Fatalf("pull requests while the check has not passed = %+v, want one, open", pulls)
+			if left := leftOn(f); left.main != fmt.Sprintf("%q", threeFiles) || left.open != 1 || left.merged+left.closed != 0 {
+				t.Fatalf("the removal left %+v before the check passed, want main untouched and one pull request, open", left)
 			}
-			for _, r := range f.Writes() {
-				if r.Method == http.MethodPut {
-					t.Fatalf("%s %s asked GitHub to merge before the required check passed", r.Method, r.Path)
-				}
-			}
-			if !reflect.DeepEqual(f.Main(), threeFiles) {
-				t.Fatalf("main = %v before the check passed, want it untouched", f.Main())
+			if asked := f.Writes(); slices.ContainsFunc(asked, func(r landingtest.Request) bool { return r.Method == http.MethodPut }) {
+				t.Fatalf("writes before the required check passed = %+v, want no merge asked of GitHub", asked)
 			}
 
 			f.ReportCheck("managed-ci", "success")
 			if _, err := remove(client(f), rec); err != nil {
 				t.Fatalf("Remove once the check passed: %v", err)
 			}
-			if len(f.Main()) != 0 {
-				t.Errorf("main = %v, want every landed file removed", f.Main())
+			if got, want := leftOn(f), (ending{main: "map[]", branches: "[]", merged: 1}); got != want {
+				t.Errorf("the removal left %+v, want every landed file removed by one merged pull request, %+v", got, want)
 			}
-			if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
-				t.Errorf("pull requests = %+v, want the one removal merged", pulls)
-			}
-			for _, r := range f.Requests()[mark:] {
-				if r.Method != http.MethodGet && strings.HasSuffix(r.Path, "/git/refs/heads/main") {
-					t.Errorf("%s %s pushed to main directly, want main reached only through the pull request", r.Method, r.Path)
-				}
+			if sent := f.Writes()[mark:]; slices.ContainsFunc(sent, func(r landingtest.Request) bool { return strings.HasSuffix(r.Path, "/git/refs/heads/main") }) {
+				t.Errorf("writes = %+v, want main reached only through the pull request", sent)
 			}
 		})
 	}
@@ -100,8 +93,7 @@ func TestUnsubscribe_TheRemovalCommitAndItsSquashCarryTheSubscriptionTrailer(t *
 
 	trailer := "Mitstack-Subscription: " + subscription
 	for name, message := range map[string]string{"the pull request's head commit": head, "the squash merged onto main": f.Message("main")} {
-		paragraphs := strings.Split(message, "\n\n")
-		if len(paragraphs) < 2 || paragraphs[len(paragraphs)-1] != trailer {
+		if !strings.HasSuffix(message, "\n\n"+trailer) {
 			t.Errorf("%s has message %q, want its last paragraph to be the trailer %q", name, message, trailer)
 		}
 	}
@@ -135,11 +127,7 @@ func TestUnsubscribe_AnswersAProvenDeletedRepositoryAbsentWithNoWrite(t *testing
 	if w := f.Writes()[mark:]; len(w) != 0 {
 		t.Errorf("writes = %+v, want none", w)
 	}
-	var listed bool
-	for _, r := range f.Requests() {
-		listed = listed || r.Path == "/installation/repositories?per_page=1" && r.Authorization == "Bearer "+token
-	}
-	if !listed {
+	if listing := (landingtest.Request{Method: http.MethodGet, Path: "/installation/repositories?per_page=1", Authorization: "Bearer " + token}); !slices.Contains(f.Requests(), listing) {
 		t.Errorf("requests = %+v, want the installation's repository list read with the same token, since a 404 alone proves no deletion", f.Requests())
 	}
 }
@@ -213,11 +201,8 @@ func TestUnsubscribe_WaitsWhileGitHubRefusesTheMergeAndIsSentAgainAtOnceOnlyWhen
 			if w := waiting(t, err, "#1", f.PullURL(1), endsOnceMergedOrClosed); w.Redrive != again {
 				t.Errorf("Remove = %#v, want a wait whose Redrive is %v", w, again)
 			}
-			if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Open {
-				t.Errorf("pull requests = %+v, want the removal left open", pulls)
-			}
-			if want := []string{"mitstack/" + subscription + "/remove"}; !reflect.DeepEqual(f.Branches(), want) {
-				t.Errorf("branches = %v, want the removal's branch kept while it waits, %v", f.Branches(), want)
+			if left, branch := leftOn(f), `["mitstack/`+subscription+`/remove"]`; left.open != 1 || left.merged+left.closed != 0 || left.branches != branch {
+				t.Errorf("the refused removal left %+v, want its pull request open and its branch %s kept while it waits", left, branch)
 			}
 		})
 	}
@@ -236,11 +221,8 @@ func TestUnsubscribe_OpensTheRemovalAgainWhenSomeoneClosedIt(t *testing.T) {
 	if _, err := remove(client(f), rec); err != nil {
 		t.Fatalf("Remove after the removal was closed: %v", err)
 	}
-	if pulls := f.Pulls(); len(pulls) != 2 || pulls[0].Merged || !pulls[1].Merged {
-		t.Errorf("pull requests = %+v, want the closed one left and a second merged", pulls)
-	}
-	if len(f.Main()) != 0 {
-		t.Errorf("main = %v, want every landed file removed", f.Main())
+	if got, want := leftOn(f), (ending{main: "map[]", branches: "[]", merged: 1, closed: 1}); got != want {
+		t.Errorf("the removal left %+v, want every landed file removed, the closed pull request left and a second merged, %+v", got, want)
 	}
 }
 
@@ -303,17 +285,14 @@ func TestUnsubscribeAndObserver_NameTheSameWaitWhileARequiredCheckIsQueuedRunnin
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := waitingRemoval(t)
 			tc.arrange(f)
-			run := tc.run
-			if run == "" {
-				run = f.RunURL(tc.check)
-			}
+			run := cmp.Or(tc.run, f.RunURL(tc.check))
 
 			_, err := remove(client(f), rec)
 			obs := observeRemoval(t, f, rec, true)
 
-			var w *handler.Waiting
-			if !errors.As(err, &w) || !w.Removal {
-				t.Fatalf("Remove once %s = %#v, want a handler.Waiting with Removal set", tc.name, err)
+			w := waiting(t, err)
+			if !w.Removal {
+				t.Errorf("Remove once %s = %#v, want Removal set", tc.name, w)
 			}
 			if obs.State != contract.Present || obs.Removing == nil {
 				t.Fatalf("observe once %s = %s with removing %+v (%s), want present with removing", tc.name, obs.State, obs.Removing, obs.StatusDetail)
@@ -338,9 +317,9 @@ func TestUnsubscribeAndObserver_NameACommitStatusPageWithoutItsCredentialsQueryO
 	_, err := remove(client(f), rec)
 	obs := observeRemoval(t, f, rec, true)
 
-	var w *handler.Waiting
-	if !errors.As(err, &w) || obs.Removing == nil {
-		t.Fatalf("Remove = %#v and observe removing = %+v once the status failed, want a wait from both", err, obs.Removing)
+	w := waiting(t, err)
+	if obs.Removing == nil {
+		t.Fatalf("observe once the status failed = %+v, want it removing", obs)
 	}
 	for name, wait := range map[string]string{"the unsubscribe": w.Detail, "the observer": obs.Removing.WaitsOn} {
 		if !strings.Contains(wait, "(run https://ci.example/builds/9)") {
@@ -399,10 +378,8 @@ func TestObserver_OutsideAnUnsubscribeReadsNoRemovalAndNoPullRequest(t *testing.
 	if obs.State != contract.Present || obs.Removing != nil {
 		t.Errorf("observe outside an unsubscribe = %s with removing %+v, want present with no removing", obs.State, obs.Removing)
 	}
-	for _, r := range f.Requests()[mark:] {
-		if strings.Contains(r.Path, "/pulls") {
-			t.Errorf("observe outside an unsubscribe called %s %s, want no pull request read", r.Method, r.Path)
-		}
+	if asked := f.Requests()[mark:]; slices.ContainsFunc(asked, func(r landingtest.Request) bool { return strings.Contains(r.Path, "/pulls") }) {
+		t.Errorf("observe outside an unsubscribe called %+v, want no pull request read", asked)
 	}
 }
 
@@ -472,9 +449,9 @@ func TestUnsubscribeAndObserver_NameThePullRequestsAddressAndWhatEndsTheWaitWhil
 	_, err := remove(client(f), rec)
 	obs := observeRemoval(t, f, rec, true)
 
-	var w *handler.Waiting
-	if !errors.As(err, &w) || obs.Removing == nil {
-		t.Fatalf("Remove = %#v and observe removing = %+v while the required review is missing, want a wait from both", err, obs.Removing)
+	w := waiting(t, err)
+	if obs.Removing == nil {
+		t.Fatalf("observe while the required review is missing = %+v, want it removing", obs)
 	}
 	for _, tc := range []struct{ name, wait, ends string }{
 		{"the unsubscribe", w.Detail, endsOnceMergedOrClosed},
@@ -496,9 +473,9 @@ func TestUnsubscribeAndObserver_NameThePullRequestUnderTheHostGitHubServesItsPag
 	_, err := remove(client(f), rec)
 	obs := observeRemoval(t, f, rec, true)
 
-	var w *handler.Waiting
-	if !errors.As(err, &w) || obs.Removing == nil {
-		t.Fatalf("Remove = %#v and observe removing = %+v once the check failed, want a wait from both", err, obs.Removing)
+	w := waiting(t, err)
+	if obs.Removing == nil {
+		t.Fatalf("observe once the check failed = %+v, want it removing", obs)
 	}
 	for name, wait := range map[string]string{"the unsubscribe": w.Detail, "the observer": obs.Removing.WaitsOn} {
 		if want := "(https://code.acme.example/" + repo + "/pull/1)"; !strings.Contains(wait, want) {
@@ -600,11 +577,8 @@ func TestUnsubscribe_MergesOnAPassedCheckWhileGitHubRefusesTheStatusRead(t *test
 
 	_, err := remove(client(f), rec)
 
-	if err != nil {
-		t.Fatalf("Remove once the check passed with the status read refused: %v", err)
-	}
-	if pulls := f.Pulls(); len(pulls) != 1 || !pulls[0].Merged {
-		t.Errorf("pull requests = %+v, want the one removal merged", pulls)
+	if left := leftOn(f); err != nil || left.merged != 1 || left.open+left.closed != 0 {
+		t.Errorf("Remove once the check passed with the status read refused = %v and left %+v, want the one removal merged", err, left)
 	}
 }
 
@@ -619,11 +593,8 @@ func TestUnsubscribe_ForAnAppsDeleteLeavesEveryLandedFileChangedOrNotAndReportsN
 
 	got, err := removeForAppDelete(client(f), rec)
 
-	if err != nil {
-		t.Fatalf("Remove for an app's delete: %v", err)
-	}
-	if len(got.Kept) != 0 {
-		t.Errorf("Kept = %+v, want none, since the whole repository stays", got.Kept)
+	if err != nil || len(got.Kept) != 0 {
+		t.Errorf("Remove for an app's delete = %+v, %v; want nothing kept, since the whole repository stays", got, err)
 	}
 	if !reflect.DeepEqual(f.Main(), main) {
 		t.Errorf("main = %v, want every landed file left as the app had it, %v", f.Main(), main)

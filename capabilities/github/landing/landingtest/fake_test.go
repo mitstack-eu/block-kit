@@ -197,6 +197,25 @@ func TestFake_TakesASecondCreateOfABranchOnlyOnceToldTo(t *testing.T) {
 	}
 }
 
+func TestFake_TellsAMissingBranchFromAMissingRepositoryInThe404OfADelete(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	f.Branch("generated")
+	remove := func() string {
+		t.Helper()
+		status, message := sendFor(t, f, http.MethodDelete, "/repos/"+repo+"/git/refs/heads/generated", "")
+		return fmt.Sprintf("%d %s", status, message)
+	}
+
+	standing, gone := remove(), remove()
+	f.DeleteRepository()
+	unseen := remove()
+
+	if got, want := []string{standing, gone, unseen}, []string{"204 ", "404 Reference does not exist", "404 Not Found"}; !slices.Equal(got, want) {
+		t.Errorf("deleting a branch that stands, one that is gone and one of a missing repository answered %q; want %q", got, want)
+	}
+}
+
 func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOtherwise(t *testing.T) {
 	type change = map[string]*string
 	to := func(s string) *string { return &s }
@@ -261,6 +280,12 @@ func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOt
 
 func send(t *testing.T, f *landingtest.Fake, method, path, body string) int {
 	t.Helper()
+	status, _ := sendFor(t, f, method, path, body)
+	return status
+}
+
+func sendFor(t *testing.T, f *landingtest.Fake, method, path, body string) (status int, message string) {
+	t.Helper()
 	req, err := http.NewRequest(method, f.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
@@ -270,7 +295,11 @@ func send(t *testing.T, f *landingtest.Fake, method, path, body string) int {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode
+	var answer struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&answer)
+	return resp.StatusCode, answer.Message
 }
 
 func TestFake_AnswersAPullRequestWithItsPageUnderTheHostItServesPagesOn(t *testing.T) {
