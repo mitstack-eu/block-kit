@@ -348,7 +348,8 @@ func TestPublishBlockWorkflow_TheProbeReadsGitHubsRegistryAndGuessesNothing(t *t
 	const probe, commit = "Probe the version tag and its provenance record", "0123456789abcdef0123456789abcdef01234567"
 	ours, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	record := "sha256-" + strings.Repeat("a", 64) + ".prov"
-	for _, c := range []struct{ name, version, record, commit, unread, naming, want string }{
+	for _, c := range []struct{ name, version, record, commit, recorded, unread, naming, want string }{
+		{name: "a record of another version of the same image fails naming that version", version: ours, record: other, commit: ours, recorded: "1.1.0", naming: "describes v1.1.0"},
 		{name: "a version the package does not hold is published by this run", want: "tag=v1.2.0\npublished=false\nrecord=false\nbuilt=true\n"},
 		{name: "a version this commit built with its record needs no write", version: ours, record: other, commit: ours, want: "tag=v1.2.0\npublished=true\ndigest=" + ours + "\nbuilt=true\nrecord=true\n"},
 		{name: "a version this commit built with no record has it completed", version: ours, commit: ours, want: "tag=v1.2.0\npublished=true\ndigest=" + ours + "\nbuilt=true\nrecord=false\n"},
@@ -362,6 +363,8 @@ case "$*" in
   "digest ghcr.io/shop/billing-db:v1.2.0") held=$HELD_VERSION ;;
   "digest ghcr.io/shop/billing-db:`+record+`") held=$HELD_RECORD ;;
   "digest ghcr.io/shop/billing-db:$GITHUB_SHA") held=$HELD_COMMIT ;;
+  "manifest ghcr.io/shop/billing-db:`+record+`") held='{"layers":[{"digest":"sha256:cccc"}]}' ;;
+  "blob ghcr.io/shop/billing-db@sha256:cccc") held='{"payload":{"blockVersion":"'${RECORDED:-1.2.0}'"}}' ;;
   *) echo "no such call: $*" >&2; exit 99 ;;
 esac
 [ -z "$held" ] || { echo "$held"; exit 0; }
@@ -375,7 +378,7 @@ exit 1
 			writeFile(t, env, "")
 
 			out, exit := runNamed(t, "publish", probe, block, "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "GITHUB_SHA="+commit, "GITHUB_OUTPUT="+output, "GITHUB_ENV="+env,
-				"HELD_VERSION="+c.version, "HELD_RECORD="+c.record, "HELD_COMMIT="+c.commit, "UNREAD="+c.unread)...)
+				"HELD_VERSION="+c.version, "HELD_RECORD="+c.record, "HELD_COMMIT="+c.commit, "RECORDED="+c.recorded, "UNREAD="+c.unread)...)
 
 			wantVerdict(t, probe, out, exit, c.naming)
 			if got := readFile(t, output); c.naming == "" && got != c.want {

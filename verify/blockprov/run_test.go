@@ -229,6 +229,7 @@ type ociServer struct {
 	blobs          map[string][]byte
 	manifestBody   []byte
 	manifestTag    string
+	readStatus     int
 	lastAuthHeader string
 }
 
@@ -268,8 +269,12 @@ func newOCIServer(t *testing.T) *ociServer {
 			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/"):
 			s.mu.Lock()
-			body, tag := s.manifestBody, s.manifestTag
+			body, tag, status := s.manifestBody, s.manifestTag, s.readStatus
 			s.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 			if body == nil || path.Base(r.URL.Path) != tag {
 				http.NotFound(w, r)
 				return
@@ -519,6 +524,30 @@ func TestRun_ARegistryThatAsksForATokenGetsOneForTheRecordsRepositoryAlone(t *te
 			}
 			if !slices.Equal(srv.exchange, want) {
 				t.Errorf("tokens asked for = %q, want one for each command, a push's able to write: %q", srv.exchange, want)
+			}
+		})
+	}
+}
+
+// Two versions of one image share a record tag, and a registry that issues tokens lets a push move it.
+func TestRun_Push_NeverReplacesARecordOnARegistryThatIssuesTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		read    int
+		wantOut string
+	}{
+		{"a record already there is kept", 0, testRecordTag + " already holds a record"},
+		{"a read that fails for another reason than an absent record stops the push", http.StatusServiceUnavailable, "503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTokenRegistry(t, "", http.StatusOK, `{"token":"issued"}`)
+			srv.manifestBody, srv.manifestTag, srv.readStatus = []byte("held"), testRecordTag, tc.read
+			recordPath := writeFile(t, t.TempDir(), "record.json", sampleRecord)
+
+			stdout, exit := runBlockprov(t, "push", "--record", recordPath, "--registry", srv.url, "--repo", sampleRepo, "--image-digest", testDigest, "--username", "bot", "--password", "ghs_job")
+
+			if exit != 1 || !strings.Contains(stdout, tc.wantOut) || string(srv.manifestBody) != "held" {
+				t.Errorf("push = exit %d, stdout %q, the tag holds %q; want exit 1 naming %q and the held record kept", exit, stdout, srv.manifestBody, tc.wantOut)
 			}
 		})
 	}
