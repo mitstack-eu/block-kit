@@ -282,7 +282,7 @@ func TestPropose_AsksToBeSentAgainWhenItsPullRequestChangesJustBeforeItMergesOrI
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := queueing(t, tc.method)
-			beforeNext(f, tc.write, func() { tc.meanwhile(f) })
+			beforeNextWriteTo(f, tc.write, func() { tc.meanwhile(f) })
 
 			if w := waiting(t, propose(f, "COMMIT=1\n"), "pull request #1"); !w.Redrive {
 				t.Errorf("Propose = %#v; want a wait that is sent again", w)

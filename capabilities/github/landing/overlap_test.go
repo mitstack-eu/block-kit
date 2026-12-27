@@ -180,10 +180,9 @@ func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	})
 }
 
-// beforeNext runs then ahead of the next write whose path ends in write.
-func beforeNext(f *landingtest.Fake, write string, then func()) {
+func beforeNextWriteTo(f *landingtest.Fake, pathEnd string, then func()) {
 	f.BeforeWrite(func(_, path string) error {
-		if strings.HasSuffix(path, write) {
+		if strings.HasSuffix(path, pathEnd) {
 			f.BeforeWrite(nil)
 			then()
 		}
@@ -232,7 +231,7 @@ func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := landed(t)
-			beforeNext(f, tc.write, func() { tc.meanwhile(f) })
+			beforeNextWriteTo(f, tc.write, func() { tc.meanwhile(f) })
 
 			if w := waiting(t, tc.order(client(f), rec)); !w.Redrive {
 				t.Errorf("the overtaken call answered %#v; want a wait that is sent again", w)
@@ -252,10 +251,9 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 	for _, tc := range []struct {
 		name, lateCallNames string
 		then                []order
-		// refused keeps the late call from clearing what it opened, as its end would.
-		refused    error
-		openNumber int
-		next       order
+		cleanUpFails        error
+		openNumber          int
+		next                order
 	}{
 		{"nobody uses it", "", nil, nil, 0, newer},
 		{"a newer order takes it over", "", []order{newer}, nil, 2, newer},
@@ -266,7 +264,7 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 		t.Run(tc.name, func(t *testing.T) {
 			f, bare := landingtest.New(t, repo), landing.Record{Repository: repo}
 			f.Seed(threeFiles)
-			beforeNext(f, "/pulls", func() {
+			beforeNextWriteTo(f, "/pulls", func() {
 				_ = proposeSecond(client(f), bare)
 				f.RequireCheck(requiredCheck)
 				f.BeforeWrite(func(_, _ string) error {
@@ -274,11 +272,11 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 					for _, order := range tc.then {
 						_ = order(client(f), bare)
 					}
-					return tc.refused
+					return tc.cleanUpFails
 				})
 			})
 			late := waiting(t, proposeSecond(client(f), bare), tc.lateCallNames).Detail
-			if strings.Contains(late, "clearing") != (tc.refused != nil) {
+			if strings.Contains(late, "clearing") != (tc.cleanUpFails != nil) {
 				t.Errorf("the late call waits with %q; want it to name a clean-up only when that failed", late)
 			}
 			if left := leftOn(f); left.open != min(tc.openNumber, 1) || tc.openNumber > 0 && !f.Pulls()[tc.openNumber-1].Open {
