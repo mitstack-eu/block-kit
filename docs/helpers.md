@@ -4731,8 +4731,8 @@ main already holds the change. It deletes its branch, and GitHub closes the pull
 request with it.
 
 The other call can also bring the change to main and delete the branch before
-this call writes it. This call's write then brings the branch back. It opens no
-pull request, and deletes the branch the same way.
+this call writes it. If this call had found no branch, its write then brings the
+branch back. It opens no pull request, and deletes the branch the same way.
 
 A late call is one that finds, once it has written its branch, that main has moved
 since it read it. It deletes that branch only once main holds the change. It also
@@ -4748,14 +4748,14 @@ request.
 `Propose` leaves its branch in place. So the pull request of a late `Propose` can
 stay open when that call does not delete the branch:
 
-- The call ends before that, because its instance stops or because GitHub's answer
-  to an earlier request gets lost.
+- The call ends before that, because its instance stops, its caller drops the
+  connection, or GitHub's answer to an earlier request gets lost.
 - GitHub does not show the late call what main holds. The late call reads main's
   commit and its files first, and deletes nothing when one of those reads fails.
 - GitHub refuses the deletion or does not answer it.
-- Main does not hold the change when the late call looks, because the app has
-  edited the same file or a newer order has landed. This pull request can hold a
-  change.
+- Main does not hold the change when the late call looks. The order may not have
+  landed yet, the app may have edited the same file, or a newer order may have
+  landed. This pull request can hold a change.
 
 When a read or the deletion fails, the late call's error names what failed.
 
@@ -5232,9 +5232,11 @@ open both. The same holds for a branch created twice at the same moment. Its
 method `AcceptSecondRefs()` makes it answer both creates as a success, and the
 second one moves the branch.
 
-Like GitHub, the fake answers 404 to the deletion of a branch that is already
-gone, with the message `Reference does not exist`. For a repository that is gone,
-the message is `Not Found`.
+The fake answers 404 to the deletion of a branch that is already gone, with the
+message `Reference does not exist`. GitHub has answered some of these deletions with
+404 and others with 422, both with that message. To test the 422, use the fake's
+method `Answer`. For a repository that is gone, the fake answers 404 with the
+message `Not Found`.
 
 A merge in the fake lands everything the branch changed since it left main, over
 all its commits. It refuses with 405 when main has changed one of those paths
