@@ -4723,12 +4723,15 @@ call again. Return that error as it is, and the next call reads what stands and
 finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap a second pull request opens without a change. The
-call that opened it then finds that main already holds the change. It deletes
-the branch, and GitHub closes the pull request with it. A call that made a
-branch again after its order landed, and opened no pull request from it yet,
-deletes that branch the same way. Neither deletes the branch while main lacks
-the change, or once another call has moved it, since another call then uses it.
+take over. In a rare overlap another call lands the order after this call read
+main and before it opens its pull request. That pull request then holds no
+change. The call that opened it finds that main already holds the
+change. It deletes the branch, and GitHub closes the pull request with it.
+
+The other call can also land the order and delete the branch before this call
+writes that branch again. This call then opens no pull request, and deletes
+the branch the same way. In both cases the branch stays while main lacks the
+change, or once another call has moved it, since another call then uses it.
 When the instance stops before it can delete the branch, a later call
 closes the pull request unmerged, or merges it while it still holds no change.
 
@@ -4740,7 +4743,8 @@ func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error
 ```
 
 The answer is `true` while a pull request of the proposal is open. The block
-then calls `Propose`, which closes or merges it.
+then calls `Propose`, which closes it. When GitHub cannot be read, the error is a
+`*handler.Waiting`, which your block returns as it is.
 
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
