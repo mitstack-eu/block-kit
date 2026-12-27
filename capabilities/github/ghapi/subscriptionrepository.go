@@ -126,7 +126,6 @@ func (r SubscriptionRepository) find(ctx context.Context) (foundRepository, erro
 	return found, err
 }
 
-// judge reads the topics when they are nil, and the commits only when nothing else settles whose the repository is.
 func (r SubscriptionRepository) judge(ctx context.Context, about Repository, topics []string) (found foundRepository, err error) {
 	if topics == nil {
 		if topics, err = r.Client.Topics(ctx, about.FullName); err != nil {
