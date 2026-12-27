@@ -4723,17 +4723,19 @@ call again. Return that error as it is, and the next call reads what stands and
 finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap another call lands the order after this call read
-main and before it opens its pull request. That pull request then holds no
-change. The call that opened it finds that main already holds the
-change. It deletes the branch, and GitHub closes the pull request with it.
+take over. In a rare overlap another call brings the same change to main after
+this call last read main and before it opens its pull request. That pull request
+then holds no change. This call finds that main already holds the change. It
+deletes its branch, and GitHub closes the pull request with it.
 
-The other call can also land the order and delete the branch before this call
-writes that branch again. This call then opens no pull request, and deletes
-the branch the same way. In both cases the branch stays while main lacks the
-change, or once another call has moved it, since another call then uses it.
-When the instance stops before it can delete the branch, a later call
-closes the pull request unmerged, or merges it while it still holds no change.
+The other call can also bring the change to main and delete the branch before
+this call writes that branch again. This call then opens no pull request, and
+deletes the branch the same way.
+
+A call deletes its branch only once main holds the change. It also leaves a
+branch that another call has moved, since that call then uses it. When the
+instance stops before it can delete the branch, a later call closes the pull
+request unmerged, or merges it while it still holds no change.
 
 A block that does not call `Propose` when main already holds its files would
 leave that pull request open. Such a block asks GitHub first, with one read:
