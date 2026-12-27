@@ -586,6 +586,7 @@ fails.
 | The package belongs to another organisation or user, or is not written as `<owner>/<name>` | It fails before anything is pushed. Correct the input |
 | Anyone can read the package while your repository is not public | It fails and cuts no release tag. GitHub never makes a public package private again, so delete the package or choose a new name. Treat any image already pushed there as published |
 | The package already holds this version with another image | It fails and leaves the version as it is. Raise `spec.version` |
+| An earlier version has the very same image, so its build record is already there | It fails and keeps the earlier record. The new version's tag may already be in the package, and it has no record of its own. Release a new version whose image differs |
 
 GitHub makes a package private when a private repository's workflow publishes
 it first. The run checks the package before it pushes your image and again
