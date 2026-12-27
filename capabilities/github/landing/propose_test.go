@@ -474,13 +474,15 @@ func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAnd
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
+	f.Answer(http.MethodGet, "/repos/"+repo+"/pulls", http.StatusBadGateway)
 	writes := len(f.Writes())
 
 	_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
-	proposeErr := propose(f, "COMMIT=1\n")
+	_, openErr := landing.ProposalOpen(context.Background(), client(f), proposal("COMMIT=1\n"))
 
 	waiting(t, readErr, repo)
-	waiting(t, proposeErr, repo)
+	waiting(t, openErr, repo)
+	waiting(t, propose(f, "COMMIT=1\n"), repo)
 	if got := len(f.Writes()); got != writes {
 		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}

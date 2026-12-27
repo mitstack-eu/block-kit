@@ -277,7 +277,10 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 					return tc.refused
 				})
 			})
-			waiting(t, proposeSecond(client(f), bare), tc.lateCallNames)
+			late := waiting(t, proposeSecond(client(f), bare), tc.lateCallNames).Detail
+			if strings.Contains(late, "clearing") != (tc.refused != nil) {
+				t.Errorf("the late call waits with %q; want it to name a clean-up only when that failed", late)
+			}
 			if left := leftOn(f); left.open != min(tc.openNumber, 1) || tc.openNumber > 0 && !f.Pulls()[tc.openNumber-1].Open {
 				t.Errorf("the late call left %+v; want open only the one numbered %d, none for 0", f.Pulls(), tc.openNumber)
 			}
