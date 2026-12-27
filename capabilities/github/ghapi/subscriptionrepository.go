@@ -24,10 +24,8 @@ const (
 type SubscriptionRepository struct {
 	Client         *Client
 	SubscriptionID string
-	// Name is the owner/name the repository is created under.
-	Name string
-	// Recorded is the owner/name an earlier subscribe reported, and "" when none did.
-	Recorded string
+	// Name is the owner/name to create under, and Recorded the one an earlier subscribe reported, "" when none did.
+	Name, Recorded string
 }
 
 // SubscriptionRepositoryOf names d's repository after its subscription and its block, in the account the org's GitHub connection is installed on.
@@ -100,17 +98,13 @@ func (r SubscriptionRepository) Delete(ctx context.Context) error {
 	return r.Client.DeleteRepo(ctx, owner, name)
 }
 
-// foundRepository is what stands at a SubscriptionRepository's name.
+// foundRepository is claimed when the block's record or its description says the subscription made it, and own when, beside that, its topic says so or nobody touched it since the create, and no topic names anyone else.
 type foundRepository struct {
-	name   string
-	topics []string
-	// claimed is whether the block's record or the repository's description says the subscription made it; any other is a stranger's.
-	claimed bool
-	// own is whether, beside that, its topic names the subscription or nobody touched it since the create, and no topic names anyone else.
-	own bool
+	name         string
+	topics       []string
+	claimed, own bool
 }
 
-// find wraps ErrRepoNotFound when GitHub answers 404 for the repository.
 func (r SubscriptionRepository) find(ctx context.Context) (foundRepository, error) {
 	creator := Creator{Client: r.Client, SubscriptionID: r.SubscriptionID}
 	if err := creator.check(); err != nil {
