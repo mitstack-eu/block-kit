@@ -367,11 +367,11 @@ const noCommit = "0000000000000000000000000000000000000000"
 
 // clearLanded deletes d's branch, and GitHub closes the pull request open from it, unless head lacks d's change, which another call may still land from there, or another call moved the branch.
 func (a api) clearLanded(ctx context.Context, d draft, head string) error {
-	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
+	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show yet, so the commit is read before any path.
+	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
 		return err
 	}
-	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show.
-	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
+	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
 		return err
 	}
 	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: noCommit})

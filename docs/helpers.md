@@ -4725,11 +4725,12 @@ finishes the work.
 An instance that stops between those steps leaves nothing the next call cannot
 take over. In a rare overlap a second pull request opens without a change. The
 call that opened it then finds that main already holds the change. It deletes
-the branch, and GitHub closes the pull request with it. It leaves both alone
-while main lacks the change, or once another call has moved the branch, since
-another call then uses them. When the instance stops before it can delete the
-branch, a later call closes the pull request unmerged, or merges it while it
-still holds no change.
+the branch, and GitHub closes the pull request with it. A call that made a
+branch again after its order landed, and opened no pull request from it yet,
+deletes that branch the same way. Neither deletes the branch while main lacks
+the change, or once another call has moved it, since another call then uses it.
+When the instance stops before it can delete the branch, a later call
+closes the pull request unmerged, or merges it while it still holds no change.
 
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
