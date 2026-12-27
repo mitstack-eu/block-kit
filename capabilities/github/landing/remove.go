@@ -145,7 +145,11 @@ func (a api) closePullRequest(ctx context.Context, branch string) error {
 	if err != nil || !found {
 		return err
 	}
-	return a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", pr.number), map[string]any{"state": "closed"}, nil)
+	return a.closePull(ctx, pr.number)
+}
+
+func (a api) closePull(ctx context.Context, number int) error {
+	return a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", number), map[string]any{"state": "closed"}, nil)
 }
 
 func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscription string, kept []Kept) error {
@@ -156,7 +160,7 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	if err != nil {
 		return err
 	}
-	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, title: title, body: removalBody(st.unchanged, kept)})
+	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, title: title, body: removalBody(st.unchanged, kept), temporary: true})
 	if err != nil {
 		return err
 	}
@@ -318,6 +322,8 @@ func (a api) openPullRequest(ctx context.Context, branch string) (openPull, bool
 // draft is the pull request a landing opens from branch, whose commit sits on main's commit onto.
 type draft struct {
 	branch, commit, onto, title, body string
+	// temporary is true for a branch that goes once its pull request is over.
+	temporary bool
 }
 
 // pullRequest returns the pull request open from d's branch and whether it was found open, opening one when none is and main still stands at d.onto.
@@ -338,7 +344,7 @@ func (a api) pullRequest(ctx context.Context, d draft) (pr openPull, found bool,
 	case err != nil:
 		return openPull{}, false, err
 	case opened.Base.SHA != "" && opened.Base.SHA != d.onto:
-		return openPull{}, false, a.overtaken("main", fmt.Errorf("it moved from %s to %s while pull request #%d opened", d.onto, opened.Base.SHA, opened.Number))
+		return openPull{}, false, a.outdated(ctx, d, opened.Base.SHA, opened.Number)
 	}
 	return opened.open(), false, nil
 }
@@ -349,7 +355,30 @@ func (a api) standsOn(ctx context.Context, d draft) error {
 	if err != nil || head == d.onto {
 		return err
 	}
-	return a.overtaken("main", fmt.Errorf("it moved from %s to %s", d.onto, head))
+	return a.outdated(ctx, d, head, 0)
+}
+
+// outdated ends a call whose draft main left behind for head, first clearing what the call wrote, since nobody may read its answer and send the order again; opened is the pull request it opened, 0 for none.
+func (a api) outdated(ctx context.Context, d draft, head string, opened int) error {
+	moved := fmt.Errorf("it moved from %s to %s", d.onto, head)
+	if err := a.clearDraft(ctx, d, opened); err != nil {
+		moved = fmt.Errorf("%w; clearing %s after it: %w", moved, d.branch, err)
+	}
+	return a.overtaken("main", moved)
+}
+
+// clearDraft leaves a branch that no longer stands at d's commit, since another call then uses it and the pull request open from it, which GitHub closes with the branch.
+func (a api) clearDraft(ctx context.Context, d draft, opened int) error {
+	if commit, err := a.branchCommit(ctx, d.branch); err != nil || commit != d.commit {
+		return err
+	}
+	if d.temporary {
+		return a.deleteBranch(ctx, d.branch)
+	}
+	if opened == 0 {
+		return nil
+	}
+	return a.closePull(ctx, opened)
 }
 
 // unopened tells a pull request another call opened, merged or took the branch from under, from one GitHub refuses for a reason that stands.

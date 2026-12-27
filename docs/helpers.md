@@ -4723,8 +4723,12 @@ call again. Return that error as it is, and the next call reads what stands and
 finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap a second pull request opens without a change. A
-later call then closes it unmerged, or merges it while it still holds no change.
+take over. In a rare overlap a second pull request opens without a change. The
+call that opened it after main moved closes it again, and for `Withdraw` and
+`Remove` it also deletes their branch. It leaves both alone once another call has
+moved the branch, since that call then uses them. When the instance stops before
+it can close the pull request, a later call closes it unmerged, or merges it
+while it still holds no change.
 
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
