@@ -99,6 +99,8 @@ type Fake struct {
 	queue mergeQueue
 	// secondPulls is true once AcceptSecondPulls allows two open pull requests from one branch.
 	secondPulls bool
+	// secondRefs is true once AcceptSecondRefs lets the second create of a branch move it.
+	secondRefs bool
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -239,6 +241,13 @@ func (f *Fake) AcceptSecondPulls() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.secondPulls = true
+}
+
+// AcceptSecondRefs answers the second create of any branch but main as a success that moves it, as GitHub may for two callers at the same moment.
+func (f *Fake) AcceptSecondRefs() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secondRefs = true
 }
 
 func (f *Fake) Pulls() []Pull {
@@ -784,7 +793,10 @@ func (f *Fake) createCommit(body map[string]any) (int, any) {
 
 func (f *Fake) createRef(body map[string]any) (int, any) {
 	ref := strings.TrimPrefix(str(body["ref"]), "refs/")
-	if _, ok := f.refs[ref]; ok {
+	if _, ok := f.refs[ref]; ok && f.secondRefs && ref != "heads/main" {
+		_, moved := f.updateRef(ref, map[string]any{"sha": body["sha"], "force": true})
+		return http.StatusCreated, moved
+	} else if ok {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Reference already exists"}
 	}
 	if ref == "heads/main" && f.protected() {

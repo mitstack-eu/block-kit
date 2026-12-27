@@ -4732,8 +4732,8 @@ The other call can also bring the change to main and delete the branch before
 this call writes it. This call's write then brings the branch back. It opens no
 pull request, and deletes the branch the same way.
 
-A call deletes its branch only once main holds the change. It also leaves a
-branch that another call has moved, since that call then uses it. When the
+A late call deletes its own branch only once main holds the change. It also leaves
+a branch that another call has moved, since that call then uses it. When the
 instance stops before it can delete the branch, a later call closes the pull
 request unmerged, or merges it while it still holds no change. A removal may get
 no later call, and then the pull request stays open.
@@ -5196,7 +5196,10 @@ overlap: a second open pull request from one branch, a ref that already exists,
 and an `updateRefs` whose `beforeOid`, the `From` of a `BranchMove`, the branch
 has left. So a block's test can run two instances against one fake at once.
 GitHub does not document whether it also refuses the second of two pull requests
-opened at the same moment, so `AcceptSecondPulls()` makes the fake open both.
+opened at the same moment, so `AcceptSecondPulls()` makes the fake open both. The
+same holds for a branch created twice at the same moment. `AcceptSecondRefs()`
+makes the fake answer both creates as a success, and the second one moves the
+branch.
 
 A merge in the fake lands everything the branch changed since it left main, over
 all its commits. It refuses with 405 when main has changed one of those paths

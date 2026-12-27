@@ -363,7 +363,7 @@ func (a api) outdated(ctx context.Context, d draft, head string) error {
 
 const moveThatDeletes = "0000000000000000000000000000000000000000"
 
-// clearLanded deletes d's branch, and with it the pull request open from it, since nobody may read this call's answer and send its order again; it keeps a branch that another call moved, or may still land d's change from.
+// clearLanded deletes d's branch, so GitHub closes the pull request open from it, since nobody may read this call's answer and send its order again; it keeps a branch that another call moved, or may still land d's change from.
 func (a api) clearLanded(ctx context.Context, d draft, head string) error {
 	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show yet, so the commit is read before any path.
 	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
