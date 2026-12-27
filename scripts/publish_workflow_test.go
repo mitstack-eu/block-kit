@@ -284,6 +284,7 @@ func TestPublishBlockWorkflow_ACallerNamingNoRegistryReadsInTheSummaryThatNothin
 
 const (
 	ghcrLogin   = "Log in to GitHub's registry"
+	ghcrListed  = "Refuse a package an anonymous reader can list"
 	ghcrPrivate = "Refuse an image an anonymous reader can read"
 )
 
@@ -384,31 +385,85 @@ exit 1
 	}
 }
 
-// The template judges a Go block's package around its push, and publish pushes an OpenTofu block's image itself.
-func TestPublishBlockWorkflow_AnOpenTofuImageAnAnonymousReaderCanReadStopsTheRelease(t *testing.T) {
+// GitHub never makes a public package private again, so an OpenTofu block's package is judged before publish pushes to it and its image after.
+func TestPublishBlockWorkflow_AnOpenTofuPackageAnAnonymousReaderCanReadStopsTheRelease(t *testing.T) {
+	const push, digest = "Push the image", "sha256:aaaa"
 	all := templateFields(t, "publish-block.yml")
 	at := func(name string) int { return stepAt(all, "publish", "name", name) }
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
-		{"the check runs for an OpenTofu block whose repository is not public", fieldOf(all, stepOf(all, "publish", "name", ghcrPrivate)+"if"), "inputs.opentofu-only && " + keptPrivate},
-		{"the check comes after the push and before the record is signed", strconv.FormatBool(at("Push the image") >= 0 && at("Push the image") < at(ghcrPrivate) && at(ghcrPrivate) < at("blockprov build")), "true"},
+		{"the package is judged for an OpenTofu block whose repository is not public", fieldOf(all, stepOf(all, "publish", "name", ghcrListed)+"if"), "inputs.opentofu-only && " + keptPrivate},
+		{"the image is judged for the same block", fieldOf(all, stepOf(all, "publish", "name", ghcrPrivate)+"if"), "inputs.opentofu-only && " + keptPrivate},
+		{"the package is judged before the push, and the image after it and before the record is signed",
+			strconv.FormatBool(at(ghcrListed) >= 0 && at(ghcrListed) < at(push) && at(push) < at(ghcrPrivate) && at(ghcrPrivate) < at("blockprov build")), "true"},
 	})
-	image := "ghcr.io/shop/billing-db@sha256:" + strings.Repeat("a", 64)
-	for _, c := range []struct{ name, refusal, naming string }{
-		{"an image an anonymous reader is refused passes", "DENIED: requested access to the resource is denied", ""},
-		{"an image an anonymous reader can read fails naming it", "", image + " reads as public"},
-		{"a read that fails for another reason fails closed", "dial tcp: connection refused", "connection refused"},
+	for step, read := range map[string]string{ghcrListed: "ls ghcr.io/shop/billing-db", ghcrPrivate: "manifest ghcr.io/shop/billing-db@" + digest} {
+		_, ref, _ := strings.Cut(read, " ")
+		for _, c := range []struct{ name, refusal, naming string }{
+			{"a private package, and one GitHub does not hold yet, passes", "DENIED: requested access to the resource is denied", ""},
+			{"one an anonymous reader can read fails naming it", "", ref + " reads as public"},
+			{"a network error fails closed", "dial tcp: connection refused", "connection refused"},
+			{"a rate limit fails closed", "TOOMANYREQUESTS: status code 429", "429"},
+			{"a server error fails closed", "unexpected status code 503 Service Unavailable", "503"},
+		} {
+			t.Run(step+": "+c.name, func(t *testing.T) {
+				g := newGateRun(t, "", []string{"crane"})
+				g.stub("crane", craneStub)
+
+				out, exit := runNamed(t, "publish", step, t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "IMAGE_DIGEST="+digest, "BEFORE="+c.refusal, "AFTER="+c.refusal)...)
+
+				wantVerdict(t, step, out, exit, c.naming)
+				if got := g.calls(); got != read+"\n" {
+					t.Errorf("crane was called with %q; want one anonymous %s", got, read)
+				}
+			})
+		}
+	}
+}
+
+// ghcr.io lets a push move a tag, so the version tag is read once the image's digest is known and before it is pushed.
+func TestPublishBlockWorkflow_AnOpenTofuPushNeverMovesAVersionTagOnGitHubsRegistry(t *testing.T) {
+	const step, image, digest = "Push the image", "ghcr.io/shop/billing-db", "sha256:aaaa"
+	for _, c := range []struct{ name, existing, unread, naming string }{
+		{"a version the package does not hold is pushed", "", "MANIFEST_UNKNOWN", ""},
+		{"a version naming the same digest is pushed again", digest, "", ""},
+		{"a version naming another digest is refused", "sha256:bbbb", "", image + ":v1.2.0 already names sha256:bbbb"},
+		{"a version whose read fails is refused", "", "status code 503", "503"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGateRun(t, "", []string{"crane"})
 			g.stub("crane", craneStub)
+			writeFile(t, filepath.Join(g.bin, "docker"), "#!/usr/bin/env bash\necho \"docker $1 ${*: -1}\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != inspect ] || echo "+image+"@"+digest+"\n")
+			block := t.TempDir()
+			writeFile(t, filepath.Join(block, "manifest.yaml"), "spec:\n  version: 1.2.0\n")
 
-			out, exit := runNamed(t, "publish", ghcrPrivate, t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "IMAGE_DIGEST=sha256:"+strings.Repeat("a", 64), "AFTER="+c.refusal)...)
+			out, exit := runNamed(t, "publish", step, block, "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "GITHUB_SHA=c0ffee", "GITHUB_ENV="+filepath.Join(block, "github-env"), "EXISTING="+c.existing, "UNREAD="+c.unread)...)
 
-			wantVerdict(t, ghcrPrivate, out, exit, c.naming)
-			if got := g.calls(); got != "manifest "+image+"\n" {
-				t.Errorf("crane was called with %q; want one anonymous read of %s", got, image)
+			wantVerdict(t, step, out, exit, c.naming)
+			read, pushed := strings.Index(g.calls(), "digest "+image+":v1.2.0\n"), strings.Index(g.calls(), "docker push "+image+":v1.2.0\n")
+			if read < strings.Index(g.calls(), "docker push "+image+":c0ffee\n") || (pushed > read) != (c.naming == "") || (pushed < 0) != (c.naming != "") {
+				t.Errorf("calls:\n%s\nwant the version tag read after the commit's push, and pushed only where it is free or the same", g.calls())
 			}
 		})
+	}
+}
+
+// GitHub cancels an older waiting run of a group, so a group holds one version of one package, and a caller naming ECR, whose tags never move, waits for no other run.
+func TestPublishBlockWorkflow_TwoRunsReleasingOneVersionToGitHubsRegistryTakeTurns(t *testing.T) {
+	const step = "Read the version the release waits its turn by"
+	all := templateFields(t, "publish-block.yml")
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the group names the package and its version, or this run alone", fieldOf(all, "jobs.publish.concurrency.group"),
+			"block-release-${{ github.ref }}-${{ inputs.ghcr-repository != '' && format('{0}-v{1}', inputs.ghcr-repository, needs.scripts.outputs.version) || format('{0}-{1}', inputs.block-id, github.run_id) }}"},
+		{"a release in progress is never cancelled", fieldOf(all, "jobs.publish.concurrency.cancel-in-progress"), "false"},
+		{"the version comes from the job that reads the block's tree", fieldOf(all, "jobs.scripts.outputs.version"), "${{ steps.version.outputs.version }}"},
+	})
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "block", "manifest.yaml"), "spec:\n  version: 1.2.0\n")
+
+	out, exit := runNamed(t, "scripts", step, dir, "", "GITHUB_OUTPUT="+filepath.Join(dir, "output"))
+
+	if got := readLog(t, filepath.Join(dir, "output")); exit != 0 || got != "version=1.2.0\n" {
+		t.Errorf("exit %d, output:\n%s\n$GITHUB_OUTPUT = %q; want the manifest's version", exit, out, got)
 	}
 }
 
@@ -651,18 +706,18 @@ func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSi
 		{"the step runs for a Go block's unpublished version alone", step("if"), "steps.existing.outputs.published == 'false' && !inputs.opentofu-only"},
 		{"the step reads the digests the template pushed, the probe's version tag, this workflow's own reference, from which the template's identity follows, and what each registry's login takes",
 			step("env.DIGESTS") + " " + step("env.TAG") + " " + step("env.WORKFLOW_REF") + " " + step("env.AWS_REGION") + " " + step("env.REGISTRY_TOKEN") + " " + step("env.LOGIN"),
-			"${{ needs.go.outputs.digests }} ${{ steps.existing.outputs.tag }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ inputs.aws-region }} ${{ github.token }} ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}"},
+			"${{ needs.go.outputs.digests }} ${{ steps.existing.outputs.tag }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ inputs.aws-region }} ${{ inputs.ghcr-repository != '' && github.token || '' }} ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}"},
 	})
 	const (
 		digest  = "sha256:abababababababababababababababababababababababababababababababab"
 		release = "https://github.com/mitstack-eu/block-kit/.github/workflows/"
 	)
-	digests := `{"mitstack-postgres-db":"r/mitstack-postgres-db@` + digest + `"}`
+	digests := `{"mitstack-postgres-db":"r/mitstack-postgres-db@` + digest + `","billing-db":"ghcr.io/shop/billing-db@` + digest + `"}`
 	for _, c := range []struct{ name, repository, login, workflowRef, exit, naming, wantCall, wantEnv string }{
 		{"the template's image takes the version once its signature verifies as the template's", "mitstack-postgres-db", "ecr", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
 			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", "IMAGE_DIGEST=" + digest + "\n"},
-		{"a ghcr.io package's image is the one the template pushed under the package's own name", "shop/mitstack-postgres-db", "github-packages", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
-			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|github-packages|", "IMAGE_DIGEST=" + digest + "\n"},
+		{"a ghcr.io package's image is the one the template pushed under the package's own name", "shop/billing-db", "github-packages", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
+			digests + "|billing-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|github-packages|", "IMAGE_DIGEST=" + digest + "\n"},
 		{"a signature that does not verify fails the step and names no digest", "mitstack-postgres-db", "ecr", release + "publish-block.yml@refs/tags/v0.99.0", "1", "does not verify",
 			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", ""},
 		{"a reference naming no publish-block.yml fails before any call, naming it", "mitstack-postgres-db", "ecr", release + "renamed.yml@refs/tags/v0.99.0", "0", "renamed.yml", "", ""},
@@ -944,7 +999,7 @@ if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
 	}
 }
 
-// The OpenTofu job, which builds the block's image itself, reads packages and logs in to ghcr.io with its own token before its build. The Go template's call is granted packages: write, which its push and sign jobs ask for and GitHub checks even where an ECR login skips them, and publish is granted it to tag the image and push the record of a caller naming ghcr.io. No other job is granted packages.
+// Only the Go template's call and publish may write packages, and only the OpenTofu job, which builds the block's image after logging in to ghcr.io with its own token, may read them.
 func TestPublishBlockWorkflow_OnlyTheJobsThatBuildOrReleaseTheImageAreGrantedPackages(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	builders := map[string]string{"opentofu-conformance": "Build the block image"}

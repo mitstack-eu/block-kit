@@ -910,11 +910,16 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 	const identity = "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"
 	digests, _ := json.Marshal(map[string]string{"block-kit-tools": "ghcr.io/example/block-kit-tools@sha256:aaaa"})
 	cases := []struct {
-		name, image, verifyExit, login string
-		exit                           int
-		naming                         []string
-		tagged                         bool
+		name, image, verifyExit, login, existing, unread string
+		exit                                             int
+		naming                                           []string
+		tagged                                           bool
 	}{
+		{name: "a version already naming this digest passes", image: "block-kit-tools", verifyExit: "0", login: "github-packages", existing: "sha256:aaaa", naming: []string{"v1.2.3@sha256:aaaa"}, tagged: true},
+		{name: "a version naming another digest is never moved on ghcr.io", image: "block-kit-tools", verifyExit: "0", login: "github-packages", existing: "sha256:bbbb", exit: 1,
+			naming: []string{"ghcr.io/example/block-kit-tools:v1.2.3 already names sha256:bbbb"}},
+		{name: "a version whose read fails is not tagged", image: "block-kit-tools", verifyExit: "0", login: "github-packages", unread: "status code 503", exit: 1, naming: []string{"cannot be read", "503"}},
+		{name: "a version on ECR is tagged with no read, since the registry itself refuses to move it", image: "block-kit-tools", verifyExit: "0", login: "ecr", existing: "sha256:bbbb", tagged: true},
 		{name: "a verified digest is tagged and its reference handed on", image: "block-kit-tools", verifyExit: "0", login: "github-packages", exit: 0,
 			naming: []string{"ghcr.io/example/block-kit-tools:v1.2.3@sha256:aaaa"}, tagged: true},
 		{name: "a digest whose signature does not verify is never tagged", image: "block-kit-tools", verifyExit: "1", login: "github-packages", exit: 1,
@@ -924,13 +929,14 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			g := newGateRun(t, "", []string{"cosign", "crane"})
+			g := newGateRun(t, "", []string{"cosign", "crane"}, "aws")
+			g.answer("aws", "password", "0")
 			g.stub("cosign", "#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
-			g.stub("crane", "#!/usr/bin/env bash\nprintf 'crane %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != auth ] || cat >/dev/null\n")
+			g.stub("crane", strings.Replace(craneStub, "'%s\\n'", "'crane %s\\n'", 1))
 			output := filepath.Join(t.TempDir(), "output")
 			writeFile(t, output, "")
 
-			text, exit := g.run([]string{"GITHUB_OUTPUT=" + output, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"GITHUB_OUTPUT=" + output, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "EXISTING=" + c.existing, "UNREAD=" + c.unread},
 				"tag-image.sh", string(digests), c.image, "v1.2.3", identity, c.login)
 
 			wantNaming(t, "tag-image.sh", text, exit, c.exit, c.naming...)

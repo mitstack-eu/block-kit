@@ -455,6 +455,16 @@ func TestRun_Pull_ARegistryThatNeverAnswersFailsAtTheTimeoutNamingTheTag(t *test
 	}
 }
 
+func TestRun_Push_ARegistryThatNeverAnswersFailsAtTheTimeout(t *testing.T) {
+	recordPath := writeFile(t, t.TempDir(), "record.json", sampleRecord)
+
+	stdout, exit := runBlockprov(t, "push", "--record", recordPath, "--registry", silentServer(t), "--repo", sampleRepo, "--image-digest", testDigest, "--username", "AWS", "--password", "ecr-password", "--timeout", "50ms")
+
+	if exit != 1 || !strings.Contains(stdout, "Client.Timeout") {
+		t.Errorf("push = exit %d, stdout %q; want exit 1 saying the registry did not answer in time", exit, stdout)
+	}
+}
+
 // tokenRegistry serves an ociServer only to the Bearer token its own /token issues, as ghcr.io does, naming realm in its challenge, or its own /token where realm is empty.
 type tokenRegistry struct {
 	*ociServer

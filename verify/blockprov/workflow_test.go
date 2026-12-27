@@ -751,11 +751,11 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Stop where the base image job did not succeed", "Fetch the base images", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify",
 			"Run the template's image gates on the block image", "Keep the image gates' findings and SBOM", "Collect what the release signs", "Hand the release to the publish job",
 		}},
-		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page"}},
+		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page", "Read the version the release waits its turn by"}},
 		{"delivery", "<absent>", []string{"actions/checkout", "Checkout block-kit", "actions/setup-go", "Judge the commit order and the board keys"}},
 		{"publish", "write", []string{
 			"Refuse a Harbor registry named by only some of its inputs", "Configure AWS credentials", "Checkout block-kit", "actions/setup-go", "Build blockprov", "Check out the template at this release", "Move the kit out of the working directory", "Move the template out of the working directory", "Log in to ECR", "Log in to GitHub's registry",
-			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Log in to Harbor for this run alone", "Tag the template's image with the release version", "Push the image", "Refuse an image an anonymous reader can read", completesOnlyTheHandedImage,
+			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Log in to Harbor for this run alone", "Tag the template's image with the release version", "Refuse a package an anonymous reader can list", "Push the image", "Refuse an image an anonymous reader can read", completesOnlyTheHandedImage,
 			"Copy the image to Harbor under the digest the release holds", "Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
 			"blockprov build", "Fetch ECR password", "blockprov push", "Tag the release at the commit it built", "Start the block's publisher at the release tag", postStep, "End the run's Harbor login",
 		}},
