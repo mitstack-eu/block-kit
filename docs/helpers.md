@@ -42,6 +42,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/adopt` | Retries a subscribe that may find its own AWS resources already made, judging each by the kit's subscription tag |
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
+| `helpers/credentialrunner` | Writes a CI workflow, and must choose the runner of each job that holds a credential, as [Choosing the runner of a job that holds a credential](#choosing-the-runner-of-a-job-that-holds-a-credential) describes |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
 | `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, moves a branch only from the commit it was read at, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
 | `capabilities/github/cicheck` | Offers a check to the CI pipeline of the app through the output `ciCheckContribution`, or reads such an offer |
@@ -4383,6 +4384,42 @@ so the workflow decodes it before use.
 [Reporting a check on an app's commit](check-actions.md) shows how a check with
 `NeedsAppRepo` gets a token to the app's repository and shows its result on the
 pull request.
+
+## Choosing the runner of a job that holds a credential
+
+This section is for the author of a block that writes a CI workflow into a
+repository. A job that holds a credential, such as the one that pushes an
+image, may share a runner with other jobs only when none of them can read its
+files. The bound runner is the one mitstack gave the app for the runner your
+manifest requires. It says whether it keeps its jobs apart in its output
+`isolatesJobs`, and `helpers/credentialrunner` turns that output into the
+job's `runs-on` value. With a requirement the manifest names `runner`, whose
+types are all of the kind `ci-runner`:
+
+```go
+runsOn := credentialrunner.For(d.Bindings["runner"])
+```
+
+| The bound runner's `isolatesJobs` | What `For` returns |
+|---|---|
+| Exactly `true` | The runner's output `runsOn`, such as `["pool-small"]` |
+| Any other value, or none | `credentialrunner.Hosted`, which is `["ubuntu-latest"]`, GitHub's hosted runner |
+
+A runner that isolates jobs and names no `runsOn` gives `Hosted` too. The value
+is a JSON list, so the workflow reads it with `fromJSON`. Your block never asks
+which type of runner is bound, so a new type needs no change in it.
+
+The answer is what the runner said when your block wrote the workflow. No job
+asks again when it starts, so a changed `isolatesJobs` takes effect once your
+block writes the workflow again.
+
+A block may pass the value on as the `credential-runs-on` input of the kit's
+publish workflow, `publish-block.yml`. That workflow accepts a runner GitHub
+does not host only once the Actions variable `CREDENTIAL_RUNS_ON` holds the same
+value. An administrator sets it on the repository or its organisation, as
+[Where CI runs it](block-checks.md#where-ci-runs-it) explains. Until then the
+run fails before any credential is handed out, and your block never sets the
+variable itself.
 
 ## Following an open-source project
 
