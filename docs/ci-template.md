@@ -206,7 +206,8 @@ The template hands five outputs to the job that called it.
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version. A block's `publish-block.yml` calls it the same
-way, at its own release, with an `ecr` login. Its publish job gives the
+way, at its own release, with a `github-packages` or an `ecr` login, whichever
+registry the block's caller names. Its publish job gives the
 block's pushed digest the release version, once the signature verifies as
 this template's, and [block-checks.md](block-checks.md#where-ci-runs-it) says
 what a block's caller grants.
