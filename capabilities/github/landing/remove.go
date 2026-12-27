@@ -370,6 +370,10 @@ func (a api) clearLanded(ctx context.Context, d draft, head string) error {
 	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
 		return err
 	}
+	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show.
+	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
+		return err
+	}
 	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: noCommit})
 	if errors.Is(err, ghapi.ErrBranchMoved) {
 		return nil
