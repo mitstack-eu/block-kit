@@ -28,6 +28,8 @@ type Proposal struct {
 	Files map[string]string
 	// Removes names each path main no longer holds once the pull request merges, deleted by the commit that writes Files.
 	Removes []string
+	// Replaces is what main held at each path when the block chose Files, empty for a path main lacked or held empty, and a proposal writes nothing while main holds any other content there; with none, it writes whatever main holds.
+	Replaces map[string]string
 }
 
 // proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
@@ -179,6 +181,9 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 		s.carried = err == nil && !s.leftOpen
 		return s, p.unreadable(err)
 	}
+	if err := a.stillReplaces(ctx, head, p); err != nil {
+		return standing{}, err
+	}
 	if s.removed, err = a.heldPaths(ctx, head, p.Removes); err != nil {
 		return standing{}, p.unreadable(err)
 	}
@@ -186,6 +191,20 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 		return s, err
 	}
 	return a.readBuilt(ctx, s, p)
+}
+
+// stillReplaces asks to be sent again once head holds anything but what p replaces, since p's files were chosen without it.
+func (a api) stillReplaces(ctx context.Context, head string, p Proposal) error {
+	for _, path := range slices.Sorted(maps.Keys(p.Replaces)) {
+		content, _, err := Landing{Repository: a.repo}.provenAt(ctx, a.c, head, path)
+		if err != nil {
+			return p.unreadable(err)
+		}
+		if string(content) != p.Replaces[path] {
+			return a.overtaken("main", fmt.Errorf("%s no longer holds what the proposal %s replaces", path, p.Name))
+		}
+	}
+	return nil
 }
 
 func (p Proposal) unreadable(err error) error {

@@ -9,7 +9,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 )
 
-// Observer is the handler.Observer of a resource whose identity is a landing's Record: present while main carries one file it created at its recorded blob, absent once main carries none or the repository is proven deleted, and unknown when a read fails; during an unsubscribe marked contract.AppDeleting it reads only whether a branch under the subscription's prefix is left.
+// Observer is the handler.Observer of a resource whose identity is a landing's Record: present while main carries one file it created at its recorded blob, absent once main carries none or the repository is proven deleted, and unknown when a read fails; during an unsubscribe it leaves out a file the subscription's removal took off main before, and in one marked contract.AppDeleting it reads only whether a branch under the subscription's prefix is left.
 type Observer struct {
 	// Client returns the client the resource's repository is read with.
 	Client func(ctx context.Context, d contract.Desired) (*ghapi.Client, error)
@@ -24,17 +24,21 @@ func (o Observer) ObserveResource(ctx context.Context, r contract.ResourceRef) (
 	if err != nil {
 		return unknown("no client reads %s: %v", rec.Repository, err), nil
 	}
+	a := api{c: c, repo: rec.Repository}
 	if r.Unsubscribing && contract.AppDeleting(ctx) {
-		return leftInPlace(ctx, api{c: c, repo: rec.Repository}, r.Desired.SubscriptionID), nil
+		return leftInPlace(ctx, a, r.Desired.SubscriptionID), nil
 	}
 	st, err := readMain(ctx, c, rec)
+	if err == nil && r.Unsubscribing && subscriptionID.MatchString(r.Desired.SubscriptionID) {
+		st.unchanged, err = a.notRemovedBefore(ctx, st, r.Desired.SubscriptionID)
+	}
 	switch {
 	case err != nil:
 		return unknown("%s cannot be read: %v", rec.Repository, err), nil
 	case st.deleted:
 		return contract.Observation{State: contract.Absent, StatusDetail: rec.Repository + " is proven deleted, so it holds nothing this resource landed"}, nil
 	case len(st.unchanged) > 0:
-		return presentWithRemoval(ctx, api{c: c, repo: rec.Repository}, r, st.unchanged), nil
+		return presentWithRemoval(ctx, a, r, st.unchanged), nil
 	}
 	return contract.Observation{State: contract.Absent, StatusDetail: fmt.Sprintf("main of %s carries none of the files this resource landed unchanged", rec.Repository)}, nil
 }
