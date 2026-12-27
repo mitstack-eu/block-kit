@@ -3997,7 +3997,9 @@ the repository is too large for one answer. `TreeEntries` returns the same
 listing, directories included, with each entry's mode, type and SHA, and with
 the size of each file.
 `ReadFileAt` then reads one file at that commit, and `CommitChanges` commits onto it, wrapping `ghapi.ErrNotFastForward` when main
-has moved on since.
+has moved on since, or moves while GitHub handles the push. `CommitFiles` commits onto
+main whatever it holds. After such a lost push it reads main again and lands on top,
+and it gives up after three pushes. Both return any other refusal as an error.
 
 A block that keeps a folder in a repository reads it with
 `ReadFolder(ctx, repo, path)` and compares it with the files it wants there.
@@ -4071,7 +4073,10 @@ The example leaves these cases open:
   for other files. Someone has to close that one.
 - `Propose` reads main again. A file that someone else adds or changes on main
   between the two reads is not judged by the block's own rule, and the pull
-  request can replace it.
+  request can replace it. To wait instead, read what each path of `p` holds with
+  `ReadFileAt`, and put that in the field `Replaces` of `p`.
+  [Keeping files on main through a pull request](#keeping-files-on-main-through-a-pull-request)
+  shows how.
 - `Propose` can fail while the branch of the open pull request holds a directory
   with the name of a wanted file. `InTheWay` cannot see that, because it knows
   only main. It lasts until main moves or someone deletes the branch.
@@ -4517,6 +4522,26 @@ does not hold. A path in `Removes` must not be empty or also appear in
 empty while `Removes` is not, for an upgrade that only drops files, and
 `Propose` refuses a proposal where both are.
 
+`Replaces` is optional too. It is for a block that reads main first and chooses
+its `Files` from what it finds, such as the next version after the one main
+holds. It maps a path to the content main held when the block read it, and to an
+empty string for a path main did not hold. An empty file counts as a path main
+does not hold. In this example the block read `COMMIT=1` before it chose
+`COMMIT=2`:
+
+```go
+Files:    map[string]string{"upstream.env": "COMMIT=2\n"},
+Replaces: map[string]string{"upstream.env": "COMMIT=1\n"},
+```
+
+When main holds anything else at one of those paths by the time `Propose` reads
+it, such as the files of another order, `Propose` writes nothing. It returns a
+`*handler.Waiting` that asks mitstack to send the call again, and the block then
+chooses its files from what main holds. `ReadProposal`, which a block's `validate`
+calls as shown further down, returns the same wait. A main that already carries
+the proposal is done, whatever `Replaces` says. A proposal without `Replaces`
+writes its files whatever main holds at their paths.
+
 While main already carries the files and holds none of the paths in `Removes`,
 `Propose` only closes the proposal's pull request where an earlier call left
 one open, since a merge queue would still merge it. Otherwise it
@@ -4764,6 +4789,12 @@ an unsubscribe closes it. GitHub does not document whether it can open two pull
 requests from one branch at the same moment. If it does, a call may also merge the
 second one while it holds no change.
 
+Two calls can also close the same pull request at the same moment. GitHub refuses
+the second close with a 422 whose error says `This issue was closed by another
+request. Reload it and try again.` The kit then reads the pull request, and goes
+on only when GitHub shows it closed. When GitHub shows it open, cannot show it,
+or refuses the close for another reason, the call returns an error.
+
 Two calls can delete the same branch. The second finds it gone and goes on,
 because GitHub says that the branch does not exist. When GitHub answers that it
 does not find the repository, the call returns that as an error.
@@ -4824,6 +4855,21 @@ returns them under the resource's name, so the unsubscribe answer reports
 them, as [Serving lifecycle calls](handler.md#what-the-handler-calls-for-each-call)
 describes. A path main held before the landing is never removed.
 
+mitstack can send an unsubscribe again after its removal has merged. Someone may
+have added a file at one of the removed paths by then, with the content the
+subscription's own file had. That file is theirs, so `Remove` leaves it, and does
+not list it in `Kept`. To tell, `Remove` reads the newest 100 commits that changed
+each unchanged file, one request per file. It leaves the file when the
+subscription's newest commit among them is its own removal. It knows that removal
+by its title, also when a person merged it without the trailer. It does not know
+one that a person merged under another title, and then removes the added file.
+
+A file the subscription landed again after its removal is still removed when that
+landing set [`Subscription` and
+`Resource`](#landing-again-when-the-first-answer-was-lost), which mark its commit
+as the subscription's. A file it landed again without them stays. When GitHub cannot list the commits, `Remove` returns a
+`*handler.Waiting` and removes nothing.
+
 The pull request merges on the checks main requires, by branch protection or
 by a ruleset, and never past them. Until each required check reports success
 on it, `Remove` returns the `*handler.Waiting` that `handler.WaitOnRemoval`
@@ -4863,10 +4909,12 @@ the mark from the context its `Delete` was handed.
 
 `landing.Observer` reads such a resource from main. It is present while main
 carries at least one file recorded `created` at its recorded blob, and absent
-once main carries none. It also reads a repository proven deleted absent:
-the repository answers 404, and the installation the token belongs to lists
-its repositories as `repository_selection: "all"`, which means every
-repository of the owner, with one of the same owner. Any read that fails,
+once main carries none. During an unsubscribe it does not count a file that
+someone added after an earlier removal, just as `Remove` leaves that file. It also
+reads a repository proven deleted absent: the repository answers 404, and the
+installation the token belongs to lists its repositories as
+`repository_selection: "all"`, which means every repository of the owner, with one
+of the same owner. Any read that fails,
 such as a 403, a 5xx, a rate limit or a missing token, reads unknown, and
 `Remove` then waits with no write sent. During an unsubscribe marked
 `appDeleting`, the observer does not read main. It reads the landing present
@@ -5231,6 +5279,16 @@ opened at the same moment, so the fake's method `AcceptSecondPulls()` makes it
 open both. The same holds for a branch created twice at the same moment. Its
 method `AcceptSecondRefs()` makes it answer both creates as a success, and the
 second one moves the branch.
+
+GitHub refuses a push to main that another push beat, with a 422 in one of two
+wordings, and the fake gives both. It says `Update is not a fast forward` when
+main had moved before the push arrived, and `Reference cannot be updated` when
+main moves while the fake handles the push. A close of a pull request that
+another request closes meanwhile gets GitHub's 422, whose error says `This issue
+was closed by another request. Reload it and try again.` A `BeforeWrite` hook that
+seeds main brings about the second wording, and one that calls `ClosePull` brings
+about that refused close. `GET /pulls/<number>` answers one pull request with its
+state.
 
 The fake answers 404 to the deletion of a branch that is already gone, with the
 message `Reference does not exist`. GitHub has answered some of these deletions with
