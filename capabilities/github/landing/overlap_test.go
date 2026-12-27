@@ -8,10 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
@@ -107,15 +106,14 @@ func (o overlapping) allows(got, undisturbed ending) bool {
 	return got == undisturbed && extra+closed <= 1 && (extra == 0 || extra == 1 && o.secondOpens)
 }
 
-// instanceOf reaches f at an address of its own, since the kit paces writes and remembers uploads by address for the whole process.
+var instances atomic.Int64
+
+// instanceOf reaches f at an address no other instance ever has, since the kit paces writes and remembers uploads by address for the whole process, and the system hands a closed port out again.
 func instanceOf(t *testing.T, f *landingtest.Fake, transport http.RoundTripper) *ghapi.Client {
-	to, err := url.Parse(f.URL)
-	if err != nil {
-		t.Fatalf("parsing the fake's address %q: %v", f.URL, err)
-	}
-	door := httptest.NewServer(httputil.NewSingleHostReverseProxy(to))
+	own := fmt.Sprintf("/instance-%d", instances.Add(1))
+	door := httptest.NewServer(http.StripPrefix(own, f.Config.Handler))
 	t.Cleanup(door.Close)
-	return ghapi.NewClient(door.URL, token, &http.Client{Transport: transport})
+	return ghapi.NewClient(door.URL+own, token, &http.Client{Transport: transport})
 }
 
 // ending is main's files, the branches, and the pull requests open, merged and closed unmerged once an order is over.
