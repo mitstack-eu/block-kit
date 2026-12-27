@@ -4734,12 +4734,19 @@ The other call can also bring the change to main and delete the branch before
 this call writes it. This call's write then brings the branch back. It opens no
 pull request, and deletes the branch the same way.
 
-A late call is one that finds, once it has written its branch, that another call
-has moved main. It deletes that branch only once main holds the change. It also
+A late call is one that finds, once it has written its branch, that main has moved
+since it read it. It deletes that branch only once main holds the change. It also
 leaves a branch that another call has moved, since that call then uses it.
 
-The late call's pull request stays open whenever the late call does not delete
-its branch:
+A finished `Remove` or `Withdraw` leaves no late pull request open, as long as
+GitHub shows the late call main as it stands. It deletes the branch itself after
+its change is on main. That closes a late pull request that is
+open by then, and GitHub opens none from a branch that is gone. When the late call
+writes the branch again after that and then stops, the branch stays, without a pull
+request.
+
+`Propose` leaves its branch in place. So the pull request of a late `Propose` can
+stay open when that call does not delete the branch:
 
 - The call ends before that, because its instance stops or because GitHub's answer
   to an earlier request gets lost.
@@ -4752,9 +4759,10 @@ its branch:
 
 When a read or the deletion fails, the late call's error names what failed.
 
-The next call that works on the same branch takes over or closes the pull request
-that is still open. Once the other call has finished a removal, mitstack may send
-no further call for it, and then the pull request stays open.
+The next `Propose` of the same proposal takes over or closes that pull request, and
+an unsubscribe closes it. GitHub does not document whether it can open two pull
+requests from one branch at the same moment. If it does, a call may also merge the
+second one while it holds no change.
 
 Two calls can delete the same branch. The second finds it gone and goes on,
 because GitHub says that the branch does not exist. When GitHub answers that it
