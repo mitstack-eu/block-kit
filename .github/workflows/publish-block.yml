@@ -49,19 +49,24 @@
 # passes. A builder's block in an organisation with no board gets the three
 # checks above and this job reported as skipped.
 #
-# `publish` also runs only for a caller that names its image registry in
-# `ecr-repository`. A caller naming none still gets every check and its
-# attestation, and the `no-registry` job runs in place of `publish` to say in
-# the run's summary that nothing was published.
+# `publish` also runs only for a caller that names its image registry, in
+# `ghcr-repository` for GitHub's own registry or in `ecr-repository` for ECR.
+# A caller naming none still gets every check and its attestation, and the
+# `no-registry` job runs in place of `publish` to say in the run's summary
+# that nothing was published.
+#
+# A release to `ghcr-repository` logs in with the run's own token and assumes
+# no publish role. A run whose repository is not public fails when an anonymous
+# reader can read the package, which is private unless its owner opened it.
 #
 # Every scan is the template's, at the commit of this workflow, so a scanner
 # pin changes in one place for every block and every repository the template
 # builds.
 #
 # Every caller grants packages: write. GitHub refuses to start a called
-# workflow whose jobs ask for more than its caller grants, and it counts the
-# template's push and sign jobs, which ask for packages: write, even where the
-# ECR login skips them.
+# workflow whose jobs ask for more than its caller grants, and it counts
+# `publish` and the template's push and sign jobs, which ask for
+# packages: write, even where they are skipped or log in to ECR.
 #
 # Every job but `credential-runner` runs on the caller's `runs-on`, except
 # those that read a secret or are granted a write: base-image, delivery,
@@ -122,16 +127,17 @@
 #
 # A caller that names a Harbor registry in `harbor-registry`, with its
 # repository and login address in the two inputs beside it, gets each version
-# in Harbor beside ECR, under one digest. `publish` logs in with the run's own
-# identity before it gives ECR a version tag, so a refused login releases no
-# new version, and it logs out whatever the run ended with. It copies the
-# image ECR holds by its digest and fails when Harbor reports another one. The
+# in Harbor too, under one digest. `publish` logs in with the run's own
+# identity before it gives the image a version tag, so a refused login releases
+# no new version, and it logs out whatever the run ended with. It copies the
+# released image by its digest and fails when Harbor reports another one. The
 # record, the release tag and the post come after that, so none is made for an
 # image Harbor was asked to hold and does not. A new version whose copy failed
-# stays in ECR without a record, which a rerun of the failed jobs completes
+# stays released without a record, which a rerun of the failed jobs completes
 # once Harbor takes the copy. A version that has its record is still copied
 # where Harbor lacks it. A caller that sets none of the three inputs gets none
-# of these steps, and one that sets any of them but no `ecr-repository` fails.
+# of these steps, and one that sets any of them but names no registry the
+# release goes to fails.
 #
 # Every event judges the block's image with the template's image gates, which
 # refuse an exception for a finding that has a fixed version. A Go block's
@@ -152,6 +158,13 @@ on:
       ecr-repository:
         required: false
         type: string
+      # The package on GitHub's own registry each version is released to, as
+      # <owner>/<name> with no ghcr.io before it. A caller names this or
+      # ecr-repository, never both.
+      ghcr-repository:
+        required: false
+        type: string
+        default: ''
       aws-region:
         required: false
         type: string
@@ -215,7 +228,7 @@ on:
         required: false
         type: string
         default: ''
-      # The Harbor registry that holds each version beside ECR, as host or
+      # The Harbor registry that holds a copy of each version, as host or
       # host:port. Empty copies nothing to Harbor.
       harbor-registry:
         required: false
@@ -249,7 +262,7 @@ permissions:
 # A job's own if: cannot read env, so publish and no-registry spell out the
 # event and branch test themselves.
 env:
-  PUBLISHES: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+  PUBLISHES: ${{ !(inputs.ecr-repository == '' && inputs.ghcr-repository == '') && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   # Never runs on a runner an input names, since a call naming one unaccepted
@@ -275,6 +288,15 @@ jobs:
           REQUESTED: ${{ inputs.credential-runs-on }}
           ACCEPTED: ${{ vars.CREDENTIAL_RUNS_ON }}
         run: bash block-kit/scripts/credential-runner.sh
+
+      # Every job that pushes waits for this one. A run's token writes only
+      # the packages of its own repository's owner.
+      - name: Refuse a registry this release cannot go to
+        if: inputs.ghcr-repository != ''
+        env:
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          GHCR_REPOSITORY: ${{ inputs.ghcr-repository }}
+        run: bash block-kit/scripts/release-registry.sh
 
   # Holds no secret and no write, since whoever pushes the branch decides what
   # the test does.
@@ -677,18 +699,20 @@ jobs:
       images: ${{ steps.inputs.outputs.images }}
       registry: ${{ steps.inputs.outputs.registry }}
     steps:
-      # The registry is that of the publish role's account, which publish
-      # pushes the record to.
+      # The registry is the one publish pushes the record to: the package
+      # owner's on ghcr.io, or that of the publish role's account.
       - name: Name the images and the registry the template builds and pushes
         id: inputs
         env:
           ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          GHCR_REPOSITORY: ${{ inputs.ghcr-repository }}
           ECR_REGION: ${{ inputs.aws-region }}
           EXTRA_IMAGES: ${{ inputs.extra-images }}
           PUBLISH_ROLE: ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}
         run: |
           set -euo pipefail
           name=${ECR_REPOSITORY:-block}
+          [ -z "$GHCR_REPOSITORY" ] || name=${GHCR_REPOSITORY##*/}
           if ! jq -e 'type == "array" and all(.[]; type == "object")' <<<"$EXTRA_IMAGES" >/dev/null 2>&1; then
             echo "::error::extra-images is no JSON list of image descriptions: $EXTRA_IMAGES"
             exit 1
@@ -699,7 +723,9 @@ jobs:
             exit 1
           fi
           registry=""
-          if [ -n "$PUBLISH_ROLE" ]; then
+          if [ -n "$GHCR_REPOSITORY" ]; then
+            registry="ghcr.io/${GHCR_REPOSITORY%/*}"
+          elif [ -n "$PUBLISH_ROLE" ]; then
             registry="$(cut -d: -f5 <<<"$PUBLISH_ROLE").dkr.ecr.${ECR_REGION}.amazonaws.com"
           fi
           {
@@ -723,10 +749,11 @@ jobs:
     with:
       images: ${{ needs.template-inputs.outputs.images }}
       registry: ${{ needs.template-inputs.outputs.registry }}
-      login: ecr
+      login: ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}
+      private-images: ${{ inputs.ghcr-repository != '' && github.event.repository.visibility != 'public' }}
       aws-role: ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}
       aws-region: ${{ inputs.aws-region }}
-      push: ${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}
+      push: ${{ !(inputs.ecr-repository == '' && inputs.ghcr-repository == '') && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}
       refuse-fixable-exceptions: true
       test-shards: ${{ inputs.test-shards }}
       runs-on: ${{ inputs.runs-on }}
@@ -963,7 +990,7 @@ jobs:
   # asks that no need failed or was cancelled.
   publish:
     needs: [credential-runner, conformance, opentofu-conformance, secrets, scripts, go]
-    if: ${{ !cancelled() && !failure() && inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
+    if: ${{ !cancelled() && !failure() && !(inputs.ecr-repository == '' && inputs.ghcr-repository == '') && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
     # contents: write cuts the release tag and actions: write starts the
     # publisher, so a caller grants both to the job calling this workflow.
@@ -971,14 +998,18 @@ jobs:
       contents: write
       id-token: write
       actions: write
-    # A caller's input reaches a run line only through the environment.
+      packages: write # tags the image and pushes the record on ghcr.io
+    # A caller's input reaches a run line only through the environment. The
+    # registry's user hangs on the input that names the registry, so ECR never
+    # gets the run's actor and token.
     env:
       ECR_REGION: ${{ inputs.aws-region }}
-      ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+      REPOSITORY: ${{ inputs.ecr-repository || inputs.ghcr-repository }}
+      REGISTRY_USERNAME: ${{ inputs.ghcr-repository != '' && github.actor || 'AWS' }}
       BLOCK_ID: ${{ inputs.block-id }}
     steps:
-      # A call that left harbor-registry out would otherwise publish to ECR
-      # alone and end green.
+      # A call that left harbor-registry out would otherwise publish no copy
+      # and end green.
       - name: Refuse a Harbor registry named by only some of its inputs
         if: inputs.harbor-registry != '' || inputs.harbor-repository != '' || inputs.harbor-login-address != ''
         env:
@@ -997,6 +1028,7 @@ jobs:
           [[ $HARBOR_REPOSITORY =~ ^[a-z0-9._-]+(/[a-z0-9._-]+)+$ ]] || refuse "the input harbor-repository '$HARBOR_REPOSITORY' is not <project>/<name>"
 
       - name: Configure AWS credentials
+        if: inputs.ecr-repository != ''
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
           role-to-assume: ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}
@@ -1040,11 +1072,22 @@ jobs:
         run: mv block-kit-template "$RUNNER_TEMP/block-kit-template"
 
       - name: Log in to ECR
+        if: inputs.ecr-repository != ''
         run: |
           set -euo pipefail
           REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${ECR_REGION}.amazonaws.com"
           echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
           aws ecr get-login-password --region "$ECR_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+
+      # crane keeps its login where docker and cosign read theirs.
+      - name: Log in to GitHub's registry
+        if: inputs.ghcr-repository != ''
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/block-kit-template/scripts/registry-login.sh" ghcr.io github-packages
+          echo "REGISTRY=ghcr.io" >> "$GITHUB_ENV"
 
       # Every step after this one treats these files as data: none runs an
       # action, builds, or runs a file from the working directory.
@@ -1066,62 +1109,13 @@ jobs:
       # missing record is completed only for an image this commit built,
       # since the record signs this commit. `aws ecr batch-get-image`
       # exits 0 with `None` when a tag is absent, so `None` and empty are
-      # the only signals read as "absent". A non-zero exit from aws means
-      # the probe could not answer, and that fails the job rather than
+      # the only signals read as "absent". On ghcr.io only the registry's own
+      # answer that it holds no such tag or package is. Any other failed read
+      # means the probe could not answer, and that fails the job rather than
       # being read as absent.
       - name: Probe the version tag and its provenance record
         id: existing
-        run: |
-          set -euo pipefail
-          VERSION=$(awk '$1=="version:"{print $2; exit}' manifest.yaml)
-          probe() {
-            aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$1" --query 'images[0].imageId.imageDigest' --output text
-          }
-          DIGEST=$(probe "v${VERSION}") || {
-            echo "probe for v${VERSION} failed; refusing to guess whether it is published" >&2
-            exit 1
-          }
-          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
-          if [ -z "$DIGEST" ] || [ "$DIGEST" = "None" ]; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "record=false" >> "$GITHUB_OUTPUT"
-            echo "built=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "already published: v${VERSION} ${DIGEST}"
-          echo "published=true" >> "$GITHUB_OUTPUT"
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "IMAGE_DIGEST=${DIGEST}" >> "$GITHUB_ENV"
-
-          RECORD_TAG="sha256-${DIGEST#sha256:}.prov"
-          RECORD=$(probe "$RECORD_TAG") || {
-            echo "probe for ${RECORD_TAG} failed; refusing to guess whether the provenance record exists" >&2
-            exit 1
-          }
-          BUILT=$(probe "${GITHUB_SHA}") || {
-            echo "probe for ${GITHUB_SHA} failed; refusing to guess whether this commit built v${VERSION}" >&2
-            exit 1
-          }
-          if [ "$BUILT" = "$DIGEST" ]; then
-            echo "built=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "built=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          if [ -n "$RECORD" ] && [ "$RECORD" != "None" ]; then
-            echo "provenance record present at ${RECORD_TAG}"
-            echo "record=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # The record signs this run's commit, so it is completed only for
-          # an image this commit built.
-          if [ "$BUILT" != "$DIGEST" ]; then
-            echo "no provenance record at ${RECORD_TAG}, and v${VERSION} (${DIGEST}) was not built from commit ${GITHUB_SHA} (its sha tag answers ${BUILT}); re-run the failed jobs of the run that published it, while GitHub keeps that run's block-release artifact, to complete the record" >&2
-            exit 1
-          fi
-          echo "no provenance record at ${RECORD_TAG}; completing it for ${DIGEST}"
-          echo "record=false" >> "$GITHUB_OUTPUT"
+        run: bash "$RUNNER_TEMP/block-kit-template/scripts/release-probe.sh"
 
       - name: Refuse a version tagged at another commit
         if: steps.existing.outputs.built == 'true'
@@ -1131,7 +1125,7 @@ jobs:
         run: bash "$RUNNER_TEMP/block-kit/scripts/release-tag.sh" check "$TAG"
 
       # The login comes before the version tag, so a run Harbor's OpenBao does
-      # not admit tags no new version in ECR. It runs the registry-login
+      # not admit tags no new version. It runs the registry-login
       # action's script and not the action, since a runner resolves a job's
       # actions for every caller, also one that names no Harbor registry.
       - name: Log in to Harbor for this run alone
@@ -1153,6 +1147,8 @@ jobs:
           TAG: ${{ steps.existing.outputs.tag }}
           WORKFLOW_REF: ${{ github.server_url }}/${{ job.workflow_ref }}
           AWS_REGION: ${{ inputs.aws-region }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          LOGIN: ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}
         run: |
           set -euo pipefail
           if [[ $WORKFLOW_REF != */.github/workflows/publish-block.yml@* ]]; then
@@ -1160,8 +1156,9 @@ jobs:
             exit 1
           fi
           identity=${WORKFLOW_REF/publish-block.yml@/ci-go.yml@}
-          bash "$RUNNER_TEMP/block-kit-template/scripts/tag-image.sh" "$DIGESTS" "$ECR_REPOSITORY" "$TAG" "$identity" ecr
-          ref=$(jq -r --arg name "$ECR_REPOSITORY" '.[$name]' <<<"$DIGESTS")
+          image=${REPOSITORY##*/}
+          bash "$RUNNER_TEMP/block-kit-template/scripts/tag-image.sh" "$DIGESTS" "$image" "$TAG" "$identity" "$LOGIN"
+          ref=$(jq -r --arg name "$image" '.[$name]' <<<"$DIGESTS")
           echo "IMAGE_DIGEST=${ref##*@}" >> "$GITHUB_ENV"
 
       # An OpenTofu block's image passed the template's gates in the job that
@@ -1173,12 +1170,23 @@ jobs:
           set -euo pipefail
           VERSION=$(awk '$1=="version:"{print $2; exit}' manifest.yaml)
           docker load --input image.tar
-          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
-          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
-          docker push "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
-          docker push "${REGISTRY}/${ECR_REPOSITORY}:v${VERSION}"
-          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}" | cut -d@ -f2)
+          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${REPOSITORY}:v${VERSION}"
+          docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}"
+          docker push "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}"
+          docker push "${REGISTRY}/${REPOSITORY}:v${VERSION}"
+          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}" | cut -d@ -f2)
           echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> "$GITHUB_ENV"
+
+      # The template makes this check around its own push of a Go block's
+      # image, and no template job pushes an OpenTofu block's.
+      - name: Refuse an image an anonymous reader can read
+        if: inputs.opentofu-only && inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/template-lib.sh
+          . "$RUNNER_TEMP/block-kit-template/scripts/template-lib.sh"
+          crane=$(template_tool crane)
+          refused_to_anonymous "$crane" manifest "$REGISTRY/$REPOSITORY@$IMAGE_DIGEST"
 
       # The record signs the verdict of the image this run was handed, so it
       # is completed only where that image is the one already published. A Go
@@ -1190,7 +1198,7 @@ jobs:
           DIGESTS: ${{ needs.go.outputs.digests }}
         run: |
           set -euo pipefail
-          published="${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
+          published="${REGISTRY}/${REPOSITORY}@${IMAGE_DIGEST}"
           if [ "$OPENTOFU_ONLY" = true ]; then
             docker load --input image.tar
             docker pull "$published"
@@ -1199,7 +1207,7 @@ jobs:
             found=$(docker image inspect --format "$content" "$published")
             [ "$handed" = "$found" ] && exit 0
           else
-            pushed=$(jq -r --arg name "$ECR_REPOSITORY" '.[$name] // ""' <<<"${DIGESTS:-null}")
+            pushed=$(jq -r --arg name "${REPOSITORY##*/}" '.[$name] // ""' <<<"${DIGESTS:-null}")
             [[ $pushed == *"@${IMAGE_DIGEST}" ]] && exit 0
           fi
           echo "::error::the image this run was handed is not the one published as ${published}, so its verdict cannot be signed for that image. Re-run only the failed jobs of the run that pushed it, while GitHub keeps that run's block-release artifact, or release a new version." >&2
@@ -1208,14 +1216,14 @@ jobs:
       # Every step that records or announces the release comes after this one,
       # so none runs for an image Harbor was asked to hold and does not. The
       # limit ends a copy to a registry that takes the connection and stalls.
-      - name: Copy the image to Harbor under the digest ECR holds
+      - name: Copy the image to Harbor under the digest the release holds
         if: inputs.harbor-registry != ''
         timeout-minutes: 10
         env:
           HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
           HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
           TAG: ${{ steps.existing.outputs.tag }}
-        run: bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$REGISTRY/$ECR_REPOSITORY@$IMAGE_DIGEST" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:$TAG"
+        run: bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$REGISTRY/$REPOSITORY@$IMAGE_DIGEST" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:$TAG"
 
       # kit-ref names the kit that BUILT the tools above, not the one this
       # block compiles against, so the record's kitVersion comes from the
@@ -1242,14 +1250,14 @@ jobs:
         if: steps.existing.outputs.record == 'false' && inputs.opentofu-only
         run: |
           set -euo pipefail
-          container=$(docker create "${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}")
+          container=$(docker create "${REGISTRY}/${REPOSITORY}@${IMAGE_DIGEST}")
           docker cp "$container:/usr/local/bin/opentofu-operator" "$RUNNER_TEMP/opentofu-operator"
           docker rm "$container" > /dev/null
           # A go.mod among the files handed over could otherwise choose the Go
           # that runs here.
           KIT_VERSION=$(GOTOOLCHAIN=local go version -m "$RUNNER_TEMP/opentofu-operator" | awk '$1 == "dep" && $2 == "github.com/mitstack-eu/block-kit" {print $3}')
           if [ -z "$KIT_VERSION" ]; then
-            echo "the operator binary in ${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST} names no block-kit module" >&2
+            echo "the operator binary in ${REGISTRY}/${REPOSITORY}@${IMAGE_DIGEST} names no block-kit module" >&2
             exit 1
           fi
           echo "KIT_VERSION=$KIT_VERSION" >> "$GITHUB_ENV"
@@ -1271,7 +1279,7 @@ jobs:
             "${result[@]}" \
             --block-id "$BLOCK_ID" \
             --block-version "$(awk '$1=="version:"{print $2; exit}' manifest.yaml)" \
-            --image-ref "${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}" \
+            --image-ref "${REGISTRY}/${REPOSITORY}@${IMAGE_DIGEST}" \
             --image-digest "$IMAGE_DIGEST" \
             --kit-version "$KIT_VERSION" \
             --repository "${{ github.repository }}" \
@@ -1285,7 +1293,7 @@ jobs:
       # on "blockprov push", which reads it, says why.
       - name: Fetch ECR password
         id: ecr_password
-        if: steps.existing.outputs.record == 'false'
+        if: steps.existing.outputs.record == 'false' && inputs.ghcr-repository == ''
         run: |
           set -euo pipefail
           PASSWORD=$(aws ecr get-login-password --region "$ECR_REGION")
@@ -1297,15 +1305,15 @@ jobs:
       - name: blockprov push
         if: steps.existing.outputs.record == 'false'
         env:
-          ECR_PASSWORD: ${{ steps.ecr_password.outputs.password }}
+          REGISTRY_PASSWORD: ${{ inputs.ghcr-repository != '' && github.token || steps.ecr_password.outputs.password }}
         run: |
           "$RUNNER_TEMP/blockprov" push \
             --record record.json \
             --registry "$REGISTRY" \
-            --repo "$ECR_REPOSITORY" \
+            --repo "$REPOSITORY" \
             --image-digest "$IMAGE_DIGEST" \
-            --username AWS \
-            --password-env ECR_PASSWORD
+            --username "$REGISTRY_USERNAME" \
+            --password-env REGISTRY_PASSWORD
 
       - name: Tag the release at the commit it built
         if: steps.existing.outputs.built == 'true'
@@ -1330,21 +1338,23 @@ jobs:
         env:
           RECORD_API_URL: ${{ inputs.record-api-url }}
           BUILT: ${{ steps.existing.outputs.built }}
+          REGISTRY_PASSWORD: ${{ inputs.ghcr-repository != '' && github.token || '' }}
         run: |
           set -euo pipefail
           if [ "$BUILT" = "false" ]; then
             echo "This commit did not build the published image, so this run posts no record." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          ECR_PASSWORD=$(aws ecr get-login-password --region "$ECR_REGION")
-          echo "::add-mask::$ECR_PASSWORD"
-          export ECR_PASSWORD
+          if [ -z "$REGISTRY_PASSWORD" ]; then
+            REGISTRY_PASSWORD=$(aws ecr get-login-password --region "$ECR_REGION")
+            echo "::add-mask::$REGISTRY_PASSWORD"
+          fi
           "$RUNNER_TEMP/blockprov" pull \
             --registry "$REGISTRY" \
-            --repo "$ECR_REPOSITORY" \
+            --repo "$REPOSITORY" \
             --image-digest "$IMAGE_DIGEST" \
-            --username AWS \
-            --password-env ECR_PASSWORD \
+            --username "$REGISTRY_USERNAME" \
+            --password-env REGISTRY_PASSWORD \
             --out "$RUNNER_TEMP/published-record.json"
           "$RUNNER_TEMP/blockprov" post \
             --record "$RUNNER_TEMP/published-record.json" \
@@ -1365,17 +1375,17 @@ jobs:
   # publishes nothing says so in the run's summary.
   no-registry:
     needs: [conformance, opentofu-conformance, secrets, scripts, go]
-    if: ${{ !cancelled() && !failure() && inputs.ecr-repository == '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
+    if: ${{ !cancelled() && !failure() && inputs.ecr-repository == '' && inputs.ghcr-repository == '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions: {}
     steps:
-      # publish copies to Harbor only what it gave ECR, so this call would
+      # publish copies to Harbor only what it released, so this call would
       # otherwise end green with Harbor holding nothing.
-      - name: Refuse a Harbor registry named beside no ECR repository
+      - name: Refuse a Harbor registry named beside no registry the release goes to
         if: inputs.harbor-registry != '' || inputs.harbor-repository != '' || inputs.harbor-login-address != ''
         run: |
-          echo "::error::the input ecr-repository is empty, and a version reaches a Harbor registry only as a copy of the image ECR holds, so nothing was published. Name both, or neither" >&2
+          echo "::error::the inputs ghcr-repository and ecr-repository are both empty, and a version reaches a Harbor registry only as a copy of the image one of them names, so nothing was published. Name one of them too, or no Harbor registry" >&2
           exit 1
 
       - name: Say that no registry was named and nothing was published
-        run: echo "No image registry was named in the ecr-repository input, so nothing was published." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "No image registry was named in the ghcr-repository or ecr-repository input, so nothing was published." >> "$GITHUB_STEP_SUMMARY"

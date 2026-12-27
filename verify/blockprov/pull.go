@@ -51,6 +51,7 @@ func runPull(args []string, stdout io.Writer) int {
 		repo:     *repo,
 		username: *username,
 		password: password,
+		actions:  "pull",
 		http:     &http.Client{Timeout: *timeout},
 	}
 	tag := recordTag(*imageDigest)
@@ -111,7 +112,7 @@ func (c *ociClient) get(rawURL, accept string) ([]byte, error) {
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return nil, err
 	}

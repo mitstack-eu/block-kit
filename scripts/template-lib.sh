@@ -219,6 +219,27 @@ tag_digest() {
   return "$status"
 }
 
+# refused_to_anonymous reads a package's tags (ls) before a push, or the pushed image (manifest), with no credential.
+refused_to_anonymous() {
+  local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'
+  # Only before the push can the package be missing.
+  [ "$verb" != ls ] || refusal+='|NAME_UNKNOWN|status code 404\b'
+  anon=$(mktemp -d) || return 1
+  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$verb" "$ref" 2>&1 >/dev/null); then
+    rm -rf "$anon"
+    echo "FAIL: $ref reads as public to an anonymous reader, and the caller asks that it does not"
+    return 1
+  fi
+  rm -rf "$anon"
+  # A network error names the address it could not reach, and a package may be called app-404.
+  if grep -qE "$refusal" <<<"$answer"; then
+    echo "ok: $ref is refused to an anonymous reader"
+    return 0
+  fi
+  echo "FAIL: whether $ref reads as public cannot be read: $answer"
+  return 1
+}
+
 # A keyless signature from a GitHub Actions run carries a certificate this issuer granted.
 readonly SIGNER_ISSUER=https://token.actions.githubusercontent.com
 
