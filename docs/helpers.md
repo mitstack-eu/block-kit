@@ -4714,9 +4714,9 @@ Require the queue through a ruleset to avoid all four.
 
 ### When two calls overlap
 
-`Propose`, `Withdraw` and `Remove` write through one branch and one pull
-request, and two instances of your block can run them at the same moment. Each
-moves its branch with `ghapi.MoveBranch` and opens a pull request only while
+`Propose`, `Withdraw` and `Remove` each write through a branch of their own and
+one pull request from it. Two instances of your block can run the same one at the
+same moment. Each moves its branch with `ghapi.MoveBranch` and opens a pull request only while
 main stands where it read it. When the branch, main or the pull request changed
 under the call, it returns a `*handler.Waiting` that asks mitstack to send the
 call again. Return that error as it is, and the next call reads what stands and
@@ -4736,11 +4736,18 @@ A late call is one that finds, once it has written its branch, that another call
 has moved main. It deletes that branch only once main holds the change. It also
 leaves a branch that another call has moved, since that call then uses it.
 
-The pull request stays when the instance stops before it deletes the branch, and
-when GitHub refuses or does not answer the deletion. The late call's error then
-names what failed. A later call closes the pull request unmerged, or merges it
-while it still holds no change. A removal may get no later call, and then the
-pull request stays open.
+The late call's pull request stays open in three cases:
+
+- The instance stops before it deletes the branch.
+- GitHub refuses the deletion or does not answer it. The late call's error then
+  names what failed.
+- Main no longer holds the change when the late call looks, because the app has
+  edited the same file or a newer order has landed. This pull request can hold a
+  change.
+
+The next call that works on the same branch deals with the pull request that is
+still open. Once the other call has finished a removal, mitstack may send no
+further call for it, and then the pull request stays open.
 
 Two calls can delete the same branch. The second finds it gone and goes on,
 because GitHub says that the branch does not exist. When GitHub answers that it
