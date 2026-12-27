@@ -145,11 +145,7 @@ func (a api) closePullRequest(ctx context.Context, branch string) error {
 	if err != nil || !found {
 		return err
 	}
-	return a.closePull(ctx, pr.number)
-}
-
-func (a api) closePull(ctx context.Context, number int) error {
-	return a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", number), map[string]any{"state": "closed"}, nil)
+	return a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", pr.number), map[string]any{"state": "closed"}, nil)
 }
 
 func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscription string, kept []Kept) error {
@@ -160,7 +156,7 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	if err != nil {
 		return err
 	}
-	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, title: title, body: removalBody(st.unchanged, kept), temporary: true})
+	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, body: removalBody(st.unchanged, kept), Proposal: Proposal{Title: title, Removes: st.unchanged}})
 	if err != nil {
 		return err
 	}
@@ -321,9 +317,8 @@ func (a api) openPullRequest(ctx context.Context, branch string) (openPull, bool
 
 // draft is the pull request a landing opens from branch, whose commit sits on main's commit onto.
 type draft struct {
-	branch, commit, onto, title, body string
-	// temporary is true for a branch that goes once its pull request is over.
-	temporary bool
+	branch, commit, onto, body string
+	Proposal
 }
 
 // pullRequest returns the pull request open from d's branch and whether it was found open, opening one when none is and main still stands at d.onto.
@@ -337,14 +332,14 @@ func (a api) pullRequest(ctx context.Context, d draft) (pr openPull, found bool,
 		return openPull{}, false, err
 	}
 	var opened pullAnswer
-	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": d.title, "head": d.branch, "base": "main", "body": d.body}, &opened)
+	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": d.Title, "head": d.branch, "base": "main", "body": d.body}, &opened)
 	switch {
 	case statusOf(err) == http.StatusUnprocessableEntity:
 		return openPull{}, false, a.unopened(ctx, d, err)
 	case err != nil:
 		return openPull{}, false, err
 	case opened.Base.SHA != "" && opened.Base.SHA != d.onto:
-		return openPull{}, false, a.outdated(ctx, d, opened.Base.SHA, opened.Number)
+		return openPull{}, false, a.outdated(ctx, d, opened.Base.SHA)
 	}
 	return opened.open(), false, nil
 }
@@ -355,30 +350,31 @@ func (a api) standsOn(ctx context.Context, d draft) error {
 	if err != nil || head == d.onto {
 		return err
 	}
-	return a.outdated(ctx, d, head, 0)
+	return a.outdated(ctx, d, head)
 }
 
-// outdated ends a call whose draft main left behind for head, first clearing what the call wrote, since nobody may read its answer and send the order again; opened is the pull request it opened, 0 for none.
-func (a api) outdated(ctx context.Context, d draft, head string, opened int) error {
+// outdated ends a call whose draft main left behind for head, first deleting a branch main has no more use for, since nobody may read the call's answer and send its order again.
+func (a api) outdated(ctx context.Context, d draft, head string) error {
 	moved := fmt.Errorf("it moved from %s to %s", d.onto, head)
-	if err := a.clearDraft(ctx, d, opened); err != nil {
+	if err := a.clearLanded(ctx, d, head); err != nil {
 		moved = fmt.Errorf("%w; clearing %s after it: %w", moved, d.branch, err)
 	}
 	return a.overtaken("main", moved)
 }
 
-// clearDraft leaves a branch that no longer stands at d's commit, since another call then uses it and the pull request open from it, which GitHub closes with the branch.
-func (a api) clearDraft(ctx context.Context, d draft, opened int) error {
-	if commit, err := a.branchCommit(ctx, d.branch); err != nil || commit != d.commit {
+// noCommit is what GitHub's updateRefs takes as the end of a move that deletes the branch.
+const noCommit = "0000000000000000000000000000000000000000"
+
+// clearLanded deletes d's branch, and GitHub closes the pull request open from it, unless head lacks d's change, which another call may still land from there, or another call moved the branch.
+func (a api) clearLanded(ctx context.Context, d draft, head string) error {
+	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
 		return err
 	}
-	if d.temporary {
-		return a.deleteBranch(ctx, d.branch)
-	}
-	if opened == 0 {
+	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: noCommit})
+	if errors.Is(err, ghapi.ErrBranchMoved) {
 		return nil
 	}
-	return a.closePull(ctx, opened)
+	return err
 }
 
 // unopened tells a pull request another call opened, merged or took the branch from under, from one GitHub refuses for a reason that stands.

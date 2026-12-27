@@ -117,7 +117,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 	if err != nil {
 		return err
 	}
-	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, title: p.Title, body: body, temporary: p.Name == withdrawalName})
+	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, body: body, Proposal: p})
 	if err != nil {
 		return err
 	}
