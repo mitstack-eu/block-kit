@@ -23,7 +23,10 @@ import (
 
 const ordered = "acme/sub-first-notes"
 
-var ownTopic = observe.GitHubSubscriptionTopic(creator)
+var (
+	orderer  = observe.GitHubClaim{SubscriptionID: creator, HolderID: "holder-first"}
+	ownTopic = observe.GitHubSubscriptionTopic(creator)
+)
 
 // heldRepo is a repository of repoHost; writtenTo is whether a commit followed GitHub's first.
 type heldRepo struct {
@@ -127,7 +130,7 @@ func answerJSON(w http.ResponseWriter, status int, body any) {
 }
 
 func orderedOn(srv *httptest.Server, recorded string) ghapi.SubscriptionRepository {
-	return ghapi.SubscriptionRepository{Client: ghapi.NewClient(srv.URL, token, srv.Client()), SubscriptionID: creator, Name: ordered, Recorded: recorded}
+	return ghapi.SubscriptionRepository{Client: ghapi.NewClient(srv.URL, token, srv.Client()), Claim: orderer, Name: ordered, Recorded: recorded}
 }
 
 // ended is ok without an error, "refused" for one the engine never sends again, and "retried" for any other, none of which may carry the token.
@@ -207,6 +210,8 @@ func TestSubscriptionRepository_TakesAndDeletesOnlyARepositoryTwoThingsShowToBeI
 		{"cut off before the topic, and written to since", heldRepo{description: made, writtenTo: true}, "", "refused", asks, "refused", 1},
 		{"recorded, its topic taken off", heldRepo{description: "Notes", writtenTo: true}, ordered, "refused", asks, "refused", 1},
 		{"recorded, and another subscription's too", heldRepo{description: made, topics: []string{ownTopic, other}}, ordered, "refused", asks, "refused", 1},
+		{"recorded, and marked with its holder too", heldRepo{topics: orderer.Topics(), writtenTo: true}, ordered, ordered, ordered, "done", 0},
+		{"recorded, and another holder's too", heldRepo{description: made, topics: []string{ownTopic, observe.GitHubHolderTopic("holder-second")}}, ordered, "refused", asks, "refused", 1},
 		{"cut off as it replaced a recorded one that is gone", heldRepo{description: made}, "acme/gone", ordered, ordered, "done", 0},
 		{"a person's, while the recorded one is gone", heldRepo{description: "Notes"}, "acme/gone", "refused", "absent", "done", 1},
 		{"a person's, at the name to create", heldRepo{description: "Notes"}, "", "refused", "absent", "done", 1},
@@ -266,7 +271,7 @@ func TestSubscriptionRepository_FollowsARename(t *testing.T) {
 	}
 }
 
-func TestSubscriptionRepository_ReadsAbsentOnlyOnA404(t *testing.T) {
+func TestSubscriptionRepository_ReadsAbsentOnlyWhenTheRepositoryItselfAnswers404(t *testing.T) {
 	read := "GET /repos/" + ordered
 	for _, tc := range []struct {
 		call            string
@@ -278,10 +283,13 @@ func TestSubscriptionRepository_ReadsAbsentOnlyOnA404(t *testing.T) {
 		{read, http.StatusForbidden, "refused", "refused"},
 		{read, http.StatusInternalServerError, "retried", "retried"},
 		{read + "/topics", http.StatusInternalServerError, "retried", "retried"},
+		{read + "/topics", http.StatusNotFound, "retried", "retried"},
+		{read + "/branches", http.StatusNotFound, "retried", "retried"},
+		{read + "/commits", http.StatusNotFound, "retried", "retried"},
 	} {
 		for verb, want := range map[string]string{"observe": tc.observe, "delete": tc.delete} {
 			host, srv := newRepoHost(t)
-			host.repos[ordered] = &heldRepo{topics: []string{ownTopic}}
+			host.repos[ordered] = &heldRepo{description: ghapi.CreationDescription(creator)}
 			host.refuse[tc.call] = tc.status
 
 			if got := verbs[verb](t, orderedOn(srv, ordered)); got != want || len(host.writes) > 0 {
@@ -320,6 +328,10 @@ func TestSubscriptionRepository_RefusesAnAccountThatIsNoOrganisation(t *testing.
 	if _, err := orderedOn(srv, "").Ensure(context.Background()); ended(t, "done", err) != "refused" || !strings.Contains(err.Error(), "acme") {
 		t.Errorf("Ensure: %v; want a refusal naming acme, since no retry finds the organisation", err)
 	}
+	const answered = "ghapi: github POST /orgs/acme/repos returned 404: "
+	if err := (ghapi.Creator{Client: orderedOn(srv, "").Client, SubscriptionID: creator}).CreateRepo(context.Background(), "acme", "notes"); err == nil || !strings.HasPrefix(err.Error(), answered) {
+		t.Errorf("CreateRepo: %v; want GitHub's answer alone, %q", err, answered)
+	}
 }
 
 func TestSubscriptionRepository_TouchesNothingForNoSubscription(t *testing.T) {
@@ -327,7 +339,7 @@ func TestSubscriptionRepository_TouchesNothingForNoSubscription(t *testing.T) {
 		host, srv := newRepoHost(t)
 		host.repos[ordered] = &heldRepo{topics: []string{observe.GitHubSubscriptionTopic("")}}
 		unnamed := orderedOn(srv, ordered)
-		unnamed.SubscriptionID = ""
+		unnamed.Claim.SubscriptionID = ""
 
 		if got := call(t, unnamed); got != "retried" || len(host.writes) > 0 {
 			t.Errorf("%s = %q after the writes %q; want an error and none", verb, got, host.writes)
@@ -338,10 +350,11 @@ func TestSubscriptionRepository_TouchesNothingForNoSubscription(t *testing.T) {
 func TestSubscriptionRepositoryOf_NamesOneRepositoryForEachSubscriptionAndBlock(t *testing.T) {
 	d := contract.Desired{
 		Identity: contract.Identity{SubscriptionID: creator, BlockID: "@acme/notes"},
+		Holder:   &contract.Holder{ID: orderer.HolderID},
 		Secrets:  map[string]map[string]string{"github": {"owner": "acme"}},
 	}
 	got, err := ghapi.SubscriptionRepositoryOf(nil, d, "acme/kept")
-	if want := (ghapi.SubscriptionRepository{SubscriptionID: creator, Name: ordered, Recorded: "acme/kept"}); err != nil || got != want {
+	if want := (ghapi.SubscriptionRepository{Claim: orderer, Name: ordered, Recorded: "acme/kept"}); err != nil || got != want {
 		t.Errorf("SubscriptionRepositoryOf = %+v, %v; want %+v", got, err, want)
 	}
 
