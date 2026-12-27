@@ -157,6 +157,9 @@ var verbs = map[string]func(*testing.T, ghapi.SubscriptionRepository) string{
 		state := string(seen.State)
 		if seen.State == contract.Present {
 			state = seen.Identity["repo"]
+			if output := seen.Outputs["repo"]; output != state {
+				state = fmt.Sprintf("%s with the output %q", state, output)
+			}
 		}
 		if seen.WaitingOnPerson != nil && strings.Contains(seen.WaitingOnPerson.Action, ownTopic) {
 			state += ", a person marks it"
