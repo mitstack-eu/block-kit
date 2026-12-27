@@ -220,12 +220,16 @@ func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t 
 			f.CoverSelectedRepositories()
 			f.Edit("Dockerfile", dockerfile)
 		}, []string{"mitstack/" + subscription + "/remove"}, 1},
-		{"a removal whose main moves to a commit GitHub cannot show yet", "/pulls", unsubscribe, func(f *landingtest.Fake) {
+		{"a removal whose main moves to a commit GitHub shows only after as many reads as it removes files", "/pulls", unsubscribe, func(f *landingtest.Fake) {
 			f.Edit("Dockerfile", dockerfile)
-			f.Answer(http.MethodGet, "/repos/"+repo+"/git/commits/"+f.Head(), http.StatusNotFound)
-			for path := range threeFiles {
-				f.Answer(http.MethodGet, "/repos/"+repo+"/contents/"+path, http.StatusNotFound)
-			}
+			shown, hidden := f.Config.Handler, len(threeFiles)
+			f.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hidden--; hidden >= 0 {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				shown.ServeHTTP(w, r)
+			})
 		}, []string{"mitstack/" + subscription + "/remove"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,18 +252,18 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 		return landing.Propose(context.Background(), c, proposal("COMMIT=3\n"))
 	}
 	for _, tc := range []struct {
-		name string
-		then []order
+		name, lateCallNames string
+		then                []order
 		// refused keeps the late call from clearing what it opened, as its end would.
-		refused error
-		open    int
-		next    order
+		refused    error
+		openNumber int
+		next       order
 	}{
-		{"nobody uses it", nil, nil, 0, newer},
-		{"a newer order takes it over", []order{newer}, nil, 2, newer},
-		{"a newer order opens its own after an unsubscribe", []order{unsubscribe, newer}, nil, 3, newer},
-		{"it stays, and the order comes again", nil, http.ErrHandlerTimeout, 2, proposeSecond},
-		{"it stays, and an unsubscribe comes", nil, http.ErrHandlerTimeout, 2, unsubscribe},
+		{"nobody uses it", "", nil, nil, 0, newer},
+		{"a newer order takes it over", "", []order{newer}, nil, 2, newer},
+		{"a newer order opens its own after an unsubscribe", "", []order{unsubscribe, newer}, nil, 3, newer},
+		{"it stays, and the order comes again", "clearing " + standingProposal, nil, http.ErrHandlerTimeout, 2, proposeSecond},
+		{"it stays, and an unsubscribe comes", "clearing " + standingProposal, nil, http.ErrHandlerTimeout, 2, unsubscribe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, bare := landingtest.New(t, repo), landing.Record{Repository: repo}
@@ -275,9 +279,9 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 					return tc.refused
 				})
 			})
-			_ = proposeSecond(client(f), bare)
-			if left := leftOn(f); left.open != min(tc.open, 1) || tc.open > 0 && !f.Pulls()[tc.open-1].Open {
-				t.Errorf("the late call left %+v; want open only number %d", f.Pulls(), tc.open)
+			waiting(t, proposeSecond(client(f), bare), tc.lateCallNames)
+			if left := leftOn(f); left.open != min(tc.openNumber, 1) || tc.openNumber > 0 && !f.Pulls()[tc.openNumber-1].Open {
+				t.Errorf("the late call left %+v; want open only the one numbered %d, none for 0", f.Pulls(), tc.openNumber)
 			}
 			f.ReportCheck(requiredCheck, "success")
 			if err := tc.next(client(f), bare); err != nil || leftOn(f).open != 0 {
