@@ -143,19 +143,25 @@ func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
 		return string(raw)
 	}
 	open := `{"head":"generated","base":"main","title":"Generated"}`
-	move := func(before string) string {
+	moveTo := func(after, before string) string {
 		return post("/graphql", `{"query":"mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }","variables":{"input":{"repositoryId":"R_landingtest",`+
-			`"refUpdates":[{"name":"refs/heads/generated","beforeOid":"`+before+`","afterOid":"`+read+`","force":true}]}}}`)
+			`"refUpdates":[{"name":"refs/heads/generated","beforeOid":"`+before+`","afterOid":"`+after+`","force":true}]}}}`)
 	}
+	move := func(before string) string { return moveTo(read, before) }
 
 	post("/repos/"+repo+"/pulls", open)
 	secondPull, stale, current, again := post("/repos/"+repo+"/pulls", open), move(read), move(f.Head()), move(f.Head())
+	noCommit := strings.Repeat("0", 40)
+	staleDelete, standing, deleted := moveTo(noCommit, f.Head()), len(f.Branches()), moveTo(noCommit, read)
 
 	if !strings.Contains(secondPull, "already exists") || len(f.Pulls()) != 1 {
 		t.Errorf("a second pull request from one branch answered %s with %d open; want GitHub's refusal and one", secondPull, len(f.Pulls()))
 	}
 	if !strings.Contains(stale, "Something went wrong while executing your query") || strings.Contains(current, `"errors"`) || !strings.Contains(again, `"errors"`) {
 		t.Errorf("moving from where the branch does not stand, from where it does, and from there again answered\n%s%s%swant only the second to move it", stale, current, again)
+	}
+	if !strings.Contains(staleDelete, `"errors"`) || standing != 1 || strings.Contains(deleted, `"errors"`) || len(f.Branches()) != 0 || f.Pulls()[0].Open {
+		t.Errorf("moving to no commit from where the branch does not stand and from where it does answered\n%s%swant only the second to delete it and close its pull request", staleDelete, deleted)
 	}
 }
 

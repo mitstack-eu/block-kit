@@ -97,9 +97,12 @@ func (o overlapping) leftByOneAlone(t *testing.T) ending {
 	return leftOn(f)
 }
 
-// allows one pull request more than an undisturbed instance leaves, which is closed or, where GitHub opens a second one, merges with no change in it.
+// allows the branch gone and one pull request more than an undisturbed instance leaves, which is closed or, where GitHub opens a second one, merges with no change in it.
 func (o overlapping) allows(got, undisturbed ending) bool {
 	extra, closed := got.merged-undisturbed.merged, got.closed
+	if got.branches == "[]" {
+		got.branches = undisturbed.branches
+	}
 	got.merged, got.closed = undisturbed.merged, 0
 	return got == undisturbed && extra+closed <= 1 && (extra == 0 || extra == 1 && o.secondOpens)
 }
@@ -179,10 +182,11 @@ func TestOverlap_TwoInstancesGivenOneOrderAtOnceEndAsOneDoes(t *testing.T) {
 	})
 }
 
-// beforeEach runs then ahead of every write whose path ends in write.
-func beforeEach(f *landingtest.Fake, write string, then func()) {
+// beforeNext runs then ahead of the next write whose path ends in write.
+func beforeNext(f *landingtest.Fake, write string, then func()) {
 	f.BeforeWrite(func(_, path string) error {
 		if strings.HasSuffix(path, write) {
+			f.BeforeWrite(nil)
 			then()
 		}
 		return nil
@@ -195,56 +199,40 @@ func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t 
 		return err
 	}
 	for _, tc := range []struct {
-		name, write  string
-		order        func(c *ghapi.Client, rec landing.Record) error
-		meanwhile    func(f *landingtest.Fake)
-		branches     []string
-		open, closed int
+		name, write string
+		order       func(c *ghapi.Client, rec landing.Record) error
+		meanwhile   func(f *landingtest.Fake)
+		branches    []string
+		open        int
 	}{
 		{"a proposal whose branch an unsubscribe deletes", "/pulls", proposeSecond, func(f *landingtest.Fake) {
 			if err := unsubscribe(client(f), landing.Record{Repository: repo}); err != nil {
 				t.Errorf("setup: the unsubscribe that overtakes the proposal = %v", err)
 			}
-		}, nil, 0, 0},
+		}, nil, 0},
 		{"a proposal another instance opens first while main requires a check", "/pulls", proposeSecond, func(f *landingtest.Fake) {
 			f.RequireCheck(requiredCheck)
 			_ = propose(f, "COMMIT=2\n")
-		}, []string{standingProposal}, 1, 0},
+		}, []string{standingProposal}, 1},
 		{"a proposal whose branch moves before it merges", "/merge", proposeSecond, func(f *landingtest.Fake) { f.Branch(standingProposal) },
-			[]string{standingProposal}, 1, 0},
+			[]string{standingProposal}, 1},
 		{"a removal whose main moves, beside a repository that cannot be read", "/pulls", removeBesideUnread, func(f *landingtest.Fake) {
 			f.CoverSelectedRepositories()
 			f.Edit("Dockerfile", dockerfile)
-		}, nil, 0, 1},
+		}, []string{"mitstack/" + subscription + "/remove"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := landed(t)
-			beforeEach(f, tc.write, func() {
-				f.BeforeWrite(nil)
-				tc.meanwhile(f)
-			})
+			beforeNext(f, tc.write, func() { tc.meanwhile(f) })
 
 			if w := waiting(t, tc.order(client(f), rec)); !w.Redrive {
 				t.Errorf("the overtaken call answered %#v; want a wait that is sent again", w)
 			}
-			if got, want := leftOn(f), (ending{main: fmt.Sprintf("%q", threeFiles), branches: fmt.Sprintf("%q", tc.branches), open: tc.open, closed: tc.closed}); got != want {
+			if got, want := leftOn(f), (ending{main: fmt.Sprintf("%q", threeFiles), branches: fmt.Sprintf("%q", tc.branches), open: tc.open}); got != want {
 				t.Errorf("the overtaken call left %+v; want %+v", got, want)
 			}
 		})
 	}
-}
-
-// onceOpened runs when a pull request has opened, before its instance reads the answer, and an error it returns cuts that instance off.
-type onceOpened func() error
-
-func (then onceOpened) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := http.DefaultTransport.RoundTrip(r)
-	if err == nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls") {
-		if cut := then(); cut != nil {
-			return nil, errors.Join(cut, resp.Body.Close())
-		}
-	}
-	return resp, err
 }
 
 func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallUsesIt(t *testing.T) {
@@ -255,30 +243,32 @@ func TestOverlap_APullRequestOpenedAfterItsOrderLandedIsClosedUnlessAnotherCallU
 	for _, tc := range []struct {
 		name string
 		then []order
-		cut  error
-		open int
-		next order
+		// refused keeps the late call from clearing what it opened, as its end would.
+		refused error
+		open    int
+		next    order
 	}{
 		{"nobody uses it", nil, nil, 0, newer},
 		{"a newer order takes it over", []order{newer}, nil, 2, newer},
 		{"a newer order opens its own after an unsubscribe", []order{unsubscribe, newer}, nil, 3, newer},
-		{"cut off, and the order comes again", nil, http.ErrHandlerTimeout, 2, proposeSecond},
-		{"cut off, and an unsubscribe comes", nil, http.ErrHandlerTimeout, 2, unsubscribe},
+		{"it stays, and the order comes again", nil, http.ErrHandlerTimeout, 2, proposeSecond},
+		{"it stays, and an unsubscribe comes", nil, http.ErrHandlerTimeout, 2, unsubscribe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, bare := landingtest.New(t, repo), landing.Record{Repository: repo}
 			f.Seed(threeFiles)
-			beforeEach(f, "/pulls", func() {
-				f.BeforeWrite(nil)
+			beforeNext(f, "/pulls", func() {
 				_ = proposeSecond(client(f), bare)
 				f.RequireCheck(requiredCheck)
+				f.BeforeWrite(func(_, _ string) error {
+					f.BeforeWrite(nil)
+					for _, order := range tc.then {
+						_ = order(client(f), bare)
+					}
+					return tc.refused
+				})
 			})
-			_ = proposeSecond(instanceOf(t, f, onceOpened(func() error {
-				for _, order := range tc.then {
-					_ = order(client(f), bare)
-				}
-				return tc.cut
-			})), bare)
+			_ = proposeSecond(client(f), bare)
 			if left := leftOn(f); left.open != min(tc.open, 1) || tc.open > 0 && !f.Pulls()[tc.open-1].Open {
 				t.Errorf("the late call left %+v; want open only number %d", f.Pulls(), tc.open)
 			}
