@@ -4716,17 +4716,19 @@ Require the queue through a ruleset to avoid all four.
 
 `Propose`, `Withdraw` and `Remove` each write through a branch of their own and
 one pull request from it. Two instances of your block can run the same one at the
-same moment. Each moves its branch with `ghapi.MoveBranch` and opens a pull request only while
-main stands where it read it. When the branch, main or the pull request changed
-under the call, it returns a `*handler.Waiting` that asks mitstack to send the
-call again. Return that error as it is, and the next call reads what stands and
-finishes the work.
+same moment. Each moves its branch with `ghapi.MoveBranch`, which refuses when
+another call has moved the branch in between. Each checks that main still stands
+where it read it before it opens a pull request. When the branch, main or the
+pull request changed under the call, it returns a `*handler.Waiting` that asks
+mitstack to send the call again. Return that error as it is, and the next call
+reads what stands and finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap another call brings the same change to main after
-this call last read main and before it opens its pull request. That pull request
-then holds no change. This call finds that main already holds the change. It
-deletes its branch, and GitHub closes the pull request with it.
+take over. In a rare overlap another instance, working on the same order, brings
+the change to main after this call's last check of main and before this call opens
+its pull request. That pull request then holds no change. This call finds that
+main already holds the change. It deletes its branch, and GitHub closes the pull
+request with it.
 
 The other call can also bring the change to main and delete the branch before
 this call writes it. This call's write then brings the branch back. It opens no
@@ -4736,25 +4738,31 @@ A late call is one that finds, once it has written its branch, that another call
 has moved main. It deletes that branch only once main holds the change. It also
 leaves a branch that another call has moved, since that call then uses it.
 
-The late call's pull request stays open in three cases:
+The late call's pull request stays open whenever the late call does not delete
+its branch:
 
-- The instance stops before it deletes the branch.
-- GitHub refuses the deletion or does not answer it. The late call's error then
-  names what failed.
-- Main no longer holds the change when the late call looks, because the app has
+- The call ends before that, because its instance stops or because GitHub's answer
+  to an earlier request gets lost.
+- GitHub does not show the late call what main holds. The late call reads main's
+  commit and its files first, and deletes nothing when one of those reads fails.
+- GitHub refuses the deletion or does not answer it.
+- Main does not hold the change when the late call looks, because the app has
   edited the same file or a newer order has landed. This pull request can hold a
   change.
 
-The next call that works on the same branch deals with the pull request that is
-still open. Once the other call has finished a removal, mitstack may send no
-further call for it, and then the pull request stays open.
+When a read or the deletion fails, the late call's error names what failed.
+
+The next call that works on the same branch takes over or closes the pull request
+that is still open. Once the other call has finished a removal, mitstack may send
+no further call for it, and then the pull request stays open.
 
 Two calls can delete the same branch. The second finds it gone and goes on,
 because GitHub says that the branch does not exist. When GitHub answers that it
 does not find the repository, the call returns that as an error.
 
 A block that does not call `Propose` when main already holds its files would
-leave that pull request open. Such a block asks GitHub first, with one read:
+leave a late call's pull request open. Such a block asks GitHub first, with one
+read:
 
 ```go
 func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error)
@@ -5211,10 +5219,10 @@ overlap: a second open pull request from one branch, a ref that already exists,
 and an `updateRefs` whose `beforeOid`, the `From` of a `BranchMove`, the branch
 has left. So a block's test can run two instances against one fake at once.
 GitHub does not document whether it also refuses the second of two pull requests
-opened at the same moment, so `AcceptSecondPulls()` makes the fake open both. The
-same holds for a branch created twice at the same moment. `AcceptSecondRefs()`
-makes the fake answer both creates as a success, and the second one moves the
-branch.
+opened at the same moment, so the fake's method `AcceptSecondPulls()` makes it
+open both. The same holds for a branch created twice at the same moment. Its
+method `AcceptSecondRefs()` makes it answer both creates as a success, and the
+second one moves the branch.
 
 Like GitHub, the fake answers 404 to the deletion of a branch that is already
 gone, with the message `Reference does not exist`. For a repository that is gone,
