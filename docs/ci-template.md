@@ -56,9 +56,13 @@ same verdict the merged commit gets.
    comes from this template, called by your repository, in a run at the same
    commit. A re-run of the same run is one. Any other image is replaced with
    this run's own on GitHub's registry. A tag in ECR cannot be replaced, so
-   there the push job fails and pushes nothing. When you build a commit you
-   name in `ref`, the signature carries the commit your workflow ran at
-   instead, so a later run that builds the same `ref` may not reuse the image.
+   there the push job fails and pushes nothing. When you name another
+   repository in `repository` or another commit in `ref`, the signature still
+   carries your own repository and the commit your workflow ran at, so it does
+   not show which commit the image was built from. On GitHub's registry such a
+   run therefore reuses no image and pushes its own. On ECR it reuses one when
+   your workflow ran at the same commit, even if that image was built from
+   another one.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
    image, with the signing tool cosign in its keyless mode, which ties the
    signature to the run's identity instead of a stored key, then verifies it.
