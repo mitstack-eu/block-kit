@@ -49,8 +49,11 @@ func DrilledUnits(output string) map[string]string {
 	return drilled
 }
 
-// HandlerImportFiles returns the sorted, slash-separated paths under dir of non-test files a default build compiles that import HandlerPackage, and fails the scan on any file it cannot judge.
-func HandlerImportFiles(dir string) ([]string, error) {
+// HandlerImportFiles is ImportFiles for HandlerPackage.
+func HandlerImportFiles(dir string) ([]string, error) { return ImportFiles(dir, HandlerPackage) }
+
+// ImportFiles returns the sorted, slash-separated paths under dir of non-test files a default build compiles that import importPath, and fails the scan on any file it cannot judge.
+func ImportFiles(dir, importPath string) ([]string, error) {
 	fset := token.NewFileSet()
 	var found []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -80,7 +83,7 @@ func HandlerImportFiles(dir string) ([]string, error) {
 		}
 		for _, spec := range f.Imports {
 			p, err := strconv.Unquote(spec.Path.Value)
-			if err == nil && p == HandlerPackage {
+			if err == nil && p == importPath {
 				rel, err := filepath.Rel(dir, path)
 				if err != nil {
 					return fmt.Errorf("%s: %w", path, err)

@@ -96,7 +96,11 @@ func routes(h *handler.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hook", h.Serve)
 	mux.HandleFunc("/logs", h.Serve)
-	// The kit's module requires none nested in it, so this answers as helpers/healthz does without importing it.
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+	mux.HandleFunc("/healthz", healthy)
+	// A hosting platform may probe the root before it routes traffic to the operator.
+	mux.HandleFunc("GET /{$}", healthy)
 	return mux
 }
+
+// healthy answers as helpers/healthz does without importing it, since the kit's module requires none nested in it.
+func healthy(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }
