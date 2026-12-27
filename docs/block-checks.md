@@ -235,12 +235,12 @@ one of them opens.
 
 A Go block's build, tests, scans, image push and signature come from the Go
 template, `ci-go.yml`, which [ci-template.md](ci-template.md) describes. The
-`go` job calls it at the release your `uses:` line names. Two of the
-template's jobs, `push` and `sign`, ask for `packages: write`, so they can
-push an image and its signature to ghcr.io, GitHub's container registry. A
-block pushes to Amazon's registry instead and never uses that grant. GitHub
-still counts the permissions of a job the run skips, so the caller grants
-`packages: write` all the same.
+`go` job calls it at the release your `uses:` line names. The `publish` job and
+two of the template's jobs, `push` and `sign`, ask for `packages: write`, so
+they can push an image, its signature and its record to ghcr.io, GitHub's
+container registry. A block that goes to Amazon's registry instead never uses
+that grant. GitHub still counts the permissions of a job the run skips, so the
+caller grants `packages: write` all the same.
 
 The template's `build` and `image` jobs log in to ghcr.io before your code
 runs, and out after it, with the job's own token and `packages: read`, so
@@ -288,8 +288,11 @@ them fails, and nothing is published then. A branch rule that names
 no change when you change the number.
 
 `ecr-repository` names the repository in Amazon Elastic Container Registry
-(ECR), AWS's image registry, that receives the image, and `kit-ref` the
-block-kit tag the workflow builds blockverify and `blockprov` from. The scans
+(ECR), AWS's image registry, that receives the image. To release to GitHub's
+own registry, name `ghcr-repository` in its place, as
+[Releasing to GitHub's registry](#releasing-to-githubs-registry) explains. A Go
+block then needs no AWS role.
+`kit-ref` names the block-kit tag the workflow builds blockverify and `blockprov` from. The scans
 and image gates come from the release your `uses:` line names, so name the
 same release in `uses:` and in `kit-ref`.
 
@@ -304,7 +307,8 @@ kit's repository stops anyone moving or deleting one. It fails a call to
 block-kit at a branch or at a tag such as `v1.2.3-rc1`, and a call to any other
 repository at anything but a full commit SHA.
 
-A mitstack maintainer creates that ECR repository and a publish role in the platform
+For a block that goes to ECR, a mitstack maintainer creates the ECR repository
+and a publish role in the platform
 repository, mitstack-eu/mitstack, in `deploy/tofu/operators.tf` and
 `deploy/tofu/block_publish.tf`. The maintainer then sets the
 `AWS_BLOCK_PUBLISH_ROLE_ARN` variable on your repository to the role's ARN,
@@ -374,8 +378,8 @@ nowhere else.
       credential-runs-on: '["ubuntu-latest"]'
 ```
 
-`ecr-repository` is optional, and the `publish` job runs only when you name
-one. Leave it out when mitstack holds no ECR repository for your block, as for
+Both `ecr-repository` and `ghcr-repository` are optional, and the `publish` job
+runs only when you name one of them. Leave both out to publish no image, as for
 a block repository the mitstack console or MCP server created in your own
 GitHub organisation. The workflow then runs every check below, and the
 attestation [`post-attestation`](#asking-the-platform-from-the-shared-workflow)
@@ -384,10 +388,10 @@ turns on, and publishes nothing. On a push to your default branch its
 summary:
 
 ```text
-No image registry was named in the ecr-repository input, so nothing was published.
+No image registry was named in the ghcr-repository or ecr-repository input, so nothing was published.
 ```
 
-A block named in `ecr-repository` can go to a second registry as well, as
+A block you release to either registry can go to a second one as well, as
 [Publishing to a Harbor registry too](#publishing-to-a-harbor-registry-too)
 explains.
 
@@ -416,7 +420,7 @@ push to your default branch, a Go block's image is pushed by the template's
 `push` job, tagged with the commit, once every gate and every block-only check
 passed, and the template's `sign` job signs it right after. That happens on
 every such push that passes, so each one leaves an image tagged with its
-commit in the ECR repository you name. The `publish` job gives that image the
+commit in the registry you name. The `publish` job gives that image the
 version tag once its signature verifies as the template's. An OpenTofu-only
 block's `opentofu-conformance` job builds the image, judges it with the
 template's image gates and hands it to `publish` with `manifest.yaml` and its
@@ -471,7 +475,7 @@ The job pushes the tag with `contents: write`, starts the publisher with
 `actions: write` and signs the record with `id-token: write`. A called
 workflow gets no more than its caller grants, so the job of yours that calls
 `publish-block.yml`, `block` in the examples, grants all four lines, these
-three and the `packages: write` the template's jobs ask for.
+three and the `packages: write` that `publish` and the template's jobs ask for.
 
 Two more jobs run on every event your CI calls the workflow for, and
 `publish` waits for both. The `secrets` job passes exactly where every scan of
@@ -545,13 +549,78 @@ each push to `main` that workflow does three things with the token:
 3. It posts the report to `POST https://api.mitstack.dev/v1/blocks/{id}/attestations`,
    and the platform signs a passing report as the block's attestation.
 
+### Releasing to GitHub's registry
+
+A block can release to ghcr.io, the registry GitHub gives every repository.
+Name the package in `ghcr-repository`, as your GitHub organisation or user, a
+slash, and the image's name, all in lower case and with no `ghcr.io/` before
+it:
+
+```yaml
+    with:
+      block-id: billing-db
+      ghcr-repository: shop/billing-db
+```
+
+No key is stored. The run logs in with the token GitHub gives each job, which
+ends with the job and can write only packages of your repository's own
+organisation or user. The first release creates the package. The version, the
+commit tag, the signature and the provenance record, called the build record
+below, all go to that one package, under the same tags as in ECR.
+
+A Go block needs no AWS role for this. An OpenTofu-only block still needs the
+role in `AWS_BLOCK_VERIFY_ROLE_ARN`, since its `base-image` job reads the
+operator image its `Dockerfile` names from ECR.
+[Checks for an OpenTofu-only block](#checks-for-an-opentofu-only-block)
+describes that role. No block that names `ghcr-repository` needs the role in
+`AWS_BLOCK_PUBLISH_ROLE_ARN`.
+
+A block that has released to ECR raises `spec.version` in the pull request
+that moves it. The package on GitHub does not hold the old version, and its
+release tag names an earlier commit, so a push to `main` that keeps the version
+fails.
+
+| What went wrong | What the run does, and what to do |
+|---|---|
+| The call names both `ghcr-repository` and `ecr-repository` | It fails before anything is pushed. Name one of them |
+| The package belongs to another organisation or user, or is not written as `<owner>/<name>` | It fails before anything is pushed. Correct the input |
+| Anyone can read the package while your repository is not public | It fails and cuts no release tag. GitHub never makes a public package private again, so delete the package or choose a new name. Treat any image already pushed there as published |
+| The package already holds this version with another image | It fails and leaves the version as it is. Raise `spec.version` |
+| An earlier version has the very same image, so its build record is already there | It fails and keeps the earlier record. The new version's tag may already be in the package, and it has no record of its own. Release a new version whose image differs |
+
+GitHub makes a package private when a private repository's workflow publishes
+it first. The run checks the package before it pushes your image and again
+after. A public repository's package may be public, so a run there makes no
+such check.
+
+ECR refuses to move a version to another image, and GitHub's registry does not.
+So the run reads the version in the package right before it writes it, and two
+runs that release the same version take turns. When a third run with that
+version starts, GitHub cancels the one that waits, and the newest run releases
+the version if the first did not. A run that releases another version never
+waits for them.
+
+Your own repository's workflow can read the package from the start. A workflow
+of another repository, such as the one that deploys your block, is refused
+until you admit that repository. GitHub offers no way to do this from a
+workflow, so do it by hand, once for each package, after its first release:
+
+1. Open the package on GitHub and choose "Package settings".
+2. Under "Manage Actions access", choose "Add Repository" and pick the
+   repository whose workflow reads the package.
+3. Leave its role at "Read".
+
+That workflow then reads the package with its own job token and
+`packages: read`.
+
 ### Publishing to a Harbor registry too
 
-A block named in `ecr-repository` can also publish each version to a Harbor
-registry, beside ECR. Name that registry in three inputs, which you pass
-together. A run given only some of them fails before it publishes a version,
-and so does one that names them without `ecr-repository`. A call that names
-none of them publishes to ECR alone.
+A block you release to ECR or to GitHub's registry can also publish each
+version to a Harbor registry. The rest of this section calls the first of the
+two the release registry. Name the Harbor registry in three inputs, which you
+pass together. A run given only some of them fails before it publishes a
+version, and so does one that names them and no release registry. A call that
+names none of them publishes to the release registry alone.
 
 Before your first run, whoever runs the Harbor registry must admit your
 repository to it and tell you the Harbor project it may push to. Until then
@@ -567,7 +636,7 @@ hold two of the values below, and the same person can read them for you.
 
 ```yaml
     with:
-      ecr-repository: billing-db
+      ghcr-repository: shop/billing-db
       harbor-registry: registry.example.com
       harbor-repository: shop/billing-db
       harbor-login-address: https://openbao.example.com
@@ -577,10 +646,10 @@ No registry key is stored in GitHub. The `publish` job logs in with the run's
 own identity and logs out when it ends, also after a failure or a cancelled
 run, as [Logging a run in to a registry](registry-login.md) explains. Your call
 grants nothing more than before, since `publish` already needs
-`id-token: write` to reach ECR.
+`id-token: write` to sign the build record.
 
 Both registries hold a version under one digest, the hash that names an image's
-exact content. The job copies the image ECR holds to the tag `v<version>` in
+exact content. The job copies the released image to the tag `v<version>` in
 Harbor, reads back the digest Harbor reports, and fails when the two differ.
 The signed build record, the release tag and the post to the platform all come
 after that check. A version you released before you named the Harbor registry
@@ -589,24 +658,24 @@ is copied too, when a push to `main` still carries that version.
 Two OpenBao words recur below. A role is the named set of rules that admits
 your repository, and its name ends in the repository's numeric id. A lease is
 the time a login lives before OpenBao ends it. Whoever runs the registry sets
-its length. The lease starts before the push to ECR, so it must last through
-that push and the copy together.
+its length. The lease starts before the release registry gets the version, so it
+must last through that step and the copy together.
 
 | What went wrong | What the run leaves, and what to do |
 |---|---|
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
-| The version did not reach ECR | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
-| The copy to Harbor failed, took over ten minutes or was cancelled | ECR holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version in ECR and copy it |
+| The version did not reach the release registry | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
+| The copy to Harbor failed, took over ten minutes or was cancelled | The release registry holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version there and copy it |
 | Only the logout failed | The release is complete, and the login lives until its lease ends |
-| The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and skips the push to ECR, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |
+| The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and finds the version released, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |
 | `harbor-repository` names a project your repository may not push to | The copy fails as above, and a rerun repeats the same input. Correct the input on `main`. The push that brings the correction to `main` also copies the version `manifest.yaml` carries, if you had already released it. For a version with no build record yet, release a new version |
 | Harbor's tag already names another digest | The tag is not moved. Release a new version |
 
 A rerun of the failed jobs reads files the first run handed to the `publish`
 job, which GitHub keeps for one day. After that day a rerun fails. The next push
-to `main` that carries the same version then does the work, if ECR does not hold
-that version yet or you had already released it. A version ECR holds without a
-build record needs a new version instead.
+to `main` that carries the same version then does the work, if the release
+registry does not hold that version yet or you had already released it. A
+version it holds without a build record needs a new version instead.
 
 ### Running chosen Go tests on a branch of your block
 
@@ -841,7 +910,9 @@ jobs:
 ```
 
 The workflow assumes two AWS roles, which two variables on your block's GitHub
-repository name by their ARN, Amazon's identifier for a role. The platform
+repository name by their ARN, Amazon's identifier for a role. A block that
+names `ghcr-repository` in place of `ecr-repository` needs only the first,
+`AWS_BLOCK_VERIFY_ROLE_ARN`, on its pushes to `main` too. The platform
 repository, mitstack-eu/mitstack, creates both roles in
 `deploy/tofu/block_publish.tf` for each block that file lists in
 `block_base_images`. A mitstack maintainer adds your block there and sets the
@@ -1109,8 +1180,8 @@ against the signing keys GitHub serves today, which may no longer hold that
 run's key. To post that record, re-run the run that built the image, as
 above.
 
-The post is a step of the `publish` job, so a caller that names no
-`ecr-repository` publishes nothing and posts nothing.
+The post is a step of the `publish` job, so a caller that names no registry
+publishes nothing and posts nothing.
 
 `runPost` in `verify/blockprov/post.go` sends the record and reads the answer,
 and `runPull` in `verify/blockprov/pull.go` reads the record back. The step is

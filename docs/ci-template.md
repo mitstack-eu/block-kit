@@ -51,7 +51,18 @@ same verdict the merged commit gets.
    tagged with the commit id it was built from. It first compares every stored
    image with its reported digest, and pushes none of them when one differs, has
    no digest or is missing. It never pushes on a pull request, or on the run
-   GitHub's merge queue makes to test a pull request before merging it.
+   GitHub's merge queue makes to test a pull request before merging it. A run
+   that finds another image under that tag reuses it only when its signature
+   comes from this template, called by your repository, in a run at the same
+   commit. A re-run of the same run is one. Any other image is replaced with
+   this run's own on GitHub's registry. A tag in ECR cannot be replaced, so
+   there the push job fails and pushes nothing. When you name another
+   repository in `repository` or another commit in `ref`, the signature still
+   carries your own repository and the commit your workflow ran at, so it does
+   not show which commit the image was built from. On GitHub's registry such a
+   run therefore reuses no image and pushes its own. On ECR it reuses one when
+   your workflow ran at the same commit, even if that image was built from
+   another one.
 7. The sign job signs each pushed digest, the sha256 that names exactly one
    image, with the signing tool cosign in its keyless mode, which ties the
    signature to the run's identity instead of a stored key, then verifies it.
@@ -206,7 +217,9 @@ The template hands five outputs to the job that called it.
 
 The kit's own `ci.yml` calls the template this way and tags the pushed digest
 with the release version. A block's `publish-block.yml` calls it the same
-way, at its own release, with an `ecr` login. Its publish job gives the
+way, at its own release, with a `github-packages` or an `ecr` login, whichever
+registry the block's caller names. For a caller that names no registry it asks
+for no push, so the template only builds and checks. Its publish job gives the
 block's pushed digest the release version, once the signature verifies as
 this template's, and [block-checks.md](block-checks.md#where-ci-runs-it) says
 what a block's caller grants.

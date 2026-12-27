@@ -392,7 +392,7 @@ var (
 
 func TestWorkflow_WriteStepsGateOnTheProbe(t *testing.T) {
 	steps := publishSteps(t)
-	mode := map[string]string{recordSteps[0]: " && !inputs.opentofu-only", opentofuRecordSteps[0]: " && inputs.opentofu-only", imageSteps[0]: " && !inputs.opentofu-only", opentofuImageSteps[0]: " && inputs.opentofu-only"}
+	mode := map[string]string{recordSteps[0]: " && !inputs.opentofu-only", opentofuRecordSteps[0]: " && inputs.opentofu-only", imageSteps[0]: " && !inputs.opentofu-only", opentofuImageSteps[0]: " && inputs.opentofu-only", "Fetch ECR password": " && inputs.ghcr-repository == ''"}
 	for _, tc := range []struct {
 		names  []string
 		wantIf string
@@ -476,8 +476,15 @@ func runProbe(t *testing.T, version, imageMode, recordMode, shaMode string) prob
 			t.Fatal(err)
 		}
 	}
+	kit, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kit, filepath.Join(tmp, "block-kit-template")); err != nil {
+		t.Fatal(err)
+	}
 
-	res := runBash(t, filepath.Join(tmp, "probe.sh"), work, append(publishEnv("mitstack-postgres-db"),
+	res := runBash(t, filepath.Join(tmp, "probe.sh"), work, append(publishEnv("mitstack-postgres-db"), "RUNNER_TEMP="+tmp,
 		"PATH="+stub+":"+os.Getenv("PATH"), "GITHUB_OUTPUT="+output, "GITHUB_ENV="+env,
 		"AWS_IMAGE_MODE="+imageMode, "AWS_RECORD_MODE="+recordMode, "AWS_SHA_MODE="+shaMode, "GITHUB_SHA="+testSha,
 		"AWS_DIGEST="+testDigest, "AWS_RECORD_DIGEST="+testRecordDigest, "AWS_ARGV_FILE="+argv)...)
@@ -558,14 +565,14 @@ func TestWorkflow_TheProbeAsksAWSForTheRepositorysTag(t *testing.T) {
 	}
 }
 
-// stepRuns evaluates an if: for a Go block, and fails the test on any form it does not know, so a new gate cannot pass unexamined.
+// stepRuns evaluates an if: for a Go block of a caller naming ecr-repository, and fails the test on any form it does not know, so a new gate cannot pass unexamined.
 func stepRuns(t *testing.T, s step, outputs map[string]string) bool {
 	t.Helper()
 	switch expr := ifOf(s["if"]); expr {
 	case "", "always()":
 		return true
 	default:
-		m := regexp.MustCompile(`^steps\.existing\.outputs\.(\w+) == '([^']*)'( && !?inputs\.opentofu-only)?$`).FindStringSubmatch(expr)
+		m := regexp.MustCompile(`^steps\.existing\.outputs\.(\w+) == '([^']*)'( && !?inputs\.opentofu-only)?(?: && inputs\.ghcr-repository == '')?$`).FindStringSubmatch(expr)
 		if m == nil {
 			t.Fatalf("step if: %q is not a form this evaluator knows", expr)
 		}
@@ -615,9 +622,9 @@ func TestWorkflow_TheProbeAnswerDecidesWhichWriteStepsRun(t *testing.T) {
 	}
 }
 
-// publishEnv is the publish job's env as a caller naming repository sets it, since a run line reads a caller's input only from there.
+// publishEnv is the publish job's env as a caller naming repository in ecr-repository sets it, since a run line reads a caller's input only from there.
 func publishEnv(repository string) []string {
-	return []string{"BLOCK_ID=postgres-db", "ECR_REGION=eu-central-1", "ECR_REPOSITORY=" + repository}
+	return []string{"BLOCK_ID=postgres-db", "ECR_REGION=eu-central-1", "REPOSITORY=" + repository, "REGISTRY_USERNAME=AWS"}
 }
 
 func renderStep(t *testing.T, name string) string {
@@ -665,7 +672,7 @@ func TestWorkflow_ARerunBuildsAndPushesTheRecordForThePublishedDigest(t *testing
 	}
 	env := res.env
 	for k, v := range map[string]string{
-		"REGISTRY": "123456789012.dkr.ecr.eu-central-1.amazonaws.com", "KIT_VERSION": "v0.9.0", "ECR_PASSWORD": "stub-password",
+		"REGISTRY": "123456789012.dkr.ecr.eu-central-1.amazonaws.com", "KIT_VERSION": "v0.9.0", "REGISTRY_PASSWORD": "stub-password",
 		"GITHUB_SHA": strings.Repeat("f", 40), "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "stub-token",
 	} {
 		env[k] = v
@@ -681,10 +688,30 @@ func TestWorkflow_ARerunBuildsAndPushesTheRecordForThePublishedDigest(t *testing
 		{build, "--image-digest " + testDigest},
 		{build, "--image-ref " + env["REGISTRY"] + "/mitstack-postgres-db@" + testDigest},
 		{push, "--image-digest " + testDigest},
+		{push, "--registry " + env["REGISTRY"] + " --repo mitstack-postgres-db "},
+		{push, "--username AWS --password-env REGISTRY_PASSWORD"},
 	} {
 		if !strings.Contains(want.argv, want.flag) {
 			t.Errorf("blockprov argv = %q, want %q", want.argv, want.flag)
 		}
+	}
+}
+
+// A caller naming ghcr.io must never send the job's token to ECR, nor one naming ECR its password to ghcr.io, so each credential hangs on the input that names its registry.
+func TestWorkflow_TheRecordIsPushedWithTheCredentialOfTheRegistryTheCallerNames(t *testing.T) {
+	all := allFields(t)
+	push, fetch, post := stepPath(all, "publish", "blockprov push"), stepPath(all, "publish", "Fetch ECR password"), stepPath(all, "publish", postStep)
+	for _, tc := range []struct{ name, got, want string }{
+		{"the user is the run's actor on ghcr.io and ECR's fixed name otherwise", all["jobs.publish.env.REGISTRY_USERNAME"], "${{ inputs.ghcr-repository != '' && github.actor || 'AWS' }}"},
+		{"the push takes the job's token on ghcr.io and the fetched password otherwise", all[push+".env.REGISTRY_PASSWORD"], "${{ inputs.ghcr-repository != '' && github.token || steps.ecr_password.outputs.password }}"},
+		{"the read before the post takes the job's token on ghcr.io and fetches a password otherwise", all[post+".env.REGISTRY_PASSWORD"], jobTokenOnGHCR},
+		{"no ECR password is fetched for a caller naming ghcr.io", all[fetch+".if"], "steps.existing.outputs.record == 'false' && inputs.ghcr-repository == ''"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("publish-block.yml: got %q, want %q", tc.got, tc.want)
+			}
+		})
 	}
 }
 
@@ -724,12 +751,12 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Stop where the base image job did not succeed", "Fetch the base images", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify",
 			"Run the template's image gates on the block image", "Keep the image gates' findings and SBOM", "Collect what the release signs", "Hand the release to the publish job",
 		}},
-		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page"}},
+		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page", "Read the version the release waits its turn by"}},
 		{"delivery", "<absent>", []string{"actions/checkout", "Checkout block-kit", "actions/setup-go", "Judge the commit order and the board keys"}},
 		{"publish", "write", []string{
-			"Refuse a Harbor registry named by only some of its inputs", "Configure AWS credentials", "Checkout block-kit", "actions/setup-go", "Build blockprov", "Check out the template at this release", "Move the kit out of the working directory", "Move the template out of the working directory", "Log in to ECR",
-			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Log in to Harbor for this run alone", "Tag the template's image with the release version", "Push the image", completesOnlyTheHandedImage,
-			"Copy the image to Harbor under the digest ECR holds", "Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
+			"Refuse a Harbor registry named by only some of its inputs", "Configure AWS credentials", "Checkout block-kit", "actions/setup-go", "Build blockprov", "Check out the template at this release", "Move the kit out of the working directory", "Move the template out of the working directory", "Log in to ECR", "Log in to GitHub's registry",
+			"Fetch what the release signs", "Probe the version tag and its provenance record", "Refuse a version tagged at another commit", "Log in to Harbor for this run alone", "Tag the template's image with the release version", "Refuse a package an anonymous reader can list", "Push the image", "Refuse an image an anonymous reader can read", completesOnlyTheHandedImage,
+			"Copy the image to Harbor under the digest the release holds", "Determine the kit version pinned in go.mod", "Determine the kit version the operator image was built with",
 			"blockprov build", "Fetch ECR password", "blockprov push", "Tag the release at the commit it built", "Start the block's publisher at the release tag", postStep, "End the run's Harbor login",
 		}},
 	} {
@@ -1086,8 +1113,8 @@ const completesOnlyTheHandedImage = "Refuse to complete the record of an image t
 func TestWorkflow_ARecordIsCompletedOnlyForTheImageThisRunWasHanded(t *testing.T) {
 	steps := publishSteps(t)
 	i := indexOf(steps, completesOnlyTheHandedImage)
-	if i < 0 || i > indexOf(steps, "blockprov build") || ifOf(steps[i]["if"]) != "steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'" {
-		t.Fatalf("publish steps = %q, want %q before blockprov build, run only where a published image has no record", labels(steps), completesOnlyTheHandedImage)
+	if i < 0 || i > indexOf(steps, "blockprov build") || ifOf(steps[i]["if"]) != "steps.existing.outputs.published == 'true' && (steps.existing.outputs.record == 'false' || (steps.existing.outputs.built == 'true' && !inputs.opentofu-only))" {
+		t.Fatalf("publish steps = %q, want %q before blockprov build, run only where a published image has no record or a Go block's commit tag names it", labels(steps), completesOnlyTheHandedImage)
 	}
 	if env := steps[i]; env["env.OPENTOFU_ONLY"] != "${{ inputs.opentofu-only }}" || env["env.DIGESTS"] != "${{ needs.go.outputs.digests }}" {
 		t.Errorf("the step reads OPENTOFU_ONLY %q and DIGESTS %q, want the block's kind and the digests the Go template pushed", env["env.OPENTOFU_ONLY"], env["env.DIGESTS"])
@@ -1168,7 +1195,7 @@ func TestWorkflow_APublishingPushHandsTheReleaseToThePublishJob(t *testing.T) {
 	const files = ` "$RUNNER_TEMP/block-release" "$PUBLISHER_WORKFLOW" manifest.yaml `
 	cases := []struct{ name, got, want string }{
 		{"a push to the default branch of a caller naming a registry is the one event that publishes", all["env.PUBLISHES"],
-			"${{ inputs.ecr-repository != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"},
+			"${{ !(inputs.ecr-repository == '' && inputs.ghcr-repository == '') && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"},
 		{"a Go block hands over its go.mod, which names the kit version, and blockverify's report, and no image", all[stepPath(all, "conformance", "Collect what the release signs")+".run"], collect + `""` + files + "go.mod blockverify-report.json"},
 		{"an OpenTofu block hands over block-verify's output and the image it built", all[stepPath(all, "opentofu-conformance", "Collect what the release signs")+".run"], collect + `"block:${GITHUB_SHA}"` + files + `"$RUNNER_TEMP/block-verify.txt"`},
 	}
@@ -1193,6 +1220,7 @@ func TestWorkflow_APublishingPushHandsTheReleaseToThePublishJob(t *testing.T) {
 const (
 	postStep       = "Post the record to the platform the caller names"
 	runAsBlockprov = "BLOCKPROV_TEST_RUNS_AS_THE_TOOL"
+	jobTokenOnGHCR = "${{ inputs.ghcr-repository != '' && github.token || '' }}"
 )
 
 // TestMain lets a step body under test call this package's own Run as its blockprov, through a shim that starts the test binary again.
@@ -1224,7 +1252,7 @@ func runPostStep(t *testing.T, platform, built string, env ...string) postRun {
 	writeExecutable(t, filepath.Join(tmp, "step.sh"), renderStep(t, postStep))
 	summary := filepath.Join(tmp, "summary.md")
 	vars := append(publishEnv("mitstack-postgres-db"), "RUNNER_TEMP="+tmp, "PATH="+tmp+":"+os.Getenv("PATH"), "REGISTRY="+registry.URL, "IMAGE_DIGEST="+testDigest, "GITHUB_STEP_SUMMARY="+summary)
-	filled := map[string]string{"${{ inputs.record-api-url }}": platform, "${{ steps.existing.outputs.built }}": built}
+	filled := map[string]string{"${{ inputs.record-api-url }}": platform, "${{ steps.existing.outputs.built }}": built, jobTokenOnGHCR: ""}
 	for name, expr := range script(t, "publish", postStep).Env {
 		value, ok := filled[expr]
 		if !ok {
@@ -1329,6 +1357,19 @@ func TestWorkflow_ThePostCarriesTheRecordAndNoCredential(t *testing.T) {
 	}
 	if sent[0].body != sampleRecord {
 		t.Errorf("the post's body = %q, want the record alone, %q", sent[0].body, sampleRecord)
+	}
+}
+
+func TestWorkflow_ThePostReadsTheRecordFromGitHubsRegistryWithTheJobsToken(t *testing.T) {
+	platform, requests := fakePlatform(t, http.StatusCreated, nil, admission("stored"))
+
+	run := runPostStep(t, platform, "true", "REGISTRY_USERNAME=bot", "REGISTRY_PASSWORD=ghs_job")
+
+	if sent := requests(); run.exitCode != 0 || len(sent) != 1 || sent[0].body != sampleRecord {
+		t.Fatalf("exit %d with %d requests to the platform, want 0 and the record posted once; output:\n%s", run.exitCode, len(sent), run.combined)
+	}
+	if want := "Basic " + base64.StdEncoding.EncodeToString([]byte("bot:ghs_job")); run.registry.lastAuthHeader != want {
+		t.Errorf("the registry got Authorization %q, want %q", run.registry.lastAuthHeader, want)
 	}
 }
 

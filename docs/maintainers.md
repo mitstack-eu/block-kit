@@ -319,7 +319,7 @@ steps:
 1. It runs the release script's dry run, which hands the job the planned tag.
 2. It runs `scripts/tag-image.sh`, which verifies that the pushed digest
    carries the template's signature and only then tags it with the planned
-   version.
+   version. It fails when that version already names another digest.
 3. It pulls the image with no login, which fails while the package is
    private. GitHub makes a new package private, so an owner makes it public
    once in the package's settings, and the job then reruns.

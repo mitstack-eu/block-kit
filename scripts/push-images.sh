@@ -12,42 +12,25 @@
 #                   read once it is pushed; an anonymous read that fails for any reason other than the
 #                   registry's refusal fails the image too
 #
+#   GITHUB_REPOSITORY, GITHUB_SHA  the run's own, which the certificate on a reused image must name
+#
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
-#           identity> by an earlier run of the same commit, which is reused; {"<name>": "<ref>@<digest>"}
-#           is printed and written to GITHUB_OUTPUT as digests when that is set
+#           identity> by an earlier run of this repository at this commit, which is reused, with
+#           github-packages only where <tag> is GITHUB_SHA; with github-packages a tag naming any other digest
+#           is pushed over; {"<name>": "<ref>@<digest>"} is printed and written to GITHUB_OUTPUT as digests
+#           when that is set
 #   exit 1  a tarball differs from its reported digest, has none, or is missing for one, so no image is pushed
-#           at all; or a tag already names another digest the template did not sign, so it is refused and
-#           nothing is pushed for it; or a push, a read of the registry or the PRIVATE_IMAGES check failed
+#           at all; or with ecr a tag already names another digest no such run signed, so nothing is pushed for
+#           it; or a push, a read of the registry or the PRIVATE_IMAGES check failed
 #   exit 2  the login method is not one the template lists
 #
-# Why this exists. A tag never moves to new bytes, so what a caller pulled by tag stays what was scanned,
-# and no long-lived registry secret is ever stored. A re-run builds the same commit to other bytes, so it
-# reuses the digest the earlier run's gates passed and signed rather than fail.
+# Why this exists. An image reaches a registry only as the bytes that were scanned, and no long-lived registry
+# secret is ever stored. A re-run builds the same commit to other bytes, so it reuses the digest the earlier
+# run's gates passed and signed, and never an image somebody else put under the commit's tag.
 set -uo pipefail
 
 # shellcheck source=scripts/template-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/template-lib.sh"
-
-# refused_to_anonymous reads a package's tags (ls) before a push, or the pushed image (manifest), with no credential.
-refused_to_anonymous() {
-  local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'
-  # Only before the push can the package be missing.
-  [ "$verb" != ls ] || refusal+='|NAME_UNKNOWN|status code 404\b'
-  anon=$(mktemp -d) || return 1
-  if answer=$(DOCKER_CONFIG="$anon" "$crane" "$verb" "$ref" 2>&1 >/dev/null); then
-    rm -rf "$anon"
-    echo "FAIL: $ref reads as public to an anonymous reader, and private-images asks that it does not"
-    return 1
-  fi
-  rm -rf "$anon"
-  # A network error names the address it could not reach, and a package may be called app-404.
-  if grep -qE "$refusal" <<<"$answer"; then
-    echo "ok: $ref is refused to an anonymous reader"
-    return 0
-  fi
-  echo "FAIL: whether $ref reads as public cannot be read: $answer"
-  return 1
-}
 
 main() {
   [ "$#" -eq 5 ] || { echo "Usage: push-images.sh <images dir> <registry> <github-packages|ecr> <tag> <certificate identity>" >&2; exit 2; }
@@ -77,21 +60,26 @@ main() {
       echo "FAIL: $name: whether $ref exists cannot be read: $existing"
       status=1
       continue
-    elif [ -n "$existing" ]; then
-      if [ "$existing" != "$built" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing"; then
-        echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
-        built=$existing
-      elif [ "$existing" != "$built" ]; then
-        echo "FAIL: $ref already names $existing, not $built, and it carries no signature as $identity; moving it is refused"
-        status=1
-        continue
-      else
-        echo "ok: $ref already names $built"
-      fi
-    elif ! pushed=$("$crane" push "$tar" "$ref") || [ "${pushed##*@}" != "$built" ]; then
-      echo "FAIL: $name: pushing $ref failed or pushed another digest (${pushed:-nothing})"
+    fi
+    # Every caller of the template shares its identity, and cosign skips a flag whose value is empty.
+    if [ "$existing" = "$built" ]; then
+      echo "ok: $ref already names $built"
+    # The certificate names the commit the workflow ran at, which proves nothing about an image built from another one.
+    elif [ -n "$existing" ] && { [ "$login" = ecr ] || [ "$tag" = "${GITHUB_SHA:?}" ]; } && signed_as "$cosign" "$identity" "$registry/$name@$existing" \
+      --certificate-github-workflow-repository "${GITHUB_REPOSITORY:?}" --certificate-github-workflow-sha "${GITHUB_SHA:?}"; then
+      echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
+      built=$existing
+    elif [ -n "$existing" ] && [ "$login" = ecr ]; then
+      echo "FAIL: $ref already names $existing, which is not shown to be signed by a run of $GITHUB_REPOSITORY at $GITHUB_SHA, and a tag on ECR cannot be replaced, so nothing is pushed; build another commit to release"
       status=1
       continue
+    else
+      [ -z "$existing" ] || echo "$ref names $existing, which is not shown to be built from $tag and signed by a run of $GITHUB_REPOSITORY at that commit, so this run's own image replaces it"
+      if ! pushed=$("$crane" push "$tar" "$ref") || [ "${pushed##*@}" != "$built" ]; then
+        echo "FAIL: $name: pushing $ref failed or pushed another digest (${pushed:-nothing})"
+        status=1
+        continue
+      fi
     fi
     if [ "${PRIVATE_IMAGES:-false}" = true ] && ! refused_to_anonymous "$crane" manifest "$registry/$name@$built"; then
       status=1

@@ -4,6 +4,7 @@ package scripts_test
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -794,41 +795,60 @@ case "$1" in
 esac
 `
 
-func TestPushImages_PushesByCommitTagAndRefusesAMovedTagOrAnUnlistedLogin(t *testing.T) {
+// certificateStub verifies an image signed by a run of the repository and commit SIGNER names, and as cosign does compares each only when a flag asks for it.
+const certificateStub = `#!/usr/bin/env bash
+printf 'cosign %s\n' "$*" >> "$STUB_LOG/calls"
+[ -n "$SIGNER" ] || exit 1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --certificate-github-workflow-repository) [ "$2" = "${SIGNER% *}" ] || exit 1 ;;
+    --certificate-github-workflow-sha) [ "$2" = "${SIGNER#* }" ] || exit 1 ;;
+  esac
+  shift
+done
+`
+
+func TestPushImages_PushesByCommitTagAndReusesATagOnlyThisCommitsOwnRunSigned(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	const identity = "https://github.com/example/app/.github/workflows/ci-go.yml@refs/heads/main"
+	const ours, otherRepository, otherCommit = "example/app " + commit, "example/other " + commit, "example/app fedcba9876543210fedcba9876543210fedcba98"
 	cases := []struct {
-		name, login, existing, unread, verifyExit string
-		exit                                      int
-		naming                                    []string
-		pushed, verified                          bool
+		name, login, existing, unread, signer, runAt string
+		exit                                         int
+		naming                                       []string
+		pushed, verified                             bool
 	}{
-		{name: "a new tag is pushed and its digest reported", login: "github-packages", existing: "", unread: "MANIFEST_UNKNOWN", verifyExit: "1", exit: 0, naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
-		{name: "a repository the registry answers NOT_FOUND for is pushed to", login: "github-packages", unread: "NOT_FOUND: repository example/app not found", verifyExit: "1", naming: []string{"sha256:aaaa"}, pushed: true},
-		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", verifyExit: "1", exit: 1, naming: []string{"cannot be read", "timeout"}},
-		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", verifyExit: "1", exit: 0, naming: []string{"sha256:aaaa"}},
-		{name: "a re-run reuses the digest its tag names when the template signed it, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", verifyExit: "0", exit: 0,
-			naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
-		{name: "a tag naming another digest the template did not sign is refused and nothing is pushed", login: "github-packages", existing: "sha256:bbbb", verifyExit: "1", exit: 1,
-			naming: []string{"sha256:bbbb", "refused"}, verified: true},
-		{name: "an unlisted login method is refused before any push", login: "docker-hub-password", verifyExit: "0", exit: 2, naming: []string{"docker-hub-password", "github-packages", "ecr"}},
+		{name: "an image of a commit the run did not start at is replaced, since its certificate names no built commit", login: "github-packages", existing: "sha256:bbbb", signer: otherCommit, runAt: "fedcba9876543210fedcba9876543210fedcba98", naming: []string{`"app":"ghcr.io/example/app@sha256:aaaa"`, "sha256:bbbb"}, pushed: true},
+		{name: "a new tag is pushed and its digest reported", login: "github-packages", unread: "MANIFEST_UNKNOWN", naming: []string{`"app"`, "sha256:aaaa"}, pushed: true},
+		{name: "a repository the registry answers NOT_FOUND for is pushed to", login: "github-packages", unread: "NOT_FOUND: repository example/app not found", naming: []string{"sha256:aaaa"}, pushed: true},
+		{name: "a tag whose read fails on an address holding 404 pushes nothing", login: "github-packages", unread: "dial tcp 192.0.2.1:4040: timeout", exit: 1, naming: []string{"cannot be read", "timeout"}},
+		{name: "a tag already naming the same digest pushes nothing and reports it", login: "github-packages", existing: "sha256:aaaa", naming: []string{"sha256:aaaa"}},
+		{name: "a re-run reuses the digest this commit's own run signed, and pushes nothing", login: "github-packages", existing: "sha256:bbbb", signer: ours, naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
+		{name: "a re-run on ECR reuses it too", login: "ecr", existing: "sha256:bbbb", signer: ours, naming: []string{`"app":"ghcr.io/example/app@sha256:bbbb"`, "reused"}, verified: true},
+		{name: "an image another repository signed is replaced", login: "github-packages", existing: "sha256:bbbb", signer: otherRepository, naming: []string{`"app":"ghcr.io/example/app@sha256:aaaa"`, "sha256:bbbb"}, pushed: true, verified: true},
+		{name: "an image another commit signed is replaced", login: "github-packages", existing: "sha256:bbbb", signer: otherCommit, naming: []string{`"app":"ghcr.io/example/app@sha256:aaaa"`, "sha256:bbbb"}, pushed: true, verified: true},
+		{name: "an unsigned image is replaced", login: "github-packages", existing: "sha256:bbbb", naming: []string{`"app":"ghcr.io/example/app@sha256:aaaa"`, "sha256:bbbb"}, pushed: true, verified: true},
+		{name: "an image another repository signed stops the run on ECR", login: "ecr", existing: "sha256:bbbb", signer: otherRepository, exit: 1, naming: []string{"sha256:bbbb", "cannot be replaced"}, verified: true},
+		{name: "an image another commit signed stops the run on ECR", login: "ecr", existing: "sha256:bbbb", signer: otherCommit, exit: 1, naming: []string{"sha256:bbbb", "cannot be replaced"}, verified: true},
+		{name: "an unlisted login method is refused before any push", login: "docker-hub-password", exit: 2, naming: []string{"docker-hub-password", "github-packages", "ecr"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			images := t.TempDir()
 			writeFile(t, filepath.Join(images, "app.tar"), "image")
-			g := newGateRun(t, "", []string{"crane", "cosign"})
-			g.stub("cosign", "#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
+			g := newGateRun(t, "", []string{"crane", "cosign"}, "aws")
+			g.answer("aws", "password", "0")
+			g.stub("cosign", certificateStub)
 			g.stub("crane", craneStub)
 
-			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app": {"image": digestOf("image")}}.json()},
+			text, exit := g.run([]string{"EXISTING=" + c.existing, "UNREAD=" + c.unread, "SIGNER=" + c.signer, "GITHUB_REPOSITORY=example/app", "GITHUB_SHA=" + cmp.Or(c.runAt, commit), "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "STORED_DIGESTS=" + storedDigests{"app": {"image": digestOf("image")}}.json()},
 				"push-images.sh", images, "ghcr.io/example", c.login, commit, identity)
 
 			wantNaming(t, "push-images.sh", text, exit, c.exit, c.naming...)
 			if pushed := strings.Contains(g.calls(), "push "); pushed != c.pushed {
 				t.Errorf("crane push ran = %v; want %v\n%s", pushed, c.pushed, g.calls())
 			}
-			verify := "cosign verify --certificate-identity " + identity + " --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/example/app@sha256:bbbb"
+			verify := "cosign verify --certificate-identity " + identity + " --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-repository example/app --certificate-github-workflow-sha " + commit + " ghcr.io/example/app@sha256:bbbb"
 			if verified := strings.Contains(g.calls(), verify); verified != c.verified {
 				t.Errorf("the existing digest's signature was checked = %v; want %v\n%s", verified, c.verified, g.calls())
 			}
@@ -910,11 +930,16 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 	const identity = "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"
 	digests, _ := json.Marshal(map[string]string{"block-kit-tools": "ghcr.io/example/block-kit-tools@sha256:aaaa"})
 	cases := []struct {
-		name, image, verifyExit, login string
-		exit                           int
-		naming                         []string
-		tagged                         bool
+		name, image, verifyExit, login, existing, unread string
+		exit                                             int
+		naming                                           []string
+		tagged                                           bool
 	}{
+		{name: "a version already naming this digest passes", image: "block-kit-tools", verifyExit: "0", login: "github-packages", existing: "sha256:aaaa", naming: []string{"v1.2.3@sha256:aaaa"}, tagged: true},
+		{name: "a version naming another digest is never moved on ghcr.io", image: "block-kit-tools", verifyExit: "0", login: "github-packages", existing: "sha256:bbbb", exit: 1,
+			naming: []string{"ghcr.io/example/block-kit-tools:v1.2.3 already names sha256:bbbb"}},
+		{name: "a version whose read fails is not tagged", image: "block-kit-tools", verifyExit: "0", login: "github-packages", unread: "status code 503", exit: 1, naming: []string{"cannot be read", "503"}},
+		{name: "a version on ECR is tagged with no read, since the registry itself refuses to move it", image: "block-kit-tools", verifyExit: "0", login: "ecr", existing: "sha256:bbbb", tagged: true},
 		{name: "a verified digest is tagged and its reference handed on", image: "block-kit-tools", verifyExit: "0", login: "github-packages", exit: 0,
 			naming: []string{"ghcr.io/example/block-kit-tools:v1.2.3@sha256:aaaa"}, tagged: true},
 		{name: "a digest whose signature does not verify is never tagged", image: "block-kit-tools", verifyExit: "1", login: "github-packages", exit: 1,
@@ -924,13 +949,14 @@ func TestTagImage_TagsAPushedDigestOnlyOnceItsSignatureVerifiesAsTheTemplates(t 
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			g := newGateRun(t, "", []string{"cosign", "crane"})
+			g := newGateRun(t, "", []string{"cosign", "crane"}, "aws")
+			g.answer("aws", "password", "0")
 			g.stub("cosign", "#!/usr/bin/env bash\nprintf 'cosign %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != verify ] || exit "+c.verifyExit+"\n")
-			g.stub("crane", "#!/usr/bin/env bash\nprintf 'crane %s\\n' \"$*\" >> \"$STUB_LOG/calls\"\n[ \"$1\" != auth ] || cat >/dev/null\n")
+			g.stub("crane", strings.Replace(craneStub, "'%s\\n'", "'crane %s\\n'", 1))
 			output := filepath.Join(t.TempDir(), "output")
 			writeFile(t, output, "")
 
-			text, exit := g.run([]string{"GITHUB_OUTPUT=" + output, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot"},
+			text, exit := g.run([]string{"GITHUB_OUTPUT=" + output, "REGISTRY_TOKEN=token", "GITHUB_ACTOR=bot", "EXISTING=" + c.existing, "UNREAD=" + c.unread},
 				"tag-image.sh", string(digests), c.image, "v1.2.3", identity, c.login)
 
 			wantNaming(t, "tag-image.sh", text, exit, c.exit, c.naming...)
