@@ -565,8 +565,8 @@ it:
 No key is stored. The run logs in with the token GitHub gives each job, which
 ends with the job and can write only packages of your repository's own
 organisation or user. The first release creates the package. The version, the
-commit tag, the signature and the build record all go to that one package,
-under the same tags as in ECR.
+commit tag, the signature and the provenance record, called the build record
+below, all go to that one package, under the same tags as in ECR.
 
 A Go block needs no AWS role for this. An OpenTofu-only block still needs the
 role in `AWS_BLOCK_VERIFY_ROLE_ARN`, since its `base-image` job reads the
