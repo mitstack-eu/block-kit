@@ -60,7 +60,7 @@ func (r SubscriptionRepository) Ensure(ctx context.Context) (string, error) {
 	return found.name, err
 }
 
-// Observe reports the repository present under the name it has now, absent on a 404, which GitHub also answers for one the token cannot see, and unknown while a person has to say whose it is.
+// Observe reports the repository present under the name it has now, absent when another was made there or on a 404, which GitHub also answers for one the token cannot see, and unknown while a person has to say whose it is.
 func (r SubscriptionRepository) Observe(ctx context.Context) (contract.Observation, error) {
 	found, err := r.find(ctx)
 	switch {

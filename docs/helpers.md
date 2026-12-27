@@ -3954,7 +3954,8 @@ A block whose whole resource is one repository, and which commits nothing to it,
 needs none of these steps by hand. A `ghapi.SubscriptionRepository` creates the
 private repository, finds it again and deletes it. `SubscriptionRepositoryOf`
 names it after the subscription and the block, as in `acme/sub-1a2b-notes`. A
-block that names it otherwise fills in `Name` itself.
+block that names it otherwise sets the field `Name` before the first call. The
+code is in `capabilities/github/ghapi/subscriptionrepository.go`.
 
 This sample is the subscribe of a block whose manifest declares the resource
 `github.repository`. `client` is your block's GitHub client, and `d` is the
@@ -3987,8 +3988,8 @@ These calls treat a repository as the subscription's own when two things say so:
   the topic, it still has that description, one branch at most and no commit but
   GitHub's first.
 
-A topic that names another subscription, or another
-[holder](handler.md#the-holder-of-a-stack) of the stack, outweighs both.
+A topic that names another subscription outweighs both. So does one that names
+another [holder](handler.md#the-holder-of-a-stack), whom a stack belongs to.
 
 When the recorded repository is gone, `Ensure`, `Observe` and `Delete` look
 under `Name` instead. That finishes an `Ensure` which stopped halfway through
@@ -3998,7 +3999,7 @@ making a new one.
 |---|---|---|---|
 | A 404 | Creates it | Absent | Succeeds |
 | The subscription's own, also after a rename | Returns the name it has now | Present, with that name in the identity and in the output `repo` | Deletes it |
-| One that was made for the subscription, and is no longer shown to be its own | Refuses | Unknown, and asks a person for the topic | Refuses |
+| One that was made for the subscription, and is no longer shown to be its own | Refuses | Unknown, with `WaitingOnPerson` naming the topic to add | Refuses |
 | One that was not made for the subscription | Refuses | Absent | Succeeds and leaves it |
 | One that was not, and that somebody renamed away from the name | Creates a new one under the name | Absent | Succeeds and leaves it |
 
