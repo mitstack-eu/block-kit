@@ -25,7 +25,7 @@ type overlapping struct {
 	name  string
 	ready func(t *testing.T, f *landingtest.Fake) landing.Record
 	order func(c *ghapi.Client, rec landing.Record) error
-	// secondOpens is true on a GitHub that opens a second pull request from a branch that has one.
+	// secondOpens is true on a GitHub that opens a second pull request from a branch that has one, and takes a second create of a branch.
 	secondOpens bool
 }
 
@@ -70,13 +70,13 @@ func (o overlapping) github(t *testing.T) (*landingtest.Fake, landing.Record) {
 	f.Seed(map[string]string{"README.md": "# weather\n"})
 	if o.secondOpens {
 		f.AcceptSecondPulls()
+		f.AcceptSecondRefs()
 	}
 	return f, o.ready(t, f)
 }
 
 // settle sends the order until it is done, as mitstack does, and fails on any answer but a wait.
-func (o overlapping) settle(c *ghapi.Client, rec landing.Record) error {
-	var err error
+func (o overlapping) settle(c *ghapi.Client, rec landing.Record) (err error) {
 	for range 8 {
 		var w *handler.Waiting
 		if err = o.order(c, rec); err == nil {

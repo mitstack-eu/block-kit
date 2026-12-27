@@ -165,6 +165,38 @@ func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
 	}
 }
 
+func TestFake_TakesASecondCreateOfABranchOnlyOnceToldTo(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	older := f.Head()
+	f.Seed(map[string]string{"README.md": "newer host\n"})
+	f.Branch("generated")
+	create := func(branch string) (int, string) {
+		t.Helper()
+		status := send(t, f, http.MethodPost, "/repos/"+repo+"/git/refs", `{"ref":"refs/heads/`+branch+`","sha":"`+older+`"}`)
+		head, err := client(f).BranchHead(context.Background(), repo, branch)
+		if err != nil {
+			t.Fatalf("reading %s after creating it again: %v", branch, err)
+		}
+		return status, head
+	}
+
+	refused, stood := create("generated")
+	f.AcceptSecondRefs()
+	taken, moved := create("generated")
+	onMain, _ := create("main")
+
+	if refused != http.StatusUnprocessableEntity || stood != f.Head() {
+		t.Errorf("a second create answered %d and left the branch at %s; want 422 and it still at %s", refused, stood, f.Head())
+	}
+	if taken != http.StatusCreated || moved != older {
+		t.Errorf("a second create the fake was told to take answered %d and left the branch at %s; want 201 and it at %s", taken, moved, older)
+	}
+	if onMain != http.StatusUnprocessableEntity || f.Head() == older {
+		t.Errorf("a second create of main answered %d and left it at %s; want 422 and main where it was", onMain, f.Head())
+	}
+}
+
 func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOtherwise(t *testing.T) {
 	type change = map[string]*string
 	to := func(s string) *string { return &s }
