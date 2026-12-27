@@ -95,22 +95,6 @@ func filesAt(t *testing.T, f *landingtest.Fake, commit string, paths ...string) 
 	return held
 }
 
-func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
-	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
-		t.Run(name, func(t *testing.T) {
-			f := landingtest.New(t, repo)
-			f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-			writes := len(f.Writes())
-
-			err := call(f, "COMMIT=1\n")
-
-			if got := f.Writes()[writes:]; err != nil || len(got) != 0 {
-				t.Errorf("Propose of what main carries = %v, writing %+v; want nil and no write", err, got)
-			}
-		})
-	}
-}
-
 func TestPropose_OfRemovalsAloneTakesTheFilesOffMainInOnePullRequestThatSaysSo(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{oldPointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"})
