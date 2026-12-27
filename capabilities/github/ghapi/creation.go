@@ -45,18 +45,24 @@ func (c Creator) check() error {
 
 // CreateRepo creates a private repository that names the subscription from its first moment, and answers one that stands already with a wait, after which the next subscribe reads whose it is.
 func (c Creator) CreateRepo(ctx context.Context, org, name string) error {
+	_, err := c.create(ctx, org, name)
+	return err
+}
+
+// create is CreateRepo, returning the owner/name GitHub gave the repository.
+func (c Creator) create(ctx context.Context, org, name string) (fullName string, err error) {
 	if err := c.check(); err != nil {
-		return err
+		return "", err
 	}
 	repo, err := SafeRepo(org + "/" + name)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = newRepo{c.Client, org, name}.create(ctx, CreationDescription(c.SubscriptionID))
+	fullName, err = newRepo{c.Client, org, name}.create(ctx, CreationDescription(c.SubscriptionID))
 	if errors.Is(err, errRepoStands) {
-		return &handler.Waiting{Detail: fmt.Sprintf("GitHub refused to create %s, and %v; the next try reads whose it is", repo, err), Redrive: true}
+		return "", &handler.Waiting{Detail: fmt.Sprintf("GitHub refused to create %s, and %v; the next try reads whose it is", repo, err), Redrive: true}
 	}
-	return err
+	return fullName, err
 }
 
 // AsCreated is whether a repository still has the description CreateRepo gave it, no other subscription's topic, no second branch and no commit on its branch but GitHub's first; its error wraps ErrRepoNotFound when the name answers 404, and ErrRepoRenamed when it leads to a repository of another name.
@@ -124,6 +130,9 @@ func (c Creator) holdsOnlyFirstCommit(ctx context.Context, repo string) (bool, e
 // errRepoStands is GitHub's refusal of a create whose repository reads as there right after, since another call may have created it first.
 var errRepoStands = errors.New("the repository stands already")
 
+// errNoOrganisation is GitHub's 404 for a create, which it answers for a personal account too.
+var errNoOrganisation = errors.New("GitHub knows no such organisation")
+
 // newRepo is a repository to create.
 type newRepo struct {
 	client    *Client
@@ -163,7 +172,11 @@ func (n newRepo) refused(ctx context.Context, resp *http.Response) error {
 	if err != nil {
 		return fmt.Errorf("ghapi: github %s returned %d, and its answer broke off: %w", n.route(), resp.StatusCode, err)
 	}
-	if resp.StatusCode != http.StatusUnprocessableEntity {
+	switch resp.StatusCode {
+	case http.StatusUnprocessableEntity:
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %w", errNoOrganisation, AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token))
+	default:
 		return AnswerError(n.route(), resp.StatusCode, resp.Header, raw, n.client.Token)
 	}
 	repo, text := n.org+"/"+n.name, safe.LogSafe(answerMessage(raw), n.client.Token)

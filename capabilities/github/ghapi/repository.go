@@ -40,23 +40,30 @@ var branchNameRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 // ReadRepository returns GitHub's answer about repoFullName, wrapping ErrRepoNotFound when it answers 404, since a deleted repository and one the token cannot see answer alike.
 func (c *Client) ReadRepository(ctx context.Context, repoFullName string) (Repository, error) {
+	about, _, err := c.readRepository(ctx, repoFullName)
+	return about, err
+}
+
+// readRepository is ReadRepository with the repository's topics, nil when the answer leaves them out.
+func (c *Client) readRepository(ctx context.Context, repoFullName string) (about Repository, topics []string, err error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
-		return Repository{}, err
+		return Repository{}, nil, err
 	}
 	var answer struct {
-		FullName      string `json:"full_name"`
-		Private       bool   `json:"private"`
-		DefaultBranch string `json:"default_branch"`
-		Description   string `json:"description"`
+		FullName      string   `json:"full_name"`
+		Private       bool     `json:"private"`
+		DefaultBranch string   `json:"default_branch"`
+		Description   string   `json:"description"`
+		Topics        []string `json:"topics"`
 	}
 	if err := c.ReadJSON(ctx, "/repos/"+repo, maxRepoBody, &answer); err != nil {
-		return Repository{}, err
+		return Repository{}, nil, err
 	}
 	if answer.FullName == "" || answer.DefaultBranch == "" {
-		return Repository{}, fmt.Errorf("ghapi: GET /repos/%s answered no full name or default branch", repo)
+		return Repository{}, nil, fmt.Errorf("ghapi: GET /repos/%s answered no full name or default branch", repo)
 	}
-	return Repository{FullName: answer.FullName, Private: answer.Private, DefaultBranch: answer.DefaultBranch, Description: answer.Description}, nil
+	return Repository{FullName: answer.FullName, Private: answer.Private, DefaultBranch: answer.DefaultBranch, Description: answer.Description}, answer.Topics, nil
 }
 
 // RecentCommits returns the n newest commits on branch, newest first, wrapping ErrRepoNotFound when the repository answers 404.

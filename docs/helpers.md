@@ -43,7 +43,7 @@ package has [a page of its own](gitops.md).
 | `capabilities/aws/awsnames` | Names an app's account-unique AWS resources under the caller's prefix, such as its ECR repository and IAM roles |
 | `capabilities/aws/handover` | Hands an app's data volume to a replacement host through an EBS snapshot marked under the caller's tag prefix |
 | `helpers/tftpl` | Renders in Go an OpenTofu template its module also renders with `templatefile` |
-| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, moves a branch only from the commit it was read at, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
+| `capabilities/github/ghapi` | Calls the GitHub REST API with the token a request carries, reads a repository or its newest commits, compares a folder on main with the files a block wants there, moves a branch only from the commit it was read at, creates, observes and deletes the one repository a subscription owns, holds a token GitHub rate-limited, or reads the GitHub account or App id a request carries |
 | `capabilities/github/cicheck` | Offers a check to the CI pipeline of the app through the output `ciCheckContribution`, or reads such an offer |
 | `capabilities/github/landing` | Lands files in an app's repository, or keeps them on main through a pull request of its own, and must remove them at unsubscribe or when an upgrade stops landing them |
 | `capabilities/github/upstream` | Finds the newest commit of a public open-source project its app follows whose own checks all passed |
@@ -3949,6 +3949,52 @@ A removal may delete an unmarked repository for which `AsCreated` is true. To
 keep such a repository, a person changes its description or commits to it. Taking
 the subscription's topic off it is not enough, since `AsCreated` is true without
 that topic too.
+
+A block whose whole resource is one repository, and which commits nothing to it,
+needs none of these steps by hand. A `ghapi.SubscriptionRepository` creates the
+private repository, finds it again and deletes it. `SubscriptionRepositoryOf`
+names it after the subscription and the block, as in `acme/sub-1a2b-notes`. A
+block that names it otherwise fills in `Name` itself.
+
+In this sample, `client` is your block's GitHub client, and `recorded` is the
+name an earlier subscribe reported for the resource, or `""` when none did:
+
+```go
+repository, err := ghapi.SubscriptionRepositoryOf(client, d, recorded)
+if err != nil {
+	return err
+}
+name, err := repository.Ensure(ctx)
+if name != "" {
+	// report name as the resource's identity, also when err is set
+}
+```
+
+`Ensure` adds the subscription's topic once the repository exists. An error
+beside a name means that the repository was made and the topic is still missing,
+so report the name then too.
+
+The repository counts as the subscription's own when two things say so. The
+first is the name your block recorded, or the description the create gave it.
+The second is the subscription's topic, or that nobody has touched the
+repository since the create. A topic of another subscription or holder outweighs
+both.
+
+When the recorded repository is gone, all three look under `Name` instead. An
+`Ensure` that stopped halfway through making a new one is finished that way.
+
+| What GitHub holds under the name | `Ensure` | `Observe` | `Delete` |
+|---|---|---|---|
+| No repository, or one the token cannot see | Creates it | Absent | Succeeds |
+| The subscription's own, also under a new name | Returns the name it has now | Present, with that name in the identity and in the output `repo` | Deletes it |
+| One it made that lost its second mark | Refuses | Unknown, and asks a person for the topic | Refuses |
+| Someone else's | Refuses | Absent | Succeeds and leaves it |
+| Someone else's that was renamed away from the name | Creates it under the name | Absent | Succeeds and leaves it |
+
+GitHub gives the same 404 for a deleted repository and for one the token cannot
+see. So `Delete` leaves a repository standing once it is out of the GitHub App's
+reach, and `Ensure` then creates a second one. Say that in your block's docs.
+Any other failed read is an error, and never absence.
 
 A block that reads a repository at one commit takes main's head with
 `HeadCommit`, the commit's tree with `CommitTree`, and the path of every file
