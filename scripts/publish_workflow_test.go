@@ -395,8 +395,8 @@ func TestPublishBlockWorkflow_AnOpenTofuPackageAnAnonymousReaderCanReadStopsTheR
 	at := func(name string) int { return stepAt(all, "publish", "name", name) }
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
 		{"the package is judged for an OpenTofu block whose repository is not public", fieldOf(all, stepOf(all, "publish", "name", ghcrListed)+"if"), "inputs.opentofu-only && " + keptPrivate},
-		{"the image is judged for the same block", fieldOf(all, stepOf(all, "publish", "name", ghcrPrivate)+"if"), "inputs.opentofu-only && " + keptPrivate},
-		{"the package is judged before the push, and the image after it and before the record is signed",
+		{"the image is judged for a Go block too, since a re-run of publish alone skips the template's check", fieldOf(all, stepOf(all, "publish", "name", ghcrPrivate)+"if"), keptPrivate},
+		{"the package is judged before the push, and the image after it and before the record is signed and the release tag cut",
 			strconv.FormatBool(at(ghcrListed) >= 0 && at(ghcrListed) < at(push) && at(push) < at(ghcrPrivate) && at(ghcrPrivate) < at("blockprov build")), "true"},
 	})
 	for step, read := range map[string]string{ghcrListed: "ls ghcr.io/shop/billing-db", ghcrPrivate: "manifest ghcr.io/shop/billing-db@" + digest} {
