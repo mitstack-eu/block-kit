@@ -49,7 +49,6 @@ func DrilledUnits(output string) map[string]string {
 	return drilled
 }
 
-// HandlerImportFiles is ImportFiles for HandlerPackage.
 func HandlerImportFiles(dir string) ([]string, error) { return ImportFiles(dir, HandlerPackage) }
 
 // ImportFiles returns the sorted, slash-separated paths under dir of non-test files a default build compiles that import importPath, and fails the scan on any file it cannot judge.
