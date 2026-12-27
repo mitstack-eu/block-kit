@@ -216,6 +216,71 @@ func TestFake_TellsAMissingBranchFromAMissingRepositoryInThe404OfADelete(t *test
 	}
 }
 
+func TestFake_AnswersAPushThatLosesMainByWhetherMainMovedBeforeOrDuringIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, want     string
+		during, checks bool
+	}{
+		{"main moved before the push", "422 Update is not a fast forward", false, false},
+		{"another push wins at the same moment", "422 Reference cannot be updated", true, false},
+		{"main is protected and moves at the same moment", "422 Protected branch update failed for refs/heads/main.", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(map[string]string{"README.md": "host\n"})
+			stale := f.Head()
+			moveMain := func() { f.Edit("README.md", "moved\n") }
+			if tc.during {
+				f.BeforeWrite(func(string, string) error { f.BeforeWrite(nil); moveMain(); return nil })
+			} else {
+				moveMain()
+			}
+			if tc.checks {
+				f.RequireCheck("build")
+			}
+
+			status, message := sendFor(t, f, http.MethodPatch, "/repos/"+repo+"/git/refs/heads/main", `{"sha":"`+stale+`"}`)
+
+			if got := fmt.Sprintf("%d %s", status, message); got != tc.want {
+				t.Errorf("the push answered %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFake_RefusesACloseThatAnotherRequestOvertakesAndShowsThePullRequestClosed(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	f.Branch("generated")
+	pull := "/repos/" + repo + "/pulls/1"
+	if status := send(t, f, http.MethodPost, "/repos/"+repo+"/pulls", `{"title":"t","head":"generated","base":"main"}`); status != http.StatusCreated {
+		t.Fatalf("opening the pull request answered %d; want 201", status)
+	}
+	f.BeforeWrite(func(string, string) error { f.BeforeWrite(nil); f.ClosePull(1); return nil })
+	req, err := http.NewRequest(http.MethodPatch, f.URL+pull, strings.NewReader(`{"state":"closed"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(resp.Body)
+	var read struct{ State string }
+
+	overtaken := `{"documentation_url":"https://docs.github.com/rest/pulls/pulls#update-a-pull-request","errors":[{"code":"custom","message":"This issue was closed by another request. Reload it and try again.","resource":"PullRequest"}],"message":"Validation Failed","status":"422"}`
+	if got := strings.TrimSpace(string(answer)); resp.StatusCode != http.StatusUnprocessableEntity || got != overtaken {
+		t.Errorf("the overtaken close answered %d %s; want 422 %s", resp.StatusCode, got, overtaken)
+	}
+	if status := getJSON(t, f, pull, &read); status != http.StatusOK || read.State != "closed" {
+		t.Errorf("reading the pull request answered %d with state %q; want 200 and closed", status, read.State)
+	}
+	if again := send(t, f, http.MethodPatch, pull, `{"state":"closed"}`); again != http.StatusOK {
+		t.Errorf("closing it once more answered %d; want 200, since no other request is closing it", again)
+	}
+}
+
 func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOtherwise(t *testing.T) {
 	type change = map[string]*string
 	to := func(s string) *string { return &s }

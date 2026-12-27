@@ -67,18 +67,17 @@ func remove(c *ghapi.Client, recs ...landing.Record) (landing.Result, error) {
 	return landing.Remove(context.Background(), c, landing.Removal{Subscription: subscription, Records: recs})
 }
 
-func observe(t *testing.T, c *ghapi.Client, rec landing.Record) contract.Observation {
+func identityOf(t *testing.T, rec landing.Record) map[string]string {
 	t.Helper()
 	identity, err := rec.Identity()
 	if err != nil {
 		t.Fatalf("Identity: %v", err)
 	}
-	o := landing.Observer{Client: func(context.Context, contract.Desired) (*ghapi.Client, error) { return c, nil }}
-	obs, err := o.ObserveResource(context.Background(), contract.ResourceRef{Name: "starter", Type: "github.scaffold-commit", Identity: identity})
-	if err != nil {
-		t.Fatalf("ObserveResource: %v", err)
-	}
-	return obs
+	return identity
+}
+
+func observe(t *testing.T, c *ghapi.Client, rec landing.Record) contract.Observation {
+	return observeAs(t, c, rec, false)
 }
 
 func TestBlobHash_IsGitsBlobHash(t *testing.T) {
@@ -90,10 +89,7 @@ func TestBlobHash_IsGitsBlobHash(t *testing.T) {
 func TestLand_RecordsEachFileItCreatedInTheIdentityShapeADR0107Gives(t *testing.T) {
 	f, rec := landed(t)
 
-	identity, err := rec.Identity()
-	if err != nil {
-		t.Fatalf("Identity: %v", err)
-	}
+	identity := identityOf(t, rec)
 	if identity["repository"] != repo {
 		t.Errorf(`identity["repository"] = %q, want %q`, identity["repository"], repo)
 	}
@@ -176,10 +172,7 @@ func offer(t *testing.T, f *landingtest.Fake, files map[string]string, prior lan
 
 func observeOffer(t *testing.T, f *landingtest.Fake, rec landing.Record, unsubscribing bool) contract.Observation {
 	t.Helper()
-	identity, err := rec.Identity()
-	if err != nil {
-		t.Fatalf("Identity: %v", err)
-	}
+	identity := identityOf(t, rec)
 	o := landing.OfferObserver{Client: func(context.Context, contract.Desired) (*ghapi.Client, error) { return client(f), nil }}
 	obs, err := o.ObserveResource(context.Background(), contract.ResourceRef{Name: "contribution", Type: "github.scaffold-contribution", Identity: identity, Unsubscribing: unsubscribing})
 	if err != nil {
