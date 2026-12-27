@@ -1,6 +1,6 @@
 package scripts_test
 
-// publish-block.yml keeps no token in any checkout, hands a Go block's build, tests, scans, image gates, push and signing to the Go template at its own release and an OpenTofu block's scans and image gates to the template's scripts, runs a block's rule tests on every event before publish, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, copies a release to Harbor under the digest ECR holds for a caller naming Harbor, and tags each release it builds at the commit that built it.
+// publish-block.yml keeps no token in any checkout, hands a Go block's build, tests, scans, image gates, push and signing to the Go template at its own release and an OpenTofu block's scans and image gates to the template's scripts, runs a block's rule tests on every event before publish, publishes only for a caller naming its image registry, hands blockverify in either conformance job what a pull request changes, asks the platform for its verdict and its attestation where a starter turns them on, copies a release to Harbor under its own digest for a caller naming Harbor, and tags each release it builds at the commit that built it.
 
 import (
 	"cmp"
@@ -131,31 +131,35 @@ func TestPublishBlockWorkflow_TheGoJobCallsTheGoTemplateAtThisRelease(t *testing
 		{"the job runs for a Go block alone, once its inputs are named and its credential runner accepted", fieldOf(all, "jobs.go.if"), "${{ !cancelled() && !inputs.opentofu-only && needs.template-inputs.result == 'success' && needs.credential-runner.result == 'success' && " + offTestRuns + " }}"},
 		{"the job waits for the block-only checks, whose result decides the push", fieldOf(all, "jobs.go.needs"), "[template-inputs, credential-runner, conformance, scripts]"},
 		{"the job grants the template what its push and sign jobs ask for, which GitHub checks even where they are skipped", fieldOf(all, "jobs.go.permissions.contents") + " " + fieldOf(all, "jobs.go.permissions.packages") + " " + fieldOf(all, "jobs.go.permissions.id-token"), "read write write"},
-		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", keysUnder(all, "jobs.go.with."), "aws-region aws-role credential-runs-on images login push refuse-fixable-exceptions registry runs-on test-shards"},
-		{"the template builds the images the inputs job names and pushes to the registry of the publish role's account", fieldOf(all, "jobs.go.with.images") + " " + fieldOf(all, "jobs.go.with.registry"),
+		{"the job hands the template only these inputs, so a new one, a loosening one included, fails here until it is reviewed and listed", keysUnder(all, "jobs.go.with."), "aws-region aws-role credential-runs-on images login private-images push refuse-fixable-exceptions registry runs-on test-shards"},
+		{"the template builds the images and pushes to the registry the inputs job names", fieldOf(all, "jobs.go.with.images") + " " + fieldOf(all, "jobs.go.with.registry"),
 			"${{ needs.template-inputs.outputs.images }} ${{ needs.template-inputs.outputs.registry }}"},
-		{"the template logs in to ECR with the publish role through the run's identity", fieldOf(all, "jobs.go.with.login") + " " + fieldOf(all, "jobs.go.with.aws-role") + " " + fieldOf(all, "jobs.go.with.aws-region"), "ecr ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }} ${{ inputs.aws-region }}"},
+		{"the template logs in to GitHub's registry for a caller naming ghcr-repository, and to ECR with the publish role through the run's identity for any other", fieldOf(all, "jobs.go.with.login") + " " + fieldOf(all, "jobs.go.with.aws-role") + " " + fieldOf(all, "jobs.go.with.aws-region"),
+			"${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }} ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }} ${{ inputs.aws-region }}"},
+		{"the template keeps a package from an anonymous reader for a caller naming ghcr-repository, unless its own repository is public", fieldOf(all, "jobs.go.with.private-images"), "${{ " + keptPrivate + " }}"},
 		{"the template refuses an exception for a vulnerability a fixed version clears", fieldOf(all, "jobs.go.with.refuse-fixable-exceptions"), "true"},
 		{"the template pushes only on a push to main of a caller naming a registry, once the block-only checks passed", fieldOf(all, "jobs.go.with.push"),
-			"${{ inputs.ecr-repository != '' && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
+			"${{ " + namesARegistry + " && " + onAPushToMain + " && needs.conformance.result == 'success' && needs.scripts.result == 'success' }}"},
 		{"the inputs job runs for a Go block alone and is granted nothing", fieldOf(all, "jobs.template-inputs.if") + " " + fieldOf(all, "jobs.template-inputs.permissions"), "${{ !inputs.opentofu-only && " + offTestRuns + " }} {}"},
 		{"extra-images is optional and names no image by default", fieldOf(all, "on.workflow_call.inputs.extra-images.required") + " " + inputOf(all, "extra-images"), "false string '[]'"},
 		{"test-shards is optional, reaches the template and has the template's own type and default", fieldOf(all, "on.workflow_call.inputs.test-shards.required") + " " + fieldOf(all, "jobs.go.with.test-shards") + " " + inputOf(all, "test-shards"), "false ${{ inputs.test-shards }} " + inputOf(templateFields(t, "ci-go.yml"), "test-shards")},
 	})
 }
 
-// The block's own image takes the name of its ECR repository, any further image passes the gates and is never pushed, and the registry is that of the publish role's account, which the publish job pushes the record to.
+// The block's own image takes the name of the repository the caller names, any further image passes the gates and is never pushed, and the registry is the ghcr.io owner's or that of the publish role's account, which the publish job pushes the record to.
 func TestPublishBlockWorkflow_TheInputsJobNamesTheImagesAndTheRegistry(t *testing.T) {
 	const name = "Name the images and the registry the template builds and pushes"
 	all := templateFields(t, "publish-block.yml")
 	env := func(key string) string { return all[stepOf(all, "template-inputs", "name", name)+"env."+key] }
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
-		{"the step reads the caller's inputs and the publish role its organisation sets through the environment", env("ECR_REPOSITORY") + " " + env("ECR_REGION") + " " + env("EXTRA_IMAGES") + " " + env("PUBLISH_ROLE"),
-			"${{ inputs.ecr-repository }} ${{ inputs.aws-region }} ${{ inputs.extra-images }} ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}"},
+		{"the step reads the caller's inputs and the publish role its organisation sets through the environment", env("ECR_REPOSITORY") + " " + env("GHCR_REPOSITORY") + " " + env("ECR_REGION") + " " + env("EXTRA_IMAGES") + " " + env("PUBLISH_ROLE"),
+			"${{ inputs.ecr-repository }} ${{ inputs.ghcr-repository }} ${{ inputs.aws-region }} ${{ inputs.extra-images }} ${{ vars.AWS_BLOCK_PUBLISH_ROLE_ARN }}"},
 		{"the job hands on the images and the registry the step writes", fieldOf(all, "jobs.template-inputs.outputs.images") + " " + fieldOf(all, "jobs.template-inputs.outputs.registry"), "${{ steps.inputs.outputs.images }} ${{ steps.inputs.outputs.registry }}"},
 	})
 	const role = "arn:aws:iam::123456789012:role/block-publish"
-	for _, c := range []struct{ name, repository, role, extra, naming, images, registry string }{
+	for _, c := range []struct{ name, repository, ghcr, role, extra, naming, images, registry string }{
+		{name: "a caller naming a ghcr.io repository builds its image under that name for its owner's registry, also where the organisation still sets a publish role", ghcr: "shop/billing-db", role: role, extra: "[]",
+			images: `[{"name":"billing-db","dockerfile":"Dockerfile","context":"."}]`, registry: "ghcr.io/shop"},
 		{name: "a caller naming a registry builds its image under that name in the role's account", repository: "mitstack-postgres-db", role: role, extra: "[]",
 			images: `[{"name":"mitstack-postgres-db","dockerfile":"Dockerfile","context":"."}]`, registry: "123456789012.dkr.ecr.eu-central-1.amazonaws.com"},
 		{name: "a caller naming no registry and holding no role builds an image named block and names no registry", extra: "[]",
@@ -170,7 +174,7 @@ func TestPublishBlockWorkflow_TheInputsJobNamesTheImagesAndTheRegistry(t *testin
 			output := filepath.Join(t.TempDir(), "github-output")
 			writeFile(t, output, "")
 
-			out, exit := runNamed(t, "template-inputs", name, t.TempDir(), "", "ECR_REPOSITORY="+c.repository, "ECR_REGION=eu-central-1", "EXTRA_IMAGES="+c.extra, "PUBLISH_ROLE="+c.role, "GITHUB_OUTPUT="+output)
+			out, exit := runNamed(t, "template-inputs", name, t.TempDir(), "", "ECR_REPOSITORY="+c.repository, "GHCR_REPOSITORY="+c.ghcr, "ECR_REGION=eu-central-1", "EXTRA_IMAGES="+c.extra, "PUBLISH_ROLE="+c.role, "GITHUB_OUTPUT="+output)
 
 			want := cmp.Or(c.naming, "images="+c.images+"\nregistry="+c.registry+"\n")
 			if got := readFile(t, output); (exit != 0) != (c.naming != "") || !strings.Contains(out, c.naming) || got != want && got != "" {
@@ -224,6 +228,9 @@ func TestPublishBlockWorkflow_EveryGoSetupReadsAGoMod(t *testing.T) {
 const (
 	onAPushToMain = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
 	everyCheck    = "[conformance, opentofu-conformance, secrets, scripts, go]"
+
+	namesARegistry = "!(inputs.ecr-repository == '' && inputs.ghcr-repository == '')"
+	keptPrivate    = "inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'"
 )
 
 func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.T) {
@@ -232,13 +239,18 @@ func TestPublishBlockWorkflow_PublishesOnlyForACallerNamingARegistry(t *testing.
 	if credentials == "" {
 		t.Fatal("publish has no step assuming the role vars.AWS_BLOCK_PUBLISH_ROLE_ARN names")
 	}
+	step := func(name, key string) string { return fieldOf(all, stepOf(all, "publish", "name", name)+key) }
 	cases := []struct{ name, got, want string }{
 		{"ecr-repository is optional, so a block repository's ci.yml may name no registry", fieldOf(all, "on.workflow_call.inputs.ecr-repository.required"), "false"},
-		{"a caller naming no registry gets no publish on a push to main, and a caller naming one and holding its publish role publishes there as it does today",
-			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository != '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
-		{"a caller naming a registry with no publish role fails at the credentials step, which carries no if", fieldOf(all, credentials+"if"), "<absent>"},
+		{"ghcr-repository is optional and empty unless a caller sets it", fieldOf(all, "on.workflow_call.inputs.ghcr-repository.required") + " " + inputOf(all, "ghcr-repository"), "false string ''"},
+		{"a caller naming no registry gets no publish on a push to main, and a caller naming either one publishes there",
+			fieldOf(all, "jobs.publish.if"), "${{ !cancelled() && !failure() && " + namesARegistry + " && " + onAPushToMain + " && " + offTestRuns + " }}"},
+		{"a caller naming ECR with no publish role fails at the credentials step, which every such caller runs and no other", fieldOf(all, credentials+"if"), "inputs.ecr-repository != ''"},
+		{"only a caller naming ECR logs in to it", step("Log in to ECR", "if"), "inputs.ecr-repository != ''"},
+		{"only a caller naming ghcr.io logs in to it, by the template's own login with the job's token", step(ghcrLogin, "if") + " " + step(ghcrLogin, "env.REGISTRY_TOKEN"), "inputs.ghcr-repository != '' ${{ github.token }}"},
+		{"every later step reads the one repository the caller names", fieldOf(all, "jobs.publish.env.REPOSITORY"), "${{ inputs.ecr-repository || inputs.ghcr-repository }}"},
 		{"a caller naming no registry gets the no-registry summary on a push to main where publish would have run",
-			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
+			fieldOf(all, "jobs.no-registry.if"), "${{ !cancelled() && !failure() && inputs.ecr-repository == '' && inputs.ghcr-repository == '' && " + onAPushToMain + " && " + offTestRuns + " }}"},
 		{"the no-registry summary waits for every check, as publish does", fieldOf(all, "jobs.no-registry.needs"), everyCheck},
 		{"the no-registry summary job is granted nothing, since it only writes the summary", fieldOf(all, "jobs.no-registry.permissions"), "{}"},
 	}
@@ -253,7 +265,7 @@ func TestPublishBlockWorkflow_ACallerNamingNoRegistryGetsItsChecksAndAttestation
 			t.Errorf("publish-block.yml has no job %s", job)
 		}
 		for path, v := range all {
-			if strings.HasPrefix(path, "jobs."+job+".") && strings.Contains(v, "inputs.ecr-repository") {
+			if strings.HasPrefix(path, "jobs."+job+".") && (strings.Contains(v, "inputs.ecr-repository") || strings.Contains(v, "inputs.ghcr-repository")) {
 				t.Errorf("%s = %q reads the registry, want %s to run whether or not a caller names one", path, v, job)
 			}
 		}
@@ -265,8 +277,138 @@ func TestPublishBlockWorkflow_ACallerNamingNoRegistryReadsInTheSummaryThatNothin
 
 	out, exit := runNamed(t, "no-registry", "Say that no registry was named and nothing was published", t.TempDir(), "", "GITHUB_STEP_SUMMARY="+summary)
 
-	if got, want := readLog(t, summary), "No image registry was named in the ecr-repository input, so nothing was published.\n"; exit != 0 || got != want {
+	if got, want := readLog(t, summary), "No image registry was named in the ghcr-repository or ecr-repository input, so nothing was published.\n"; exit != 0 || got != want {
 		t.Errorf("exit %d, output:\n%s\nthe run's summary = %q, want %q", exit, out, got, want)
+	}
+}
+
+const (
+	ghcrLogin   = "Log in to GitHub's registry"
+	ghcrPrivate = "Refuse an image an anonymous reader can read"
+)
+
+// Every job that pushes waits for the credential runner gate, so a registry refused there receives nothing.
+func TestPublishBlockWorkflow_ARegistryNoReleaseCanGoToIsRefusedBeforeAnyPush(t *testing.T) {
+	const name = "Refuse a registry this release cannot go to"
+	all := templateFields(t, "publish-block.yml")
+	step := func(key string) string { return fieldOf(all, stepOf(all, "credential-runner", "name", name)+key) }
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"a caller naming no ghcr.io repository skips the check", step("if"), "inputs.ghcr-repository != ''"},
+		{"the kit's script checks both inputs", step("run") + " " + step("env.ECR_REPOSITORY") + " " + step("env.GHCR_REPOSITORY"), "bash block-kit/scripts/release-registry.sh ${{ inputs.ecr-repository }} ${{ inputs.ghcr-repository }}"},
+	})
+	for _, c := range []struct{ name, ecr, ghcr, naming string }{
+		{"a package of the calling repository's owner passes, in the lower case GitHub's registry takes", "", "shop/billing-db", ""},
+		{"a package beside an ECR repository is refused, since a release goes to one", "billing-db", "shop/billing-db", "name one of them"},
+		{"a package of another owner is refused, since the job's token cannot push there", "", "other/billing-db", "owner shop"},
+		{"a package written with the registry's host is refused", "", "ghcr.io/shop/billing-db", "'ghcr.io/shop/billing-db' is not <owner>/<name>"},
+		{"a package holding a tag is refused", "", "shop/billing-db:v1", "'shop/billing-db:v1' is not <owner>/<name>"},
+		{"a package holding a capital letter is refused", "", "shop/Billing", "'shop/Billing' is not <owner>/<name>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, exit := runBash(t, []string{"GITHUB_REPOSITORY_OWNER=Shop", "ECR_REPOSITORY=" + c.ecr, "GHCR_REPOSITORY=" + c.ghcr}, "release-registry.sh")
+
+			wantVerdict(t, name, out, exit, c.naming)
+		})
+	}
+}
+
+// kitAtTemplate returns a RUNNER_TEMP holding this kit where publish keeps the template's checkout.
+func kitAtTemplate(t *testing.T) string {
+	t.Helper()
+	kit, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	if err := os.Symlink(kit, filepath.Join(temp, "block-kit-template")); err != nil {
+		t.Fatal(err)
+	}
+	return temp
+}
+
+func TestPublishBlockWorkflow_TheGitHubRegistryLoginHandsOnTheRegistryAndTheJobsToken(t *testing.T) {
+	g := newGateRun(t, "", []string{"crane"})
+	g.stub("crane", "#!/usr/bin/env bash\nprintf '%s < %s\\n' \"$*\" \"$(cat)\" >> \"$STUB_LOG/calls\"\n")
+	env := filepath.Join(t.TempDir(), "github-env")
+	writeFile(t, env, "")
+
+	out, exit := runNamed(t, "publish", ghcrLogin, t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY_TOKEN=ghs_job", "GITHUB_ACTOR=bot", "GITHUB_ENV="+env)...)
+
+	wantVerdict(t, ghcrLogin, out, exit)
+	if got, want := g.calls(), "auth login ghcr.io -u bot --password-stdin < ghs_job\n"; got != want {
+		t.Errorf("crane was called with %q; want %q, the token on stdin alone", got, want)
+	}
+	if got := readFile(t, env); got != "REGISTRY=ghcr.io\n" {
+		t.Errorf("$GITHUB_ENV = %q; want the registry every later step reads", got)
+	}
+}
+
+func TestPublishBlockWorkflow_TheProbeReadsGitHubsRegistryAndGuessesNothing(t *testing.T) {
+	const probe, commit = "Probe the version tag and its provenance record", "0123456789abcdef0123456789abcdef01234567"
+	ours, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	record := "sha256-" + strings.Repeat("a", 64) + ".prov"
+	for _, c := range []struct{ name, version, record, commit, unread, naming, want string }{
+		{name: "a version the package does not hold is published by this run", want: "tag=v1.2.0\npublished=false\nrecord=false\nbuilt=true\n"},
+		{name: "a version this commit built with its record needs no write", version: ours, record: other, commit: ours, want: "tag=v1.2.0\npublished=true\ndigest=" + ours + "\nbuilt=true\nrecord=true\n"},
+		{name: "a version this commit built with no record has it completed", version: ours, commit: ours, want: "tag=v1.2.0\npublished=true\ndigest=" + ours + "\nbuilt=true\nrecord=false\n"},
+		{name: "a version another commit built with no record fails naming the commit", version: ours, commit: other, naming: commit},
+		{name: "a refused read fails with the registry's answer, and is never read as absent", unread: "DENIED: permission_denied: read_package", naming: "permission_denied: read_package"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", []string{"crane"})
+			g.stub("crane", `#!/usr/bin/env bash
+case "$*" in
+  "digest ghcr.io/shop/billing-db:v1.2.0") held=$HELD_VERSION ;;
+  "digest ghcr.io/shop/billing-db:`+record+`") held=$HELD_RECORD ;;
+  "digest ghcr.io/shop/billing-db:$GITHUB_SHA") held=$HELD_COMMIT ;;
+  *) echo "no such call: $*" >&2; exit 99 ;;
+esac
+[ -z "$held" ] || { echo "$held"; exit 0; }
+echo "${UNREAD:-MANIFEST_UNKNOWN: manifest unknown}" >&2
+exit 1
+`)
+			block, files := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(block, "manifest.yaml"), "spec:\n  version: 1.2.0\n")
+			output, env := filepath.Join(files, "output"), filepath.Join(files, "env")
+			writeFile(t, output, "")
+			writeFile(t, env, "")
+
+			out, exit := runNamed(t, "publish", probe, block, "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "GITHUB_SHA="+commit, "GITHUB_OUTPUT="+output, "GITHUB_ENV="+env,
+				"HELD_VERSION="+c.version, "HELD_RECORD="+c.record, "HELD_COMMIT="+c.commit, "UNREAD="+c.unread)...)
+
+			wantVerdict(t, probe, out, exit, c.naming)
+			if got := readFile(t, output); c.naming == "" && got != c.want {
+				t.Errorf("$GITHUB_OUTPUT = %q; want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The template judges a Go block's package around its push, and publish pushes an OpenTofu block's image itself.
+func TestPublishBlockWorkflow_AnOpenTofuImageAnAnonymousReaderCanReadStopsTheRelease(t *testing.T) {
+	all := templateFields(t, "publish-block.yml")
+	at := func(name string) int { return stepAt(all, "publish", "name", name) }
+	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
+		{"the check runs for an OpenTofu block whose repository is not public", fieldOf(all, stepOf(all, "publish", "name", ghcrPrivate)+"if"), "inputs.opentofu-only && " + keptPrivate},
+		{"the check comes after the push and before the record is signed", strconv.FormatBool(at("Push the image") >= 0 && at("Push the image") < at(ghcrPrivate) && at(ghcrPrivate) < at("blockprov build")), "true"},
+	})
+	image := "ghcr.io/shop/billing-db@sha256:" + strings.Repeat("a", 64)
+	for _, c := range []struct{ name, refusal, naming string }{
+		{"an image an anonymous reader is refused passes", "DENIED: requested access to the resource is denied", ""},
+		{"an image an anonymous reader can read fails naming it", "", image + " reads as public"},
+		{"a read that fails for another reason fails closed", "dial tcp: connection refused", "connection refused"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", []string{"crane"})
+			g.stub("crane", craneStub)
+
+			out, exit := runNamed(t, "publish", ghcrPrivate, t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ghcr.io", "REPOSITORY=shop/billing-db", "IMAGE_DIGEST=sha256:"+strings.Repeat("a", 64), "AFTER="+c.refusal)...)
+
+			wantVerdict(t, ghcrPrivate, out, exit, c.naming)
+			if got := g.calls(); got != "manifest "+image+"\n" {
+				t.Errorf("crane was called with %q; want one anonymous read of %s", got, image)
+			}
+		})
 	}
 }
 
@@ -507,21 +649,23 @@ func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSi
 	step := func(key string) string { return fieldOf(all, stepOf(all, "publish", "name", name)+key) }
 	checkFields(t, "publish-block.yml", "", []struct{ name, got, want string }{
 		{"the step runs for a Go block's unpublished version alone", step("if"), "steps.existing.outputs.published == 'false' && !inputs.opentofu-only"},
-		{"the step reads the digests the template pushed, the probe's version tag, this workflow's own reference, from which the template's identity follows, and the registry's region",
-			step("env.DIGESTS") + " " + step("env.TAG") + " " + step("env.WORKFLOW_REF") + " " + step("env.AWS_REGION"),
-			"${{ needs.go.outputs.digests }} ${{ steps.existing.outputs.tag }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ inputs.aws-region }}"},
+		{"the step reads the digests the template pushed, the probe's version tag, this workflow's own reference, from which the template's identity follows, and what each registry's login takes",
+			step("env.DIGESTS") + " " + step("env.TAG") + " " + step("env.WORKFLOW_REF") + " " + step("env.AWS_REGION") + " " + step("env.REGISTRY_TOKEN") + " " + step("env.LOGIN"),
+			"${{ needs.go.outputs.digests }} ${{ steps.existing.outputs.tag }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ inputs.aws-region }} ${{ github.token }} ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}"},
 	})
 	const (
 		digest  = "sha256:abababababababababababababababababababababababababababababababab"
 		release = "https://github.com/mitstack-eu/block-kit/.github/workflows/"
 	)
 	digests := `{"mitstack-postgres-db":"r/mitstack-postgres-db@` + digest + `"}`
-	for _, c := range []struct{ name, workflowRef, exit, naming, wantCall, wantEnv string }{
-		{"the template's image takes the version once its signature verifies as the template's", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
+	for _, c := range []struct{ name, repository, login, workflowRef, exit, naming, wantCall, wantEnv string }{
+		{"the template's image takes the version once its signature verifies as the template's", "mitstack-postgres-db", "ecr", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
 			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", "IMAGE_DIGEST=" + digest + "\n"},
-		{"a signature that does not verify fails the step and names no digest", release + "publish-block.yml@refs/tags/v0.99.0", "1", "does not verify",
+		{"a ghcr.io package's image is the one the template pushed under the package's own name", "shop/mitstack-postgres-db", "github-packages", release + "publish-block.yml@refs/tags/v0.99.0", "0", "",
+			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|github-packages|", "IMAGE_DIGEST=" + digest + "\n"},
+		{"a signature that does not verify fails the step and names no digest", "mitstack-postgres-db", "ecr", release + "publish-block.yml@refs/tags/v0.99.0", "1", "does not verify",
 			digests + "|mitstack-postgres-db|v1.2.0|" + release + "ci-go.yml@refs/tags/v0.99.0|ecr|", ""},
-		{"a reference naming no publish-block.yml fails before any call, naming it", release + "renamed.yml@refs/tags/v0.99.0", "0", "renamed.yml", "", ""},
+		{"a reference naming no publish-block.yml fails before any call, naming it", "mitstack-postgres-db", "ecr", release + "renamed.yml@refs/tags/v0.99.0", "0", "renamed.yml", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			temp := t.TempDir()
@@ -529,7 +673,7 @@ func TestPublishBlockWorkflow_AGoBlocksReleaseTagsTheImageTheTemplatePushedAndSi
 			writeFile(t, env, "")
 			writeFile(t, filepath.Join(temp, "block-kit-template", "scripts", "tag-image.sh"), "printf '%s|' \"$@\" >> \""+calls+"\"\n[ \"$STUB_EXIT\" = 0 ] || { echo 'FAIL: the signature does not verify'; exit 1; }\n")
 
-			out, exit := runNamed(t, "publish", name, t.TempDir(), "", "RUNNER_TEMP="+temp, "ECR_REPOSITORY=mitstack-postgres-db", "DIGESTS="+digests, "TAG=v1.2.0",
+			out, exit := runNamed(t, "publish", name, t.TempDir(), "", "RUNNER_TEMP="+temp, "REPOSITORY="+c.repository, "LOGIN="+c.login, "DIGESTS="+digests, "TAG=v1.2.0",
 				"WORKFLOW_REF="+c.workflowRef, "GITHUB_ENV="+env, "STUB_EXIT="+c.exit)
 
 			wantVerdict(t, name, out, exit, c.naming)
@@ -690,7 +834,7 @@ func wantVerdict(t *testing.T, step, out string, exit int, naming ...string) {
 }
 
 // harborSteps are the steps that touch Harbor: publish's four in the order they run, then the no-registry job's refusal.
-var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest ECR holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no ECR repository"}
+var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest the release holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no registry the release goes to"}
 
 // Only a caller naming a Harbor input runs any of these steps, and no other step or job, test-run included, touches Harbor, so a failed login or copy stops every later step but the logout.
 func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePublishJob(t *testing.T) {
@@ -707,7 +851,7 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
 		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
 		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
-		{"a call naming any Harbor input and no ECR repository is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
+		{"a call naming any Harbor input and no registry the release goes to is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
 		{"the login and the copy run for a caller naming Harbor, and the copy ends when the registry stalls", step(1, "if") + " | " + step(2, "if") + " | " + step(2, "timeout-minutes"), named + " | " + named + " | 10"},
 		{"the check reads each input under its own name", step(0, "env.HARBOR_REGISTRY") + step(0, "env.HARBOR_REPOSITORY") + step(0, "env.HARBOR_LOGIN_ADDRESS"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-login-address }}"},
 		{"the copy goes to the repository the caller names, at the version's tag", step(2, "env.HARBOR_REGISTRY") + step(2, "env.HARBOR_REPOSITORY") + step(2, "env.TAG"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ steps.existing.outputs.tag }}"},
@@ -725,7 +869,7 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 	for _, job := range jobsOf(all) {
 		for _, fields := range jobSteps(all, job) {
 			for key, v := range fields {
-				if i := slices.Index(harborSteps, fields["name"]); touches.MatchString(v) && (i < 0 || job != "publish" && (i != 4 || job != "no-registry")) {
+				if i := slices.Index(harborSteps, fields["name"]); fields["name"] != ghcrLogin && touches.MatchString(v) && (i < 0 || job != "publish" && (i != 4 || job != "no-registry")) {
 					t.Errorf("jobs.%s step %q %s = %q touches Harbor outside the Harbor steps", job, fields["name"], key, v)
 				}
 			}
@@ -736,10 +880,10 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 	}
 }
 
-func TestPublishBlockWorkflow_AHarborRegistryBesideNoECRRepositoryFailsTheRun(t *testing.T) {
+func TestPublishBlockWorkflow_AHarborRegistryBesideNoRegistryTheReleaseGoesToFailsTheRun(t *testing.T) {
 	out, exit := runNamed(t, "no-registry", harborSteps[4], t.TempDir(), "")
 
-	wantVerdict(t, harborSteps[4], out, exit, "::error::", "ecr-repository is empty")
+	wantVerdict(t, harborSteps[4], out, exit, "::error::", "ghcr-repository and ecr-repository are both empty")
 }
 
 func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t *testing.T) {
@@ -761,14 +905,10 @@ func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t
 	}
 }
 
-// The copy passes only where Harbor holds the digest ECR holds, and a Harbor tag naming another digest is never moved.
-func TestPublishBlockWorkflow_TheCopyPassesOnlyWhereHarborHoldsTheDigestECRHolds(t *testing.T) {
+// The copy passes only where Harbor holds the digest the release's registry holds, and a Harbor tag naming another digest is never moved.
+func TestPublishBlockWorkflow_TheCopyPassesOnlyWhereHarborHoldsTheDigestTheReleaseHolds(t *testing.T) {
 	const from, to = "ecr.example.test/billing-db", "registry.example.test/shop/billing-db:v1.2.0"
 	ours, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
-	kit, err := filepath.Abs("..")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
 		name, digest, held, unread, copyExit, after string
 		copies                                      bool
@@ -792,12 +932,8 @@ if [ "$1" = copy ]; then touch "$STUB_LOG/copied"; exit "${COPY_EXIT:-0}"; fi
 if [ -f "$STUB_LOG/copied" ]; then HELD=$AFTER; fi
 if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
 `)
-			temp := t.TempDir()
-			if err := os.Symlink(kit, filepath.Join(temp, "block-kit-template")); err != nil {
-				t.Fatal(err)
-			}
 
-			out, exit := runNamed(t, "publish", harborSteps[2], t.TempDir(), "", append(g.env, "RUNNER_TEMP="+temp, "REGISTRY=ecr.example.test", "ECR_REPOSITORY=billing-db", "IMAGE_DIGEST="+c.digest,
+			out, exit := runNamed(t, "publish", harborSteps[2], t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "REGISTRY=ecr.example.test", "REPOSITORY=billing-db", "IMAGE_DIGEST="+c.digest,
 				"HARBOR_REGISTRY=registry.example.test", "HARBOR_REPOSITORY=shop/billing-db", "TAG=v1.2.0", "HELD="+c.held, "UNREAD="+c.unread, "COPY_EXIT="+c.copyExit, "AFTER="+c.after)...)
 
 			wantVerdict(t, "copy-image.sh", out, exit, c.naming...)
@@ -808,13 +944,19 @@ if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
 	}
 }
 
-// The OpenTofu job, which builds the block's image itself, reads packages and logs in to ghcr.io with its own token before its build. The Go template's call is granted packages: write, which its push and sign jobs ask for and GitHub checks even where an ECR login skips them. No other job reads packages, publish included.
-func TestPublishBlockWorkflow_OnlyTheJobsThatBuildTheImageReadTheBlocksOwnPackages(t *testing.T) {
+// The OpenTofu job, which builds the block's image itself, reads packages and logs in to ghcr.io with its own token before its build. The Go template's call is granted packages: write, which its push and sign jobs ask for and GitHub checks even where an ECR login skips them, and publish is granted it to tag the image and push the record of a caller naming ghcr.io. No other job is granted packages.
+func TestPublishBlockWorkflow_OnlyTheJobsThatBuildOrReleaseTheImageAreGrantedPackages(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	builders := map[string]string{"opentofu-conformance": "Build the block image"}
 
 	for _, job := range jobsOf(all) {
 		if job == "go" {
+			continue
+		}
+		if job == "publish" {
+			if got := all["jobs.publish.permissions.packages"]; got != "write" {
+				t.Errorf("publish-block.yml jobs.publish.permissions.packages = %q, want write", got)
+			}
 			continue
 		}
 		firstBuild, builds := builders[job]
@@ -852,7 +994,7 @@ func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunner
 		{"a caller whose organisation set CREDENTIAL_RUNS_ON gets the gate on that runner, whether or not it passes a credential input, one with no variable gets it on ubuntu-latest, and a variable that is not JSON fails at fromJSON", fieldOf(all, "jobs."+gate+".runs-on"),
 			`${{ fromJSON(vars.CREDENTIAL_RUNS_ON || '["ubuntu-latest"]') }}`},
 		{"the gate never runs on a runner a call names, so a call naming one unaccepted runner in both inputs is not judged on it", strconv.FormatBool(strings.Contains(fieldOf(all, "jobs."+gate+".runs-on"), "inputs.")), "false"},
-		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.2"),
+		{"the gate checks out the kit alone, at the commit of this workflow whichever kit-ref the caller names, keeping no credential, and never the caller's code", fieldOf(all, "jobs."+gate+".steps.0.with.repository") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.ref") + " " + fieldOf(all, "jobs."+gate+".steps.0.with.persist-credentials") + " " + fieldOf(all, "jobs."+gate+".steps.3"),
 			"mitstack-eu/block-kit ${{ job.workflow_sha }} false <absent>"},
 		{"the gate runs the kit's script on the caller's input and variable, read through the environment", fieldOf(all, gateStep+"run") + " " + fieldOf(all, gateStep+"env.REQUESTED") + " " + fieldOf(all, gateStep+"env.ACCEPTED"),
 			"bash block-kit/scripts/credential-runner.sh ${{ inputs.credential-runs-on }} ${{ vars.CREDENTIAL_RUNS_ON }}"},

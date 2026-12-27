@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -451,6 +452,93 @@ func TestRun_Pull_ARegistryThatNeverAnswersFailsAtTheTimeoutNamingTheTag(t *test
 
 	if exit != 1 || !strings.Contains(stdout, testRecordTag) {
 		t.Errorf("pull = exit %d, stdout %q; want exit 1 naming the tag %s it could not read", exit, stdout, testRecordTag)
+	}
+}
+
+// tokenRegistry serves an ociServer only to the Bearer token its own /token issues, as ghcr.io does, naming realm in its challenge, or its own /token where realm is empty.
+type tokenRegistry struct {
+	*ociServer
+	url      string
+	exchange []string
+}
+
+func newTokenRegistry(t *testing.T, realm string, tokenStatus int, tokenAnswer string) *tokenRegistry {
+	t.Helper()
+	r := &tokenRegistry{ociServer: newOCIServer(t)}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.URL.Path == "/token":
+			user, password, _ := req.BasicAuth()
+			r.mu.Lock()
+			r.exchange = append(r.exchange, user+":"+password+" "+req.URL.Query().Get("service")+" "+req.URL.Query().Get("scope"))
+			r.mu.Unlock()
+			w.WriteHeader(tokenStatus)
+			_, _ = io.WriteString(w, tokenAnswer)
+		case req.Header.Get("Authorization") != "Bearer issued":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+cmp.Or(realm, "http://"+req.Host+"/token")+`",service="registry.example.test",scope="repository:user/image:pull"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			r.Config.Handler.ServeHTTP(w, req)
+		}
+	}))
+	t.Cleanup(front.Close)
+	r.url = front.URL
+	return r
+}
+
+func TestRun_ARegistryThatAsksForATokenGetsOneForTheRecordsRepositoryAlone(t *testing.T) {
+	for _, tc := range []struct{ name, answer string }{
+		{"a registry answering token", `{"token":"issued"}`},
+		{"a registry answering access_token", `{"access_token":"issued"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTokenRegistry(t, "", http.StatusOK, tc.answer)
+			recordPath := writeFile(t, t.TempDir(), "record.json", sampleRecord)
+			out := filepath.Join(t.TempDir(), "record.json")
+
+			pushed, pushExit := runBlockprov(t, "push", "--record", recordPath, "--registry", srv.url, "--repo", sampleRepo, "--image-digest", testDigest, "--username", "bot", "--password", "ghs_job")
+			pulled, pullExit := pullSampleRecord(t, srv.url, out)
+
+			got, _ := os.ReadFile(out)
+			if pushExit != 0 || pullExit != 0 || string(got) != sampleRecord {
+				t.Fatalf("push = exit %d, pull = exit %d, record %q; want 0, 0 and %q\n%s%s", pushExit, pullExit, got, sampleRecord, pushed, pulled)
+			}
+			want := []string{
+				"bot:ghs_job registry.example.test repository:" + sampleRepo + ":push,pull",
+				"AWS:ecr-password registry.example.test repository:" + sampleRepo + ":pull",
+			}
+			if !slices.Equal(srv.exchange, want) {
+				t.Errorf("tokens asked for = %q, want one for each command, a push's able to write: %q", srv.exchange, want)
+			}
+		})
+	}
+}
+
+func TestRun_Push_FailsNamingWhyARegistryGaveNoToken(t *testing.T) {
+	elsewhere := newTokenRegistry(t, "", http.StatusOK, `{"token":"issued"}`)
+	for _, tc := range []struct {
+		name, realm string
+		status      int
+		answer      string
+		wantOut     string
+	}{
+		{"a refused token names the status", "", http.StatusForbidden, `{}`, "403"},
+		{"an answer holding no token says so", "", http.StatusOK, `{}`, "no token"},
+		{"a token service on another host is never sent the password", elsewhere.url + "/token", http.StatusOK, `{}`, "another host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTokenRegistry(t, tc.realm, tc.status, tc.answer)
+			recordPath := writeFile(t, t.TempDir(), "record.json", sampleRecord)
+
+			stdout, exit := runBlockprov(t, "push", "--record", recordPath, "--registry", srv.url, "--repo", sampleRepo, "--image-digest", testDigest, "--username", "bot", "--password", "ghs_job")
+
+			if exit != 1 || !strings.Contains(stdout, tc.wantOut) || strings.Contains(stdout, "ghs_job") {
+				t.Errorf("push = exit %d, stdout %q; want exit 1 naming %q and no password", exit, stdout, tc.wantOut)
+			}
+			if srv.blobCount() != 0 || len(elsewhere.exchange) != 0 {
+				t.Errorf("the registry holds %d blobs and the other host got %q, want neither", srv.blobCount(), elsewhere.exchange)
+			}
+		})
 	}
 }
 
