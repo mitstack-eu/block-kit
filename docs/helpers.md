@@ -4729,13 +4729,14 @@ then holds no change. This call finds that main already holds the change. It
 deletes its branch, and GitHub closes the pull request with it.
 
 The other call can also bring the change to main and delete the branch before
-this call writes that branch again. This call then opens no pull request, and
-deletes the branch the same way.
+this call writes it. This call's write then brings the branch back. It opens no
+pull request, and deletes the branch the same way.
 
 A call deletes its branch only once main holds the change. It also leaves a
 branch that another call has moved, since that call then uses it. When the
 instance stops before it can delete the branch, a later call closes the pull
-request unmerged, or merges it while it still holds no change.
+request unmerged, or merges it while it still holds no change. A removal may get
+no later call, and then the pull request stays open.
 
 A block that does not call `Propose` when main already holds its files would
 leave that pull request open. Such a block asks GitHub first, with one read:

@@ -353,7 +353,6 @@ func (a api) standsOn(ctx context.Context, d draft) error {
 	return a.outdated(ctx, d, head)
 }
 
-// outdated ends a call whose draft main left behind for head, first deleting a branch main has no more use for, since nobody may read the call's answer and send its order again.
 func (a api) outdated(ctx context.Context, d draft, head string) error {
 	moved := fmt.Errorf("it moved from %s to %s", d.onto, head)
 	if err := a.clearLanded(ctx, d, head); err != nil {
@@ -362,10 +361,9 @@ func (a api) outdated(ctx context.Context, d draft, head string) error {
 	return a.overtaken("main", moved)
 }
 
-// noCommit is what GitHub's updateRefs takes as the end of a move that deletes the branch.
-const noCommit = "0000000000000000000000000000000000000000"
+const moveThatDeletes = "0000000000000000000000000000000000000000"
 
-// clearLanded deletes d's branch, and GitHub closes the pull request open from it, unless head lacks d's change, which another call may still land from there, or another call moved the branch.
+// clearLanded deletes d's branch, and with it the pull request open from it, since nobody may read this call's answer and send its order again; it keeps a branch that another call moved, or may still land d's change from.
 func (a api) clearLanded(ctx context.Context, d draft, head string) error {
 	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show yet, so the commit is read before any path.
 	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
@@ -374,7 +372,7 @@ func (a api) clearLanded(ctx context.Context, d draft, head string) error {
 	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
 		return err
 	}
-	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: noCommit})
+	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: moveThatDeletes})
 	if errors.Is(err, ghapi.ErrBranchMoved) {
 		return nil
 	}
