@@ -289,8 +289,9 @@ no change when you change the number.
 
 `ecr-repository` names the repository in Amazon Elastic Container Registry
 (ECR), AWS's image registry, that receives the image. To release to GitHub's
-own registry with no AWS account, name `ghcr-repository` in its place, as
-[Releasing to GitHub's registry](#releasing-to-githubs-registry) explains.
+own registry, name `ghcr-repository` in its place, as
+[Releasing to GitHub's registry](#releasing-to-githubs-registry) explains. A Go
+block then needs no AWS role.
 `kit-ref` names the block-kit tag the workflow builds blockverify and `blockprov` from. The scans
 and image gates come from the release your `uses:` line names, so name the
 same release in `uses:` and in `kit-ref`.
@@ -561,13 +562,18 @@ it:
       ghcr-repository: shop/billing-db
 ```
 
-No key is stored and no AWS role is needed. The run logs in with the token
-GitHub gives each job, which ends with the job and can write only packages of
-your repository's own organisation or user. The first release creates the
-package. The version, the commit tag, the signature and the build record all
-go to that one package, under the same tags as in ECR. An OpenTofu-only block's
-`base-image` job still logs in to AWS to read the operator image its
-`Dockerfile` names.
+No key is stored. The run logs in with the token GitHub gives each job, which
+ends with the job and can write only packages of your repository's own
+organisation or user. The first release creates the package. The version, the
+commit tag, the signature and the build record all go to that one package,
+under the same tags as in ECR.
+
+A Go block needs no AWS role for this. An OpenTofu-only block still needs the
+role in `AWS_BLOCK_VERIFY_ROLE_ARN`, since its `base-image` job reads the
+operator image its `Dockerfile` names from ECR.
+[Checks for an OpenTofu-only block](#checks-for-an-opentofu-only-block)
+describes that role. No block that names `ghcr-repository` needs the role in
+`AWS_BLOCK_PUBLISH_ROLE_ARN`.
 
 A block that has released to ECR raises `spec.version` in the pull request
 that moves it. The package on GitHub does not hold the old version, and its
@@ -578,12 +584,20 @@ fails.
 |---|---|
 | The call names both `ghcr-repository` and `ecr-repository` | It fails before anything is pushed. Name one of them |
 | The package belongs to another organisation or user, or is not written as `<owner>/<name>` | It fails before anything is pushed. Correct the input |
-| Anyone can read the package while your repository is not public | It fails and cuts no release tag. Make the package private in its settings on GitHub, then re-run the failed jobs |
+| Anyone can read the package while your repository is not public | It fails and cuts no release tag. GitHub never makes a public package private again, so delete the package or choose a new name. Treat any image already pushed there as published |
+| The package already holds this version with another image | It fails and leaves the version as it is. Raise `spec.version` |
 
 GitHub makes a package private when a private repository's workflow publishes
-it first. A Go block's package is checked before and after its image is pushed,
-and an OpenTofu-only block's after the push. A public repository's package may
-be public, so a run there makes no such check.
+it first. The run checks the package before it pushes your image and again
+after. A public repository's package may be public, so a run there makes no
+such check.
+
+ECR refuses to move a version to another image, and GitHub's registry does not.
+So the run reads the version in the package right before it writes it, and two
+runs that release the same version take turns. When a third run with that
+version starts, GitHub cancels the one that waits, and the newest run releases
+the version if the first did not. A run that releases another version never
+waits for them.
 
 Your own repository's workflow can read the package from the start. A workflow
 of another repository, such as the one that deploys your block, is refused
@@ -895,7 +909,9 @@ jobs:
 ```
 
 The workflow assumes two AWS roles, which two variables on your block's GitHub
-repository name by their ARN, Amazon's identifier for a role. The platform
+repository name by their ARN, Amazon's identifier for a role. A block that
+names `ghcr-repository` in place of `ecr-repository` needs only the first,
+`AWS_BLOCK_VERIFY_ROLE_ARN`, on its pushes to `main` too. The platform
 repository, mitstack-eu/mitstack, creates both roles in
 `deploy/tofu/block_publish.tf` for each block that file lists in
 `block_base_images`. A mitstack maintainer adds your block there and sets the
@@ -1163,8 +1179,8 @@ against the signing keys GitHub serves today, which may no longer hold that
 run's key. To post that record, re-run the run that built the image, as
 above.
 
-The post is a step of the `publish` job, so a caller that names no
-`ecr-repository` publishes nothing and posts nothing.
+The post is a step of the `publish` job, so a caller that names no registry
+publishes nothing and posts nothing.
 
 `runPost` in `verify/blockprov/post.go` sends the record and reads the answer,
 and `runPull` in `verify/blockprov/pull.go` reads the record back. The step is
