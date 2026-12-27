@@ -15,9 +15,10 @@
 #   GITHUB_REPOSITORY, GITHUB_SHA  the run's own, which the certificate on a reused image must name
 #
 #   exit 0  every image is pushed, or its tag already names the same digest or one signed as <certificate
-#           identity> by an earlier run of this repository at this commit, which is reused; with
-#           github-packages a tag naming any other digest is pushed over; {"<name>": "<ref>@<digest>"} is
-#           printed and written to GITHUB_OUTPUT as digests when that is set
+#           identity> by an earlier run of this repository at this commit, which is reused, with
+#           github-packages only where <tag> is GITHUB_SHA; with github-packages a tag naming any other digest
+#           is pushed over; {"<name>": "<ref>@<digest>"} is printed and written to GITHUB_OUTPUT as digests
+#           when that is set
 #   exit 1  a tarball differs from its reported digest, has none, or is missing for one, so no image is pushed
 #           at all; or with ecr a tag already names another digest no such run signed, so nothing is pushed for
 #           it; or a push, a read of the registry or the PRIVATE_IMAGES check failed
@@ -63,16 +64,17 @@ main() {
     # Every caller of the template shares its identity, and cosign skips a flag whose value is empty.
     if [ "$existing" = "$built" ]; then
       echo "ok: $ref already names $built"
-    elif [ -n "$existing" ] && signed_as "$cosign" "$identity" "$registry/$name@$existing" \
+    # The certificate names the commit the workflow ran at, which proves nothing about an image built from another one.
+    elif [ -n "$existing" ] && { [ "$login" = ecr ] || [ "$tag" = "${GITHUB_SHA:?}" ]; } && signed_as "$cosign" "$identity" "$registry/$name@$existing" \
       --certificate-github-workflow-repository "${GITHUB_REPOSITORY:?}" --certificate-github-workflow-sha "${GITHUB_SHA:?}"; then
       echo "ok: $ref already names $existing, which an earlier run of this commit pushed and signed, so it is reused"
       built=$existing
     elif [ -n "$existing" ] && [ "$login" = ecr ]; then
-      echo "FAIL: $ref already names $existing, which is not shown to be signed by a run of $GITHUB_REPOSITORY at $GITHUB_SHA, and a tag on ECR cannot be replaced, so nothing is pushed; push a new commit to release"
+      echo "FAIL: $ref already names $existing, which is not shown to be signed by a run of $GITHUB_REPOSITORY at $GITHUB_SHA, and a tag on ECR cannot be replaced, so nothing is pushed; build another commit to release"
       status=1
       continue
     else
-      [ -z "$existing" ] || echo "$ref names $existing, which is not shown to be signed by a run of $GITHUB_REPOSITORY at $GITHUB_SHA, so this run's own image replaces it"
+      [ -z "$existing" ] || echo "$ref names $existing, which is not shown to be built from $tag and signed by a run of $GITHUB_REPOSITORY at that commit, so this run's own image replaces it"
       if ! pushed=$("$crane" push "$tar" "$ref") || [ "${pushed##*@}" != "$built" ]; then
         echo "FAIL: $name: pushing $ref failed or pushed another digest (${pushed:-nothing})"
         status=1

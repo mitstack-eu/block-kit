@@ -1228,9 +1228,11 @@ jobs:
 
       # The record signs the verdict of the image this run was handed, so it
       # is completed only where that image is the one already published. A Go
-      # block's is the digest the template pushed in this run.
+      # block's is the digest the template pushed in this run, and its release
+      # tag needs the same match, since a commit tag can be moved to an image
+      # this run did not push.
       - name: Refuse to complete the record of an image this run was not handed
-        if: steps.existing.outputs.published == 'true' && steps.existing.outputs.record == 'false'
+        if: steps.existing.outputs.published == 'true' && (steps.existing.outputs.record == 'false' || (steps.existing.outputs.built == 'true' && !inputs.opentofu-only))
         env:
           OPENTOFU_ONLY: ${{ inputs.opentofu-only }}
           DIGESTS: ${{ needs.go.outputs.digests }}
