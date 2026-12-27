@@ -750,6 +750,46 @@ asks again. A 429 that names no wait backs off as a 5xx does. The sender logs
 each such answer with the platform's text. A result is sent again only while
 its claim can still hold.
 
+After a 5xx answer, or a call the network fails, the sender opens a new
+connection for its next request. The platform's name may point to another
+address by then, and an open connection would keep reaching the old one. For
+example, a fetch answered 503 waits one second, looks the name up again and
+asks the address it finds. A job running at that moment carries on: a message
+already on its way ends over the connection it has, and the job's result goes
+over the new one. A 429 or an empty answer comes from a platform that works, so
+it keeps the connection.
+
+A failed event is not sent again, and your operator may send the next one at
+once. The sender therefore replaces its connections at most once a second,
+however many events fail, and sends the ones in between over the connections it
+has. The limit does not count connections: requests sent together right after a
+replacement may each open one of their own.
+
+A fetch, an enrolment or a result waits at least that second after a failure, so
+it is asked again over a new connection, except when another message, such as an
+event, fails near it:
+
+1. An event fails while a fetch is held, and the sender replaces its
+   connections. If that fetch then fails too, the next one goes out over the
+   replacement, which may reach the same address.
+2. A fetch fails, and less than a second before its wait ends an event replaces
+   the connections and fails over the new ones. The fetch is then asked again
+   over those.
+
+If that attempt fails too, the first request sent a second or more after the
+last replacement opens a new connection and looks the name up again.
+
+The sender opens these connections through a clone of your
+`sender.Config.Client`'s `*http.Transport`, with your proxy and TLS settings.
+When you give none, it clones `http.DefaultTransport`. It never closes a
+connection your operator's other calls use.
+
+A transport of a type of your own cannot be cloned. The sender uses it as it
+is, and that transport decides when to open a new connection. Wrap your
+`*http.Transport` in such a type when the sender needs what a clone leaves out:
+a protocol you registered with `RegisterProtocol`, or an HTTP/2 setting you made
+through `golang.org/x/net/http2`.
+
 A 403 on a fetch ends `sender.Run` with `sender.ErrReleaseNotAdmitted`. The
 platform answers 403 while it does not accept the block release the copy runs
 for agent jobs, even though the copy's enrolment is valid, and no retry changes
@@ -766,9 +806,9 @@ ends the run. A 409 on any message stops the job, since the claim it was sent
 under is no longer current. An event the platform refuses is logged and not
 sent again.
 
-The code lives in `helpers/sender/sender.go`, `enrol.go` and `job.go`, and
-`helpers/sender/sender_test.go` drives it against a fake of the platform's
-three routes.
+The code lives in `helpers/sender/sender.go`, `enrol.go`, `connections.go` and
+`job.go`, and `helpers/sender/sender_test.go` drives it against a fake of the
+platform's three routes.
 
 ## Reading each thing once in a request
 

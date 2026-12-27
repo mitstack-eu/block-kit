@@ -230,7 +230,17 @@ type answer struct {
 	retryAfter time.Duration
 }
 
+// post asks the platform once; no answer, or a 5xx, may come from an address the platform has left, so its connection is given up, while a call the copy itself cut short, or any other answer, a 429 included, keeps it.
 func (c *copyClient) post(ctx context.Context, path, token string, body []byte, timeout time.Duration) (answer, error) {
+	client := c.connections.current()
+	a, err := c.postOver(ctx, client, path, token, body, timeout)
+	if ctx.Err() == nil && (err != nil || a.status >= 500) {
+		c.connections.fail(client)
+	}
+	return a, err
+}
+
+func (c *copyClient) postOver(ctx context.Context, client *http.Client, path, token string, body []byte, timeout time.Duration) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(body))
@@ -243,7 +253,7 @@ func (c *copyClient) post(ctx context.Context, path, token string, body []byte, 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.cfg.Client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return answer{}, err
 	}
