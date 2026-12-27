@@ -220,6 +220,13 @@ func TestOverlap_ACallOvertakenAtItsNextWriteLandsNothingAndAsksToBeSentAgain(t 
 			f.CoverSelectedRepositories()
 			f.Edit("Dockerfile", dockerfile)
 		}, []string{"mitstack/" + subscription + "/remove"}, 1},
+		{"a removal whose main moves to a commit GitHub cannot show yet", "/pulls", unsubscribe, func(f *landingtest.Fake) {
+			f.Edit("Dockerfile", dockerfile)
+			f.Answer(http.MethodGet, "/repos/"+repo+"/git/commits/"+f.Head(), http.StatusNotFound)
+			for path := range threeFiles {
+				f.Answer(http.MethodGet, "/repos/"+repo+"/contents/"+path, http.StatusNotFound)
+			}
+		}, []string{"mitstack/" + subscription + "/remove"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, rec := landed(t)
