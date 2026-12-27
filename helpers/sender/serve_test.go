@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -68,16 +69,24 @@ func TestServe_ACopyWhoseSenderDoesNotRunAnswersTodaysCallOnItsListenerAndMakesN
 	}
 }
 
-func TestServe_ACopyWithATokenFileEnrolsForTheReleaseItsKitHandlerNamesAndAnswersAJobThroughItsRoutes(t *testing.T) {
-	platform, op := newFakePlatform(t, clusterToken), newPlainOperator(t)
+func TestServe_ACopyWithATokenFileAndNoStoredKeyEnrolsWithTheTokenForTheReleaseItsKitHandlerNamesStoresItsKeySendsNoCodeAndAnswersAJobThroughItsRoutes(t *testing.T) {
+	platform, op, path := newFakePlatform(t, clusterToken), newPlainOperator(t), keyFile(t)
+	cfg := sender.ConfigFromEnv(env(map[string]string{sender.OriginSetting: platform.srv.URL, sender.TokenFileSetting: tokenFile(t, clusterToken), sender.KeyFileSetting: path}))
+	cfg.Client = platform.srv.Client()
 	platform.place(op.job("job_1", op.body(nil)))
 
-	serve(t.Context(), t, sender.Serving{Server: server(hookOnly(op.h)), Release: op.h, Config: platform.tokenConfig(tokenFile(t, clusterToken), keyFile(t)), StopLimit: time.Second})
-	status, _ := resultOf(t, platform.nextMessage("result"))
+	serve(t.Context(), t, sender.Serving{Server: server(hookOnly(op.h)), Release: op.h, Config: cfg, StopLimit: time.Second})
+	result := platform.nextMessage("result")
 
 	e := platform.requests("/v1/agent/enrol")[0]
-	require(t, e.body["serviceAccountToken"] == clusterToken && e.body["blockId"] == "test-block" && e.body["version"] == "1.0.0" && status == http.StatusOK,
-		"the copy enrolled with %s and answered its job %d; want the cluster token and release test-block 1.0.0, and the job answered 200 through /hook", e.raw, status)
+	_, sentCode := e.body["code"]
+	require(t, e.body["serviceAccountToken"] == clusterToken && e.body["blockId"] == "test-block" && e.body["version"] == "1.0.0" && !sentCode && e.auth == "",
+		"the enrol request carried %s under Authorization %q; want the cluster token and release test-block 1.0.0, no code and no header", e.raw, e.auth)
+	status, _ := resultOf(t, result)
+	stored, readErr := os.ReadFile(path)
+	info, statErr := os.Stat(path)
+	require(t, result["job"] == "job_1" && status == http.StatusOK && readErr == nil && statErr == nil && info.Mode().Perm() == 0o600 && strings.Contains(string(stored), "enr_1"),
+		"the copy answered %v through /hook and stored %q with mode %v (%v, %v); want job_1 answered 200 and enrolment enr_1 stored under mode 0600", result, stored, info, readErr, statErr)
 }
 
 func TestServe_AJobFetchedBeforeAStopDeliversItsResultBeforeServeReturns(t *testing.T) {
