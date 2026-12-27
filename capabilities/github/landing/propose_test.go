@@ -161,6 +161,10 @@ func TestProposeAndReadProposal_RefuseAMalformedProposalBeforeAnyRequest(t *test
 			_, err := landing.ReadProposal(ctx, c, p)
 			return err
 		}},
+		{"ProposalOpen", func(ctx context.Context, c *ghapi.Client, p landing.Proposal) error {
+			_, err := landing.ProposalOpen(ctx, c, p)
+			return err
+		}},
 	}
 	for _, tc := range []struct {
 		name string
@@ -290,7 +294,11 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 			tc.arrange(t, f)
 
-			before := len(f.Writes())
+			before, asked := len(f.Writes()), len(f.Requests())
+			open, openErr := landing.ProposalOpen(context.Background(), client(f), proposal("COMMIT=1\n"))
+			if want := slices.ContainsFunc(f.Pulls(), func(p landingtest.Pull) bool { return p.Open }); openErr != nil || open != want || len(f.Requests()) != asked+1 {
+				t.Errorf("ProposalOpen = %v, %v after %d requests; want %v after one", open, openErr, len(f.Requests())-asked, want)
+			}
 			state, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
 			read := len(f.Writes())
 			_ = landing.Propose(context.Background(), client(f), proposal("COMMIT=1\n"))
