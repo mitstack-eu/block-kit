@@ -7,7 +7,7 @@ import (
 )
 
 // Image is the tools image a release published, by tag and digest, which the release writes into the commit it tags, so main names none.
-const Image = ""
+const Image = "ghcr.io/mitstack-eu/block-kit-tools:v0.135.1@sha256:41b7226ec8b839a7ddc6a47f47644723b021d87a601790802e610be06ce03abb"
 
 const CopyScriptPath = "/copy-tool/copy-tool.sh"
 
