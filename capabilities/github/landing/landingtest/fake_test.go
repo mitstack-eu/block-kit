@@ -143,19 +143,76 @@ func TestFake_RefusesTheSecondOfTwoCallersThatChangeOneBranch(t *testing.T) {
 		return string(raw)
 	}
 	open := `{"head":"generated","base":"main","title":"Generated"}`
-	move := func(before string) string {
+	moveTo := func(after, before string) string {
 		return post("/graphql", `{"query":"mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }","variables":{"input":{"repositoryId":"R_landingtest",`+
-			`"refUpdates":[{"name":"refs/heads/generated","beforeOid":"`+before+`","afterOid":"`+read+`","force":true}]}}}`)
+			`"refUpdates":[{"name":"refs/heads/generated","beforeOid":"`+before+`","afterOid":"`+after+`","force":true}]}}}`)
 	}
+	move := func(before string) string { return moveTo(read, before) }
 
 	post("/repos/"+repo+"/pulls", open)
 	secondPull, stale, current, again := post("/repos/"+repo+"/pulls", open), move(read), move(f.Head()), move(f.Head())
+	noCommit := strings.Repeat("0", 40)
+	staleDelete, standing, deleted := moveTo(noCommit, f.Head()), len(f.Branches()), moveTo(noCommit, read)
 
 	if !strings.Contains(secondPull, "already exists") || len(f.Pulls()) != 1 {
 		t.Errorf("a second pull request from one branch answered %s with %d open; want GitHub's refusal and one", secondPull, len(f.Pulls()))
 	}
 	if !strings.Contains(stale, "Something went wrong while executing your query") || strings.Contains(current, `"errors"`) || !strings.Contains(again, `"errors"`) {
 		t.Errorf("moving from where the branch does not stand, from where it does, and from there again answered\n%s%s%swant only the second to move it", stale, current, again)
+	}
+	if !strings.Contains(staleDelete, `"errors"`) || standing != 1 || strings.Contains(deleted, `"errors"`) || len(f.Branches()) != 0 || f.Pulls()[0].Open {
+		t.Errorf("moving to no commit from where the branch does not stand and from where it does answered\n%s%swant only the second to delete it and close its pull request", staleDelete, deleted)
+	}
+}
+
+func TestFake_TakesASecondCreateOfABranchOnlyOnceToldTo(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	older := f.Head()
+	f.Seed(map[string]string{"README.md": "newer host\n"})
+	f.Branch("generated")
+	create := func(branch string) (int, string) {
+		t.Helper()
+		status := send(t, f, http.MethodPost, "/repos/"+repo+"/git/refs", `{"ref":"refs/heads/`+branch+`","sha":"`+older+`"}`)
+		head, err := client(f).BranchHead(context.Background(), repo, branch)
+		if err != nil {
+			t.Fatalf("reading %s after creating it again: %v", branch, err)
+		}
+		return status, head
+	}
+
+	refused, stood := create("generated")
+	f.AcceptSecondRefs()
+	taken, moved := create("generated")
+	onMain, _ := create("main")
+
+	if refused != http.StatusUnprocessableEntity || stood != f.Head() {
+		t.Errorf("a second create answered %d and left the branch at %s; want 422 and it still at %s", refused, stood, f.Head())
+	}
+	if taken != http.StatusCreated || moved != older {
+		t.Errorf("a second create the fake was told to take answered %d and left the branch at %s; want 201 and it at %s", taken, moved, older)
+	}
+	if onMain != http.StatusUnprocessableEntity || f.Head() == older {
+		t.Errorf("a second create of main answered %d and left it at %s; want 422 and main where it was", onMain, f.Head())
+	}
+}
+
+func TestFake_TellsAMissingBranchFromAMissingRepositoryInThe404OfADelete(t *testing.T) {
+	f := landingtest.New(t, repo)
+	f.Seed(map[string]string{"README.md": "host\n"})
+	f.Branch("generated")
+	remove := func() string {
+		t.Helper()
+		status, message := sendFor(t, f, http.MethodDelete, "/repos/"+repo+"/git/refs/heads/generated", "")
+		return fmt.Sprintf("%d %s", status, message)
+	}
+
+	standing, gone := remove(), remove()
+	f.DeleteRepository()
+	unseen := remove()
+
+	if got, want := []string{standing, gone, unseen}, []string{"204 ", "404 Reference does not exist", "404 Not Found"}; !slices.Equal(got, want) {
+		t.Errorf("deleting a branch that stands, one that is gone and one of a missing repository answered %q; want %q", got, want)
 	}
 }
 
@@ -223,6 +280,12 @@ func TestFake_MergesAllABranchChangedSinceItLeftMainAndRefusesAPathMainChangedOt
 
 func send(t *testing.T, f *landingtest.Fake, method, path, body string) int {
 	t.Helper()
+	status, _ := sendFor(t, f, method, path, body)
+	return status
+}
+
+func sendFor(t *testing.T, f *landingtest.Fake, method, path, body string) (status int, message string) {
+	t.Helper()
 	req, err := http.NewRequest(method, f.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
@@ -232,7 +295,11 @@ func send(t *testing.T, f *landingtest.Fake, method, path, body string) int {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode
+	var answer struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&answer)
+	return resp.StatusCode, answer.Message
 }
 
 func TestFake_AnswersAPullRequestWithItsPageUnderTheHostItServesPagesOn(t *testing.T) {

@@ -194,7 +194,7 @@ func refusedMutation(name, kind, message string) map[string]any {
 // repositoryID is the node ID the repository answers, which updateRefs takes in place of its name.
 const repositoryID = "R_landingtest"
 
-// updateRefs moves the one branch the mutation's input variable names, refusing it, as GitHub does without a type or a reason, unless the branch points at beforeOid.
+// updateRefs moves the one branch the mutation's input variable names, or deletes it for an afterOid of zeros, refusing it, as GitHub does without a type or a reason, unless the branch points at beforeOid.
 func (f *Fake) updateRefs(variables map[string]any) map[string]any {
 	input, _ := variables["input"].(map[string]any)
 	updates, _ := input["refUpdates"].([]any)
@@ -206,7 +206,9 @@ func (f *Fake) updateRefs(variables map[string]any) map[string]any {
 	if current, ok := f.refs[ref]; !qualified || !ok || str(update["beforeOid"]) != current {
 		return refusedMutation("updateRefs", "", "Something went wrong while executing your query. Please include `0000:000000` when reporting this issue.")
 	}
-	if status, answer := f.updateRef(ref, map[string]any{"sha": update["afterOid"], "force": update["force"]}); status != http.StatusOK {
+	if strings.Trim(str(update["afterOid"]), "0") == "" {
+		f.deleteRef(ref)
+	} else if status, answer := f.updateRef(ref, map[string]any{"sha": update["afterOid"], "force": update["force"]}); status != http.StatusOK {
 		return refusedMutation("updateRefs", "UNPROCESSABLE", fmt.Sprint(answer))
 	}
 	return map[string]any{"data": map[string]any{"updateRefs": map[string]any{"clientMutationId": nil}}}

@@ -62,6 +62,15 @@ func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalSta
 	return a.standingState(ctx, s)
 }
 
+// ProposalOpen reports whether a pull request of p is open, in one read, whatever main holds.
+func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error) {
+	if err := checkProposal(p); err != nil {
+		return false, err
+	}
+	_, open, err := api{c: c, repo: p.Repository}.openPullRequest(ctx, BranchPrefix(p.Subscription)+p.Name)
+	return open, p.unreadable(err)
+}
+
 // standingState is what a proposal Propose has yet to finish waits on, with no write.
 func (a api) standingState(ctx context.Context, s standing) (ProposalState, error) {
 	if s.built == "" || s.queued != "" {
@@ -117,7 +126,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 	if err != nil {
 		return err
 	}
-	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, title: p.Title, body: body})
+	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, body: body, Proposal: p})
 	if err != nil {
 		return err
 	}

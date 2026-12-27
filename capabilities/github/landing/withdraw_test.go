@@ -346,12 +346,7 @@ func TestWithdraw_AfterItsPullRequestWasClosedAndMainMovedOpensAnotherWithoutWri
 func TestWithdraw_KeepsAnEditTheAppMakesWhileItRuns(t *testing.T) {
 	for before, wait := range map[string]string{"/git/trees": "main of acme/weather changed", "/merge": "has not merged"} {
 		f, rec := landedWithProposal(t)
-		f.BeforeWrite(func(_, path string) error {
-			if strings.HasSuffix(path, before) {
-				f.Edit("Dockerfile", "FROM scratch\n")
-			}
-			return nil
-		})
+		beforeNextWriteTo(f, before, func() { f.Edit("Dockerfile", "FROM scratch\n") })
 
 		_, err := withdraw(f, keptFiles, rec)
 

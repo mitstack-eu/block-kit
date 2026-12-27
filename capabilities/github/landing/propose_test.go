@@ -95,22 +95,6 @@ func filesAt(t *testing.T, f *landingtest.Fake, commit string, paths ...string) 
 	return held
 }
 
-func TestPropose_WritesNothingWhileMainCarriesTheFilesAndHoldsNoPathToRemove(t *testing.T) {
-	for name, call := range map[string]func(*landingtest.Fake, string) error{"naming no path to remove": propose, "naming a path main does not hold": proposeMove} {
-		t.Run(name, func(t *testing.T) {
-			f := landingtest.New(t, repo)
-			f.Seed(map[string]string{pointer: "COMMIT=1\n"})
-			writes := len(f.Writes())
-
-			err := call(f, "COMMIT=1\n")
-
-			if got := f.Writes()[writes:]; err != nil || len(got) != 0 {
-				t.Errorf("Propose of what main carries = %v, writing %+v; want nil and no write", err, got)
-			}
-		})
-	}
-}
-
 func TestPropose_OfRemovalsAloneTakesTheFilesOffMainInOnePullRequestThatSaysSo(t *testing.T) {
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{oldPointer: "COMMIT=1\n", "Dockerfile": "FROM scratch\n"})
@@ -175,6 +159,10 @@ func TestProposeAndReadProposal_RefuseAMalformedProposalBeforeAnyRequest(t *test
 		{"Propose", landing.Propose},
 		{"ReadProposal", func(ctx context.Context, c *ghapi.Client, p landing.Proposal) error {
 			_, err := landing.ReadProposal(ctx, c, p)
+			return err
+		}},
+		{"ProposalOpen", func(ctx context.Context, c *ghapi.Client, p landing.Proposal) error {
+			_, err := landing.ProposalOpen(ctx, c, p)
 			return err
 		}},
 	}
@@ -306,7 +294,11 @@ func TestReadProposal_SaysWhatAProposeWouldDoAndProposeThenDoesIt(t *testing.T) 
 			f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 			tc.arrange(t, f)
 
-			before := len(f.Writes())
+			before, asked := len(f.Writes()), len(f.Requests())
+			open, openErr := landing.ProposalOpen(context.Background(), client(f), proposal("COMMIT=1\n"))
+			if want := slices.ContainsFunc(f.Pulls(), func(p landingtest.Pull) bool { return p.Open }); openErr != nil || open != want || len(f.Requests()) != asked+1 {
+				t.Errorf("ProposalOpen = %v, %v after %d requests; want %v after one", open, openErr, len(f.Requests())-asked, want)
+			}
 			state, err := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
 			read := len(f.Writes())
 			_ = landing.Propose(context.Background(), client(f), proposal("COMMIT=1\n"))
@@ -482,13 +474,15 @@ func TestProposeAndReadProposal_AnUnreadableRepositoryIsAWaitRatherThanAStateAnd
 	f := landingtest.New(t, repo)
 	f.Seed(map[string]string{"Dockerfile": "FROM scratch\n"})
 	f.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", http.StatusBadGateway)
+	f.Answer(http.MethodGet, "/repos/"+repo+"/pulls", http.StatusBadGateway)
 	writes := len(f.Writes())
 
 	_, readErr := landing.ReadProposal(context.Background(), client(f), proposal("COMMIT=1\n"))
-	proposeErr := propose(f, "COMMIT=1\n")
+	_, openErr := landing.ProposalOpen(context.Background(), client(f), proposal("COMMIT=1\n"))
 
 	waiting(t, readErr, repo)
-	waiting(t, proposeErr, repo)
+	waiting(t, openErr, repo)
+	waiting(t, propose(f, "COMMIT=1\n"), repo)
 	if got := len(f.Writes()); got != writes {
 		t.Errorf("the repository took %d writes; want %d", got, writes)
 	}

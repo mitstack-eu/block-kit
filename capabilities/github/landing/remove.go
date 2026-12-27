@@ -156,7 +156,7 @@ func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscri
 	if err != nil {
 		return err
 	}
-	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, title: title, body: removalBody(st.unchanged, kept)})
+	pr, _, err := a.pullRequest(ctx, draft{branch: branch, commit: commit, onto: st.head, body: removalBody(st.unchanged, kept), Proposal: Proposal{Title: title, Removes: st.unchanged}})
 	if err != nil {
 		return err
 	}
@@ -317,7 +317,8 @@ func (a api) openPullRequest(ctx context.Context, branch string) (openPull, bool
 
 // draft is the pull request a landing opens from branch, whose commit sits on main's commit onto.
 type draft struct {
-	branch, commit, onto, title, body string
+	branch, commit, onto, body string
+	Proposal
 }
 
 // pullRequest returns the pull request open from d's branch and whether it was found open, opening one when none is and main still stands at d.onto.
@@ -331,14 +332,14 @@ func (a api) pullRequest(ctx context.Context, d draft) (pr openPull, found bool,
 		return openPull{}, false, err
 	}
 	var opened pullAnswer
-	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": d.title, "head": d.branch, "base": "main", "body": d.body}, &opened)
+	err = a.repos(ctx, http.MethodPost, "/pulls", map[string]any{"title": d.Title, "head": d.branch, "base": "main", "body": d.body}, &opened)
 	switch {
 	case statusOf(err) == http.StatusUnprocessableEntity:
 		return openPull{}, false, a.unopened(ctx, d, err)
 	case err != nil:
 		return openPull{}, false, err
 	case opened.Base.SHA != "" && opened.Base.SHA != d.onto:
-		return openPull{}, false, a.overtaken("main", fmt.Errorf("it moved from %s to %s while pull request #%d opened", d.onto, opened.Base.SHA, opened.Number))
+		return openPull{}, false, a.outdated(ctx, d, opened.Base.SHA)
 	}
 	return opened.open(), false, nil
 }
@@ -349,7 +350,33 @@ func (a api) standsOn(ctx context.Context, d draft) error {
 	if err != nil || head == d.onto {
 		return err
 	}
-	return a.overtaken("main", fmt.Errorf("it moved from %s to %s", d.onto, head))
+	return a.outdated(ctx, d, head)
+}
+
+func (a api) outdated(ctx context.Context, d draft, head string) error {
+	moved := fmt.Errorf("it moved from %s to %s", d.onto, head)
+	if err := a.clearLanded(ctx, d, head); err != nil {
+		moved = fmt.Errorf("%w; clearing %s after it: %w", moved, d.branch, err)
+	}
+	return a.overtaken("main", moved)
+}
+
+const moveThatDeletes = "0000000000000000000000000000000000000000"
+
+// clearLanded deletes d's branch, so GitHub closes the pull request open from it, since nobody may read this call's answer and send its order again; it keeps a branch that another call moved, or may still land d's change from.
+func (a api) clearLanded(ctx context.Context, d draft, head string) error {
+	// GitHub answers 404 alike for a path that is gone and for a commit it cannot show yet, so the commit is read before any path.
+	if _, err := a.c.CommitTree(ctx, a.repo, head); err != nil {
+		return err
+	}
+	if landed, err := a.carries(ctx, head, d.Proposal); err != nil || !landed {
+		return err
+	}
+	err := ghapi.MoveBranch(ctx, a.c, a.repo, ghapi.BranchMove{Branch: d.branch, From: d.commit, To: moveThatDeletes})
+	if errors.Is(err, ghapi.ErrBranchMoved) {
+		return nil
+	}
+	return err
 }
 
 // unopened tells a pull request another call opened, merged or took the branch from under, from one GitHub refuses for a reason that stands.
@@ -433,10 +460,11 @@ func (a api) deleteBranches(ctx context.Context, subscription string, keep ...st
 	return nil
 }
 
-// deleteBranch deletes the branch name, and one already gone, which GitHub answers 422, is no error.
+// deleteBranch deletes the branch name and takes one already gone for deleted, trusting a 404 only when its message says the branch is gone, since GitHub also answers 404 for a repository the token cannot see.
 func (a api) deleteBranch(ctx context.Context, name string) error {
 	err := a.repos(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)
-	if statusOf(err) == http.StatusUnprocessableEntity {
+	switch status := statusOf(err); {
+	case status == http.StatusUnprocessableEntity, status == http.StatusNotFound && strings.Contains(err.Error(), "Reference does not exist"):
 		return nil
 	}
 	return err
