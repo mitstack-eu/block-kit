@@ -15,11 +15,16 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/verify/provenance"
 )
 
-const ociManifestType = "application/vnd.oci.image.manifest.v1+json"
+const (
+	ociManifestType = "application/vnd.oci.image.manifest.v1+json"
+	// defaultPushTimeout bounds one request with its body, so it leaves a record time to upload over a slow line.
+	defaultPushTimeout = 5 * time.Minute
+)
 
 var emptyOCIConfig = []byte("{}")
 
@@ -43,6 +48,7 @@ func runPush(args []string, stdout io.Writer) int {
 	username := fs.String("username", "", "registry basic auth username")
 	password := fs.String("password", "", "registry basic auth password — mutually exclusive with --password-env")
 	passwordEnv := fs.String("password-env", "", "environment variable holding the registry basic auth password — mutually exclusive with --password, and the way to keep a live credential out of argv")
+	timeout := fs.Duration("timeout", defaultPushTimeout, "how long to wait for each of the registry's answers, an upload included")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(stdout, err)
 		return 2
@@ -77,7 +83,7 @@ func runPush(args []string, stdout io.Writer) int {
 		username: *username,
 		password: resolvedPassword,
 		actions:  "push,pull",
-		http:     http.DefaultClient,
+		http:     &http.Client{Timeout: *timeout},
 	}
 
 	recordDigest, err := client.uploadBlob(recordBytes)

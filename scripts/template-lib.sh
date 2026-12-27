@@ -219,6 +219,20 @@ tag_digest() {
   return "$status"
 }
 
+# tag_unmoved passes where <ref> names no image yet or <digest> already, since ghcr.io lets a push move a tag that
+# an ECR repository with immutable tags keeps.
+tag_unmoved() {
+  local crane="$1" ref="$2" digest="$3" held
+  if ! held=$(tag_digest "$crane" "$ref"); then
+    echo "FAIL: whether $ref exists cannot be read: $held"
+    return 1
+  fi
+  if [ -n "$held" ] && [ "$held" != "$digest" ]; then
+    echo "FAIL: $ref already names $held, not $digest; moving it is refused"
+    return 1
+  fi
+}
+
 # refused_to_anonymous reads a package's tags (ls) before a push, or the pushed image (manifest), with no credential.
 refused_to_anonymous() {
   local crane="$1" verb="$2" ref="$3" anon answer refusal='UNAUTHORIZED|DENIED|status code (401|403)\b'

@@ -799,6 +799,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -820,6 +822,14 @@ jobs:
       # whenever GitHub does, so a block copies it from an image by digest.
       - name: Fail a shipped file that fetches a tool from a GitHub release page
         run: bash block-kit/scripts/check-runtime-downloads.sh block
+
+      # publish's concurrency group can read a job's output but no file.
+      - name: Read the version the release waits its turn by
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(awk '$1=="version:"{print $2; exit}' block/manifest.yaml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   delivery:
     needs: credential-runner
@@ -992,6 +1002,13 @@ jobs:
     needs: [credential-runner, conformance, opentofu-conformance, secrets, scripts, go]
     if: ${{ !cancelled() && !failure() && !(inputs.ecr-repository == '' && inputs.ghcr-repository == '') && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/heads/test-run/') }}
     runs-on: ${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}
+    # ghcr.io lets a push move a tag, so two runs releasing one version take
+    # turns. GitHub cancels an older waiting run of a group, so each version
+    # has its own, and a caller naming ecr-repository, whose tags never move,
+    # waits for no other run.
+    concurrency:
+      group: block-release-${{ github.ref }}-${{ inputs.ghcr-repository != '' && format('{0}-v{1}', inputs.ghcr-repository, needs.scripts.outputs.version) || format('{0}-{1}', inputs.block-id, github.run_id) }}
+      cancel-in-progress: false
     # contents: write cuts the release tag and actions: write starts the
     # publisher, so a caller grants both to the job calling this workflow.
     permissions:
@@ -1147,7 +1164,7 @@ jobs:
           TAG: ${{ steps.existing.outputs.tag }}
           WORKFLOW_REF: ${{ github.server_url }}/${{ job.workflow_ref }}
           AWS_REGION: ${{ inputs.aws-region }}
-          REGISTRY_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ inputs.ghcr-repository != '' && github.token || '' }}
           LOGIN: ${{ inputs.ghcr-repository != '' && 'github-packages' || 'ecr' }}
         run: |
           set -euo pipefail
@@ -1161,9 +1178,24 @@ jobs:
           ref=$(jq -r --arg name "$image" '.[$name]' <<<"$DIGESTS")
           echo "IMAGE_DIGEST=${ref##*@}" >> "$GITHUB_ENV"
 
+      # GitHub never makes a public package private again, so what is pushed
+      # to one stays published. The template makes this check and the one
+      # after the push around its own push of a Go block's image, and no
+      # template job pushes an OpenTofu block's. A package GitHub does not hold
+      # yet is refused to an anonymous reader too, so a first release passes.
+      - name: Refuse a package an anonymous reader can list
+        if: inputs.opentofu-only && inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/template-lib.sh
+          . "$RUNNER_TEMP/block-kit-template/scripts/template-lib.sh"
+          crane=$(template_tool crane)
+          refused_to_anonymous "$crane" ls "$REGISTRY/$REPOSITORY"
+
       # An OpenTofu block's image passed the template's gates in the job that
       # built it. The sha tag goes first: a version tag in the registry then
-      # always has the sha tag the probe checks before completing a record.
+      # always has the sha tag the probe checks before completing a record, and
+      # the push names the digest the version tag may already hold.
       - name: Push the image
         if: steps.existing.outputs.published == 'false' && inputs.opentofu-only
         run: |
@@ -1173,12 +1205,16 @@ jobs:
           docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${REPOSITORY}:v${VERSION}"
           docker tag "block:${GITHUB_SHA}" "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}"
           docker push "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}"
-          docker push "${REGISTRY}/${REPOSITORY}:v${VERSION}"
           IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${REGISTRY}/${REPOSITORY}:${GITHUB_SHA}" | cut -d@ -f2)
+          if [ "$REGISTRY" = ghcr.io ]; then
+            # shellcheck source=scripts/template-lib.sh
+            . "$RUNNER_TEMP/block-kit-template/scripts/template-lib.sh"
+            crane=$(template_tool crane)
+            tag_unmoved "$crane" "${REGISTRY}/${REPOSITORY}:v${VERSION}" "$IMAGE_DIGEST"
+          fi
+          docker push "${REGISTRY}/${REPOSITORY}:v${VERSION}"
           echo "IMAGE_DIGEST=$IMAGE_DIGEST" >> "$GITHUB_ENV"
 
-      # The template makes this check around its own push of a Go block's
-      # image, and no template job pushes an OpenTofu block's.
       - name: Refuse an image an anonymous reader can read
         if: inputs.opentofu-only && inputs.ghcr-repository != '' && github.event.repository.visibility != 'public'
         run: |

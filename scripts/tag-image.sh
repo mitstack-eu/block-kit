@@ -5,8 +5,9 @@
 # Usage: tag-image.sh <digests json> <image name> <tag> <certificate identity> <github-packages|ecr>
 #
 #   exit 0  the digest is tagged, and ref=<registry>/<name>:<tag>@<digest> is written to GITHUB_OUTPUT when set
-#   exit 1  the template pushed no such image, its signature does not verify, or a tool fetch, the login or
-#           the tagging failed, so nothing is tagged
+#   exit 1  the template pushed no such image, its signature does not verify, the tag names another digest on
+#           GitHub's registry or cannot be read there, or a tool fetch, the login or the tagging failed, so
+#           nothing is tagged
 #   exit 2  the login method is not one the template lists
 #
 # Why this exists. A release names only bytes that passed the template's gates and carry its signature.
@@ -29,6 +30,9 @@ main() {
   if ! signed_as "$cosign" "$identity" "$ref"; then
     echo "FAIL: the signature on $ref does not verify as $identity, so it is not tagged"
     exit 1
+  fi
+  if [ "$login" = github-packages ]; then
+    tag_unmoved "$crane" "${ref%@*}:$tag" "${ref##*@}" || exit 1
   fi
   if ! "$crane" tag "$ref" "$tag"; then
     echo "FAIL: tagging $ref as $tag failed"
