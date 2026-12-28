@@ -15,7 +15,7 @@ checks below against a fake Hetzner API.
 | `TestDeclaredResources` | `kittest.AssertBlock` | Each declared resource is created, tagged, observed from the provider and gone after unsubscribe |
 | `TestReplacementDrill`, for a block whose manifest hands state over by snapshot, as [Proving a replacement](#proving-a-replacement) explains | `kittest.AssertReplacement` | Replacing the block's server loses no datum, and every resource reads present and healthy after the restore |
 | A name starting `TestUnsubscribeDeletes` | `kittest.AssertTeardownAfterBrokenSetup`, or your own test code | An unsubscribe deletes what a subscribe made |
-| A name starting `TestNoSecretLeak` | `kittest.AssertNoSecretLeak` | No secret reaches an answer, a log line or `/logs` |
+| A name starting `TestNoSecretLeak`. It must be `TestNoSecretLeak_LogsEndpoint` for an operator that serves `/logs`, as every operator started through `operator.Main` does | `kittest.AssertNoSecretLeak` | No secret reaches an answer, a log line or `/logs` |
 | `TestNoSecretLeak_VerifyConnection`, for a capability operator that answers `verify-connection` | `kittest.AssertNoSecretLeak` with a `verify-connection` request | The entered credential reaches no answer, log line or `/logs` |
 | `TestGuardedClient`, for the same operator | `kittest.AssertGuardedClient` | The client the operator calls its vendor with refuses plain http, a redirect, an undeclared host and a loopback, private, link-local or unspecified address, each before a connection opens |
 

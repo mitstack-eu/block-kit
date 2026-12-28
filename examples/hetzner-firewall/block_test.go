@@ -173,7 +173,7 @@ func TestUnsubscribeDeletes_AfterASetupBrokenAtAnySideEffect(t *testing.T) {
 	})
 }
 
-func TestNoSecretLeak(t *testing.T) {
+func TestNoSecretLeak_LogsEndpoint(t *testing.T) {
 	fake := newFakeHetzner(t, nil)
 	fake.firewalls["taken"] = fakeFirewall{name: "mitstack-sub_taken"}
 	subscribe := func(subscriptionID string) map[string]any {

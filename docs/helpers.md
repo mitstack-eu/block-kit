@@ -362,8 +362,8 @@ the platform sends that release's jobs only to its copies, for good.
 
 ### Starting an operator in one line
 
-An operator that serves `/hook`, `/logs` and `/healthz` and nothing else needs
-no start code of its own. `operator.Main`, from the package
+An operator that serves `/hook`, `/logs`, `/healthz` and the root `/`, and
+nothing else, needs no start code of its own. `operator.Main`, from the package
 `github.com/mitstack-eu/block-kit/helpers/operator`, is its whole `main`:
 
 ```go
@@ -392,6 +392,13 @@ describes. `Main` does the rest, in this order:
 4. It listens on the address in `LISTEN_ADDR`, or on port 8080 when that
    setting is empty, and serves through `sender.Serve`, which also starts the
    sender.
+
+`GET /` answers 200 as `/healthz` does, because a hosting platform may probe the
+root before it sends your operator any traffic.
+
+Because `Main` serves `/logs`, blockverify asks your block for a test named
+`TestNoSecretLeak_LogsEndpoint`, to prove that no secret shows there.
+[Testing a block](testing.md#the-tests-blockverify-requires) lists it.
 
 On SIGTERM or an interrupt, `Main` lets the calls and jobs under way finish
 for up to 25 seconds, which leaves room within the 30 seconds Kubernetes gives

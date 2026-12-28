@@ -97,7 +97,7 @@ type lines chan string
 
 func (l lines) Write(line []byte) (int, error) { l <- string(line); return len(line), nil }
 
-func TestRun_AnswersTheHealthCheckUntilSIGTERM(t *testing.T) {
+func TestRun_AnswersTheHealthCheckAndAProbeOfTheRootUntilSIGTERM(t *testing.T) {
 	t.Setenv("MITSTACK_JWKS_URL", "https://platform.example/jwks.json")
 	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
 	logged, ended, address := make(lines, 100), make(chan error, 1), ""
@@ -108,6 +108,8 @@ func TestRun_AnswersTheHealthCheckUntilSIGTERM(t *testing.T) {
 		_, address, _ = strings.Cut(strings.TrimSpace(<-logged), "operator listening on ")
 	}
 	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/healthz", nil), http.StatusOK, "ok")
+	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/", nil), http.StatusOK, "ok")
+	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/unknown", nil), http.StatusNotFound, "not found")
 	if err := errors.Join(syscall.Kill(os.Getpid(), syscall.SIGTERM), <-ended); err != nil {
 		t.Errorf("the operator ended with %v on SIGTERM; want it to stop without an error", err)
 	}

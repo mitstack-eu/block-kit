@@ -250,6 +250,16 @@ func TestContractSuite(t *testing.T) {
 }
 
 func TestSecretSafetySuite(t *testing.T) {
+	const ownStart, leakTest = "main.go", "secrets_leak_test.go"
+	servesLogs := func(t *testing.T, files map[string]string) {
+		files[ownStart] = replaced(t, files[ownStart], `mux.Handle("/hook", h)`, "mux.Handle(\"/hook\", h)\n\tmux.Handle(\"/logs\", h)")
+	}
+	testsLogs := func(t *testing.T, files map[string]string) {
+		files[leakTest] = replaced(t, files[leakTest], "func TestNoSecretLeak(", "func TestNoSecretLeak_LogsEndpoint(")
+	}
+	underAnotherName := func(t *testing.T, files map[string]string) {
+		files[ownStart] = replaced(t, replaced(t, files[ownStart], "\t\"github.com/mitstack-eu/block-kit/helpers/operator", "\tstart \"github.com/mitstack-eu/block-kit/helpers/operator"), "operator.Main(", "start.Main(")
+	}
 	runSuites(t, []string{"secret-safety"}, []suiteCase{
 		{name: "a block with a passing leak test passes", dir: fullBlock(), status: "pass"},
 		{name: "a block with no TestNoSecretLeak fails, naming it", dir: fullBlock(without("secrets_leak_test.go")),
@@ -262,6 +272,20 @@ func TestSecretSafetySuite(t *testing.T) {
 			dir: fullBlock(appendTo("secrets_leak_test.go", "\n// The leak test never builds kittest.FakeResource, so it judges this block.\n")), status: "pass", detail: []string{"TestNoSecretLeak"}},
 		{name: "a test file that declares no mandatory test may build the fake",
 			dir: fullBlock(withSource("fake_test.go", "kit-fake-outside-a-mandatory-test.go")), status: "pass", detail: []string{"TestNoSecretLeak"}},
+		{name: "a block that calls operator.Main and has no log leak test fails, naming the missing test",
+			dir: fullBlock(withSource(ownStart, "main-through-operator.go")), status: "fail", detail: []string{"operator.Main", "TestNoSecretLeak_LogsEndpoint"}},
+		{name: "a block that calls operator.Main under another import name and has no log leak test fails, naming the missing test",
+			dir: fullBlock(withSource(ownStart, "main-through-operator.go"), underAnotherName), status: "fail", detail: []string{"operator.Main", "TestNoSecretLeak_LogsEndpoint"}},
+		{name: "a block that calls operator.Main and has the log leak test passes",
+			dir: fullBlock(withSource(ownStart, "main-through-operator.go"), testsLogs), status: "pass"},
+		{name: "a directory the scan for operator.Main cannot enter fails as a tooling failure",
+			dir: then(fullBlock(with(filepath.Join("internal", "wire", "wire.go"), "package wire\n")), lockDir("internal")), status: "fail", detail: []string{scanFailureMarker, "helpers/operator"}},
+		{name: "a block that keeps a Go file its build never compiles passes",
+			dir: fullBlock(with(filepath.Join("_templates", "main.go"), "package {{ .Name }}\n")), status: "pass"},
+		{name: "a block whose own main.go serves /logs passes with the log leak test", dir: fullBlock(servesLogs, testsLogs),
+			status: "pass"},
+		{name: "a block whose own main.go serves /logs fails without the log leak test, naming it", dir: fullBlock(servesLogs),
+			status: "fail", detail: []string{"TestNoSecretLeak_LogsEndpoint"}},
 	})
 }
 
