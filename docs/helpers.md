@@ -4867,8 +4867,9 @@ one that a person merged under another title, and then removes the added file.
 A file the subscription landed again after its removal is still removed when that
 landing set [`Subscription` and
 `Resource`](#landing-again-when-the-first-answer-was-lost), which mark its commit
-as the subscription's. A file it landed again without them stays. When GitHub cannot list the commits, `Remove` returns a
-`*handler.Waiting` and removes nothing.
+as the subscription's. A file it landed again without them stays, unless the
+commit message carries the subscription's trailer. When GitHub cannot list the
+commits, `Remove` returns a `*handler.Waiting` and removes nothing.
 
 The pull request merges on the checks main requires, by branch protection or
 by a ruleset, and never past them. Until each required check reports success
@@ -5088,10 +5089,12 @@ Use it with care when you write or delete:
 - `landing.Remove` keeps a file whose content differs from the record. A block
   that deletes files itself compares the blob hashes first.
 
-A commit is this subscription's when its trailers name the subscription. When it
-also carries a `Mitstack-Landing` line, that line decides which files it created,
-and a line for another resource is passed over. A commit without one created the
-file when the commit before it did not hold the file.
+A commit is this subscription's when its trailers name the subscription. A commit
+whose message holds the title of the subscription's removal also counts, with or
+without a trailer. When a commit also carries a `Mitstack-Landing` line, that line
+decides which files it created, and a line for another resource is passed over. A
+commit without one created the file when the commit before it did not hold the
+file.
 
 A failed read is an error and never an empty record. A history with no commit in
 it is an error too, so call `ReadBack` only for paths the branch holds.
