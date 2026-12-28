@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -233,12 +234,13 @@ func waitingRemoval(t *testing.T) (*landingtest.Fake, landing.Record) {
 }
 
 func observeRemoval(t *testing.T, f *landingtest.Fake, rec landing.Record, unsubscribing bool) contract.Observation {
+	return observeAs(t, client(f), rec, unsubscribing)
+}
+
+func observeAs(t *testing.T, c *ghapi.Client, rec landing.Record, unsubscribing bool) contract.Observation {
 	t.Helper()
-	identity, err := rec.Identity()
-	if err != nil {
-		t.Fatalf("Identity: %v", err)
-	}
-	o := landing.Observer{Client: func(context.Context, contract.Desired) (*ghapi.Client, error) { return client(f), nil }}
+	identity := identityOf(t, rec)
+	o := landing.Observer{Client: func(context.Context, contract.Desired) (*ghapi.Client, error) { return c, nil }}
 	ref := contract.ResourceRef{Name: "starter", Type: "github.scaffold-commit", Identity: identity, Unsubscribing: unsubscribing,
 		Desired: contract.Desired{Identity: contract.Identity{SubscriptionID: subscription}}}
 	obs, err := o.ObserveResource(context.Background(), ref)
@@ -625,6 +627,83 @@ func TestUnsubscribe_ForAnAppsDeleteWritesNothingToARepositoryThatIsGoneOrCannot
 	}
 }
 
+func TestUnsubscribe_ForAnAppsDeleteTakesARefusedCloseForDoneOnlyOnceAnotherRequestClosedThePullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		read    string
+		done    bool
+	}{
+		{"another request closes it at the same moment", nil, `{"state":"closed"}`, true},
+		{"GitHub says so, and it still reads open", nil, `{"state":"open"}`, false},
+		{"GitHub says so, and it cannot be read", nil, "<html>", false},
+		{"GitHub refuses the close for another reason", errors.New("Validation Failed"), `{"state":"closed"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec := waitingRemoval(t)
+			f.BeforeWrite(func(string, string) error { f.BeforeWrite(nil); f.ClosePull(1); return tc.refusal })
+			answers := http.NewServeMux()
+			answers.Handle("/", f.Config.Handler)
+			answers.HandleFunc("GET /repos/"+repo+"/pulls/1", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, tc.read) })
+			github := httptest.NewServer(answers)
+			defer github.Close()
+
+			if _, err := removeForAppDelete(ghapi.NewClient(github.URL, token, nil), rec); (err == nil) != tc.done || (len(f.Branches()) == 0) != tc.done {
+				t.Errorf("Remove = %v and left the branches %q; want the close taken for done %v", err, f.Branches(), tc.done)
+			}
+		})
+	}
+}
+
+func TestUnsubscribe_SentAgainLeavesAFileAddedSinceItsRemovalMergedAndRemovesOneItsSubscriptionLandedAgain(t *testing.T) {
+	dockerfile := map[string]string{"Dockerfile": threeFiles["Dockerfile"]}
+	for _, tc := range []struct {
+		name     string
+		addAgain func(t *testing.T, f *landingtest.Fake)
+		observed contract.State
+		main     map[string]string
+	}{
+		{"another holder of the repository added it", func(_ *testing.T, f *landingtest.Fake) { f.Seed(dockerfile) }, contract.Absent, dockerfile},
+		{"another holder added it after a person merged the removal under its title alone", func(t *testing.T, f *landingtest.Fake) {
+			mustLand(t, f, marked(dockerfile))
+			title := "mitstack: remove the files subscription " + subscription + " landed (#2)"
+			if _, err := client(f).CommitChanges(context.Background(), repo, f.Head(), title, map[string]*string{"Dockerfile": nil}); err != nil {
+				t.Fatalf("setup: CommitChanges = %v", err)
+			}
+			f.Seed(dockerfile)
+		}, contract.Absent, dockerfile},
+		{"its subscription landed it", func(t *testing.T, f *landingtest.Fake) { mustLand(t, f, marked(dockerfile)) }, contract.Present, map[string]string{}},
+		{"its subscription withdrew it and landed it with no trailer", func(t *testing.T, f *landingtest.Fake) {
+			if _, err := withdraw(f, nil, mustLand(t, f, marked(dockerfile))); err != nil {
+				t.Fatalf("setup: Withdraw = %v", err)
+			}
+			land(t, f, dockerfile, landing.Record{})
+		}, contract.Present, map[string]string{}},
+		{"GitHub does not say who added it", func(_ *testing.T, f *landingtest.Fake) {
+			f.Seed(dockerfile)
+			f.Answer(http.MethodGet, commitsPath, http.StatusInternalServerError)
+		}, contract.Unknown, dockerfile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, rec := landed(t)
+			if _, err := remove(client(f), rec); err != nil {
+				t.Fatalf("setup: Remove = %v", err)
+			}
+			tc.addAgain(t, f)
+
+			obs := observeRemoval(t, f, rec, true)
+			_, err := remove(client(f), rec)
+
+			if unread := tc.observed == contract.Unknown; obs.State != tc.observed || (err != nil) != unread {
+				t.Errorf("observe = %s (%s), then Remove = %v; want %s, and a wait only while the history cannot be read", obs.State, obs.StatusDetail, err, tc.observed)
+			} else if unread {
+				waiting(t, err, repo+" cannot be read")
+			}
+			wantMain(t, f, tc.main)
+		})
+	}
+}
+
 func TestObserver_DuringAnAppsDeleteReadsALandingLeftOnMainAbsentOnceNoBranchOfItsSubscriptionIsLeft(t *testing.T) {
 	observer := func(c *ghapi.Client) handler.Observer {
 		return landing.Observer{Client: func(context.Context, contract.Desired) (*ghapi.Client, error) { return c, nil }}
@@ -652,10 +731,7 @@ func TestObserver_DuringAnAppsDeleteReadsALandingLeftOnMainAbsentOnceNoBranchOfI
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := landingtest.New(t, repo)
-			identity, err := land(t, f, threeFiles, landing.Record{}).Identity()
-			if err != nil {
-				t.Fatalf("Identity: %v", err)
-			}
+			identity := identityOf(t, land(t, f, threeFiles, landing.Record{}))
 			tc.arrange(f)
 			ref := contract.ResourceRef{Name: "starter", Type: "github.scaffold-commit", Identity: identity, Unsubscribing: tc.unsubscribing,
 				Desired: contract.Desired{Identity: contract.Identity{SubscriptionID: subscription}}}

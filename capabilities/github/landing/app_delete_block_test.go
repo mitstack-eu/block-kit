@@ -53,10 +53,7 @@ func unsubscribeForAppDelete(t *testing.T, b landingBlock) (int, contract.Respon
 	if err != nil {
 		t.Fatalf("handler.New: %v", err)
 	}
-	identity, err := b.record.Identity()
-	if err != nil {
-		t.Fatalf("Identity: %v", err)
-	}
+	identity := identityOf(t, b.record)
 	obo, err := webhook.MintOBO(s.Private, s.Kid, webhook.OBOClaims{Audience: "landing-block", OrgID: "org-1", SubscriptionID: subscription}, time.Hour, time.Now())
 	if err != nil {
 		t.Fatalf("minting an OBO token: %v", err)

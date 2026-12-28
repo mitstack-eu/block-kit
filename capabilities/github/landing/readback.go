@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/observe"
@@ -171,7 +172,7 @@ type pathCommit struct {
 
 func (p pathCommit) mark() string { return observe.GitHubTrailer(p.Commit.Message, markTrailerKey) }
 
-// ownCommits are those of the newest historyCommits commits that changed path, up to revision, whose trailers name l's subscription, newest first.
+// ownCommits are those of the newest historyCommits commits that changed path, up to revision, that carry its subscription's trailer or removal title, since a person can merge the removal without the trailer, newest first.
 func (l Landing) ownCommits(ctx context.Context, c *ghapi.Client, revision, path string) ([]pathCommit, error) {
 	query := url.Values{"sha": {revision}, "path": {path}, "per_page": {strconv.Itoa(historyCommits)}}
 	var commits []pathCommit
@@ -182,7 +183,8 @@ func (l Landing) ownCommits(ctx context.Context, c *ghapi.Client, revision, path
 		return nil, fmt.Errorf("landing: GitHub lists no commit that changed %s of %s", path, l.Repository)
 	}
 	return slices.DeleteFunc(commits, func(p pathCommit) bool {
-		return observe.GitHubTrailers(p.Commit.Message).SubscriptionID != l.Subscription
+		removal := strings.Contains(p.Commit.Message, removalTitle(l.Subscription))
+		return !removal && observe.GitHubTrailers(p.Commit.Message).SubscriptionID != l.Subscription
 	}), nil
 }
 

@@ -545,6 +545,43 @@ func TestPropose_MainHoldingAPathToRemoveGetsOneCommitThatWritesTheFilesAndDelet
 	}
 }
 
+func TestProposeAndReadProposal_ThatNameWhatTheyReplaceWriteOnlyWhileMainStillHoldsIt(t *testing.T) {
+	first, second, other := map[string]string{pointer: "COMMIT=1\n"}, map[string]string{pointer: "COMMIT=2\n"}, map[string]string{pointer: "COMMIT=9\n"}
+	lacked, changed := map[string]string{pointer: ""}, "main of "+repo+" changed"
+	for _, tc := range []struct {
+		name           string
+		replaces, main map[string]string
+		waits          string
+	}{
+		{"main holds the content named", first, first, ""},
+		{"main lacks the path named as lacking", lacked, nil, ""},
+		{"main took another order's files since", first, other, changed},
+		{"main took a file at a path named as lacking", lacked, other, changed},
+		{"main lost the content named", first, nil, changed},
+		{"main holds the proposal already", first, second, ""},
+		{"the proposal names nothing", nil, other, ""},
+		{"what it replaces cannot be read", map[string]string{oldPointer: ""}, other, repo + " cannot be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := landingtest.New(t, repo)
+			f.Seed(tc.main)
+			f.Answer(http.MethodGet, "/repos/"+repo+"/contents/"+oldPointer, http.StatusInternalServerError)
+			p := proposal(second[pointer])
+			p.Replaces = tc.replaces
+
+			_, readErr := landing.ReadProposal(context.Background(), client(f), p)
+			err := landing.Propose(context.Background(), client(f), p)
+
+			if tc.waits == "" && (readErr != nil || err != nil || !maps.Equal(f.Main(), second)) {
+				t.Errorf("ReadProposal = %v and Propose = %v, leaving main with %q; want the proposal on main", readErr, err, f.Main())
+			}
+			if tc.waits != "" && (waiting(t, readErr, tc.waits) != waiting(t, err, tc.waits) || len(f.Writes()) != 0 || waiting(t, err).Redrive != (tc.waits == changed)) {
+				t.Errorf("ReadProposal = %#v and Propose = %#v after %+v; want one wait, sent again once main changed, and nothing written", readErr, err, f.Writes())
+			}
+		})
+	}
+}
+
 func TestProposeAndReadProposal_KeepTheOpenPullRequestsCommitOnlyWhileItChangesTheProposalsPathsAndNoOther(t *testing.T) {
 	writing := func(paths ...string) landing.Proposal {
 		p := moving("COMMIT=1\n")
