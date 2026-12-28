@@ -193,7 +193,6 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 	return a.readBuilt(ctx, s, p)
 }
 
-// stillReplaces asks to be sent again once head holds anything but what p replaces, since p's files were chosen without it.
 func (a api) stillReplaces(ctx context.Context, head string, p Proposal) error {
 	for _, path := range slices.Sorted(maps.Keys(p.Replaces)) {
 		content, _, err := Landing{Repository: a.repo}.provenAt(ctx, a.c, head, path)
