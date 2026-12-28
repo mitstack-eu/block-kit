@@ -230,7 +230,7 @@ func (c *Client) createMain(ctx context.Context, repo, message string, entries [
 	return c.createMainRef(ctx, repo, commitSHA)
 }
 
-// commitOnto wraps errStaleBase only when GitHub refuses the PATCH as not a fast forward.
+// commitOnto wraps errStaleBase only when another push moved main first.
 func (c *Client) commitOnto(ctx context.Context, repo, message string, entries []map[string]string, baseSHA, baseTreeSHA string) error {
 	treeSHA, err := c.postForSHA(ctx, "/repos/"+repo+"/git/trees", map[string]any{"tree": entries, "base_tree": baseTreeSHA})
 	if err != nil {
@@ -251,7 +251,7 @@ func (c *Client) commitOnto(ctx context.Context, repo, message string, entries [
 	if status < 300 {
 		return nil
 	}
-	if status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(raw), "fast forward") {
+	if lostPush(status, raw) {
 		return fmt.Errorf("%w: github PATCH %s lost the fast forward race: %s", errStaleBase, path, safe.LogSafe(raw, c.Token))
 	}
 	return AnswerError("PATCH "+path, status, header, []byte(raw), c.Token)

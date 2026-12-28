@@ -88,6 +88,12 @@ func TestSetVariable(t *testing.T) {
 
 const fastForwardRefusal = `{"message":"Update is not a fast forward"}`
 
+// lostAtOnce is GitHub's answer to a push that loses main to another at the same moment.
+var lostAtOnce = reply{http.StatusUnprocessableEntity, `{"message":"Reference cannot be updated","documentation_url":"https://docs.github.com/rest/git/refs#update-a-reference","status":"422"}`}
+
+// namesALostPush quotes both answers to a lost push within a refusal that stands.
+var namesALostPush = reply{http.StatusUnprocessableEntity, `{"message":"Protected branch update failed: Reference cannot be updated, Update is not a fast forward"}`}
+
 // attempt is the requests of one CommitFiles try onto main at generation gen, up to its ref update.
 func attempt(gen int) []string {
 	return []string{get(widget + "/git/ref/heads/main"), get(widget + "/git/commits/" + mainSHA(gen)),
@@ -169,8 +175,12 @@ func TestCommitFiles(t *testing.T) {
 			}},
 		{name: "the fast forward match is case-insensitive", routes: movingMain(2, []reply{{http.StatusUnprocessableEntity, `{"message":"UPDATE IS NOT A FAST FORWARD"}`}}),
 			call: commit, requests: twoAttempts},
-		{name: "a main that never stops moving fails after three ref updates", routes: movingMain(3, repeat(race, 3)),
+		{name: "a ref that cannot be updated, since another push won at the same moment, is replayed onto the new head", routes: movingMain(2, []reply{lostAtOnce}),
+			call: commit, requests: twoAttempts},
+		{name: "a main that never stops moving fails after three ref updates, whichever answer GitHub gives", routes: movingMain(3, []reply{race, lostAtOnce, lostAtOnce}),
 			call: commit, err: errAny, errHas: "fast forward", requests: slices.Concat(twoAttempts, attempt(2))},
+		{name: "a refusal that only quotes a lost push fails at once", routes: movingMain(1, []reply{namesALostPush}),
+			call: commit, err: errAny, errHas: "returned 422", requests: attempt(0)},
 		{name: "the exhausted-replay error never carries the token", routes: movingMain(3, repeat(reply{http.StatusUnprocessableEntity, `{"message":"Update is not a fast forward","auth":"{auth}"}`}, 3)),
 			call: commit, err: errAny, errHas: "fast forward", requests: slices.Concat(twoAttempts, attempt(2))},
 		{name: "a protected-branch 422 fails at once", routes: movingMain(1, []reply{{http.StatusUnprocessableEntity, `{"message":"Required status check \"build\" is expected.","auth":"{auth}"}`}}),

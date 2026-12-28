@@ -145,7 +145,7 @@ func (c *Client) ReadFileAt(ctx context.Context, repoFullName, revision, path st
 	return content, true, nil
 }
 
-// CommitChanges lands one commit on parent, where a nil content deletes its path, a parent of "" creates main, an unchanged tree makes no commit, and a refused ref update wraps ErrNotFastForward without replaying.
+// CommitChanges lands one commit on parent, where a nil content deletes its path, a parent of "" creates main, an unchanged tree makes no commit, and a ref update lost to another push wraps ErrNotFastForward without replaying.
 func (c *Client) CommitChanges(ctx context.Context, repoFullName, parent, message string, changes map[string]*string) (string, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
@@ -539,7 +539,7 @@ func (c *Client) fastForwardMain(ctx context.Context, repo, commitSHA string) er
 	if status < 300 {
 		return nil
 	}
-	if status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(raw), "fast forward") {
+	if lostPush(status, raw) {
 		return fmt.Errorf("%w: github PATCH %s refused the update: %s", ErrNotFastForward, path, safe.LogSafe(raw, c.Token))
 	}
 	return fmt.Errorf("ghapi: github PATCH %s returned %d: %s", path, status, safe.LogSafe(raw, c.Token))

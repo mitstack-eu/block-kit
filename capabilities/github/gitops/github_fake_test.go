@@ -339,7 +339,9 @@ func (f *fakeGitHub) patchMain(w http.ResponseWriter, r *http.Request) {
 	if body.Force {
 		f.t.Error("ref PATCH with force, want a fast forward only")
 	}
+	refusal := "Update is not a fast forward"
 	if hook := f.beforeRefUpdate; hook != nil {
+		refusal = "Reference cannot be updated"
 		f.beforeRefUpdate = nil
 		hook(f)
 	}
@@ -359,10 +361,7 @@ func (f *fakeGitHub) patchMain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.fastForwardRefusals++
-	reply(w, http.StatusUnprocessableEntity, map[string]string{
-		"message":           "Update is not a fast forward",
-		"documentation_url": "https://docs.github.com/rest/git/refs#update-a-reference",
-	})
+	reply(w, http.StatusUnprocessableEntity, map[string]string{"message": refusal, "documentation_url": "https://docs.github.com/rest/git/refs#update-a-reference"})
 }
 
 func wrapBase64(content string) string {

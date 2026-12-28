@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -45,6 +46,14 @@ func statusOf(err error) int {
 		return s.status
 	}
 	return 0
+}
+
+// refusedWith reports whether err is GitHub's answer whose errors include message, which its own message does not repeat.
+func refusedWith(err error, message string) bool {
+	type reason struct{ Message string }
+	var answer struct{ Errors []reason }
+	var s *statusError
+	return errors.As(err, &s) && json.Unmarshal([]byte(s.body), &answer) == nil && slices.Contains(answer.Errors, reason{message})
 }
 
 func (a api) repos(ctx context.Context, method, path string, payload, out any) error {

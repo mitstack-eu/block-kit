@@ -39,12 +39,17 @@ func BranchPrefix(subscription string) string {
 	return "mitstack/" + subscription + "/"
 }
 
+// removalTitle names the subscription's removal pull request and the commit its merge makes on main.
+func removalTitle(subscription string) string {
+	return fmt.Sprintf("mitstack: remove the files subscription %s landed", subscription)
+}
+
 // removalBranch is the branch the subscription's removal pull request opens from.
 func removalBranch(subscription string) string {
 	return BranchPrefix(subscription) + "remove"
 }
 
-// Remove opens one pull request per repository deleting every file r's records created that main still carries at its recorded blob, merges it, or adds it to main's merge queue, under the subscription's trailer once main's required checks pass on it, and deletes every branch under the subscription's prefix.
+// Remove opens one pull request per repository deleting every file r's records created that main still carries at its recorded blob and no earlier removal of the subscription took off main, merges it, or adds it to main's merge queue, under the subscription's trailer once main's required checks pass on it, and deletes every branch under the subscription's prefix.
 // Under contract.AppDeleting it only closes the subscription's open removal pull request and deletes its branches, since the app's source repository outlives the app.
 // While a pull request waits on a check or in a merge queue, or a repository cannot be read, it returns a handler.Waiting, so the unsubscribe stays unsettled and is re-driven.
 func Remove(ctx context.Context, c *ghapi.Client, r Removal) (Result, error) {
@@ -112,6 +117,9 @@ func removeFrom(ctx context.Context, c *ghapi.Client, rec Record, subscription s
 	if st.deleted {
 		return nil, nil
 	}
+	if st.unchanged, err = a.notRemovedBefore(ctx, st, subscription); err != nil {
+		return nil, handler.Wait("%s cannot be read, so nothing is removed from it yet: %v", rec.Repository, err)
+	}
 	kept := st.kept(rec.Repository)
 	if len(st.unchanged) > 0 {
 		if err := a.removeThroughPullRequest(ctx, st, subscription, kept); err != nil {
@@ -122,6 +130,23 @@ func removeFrom(ctx context.Context, c *ghapi.Client, rec Record, subscription s
 		return nil, err
 	}
 	return kept, nil
+}
+
+// notRemovedBefore is each path of st.unchanged but those the subscription's newest commit on them removed, since another holder of the repository added the file main carries there now.
+func (a api) notRemovedBefore(ctx context.Context, st mainState, subscription string) ([]string, error) {
+	var ours []string
+	for _, path := range st.unchanged {
+		commits, err := Landing{Repository: a.repo, Subscription: subscription}.ownCommits(ctx, a.c, st.head, path)
+		if err != nil {
+			return nil, err
+		}
+		// GitHub may put a number after the title, or a headline of its own above it.
+		if len(commits) > 0 && strings.Contains(commits[0].Commit.Message, removalTitle(subscription)) {
+			continue
+		}
+		ours = append(ours, path)
+	}
+	return ours, nil
 }
 
 // leaveInPlace closes the subscription's open removal pull request and deletes its branches, and writes nothing to main, since the app's delete keeps the whole repository.
@@ -139,18 +164,34 @@ func (a api) leaveInPlace(ctx context.Context, subscription string) error {
 	return a.deleteBranches(ctx, subscription)
 }
 
-// closePullRequest closes the open pull request from branch unmerged, when there is one.
+const closedByAnother = "This issue was closed by another request. Reload it and try again."
+
+// closePullRequest closes the open pull request from branch unmerged, when there is one, and takes a close another request overtook for done only once GitHub shows the pull request closed.
 func (a api) closePullRequest(ctx context.Context, branch string) error {
 	pr, found, err := a.openPullRequest(ctx, branch)
 	if err != nil || !found {
 		return err
 	}
-	return a.repos(ctx, http.MethodPatch, fmt.Sprintf("/pulls/%d", pr.number), map[string]any{"state": "closed"}, nil)
+	path := fmt.Sprintf("/pulls/%d", pr.number)
+	refused := a.repos(ctx, http.MethodPatch, path, map[string]any{"state": "closed"}, nil)
+	if statusOf(refused) != http.StatusUnprocessableEntity || !refusedWith(refused, closedByAnother) {
+		return refused
+	}
+	var now struct {
+		State string `json:"state"`
+	}
+	if err := a.repos(ctx, http.MethodGet, path, nil, &now); err != nil {
+		return fmt.Errorf("%w; reading %s after it: %w", refused, a.named(pr), err)
+	}
+	if now.State != "closed" {
+		return refused
+	}
+	return nil
 }
 
 func (a api) removeThroughPullRequest(ctx context.Context, st mainState, subscription string, kept []Kept) error {
 	branch := removalBranch(subscription)
-	title := fmt.Sprintf("mitstack: remove the files subscription %s landed", subscription)
+	title := removalTitle(subscription)
 	trailer := observe.GitHubSubscriptionTrailer(subscription)
 	commit, err := a.removalCommit(ctx, st, branch, title+"\n\n"+trailer)
 	if err != nil {
