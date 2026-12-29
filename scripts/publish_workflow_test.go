@@ -891,8 +891,8 @@ func wantVerdict(t *testing.T, step, out string, exit int, naming ...string) {
 	wantNaming(t, step, out, min(exit, 1), min(len(strings.Join(naming, "")), 1), naming...)
 }
 
-// harborSteps are the steps that touch Harbor: publish's four in the order they run, then the no-registry job's refusal.
-var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest the release holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no registry the release goes to"}
+// harborSteps are the steps that touch Harbor: publish's check, login, release copy and logout, the no-registry job's refusal, then publish's copy of the earlier images.
+var harborSteps = []string{"Refuse a Harbor registry named by only some of its inputs", "Log in to Harbor for this run alone", "Copy the image to Harbor under the digest the release holds", "End the run's Harbor login", "Refuse a Harbor registry named beside no registry the release goes to", "Copy each earlier image to Harbor under a tag naming its digest"}
 
 // Only a caller naming a Harbor input runs any of these steps, and no other step or job, test-run included, touches Harbor, so a failed login or copy stops every later step but the logout.
 func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePublishJob(t *testing.T) {
@@ -905,10 +905,16 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 	granted := func(job string) string {
 		return fieldOf(all, "jobs."+job+".permissions.contents") + " " + fieldOf(all, "jobs."+job+".permissions.id-token") + " " + fieldOf(all, "jobs."+job+".permissions.actions")
 	}
+	at := func(name string) int { return stepAt(all, "publish", "name", name) }
+	earlierInOrder := slices.IsSorted([]int{at(ghcrLogin), at(harborSteps[1]), at(harborSteps[5]), at("Tag the template's image with the release version"), at("Push the image")})
 	cases := []struct{ name, got, want string }{
 		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
 		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
-		{"a call naming any Harbor input has all three checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != ''"},
+		{"a call naming any Harbor input has all of them checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != '' || inputs.harbor-earlier-images != ''"},
+		{"the earlier images are copied whenever a caller names them, also where its version is already released, and the copy ends when a registry stalls", step(5, "if") + " | " + step(5, "timeout-minutes"), "inputs.harbor-earlier-images != '' | 10"},
+		{"the earlier images are copied after both logins and before the version is tagged, so a failed copy releases nothing", strconv.FormatBool(earlierInOrder), "true"},
+		{"the earlier images go to the repository the caller names", step(5, "env.HARBOR_REGISTRY") + step(5, "env.HARBOR_REPOSITORY") + step(5, "env.EARLIER_IMAGES"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-earlier-images }}"},
+		{"the check reads the earlier images", step(0, "env.EARLIER_IMAGES"), "${{ inputs.harbor-earlier-images }}"},
 		{"a call naming any Harbor input and no registry the release goes to is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
 		{"the login and the copy run for a caller naming Harbor, and the copy ends when the registry stalls", step(1, "if") + " | " + step(2, "if") + " | " + step(2, "timeout-minutes"), named + " | " + named + " | 10"},
 		{"the check reads each input under its own name", step(0, "env.HARBOR_REGISTRY") + step(0, "env.HARBOR_REPOSITORY") + step(0, "env.HARBOR_LOGIN_ADDRESS"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-login-address }}"},
@@ -917,9 +923,9 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 		{"the logout runs after a failed or cancelled step too, wherever the login ran", step(1, "id") + " | " + step(3, "if"), "harbor-login | always() && " + named + " && steps.harbor-login.outcome != 'skipped'"},
 		{"the logout ends the login this run opened", login(3), kitScript + "logout" + loginInputs},
 	}
-	for _, input := range []string{"harbor-registry", "harbor-repository", "harbor-login-address"} {
-		at := "on.workflow_call.inputs." + input
-		cases = append(cases, struct{ name, got, want string }{input + " is optional and empty unless a caller sets it", fieldOf(all, at+".required") + " " + fieldOf(all, at+".default"), "false ''"})
+	for _, input := range []string{"harbor-registry", "harbor-repository", "harbor-login-address", "harbor-earlier-images"} {
+		path := "on.workflow_call.inputs." + input
+		cases = append(cases, struct{ name, got, want string }{input + " is optional and empty unless a caller sets it", fieldOf(all, path+".required") + " " + fieldOf(all, path+".default"), "false ''"})
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 
@@ -946,17 +952,24 @@ func TestPublishBlockWorkflow_AHarborRegistryBesideNoRegistryTheReleaseGoesToFai
 
 func TestPublishBlockWorkflow_AHarborRegistryIsRefusedUnlessAllItsInputsNameIt(t *testing.T) {
 	const registry, repository, address = "registry.example.test", "shop/billing-db", "https://openbao.example.test"
-	for _, c := range []struct{ name, registry, repository, address, naming string }{
-		{"all three inputs pass", registry, repository, address, ""},
-		{"a nested repository passes", registry, "shop/blocks/billing_db", address, ""},
-		{"a missing registry", "", repository, address, "harbor-registry is empty"},
-		{"a missing repository", registry, "", address, "harbor-repository is empty"},
-		{"a missing login address", registry, repository, "", "harbor-login-address is empty"},
-		{"a repository naming no project", registry, "billing-db", address, "harbor-repository 'billing-db' is not <project>/<name>"},
-		{"a repository holding a tag", registry, repository + ":v1", address, "harbor-repository 'shop/billing-db:v1' is not <project>/<name>"},
+	const notByDigest = "' in harbor-earlier-images is not <registry>/<name>@sha256:<digest>"
+	earlier := "ghcr.example.test/shop/old/billing-db@sha256:" + strings.Repeat("a", 64)
+	for _, c := range []struct{ name, registry, repository, address, earlier, naming string }{
+		{"all three inputs pass", registry, repository, address, "", ""},
+		{"a nested repository passes", registry, "shop/blocks/billing_db", address, "", ""},
+		{"a missing registry", "", repository, address, "", "harbor-registry is empty"},
+		{"a missing repository", registry, "", address, "", "harbor-repository is empty"},
+		{"a missing login address", registry, repository, "", "", "harbor-login-address is empty"},
+		{"a repository naming no project", registry, "billing-db", address, "", "harbor-repository 'billing-db' is not <project>/<name>"},
+		{"a repository holding a tag", registry, repository + ":v1", address, "", "harbor-repository 'shop/billing-db:v1' is not <project>/<name>"},
+		{"earlier images named by digest pass, one a line or beside each other", registry, repository, address, earlier + "\nregistry.example.test:5000/billing-db@sha256:" + strings.Repeat("b", 64) + " " + earlier + "\n", ""},
+		{"earlier images beside no Harbor registry", "", "", "", earlier, "harbor-registry is empty"},
+		{"an earlier image named by a tag, after one named by digest", registry, repository, address, earlier + "\nghcr.example.test/shop/billing-db:v1", "'ghcr.example.test/shop/billing-db:v1" + notByDigest},
+		{"an earlier image with a cut digest", registry, repository, address, strings.TrimSuffix(earlier, "a"), notByDigest},
+		{"an earlier image naming no registry", registry, repository, address, "shop/billing-db@sha256:" + strings.Repeat("a", 64), notByDigest},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out, exit := runNamed(t, "publish", harborSteps[0], t.TempDir(), "", "HARBOR_REGISTRY="+c.registry, "HARBOR_REPOSITORY="+c.repository, "HARBOR_LOGIN_ADDRESS="+c.address)
+			out, exit := runNamed(t, "publish", harborSteps[0], t.TempDir(), "", "HARBOR_REGISTRY="+c.registry, "HARBOR_REPOSITORY="+c.repository, "HARBOR_LOGIN_ADDRESS="+c.address, "EARLIER_IMAGES="+c.earlier)
 
 			wantVerdict(t, harborSteps[0], out, exit, c.naming)
 		})
@@ -997,6 +1010,47 @@ if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
 			wantVerdict(t, "copy-image.sh", out, exit, c.naming...)
 			if copied := strings.Contains(g.calls(), "copy "+from+"@"+ours+" "+to+"\n"); copied != c.copies || strings.Count(g.calls(), "copy ") > 1 {
 				t.Errorf("crane copied the digest to the version tag = %v; want %v, once at most\n%s", copied, c.copies, g.calls())
+			}
+		})
+	}
+}
+
+// A failed image leaves the run red and the others copied, and only one the run cannot read asks for access to its package.
+func TestPublishBlockWorkflow_EachEarlierImageIsHeldInHarborUnderATagNamingItsDigest(t *testing.T) {
+	const pkg, to = "ghcr.example.test/shop/old/billing-db", "registry.example.test/shop/billing-db:sha256-"
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	copyOf := func(hex string) string { return "copy " + pkg + "@sha256:" + hex + " " + to + hex + "\n" }
+	for _, c := range []struct {
+		name, held, unreadable, copyExit, copies string
+		naming                                   []string
+	}{
+		{name: "images Harbor lacks are each copied", copies: copyOf(a) + copyOf(b)},
+		{name: "an image Harbor holds is skipped and the next one copied", held: to + a, copies: copyOf(b)},
+		{name: "an image the run cannot read names its package and the access it needs, and the next one is copied", unreadable: pkg + "@sha256:" + a, copies: copyOf(a) + copyOf(b), naming: []string{"MANIFEST_UNKNOWN", "acme/billing-db needs Read on the package " + pkg + "\n"}},
+		{name: "a copy Harbor refuses fails the run and asks for no access", copyExit: "1", copies: copyOf(a) + copyOf(b), naming: []string{"copying " + pkg + "@sha256:" + a, "copying " + pkg + "@sha256:" + b}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGateRun(t, "", []string{"crane"})
+			writeFile(t, filepath.Join(g.log, "held"), c.held+"\n")
+			g.stub("crane", `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG/calls"
+if [ "$2" = "$UNREADABLE" ]; then echo "MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1; fi
+if [ "$1" = copy ]; then [ -z "$COPY_EXIT" ] || exit "$COPY_EXIT"; echo "$3" >> "$STUB_LOG/held"; exit 0; fi
+case "$2" in
+  *@sha256:*) echo "${2##*@}" ;;
+  *) grep -qxF "$2" "$STUB_LOG/held" || { echo "MANIFEST_UNKNOWN" >&2; exit 1; }; echo "sha256:${2##*:sha256-}" ;;
+esac
+`)
+
+			out, exit := runNamed(t, "publish", harborSteps[5], t.TempDir(), "", append(g.env, "RUNNER_TEMP="+kitAtTemplate(t), "GITHUB_REPOSITORY=acme/billing-db", "HARBOR_REGISTRY=registry.example.test", "HARBOR_REPOSITORY=shop/billing-db",
+				"EARLIER_IMAGES="+pkg+"@sha256:"+a+"\n"+pkg+"@sha256:"+b+"\n", "UNREADABLE="+c.unreadable, "COPY_EXIT="+c.copyExit)...)
+
+			wantVerdict(t, harborSteps[5], out, exit, c.naming...)
+			if got := strings.Join(regexp.MustCompile(`(?m)^copy .*\n`).FindAllString(g.calls(), -1), ""); got != c.copies {
+				t.Errorf("crane copied\n%swant\n%s", got, c.copies)
+			}
+			if asks := strings.Contains(out, "needs Read"); asks != (c.unreadable != "") {
+				t.Errorf("the run asks for access to a package = %v; want %v\n%s", asks, c.unreadable != "", out)
 			}
 		})
 	}
