@@ -395,6 +395,43 @@ A `Repository` of your own must take several `ReadFile` calls at once, as
 `GitHubRepository` and `gitopstest.Repository` do. The code is in
 `capabilities/github/gitops/repository.go`.
 
+## Comparing files with a revision
+
+A health check mostly asks whether the repository still holds the files your
+block renders, and needs no content for that. `gitops.CompareFiles` answers it
+with one call to GitHub for any number of files. Use it wherever you would
+otherwise read a file only to compare it:
+
+```go
+for got, err := range gitops.CompareFiles(ctx, repo, head, rendered) {
+	if err != nil {
+		return nil, fmt.Errorf("reading %s at %s: %w", got.Path, head, err)
+	}
+	if !got.Same {
+		drifted = append(drifted, got.Path)
+	}
+}
+```
+
+`rendered` maps each path to its content, or to `nil` for a file that should
+not exist. The answers arrive in the order of the paths. `Held` says whether
+the revision holds the file, and `Same` whether it holds it as given.
+
+The kit asks GitHub for the tree of the commit, which lists each file with the
+SHA-1 hash git gives its content. The kit computes the same hash from your
+content and compares the two. A path the listing lacks does not exist. The kit
+reads the file itself where the listing leaves doubt:
+
+- GitHub cut the listing short, or it holds more than 20,000 entries.
+- The path, or a folder above it, is a symbolic link or a submodule.
+- The path is a folder.
+- The repository names its content by SHA-256.
+- The listing failed. Each file then reports its own error.
+
+With one or two files the kit reads them, unless the request already listed the
+revision. The code is in
+`capabilities/github/gitops/listing.go`.
+
 ## Committing files planned from an earlier read
 
 Some blocks read their files from the repository first and work out the new
@@ -445,8 +482,10 @@ func (b *block) place(ctx context.Context, d contract.Desired) (revision string,
 ```
 
 `gitops.MovedPath` answers the same question without a commit. It returns the
-first of the paths you name that two revisions hold differently, or `""`. The
-code is in `capabilities/github/gitops/planned.go`.
+first of the paths you name that two revisions hold differently, or `""`. For
+three paths or more it compares the listings of the two revisions, as
+[`CompareFiles`](#comparing-files-with-a-revision) does. The code is in
+`capabilities/github/gitops/planned.go`.
 
 ## Reverting a failed deploy
 
@@ -547,6 +586,14 @@ things:
   the two stand to each other. GitHub's comparison also lists changed files, but
   it stops at 300 of them, so the kit never decides anything by that list.
 
+That rule is for the verdict on a deploy. A health check only needs to know
+whether the files are the same now, and the kit knows one by
+`Desired.ReadOnly`. For a block with three paths or more it then lists both
+revisions and compares the files by their hashes, so a change that a later
+commit took back counts as unchanged. The kit asks `LastChange` only for a file
+whose hashes differ, to name the commit, or for one the listings say too little
+about, such as a link.
+
 One `Check` therefore makes a number of requests that depends on how many paths
 the block has and never on the distance. `CommitManifests` finds the block's own
 last commit the same way when nothing differs. The function `LastChanged` gives
@@ -586,9 +633,27 @@ keep it. The walk is `walkLineage` in
 
 `GitHubRepository` reads each file of a revision, each revision's changed paths
 and each answer about its history once per request the platform sends the block.
-The passes a block makes over its files therefore cost one call to GitHub per
+A function of the kit that takes three paths or more lists the revision first,
+in one call. For the rest of the request, a path the listing lacks then costs
+no call, and files with the same content cost one read between them. Without a
+listing, a block's passes over its files cost one call to GitHub per
 distinct path, and one more per revision that lacks a path, to confirm that
-GitHub knows the revision. It reads the head once in a read-only
+GitHub knows the revision.
+
+A health check that compares its files with `CompareFiles` and then calls
+`Check` makes three calls while head is the block's own commit: the head, its
+listing and what the commit changed. No file is read while the files stand as
+rendered. Once other blocks have committed since, it makes five, however many
+those commits are: it also compares the two revisions and lists the block's own
+commit. A file that differs adds the calls that read it and name its commit.
+
+These shortcuts ask GitHub directly. A type that embeds
+`*gitops.GitHubRepository` and answers `ReadFile`, `Changed`, `LastChange` or
+`Holds` itself is therefore passed over by them. Embed the `gitops.Repository`
+interface instead when your type changes an answer, and the kit asks your
+methods alone.
+
+The repository reads the head once in a read-only
 `validate`, where the kit's GitHub client refuses every write, and on every call
 in any other request. That way a commit retried after the branch moved sees the
 new head.

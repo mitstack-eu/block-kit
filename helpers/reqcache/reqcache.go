@@ -41,6 +41,29 @@ func Immutable[T any](ctx context.Context, key any, read func() (T, error)) (T, 
 	return remember(ctx, key, false, read)
 }
 
+// Kept answers what an Immutable read of key already returned in this request, and neither reads nor waits for a read still open.
+func Kept[T any](ctx context.Context, key any) (T, bool) {
+	var none T
+	s, ok := ctx.Value(scopeKey{}).(*scope)
+	if !ok {
+		return none, false
+	}
+	s.mu.Lock()
+	a, asked := s.answers[key]
+	s.mu.Unlock()
+	if !asked {
+		return none, false
+	}
+	select {
+	case <-a.ended:
+		if a.kept {
+			return a.got.(T), true
+		}
+	default:
+	}
+	return none, false
+}
+
 // Viewed is Immutable for data that changes over time, and remembers only within the Snapshot that ctx carries.
 func Viewed[T any](ctx context.Context, key any, read func() (T, error)) (T, error) {
 	return remember(ctx, key, true, read)

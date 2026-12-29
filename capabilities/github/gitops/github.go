@@ -62,20 +62,35 @@ type fileRead struct {
 	ok      bool
 }
 
-type commitChange struct {
-	parent string
-	paths  []string
-}
-
-// Revision "" holds nothing, and any other must be a full lowercase hex SHA, which ghapi enforces before any request, so a request reads each file of a revision once.
+// Revision "" holds nothing, and any other must be a full lowercase hex SHA, which ghapi enforces before any request, so a request reads each file of a revision once, and none that a listing it already made says is absent or holds the same as one read since.
 func (r *GitHubRepository) ReadFile(ctx context.Context, revision, path string) ([]byte, bool, error) {
 	if revision == "" {
 		return nil, false, nil
 	}
-	got, err := reqcache.Immutable(ctx, commitData{base: r.Client.Base, repo: r.Repo, revision: revision, path: path}, func() (fileRead, error) {
-		content, ok, err := r.readFile(ctx, revision, path)
-		return fileRead{content, ok}, err
-	})
+	read := func() (fileRead, error) {
+		return reqcache.Immutable(ctx, commitData{base: r.Client.Base, repo: r.Repo, revision: revision, path: path}, func() (fileRead, error) {
+			content, ok, err := r.readFile(ctx, revision, path)
+			return fileRead{content, ok}, err
+		})
+	}
+	listed, _ := r.list(ctx, revision, 1)
+	sha, known := listed.blob(path)
+	if known && sha == "" {
+		return nil, false, nil
+	}
+	if known {
+		inRevision := read
+		read = func() (fileRead, error) {
+			return reqcache.Immutable(ctx, blobContent{r.Client.Base, r.Repo, sha}, func() (fileRead, error) {
+				got, err := inRevision()
+				if err == nil && !got.ok {
+					err = fmt.Errorf("gitops: GitHub lists %s at %s but answers that no such file exists", path, revision)
+				}
+				return got, err
+			})
+		}
+	}
+	got, err := read()
 	return slices.Clone(got.content), got.ok, err
 }
 
@@ -114,13 +129,19 @@ func (r *GitHubRepository) Commit(ctx context.Context, parent string, changes ma
 	return rev, err
 }
 
-// Revision must be a full lowercase hex SHA, and a request reads each revision once.
+// Revision must be a full lowercase hex SHA, and Changed reads each revision once in a request.
 func (r *GitHubRepository) Changed(ctx context.Context, revision string) (string, []string, error) {
-	got, err := reqcache.Immutable(ctx, commitData{base: r.Client.Base, repo: r.Repo, revision: revision, changed: true}, func() (commitChange, error) {
-		parent, paths, err := r.Client.CommitParentAndPaths(ctx, r.Repo, revision)
-		return commitChange{parent, paths}, err
+	got, err := r.commit(ctx, revision)
+	if err != nil {
+		return "", nil, err
+	}
+	return got.Parent, got.Paths(), nil
+}
+
+func (r *GitHubRepository) commit(ctx context.Context, revision string) (ghapi.Commit, error) {
+	return reqcache.Immutable(ctx, commitData{base: r.Client.Base, repo: r.Repo, revision: revision, changed: true}, func() (ghapi.Commit, error) {
+		return ghapi.ReadCommit(ctx, r.Client, r.Repo, revision)
 	})
-	return got.parent, slices.Clone(got.paths), err
 }
 
 // historyRead keys what a revision's history answers of a path or a commit, which never changes.

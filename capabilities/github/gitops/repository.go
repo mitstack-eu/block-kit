@@ -44,15 +44,22 @@ type File struct {
 	Held    bool
 }
 
-// ReadFiles reads at most four of paths at once from a repo that is safe for it, and yields them in the order given, a failed read with its Path and ReadFile's own error.
+// ReadFiles reads at most four of paths at once from a repo that is safe for it, and yields them in the order given, a failed read with its Path and ReadFile's own error; a caller that needs only whether files stand as given calls CompareFiles, which costs far less for three files or more.
 func ReadFiles(ctx context.Context, repo Repository, revision string, paths []string) iter.Seq2[File, error] {
-	return sideBySide(paths, func(path string) (File, error) {
-		if revision == "" {
-			return File{Path: path}, nil
+	return func(yield func(File, error) bool) {
+		ctx, _ := listAhead(ctx, repo, revision, len(paths))
+		for file, err := range sideBySide(paths, func(path string) (File, error) {
+			if revision == "" {
+				return File{Path: path}, nil
+			}
+			content, held, err := repo.ReadFile(ctx, revision, path)
+			return File{Path: path, Content: content, Held: held}, err
+		}) {
+			if !yield(file, err) {
+				return
+			}
 		}
-		content, held, err := repo.ReadFile(ctx, revision, path)
-		return File{Path: path, Content: content, Held: held}, err
-	})
+	}
 }
 
 // CommitManifests refuses a file carrying a secret, then commits the files that differ from head, retrying a moved tip a bounded number of times, and returns the block's own last commit when none differ.
@@ -148,7 +155,7 @@ func refuseMovedHead(ctx context.Context, repo Repository, head, failed string, 
 		return walkMovedHead(ctx, repo, head, failed, owned)
 	}
 	slices.Sort(owned)
-	s, err := lookUpStanding(ctx, history, failed, head, slices.Compact(owned))
+	s, err := lookUpStanding(ctx, history, failed, head, func(context.Context) []string { return slices.Compact(owned) })
 	switch {
 	case err != nil:
 		return err
@@ -432,15 +439,13 @@ func (w walk) standing(revision string) standing {
 
 func changesAt(ctx context.Context, repo Repository, revision string, files map[string][]byte) (map[string][]byte, error) {
 	changes := map[string][]byte{}
+	ctx, listed := listAhead(ctx, repo, revision, len(files))
 	for path, want := range files {
-		got, ok, err := readAt(ctx, repo, revision, path)
+		got, err := compareFile(ctx, repo, listedFile{revision, path, listed}, want)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("gitops: reading %s at %s: %w", path, revision, err)
 		}
-		switch {
-		case want == nil && ok:
-			changes[path] = nil
-		case want != nil && (!ok || !bytes.Equal(got, want)):
+		if !got.Same {
 			changes[path] = want
 		}
 	}

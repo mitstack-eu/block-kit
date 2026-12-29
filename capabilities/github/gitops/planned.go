@@ -45,7 +45,17 @@ func MovedPath(ctx context.Context, repo Repository, from, to string, paths []st
 	if from == to {
 		return "", nil
 	}
+	ctx, then := listAhead(ctx, repo, from, len(paths))
+	ctx, now := listAhead(ctx, repo, to, len(paths))
 	for _, path := range paths {
+		was, wasKnown := then.blob(path)
+		is, isKnown := now.blob(path)
+		if wasKnown && isKnown {
+			if was != is {
+				return path, nil
+			}
+			continue
+		}
 		before, had, err := readAt(ctx, repo, from, path)
 		if err != nil {
 			return "", err

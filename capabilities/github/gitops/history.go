@@ -12,7 +12,7 @@ import (
 // filesAtOnce bounds how many of a block's files the kit reads, or asks a History about, at once, since GitHub refuses a token that sends too many requests together.
 const filesAtOnce = 4
 
-// History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads by the number of the block's files and none by the distance.
+// History is what a Repository may also answer, so finding the block's own commit and what changed since costs reads bounded by the number of the block's files, whatever the distance.
 type History interface {
 	// LastChange returns the newest commit at or before revision that changed path, "" when none did, and must be safe for several LastChange calls at once, all of which end before the same call to the kit asks Holds.
 	LastChange(ctx context.Context, revision, path string) (string, error)
@@ -44,12 +44,18 @@ func (s standing) unheld(own string) string {
 	return ""
 }
 
-// lineageOf finds the block's own commit at or before revision through repo's History, or by a bounded walk back from head when repo has none.
-func lineageOf(ctx context.Context, repo Repository, revision string, paths []string) (lineage, error) {
+// lineageOf finds the block's own commit at or before revision through d's repository's History, or by a bounded walk back from head when it has none.
+func lineageOf(ctx context.Context, d Deployment, revision string) (lineage, error) {
+	repo, paths := d.Repository, d.Paths
 	if history, ok := repo.(History); ok {
 		own, err := lookUpOwn(ctx, repo, history, revision, paths)
 		return lineage{own: own, standing: func(ctx context.Context, revision string) (standing, error) {
-			return lookUpStanding(ctx, history, own, revision, paths)
+			return lookUpStanding(ctx, history, own, revision, func(ctx context.Context) []string {
+				if !d.Desired.ReadOnly {
+					return paths
+				}
+				return notListedAlike(ctx, repo, own, revision, paths)
+			})
 		}}, err
 	}
 	head, err := repo.Head(ctx)
@@ -119,8 +125,8 @@ func newer(ctx context.Context, history History, a, b string) (string, error) {
 	return "", nil
 }
 
-// lookUpStanding compares each path's last change at revision with the one at commit, since comparing the files alone would miss a change a later commit took back.
-func lookUpStanding(ctx context.Context, history History, commit, revision string, paths []string) (standing, error) {
+// lookUpStanding asks which commits since commit changed the paths that inDoubt leaves, all of them for a verdict on a verb, since comparing the files alone would miss a change a later commit took back.
+func lookUpStanding(ctx context.Context, history History, commit, revision string, inDoubt func(ctx context.Context) []string) (standing, error) {
 	if revision == commit {
 		return standing{after: true}, nil
 	}
@@ -128,7 +134,7 @@ func lookUpStanding(ctx context.Context, history History, commit, revision strin
 	if err != nil || !after {
 		return standing{}, err
 	}
-	moves := sideBySide(paths, func(path string) (standing, error) {
+	moves := sideBySide(inDoubt(ctx), func(path string) (standing, error) {
 		return movedSince(ctx, history, commit, revision, path)
 	})
 	for s, err := range moves {

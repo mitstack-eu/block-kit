@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -434,19 +435,54 @@ func (c *Client) revisionNotFound(ctx context.Context, repo, revision, commit st
 
 // CommitParentAndPaths returns revision's first parent, "" for a root commit, and the sorted paths it touched, with a rename naming both.
 func (c *Client) CommitParentAndPaths(ctx context.Context, repoFullName, revision string) (string, []string, error) {
-	repo, err := SafeRepo(repoFullName)
+	commit, err := ReadCommit(ctx, c, repoFullName, revision)
 	if err != nil {
 		return "", nil, err
 	}
+	return commit.Parent, commit.Paths(), nil
+}
+
+// Commit is a commit's first parent, "" for a root commit, and the files it changed, at most MaxCommitFiles of them.
+type Commit struct {
+	Parent string
+	Files  []CommitFile
+}
+
+// Paths returns the sorted paths c touched, with a rename naming both.
+func (c Commit) Paths() []string {
+	paths := make([]string, 0, len(c.Files))
+	for _, f := range c.Files {
+		for _, p := range []string{f.Path, f.Previous} {
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+// ReadCommit keeps patches of at most MaxPatch bytes each and MaxCommitPatches together, so a request holds little of a large commit.
+const (
+	MaxPatch         = 64 << 10
+	MaxCommitPatches = 1 << 20
+)
+
+// ReadCommit reads what revision changed, in one request for each 300 files, leaving out a patch past the bounds above.
+func ReadCommit(ctx context.Context, c *Client, repoFullName, revision string) (Commit, error) {
+	repo, err := SafeRepo(repoFullName)
+	if err != nil {
+		return Commit{}, err
+	}
 	if err := CheckRevision(revision); err != nil {
-		return "", nil, err
+		return Commit{}, err
 	}
 	base := "/repos/" + repo + "/commits/" + url.PathEscape(revision)
-	var parent string
-	seen := map[string]bool{}
+	var read Commit
+	patches := 0
 	for page := 1; ; page++ {
 		if page > maxCommitFilePages {
-			return "", nil, fmt.Errorf("ghapi: commit %s of %s lists files on more than %d pages", revision, repo, maxCommitFilePages)
+			return Commit{}, fmt.Errorf("ghapi: commit %s of %s lists files on more than %d pages", revision, repo, maxCommitFilePages)
 		}
 		path := base
 		if page > 1 {
@@ -454,48 +490,45 @@ func (c *Client) CommitParentAndPaths(ctx context.Context, repoFullName, revisio
 		}
 		status, raw, header, err := c.get(ctx, path, maxCommitBody)
 		if err != nil {
-			return "", nil, err
+			return Commit{}, err
 		}
 		if status != http.StatusOK {
-			return "", nil, fmt.Errorf("ghapi: github GET commit %s of %s returned %d: %s", revision, repo, status, safe.LogSafe(string(raw), c.Token))
+			return Commit{}, fmt.Errorf("ghapi: github GET commit %s of %s returned %d: %s", revision, repo, status, safe.LogSafe(string(raw), c.Token))
 		}
 		var commit struct {
 			Parents []struct {
 				SHA string `json:"sha"`
 			} `json:"parents"`
-			Files []struct {
-				Filename         string `json:"filename"`
-				PreviousFilename string `json:"previous_filename"`
-			} `json:"files"`
+			Files []CommitFile `json:"files"`
 		}
 		if err := json.Unmarshal(raw, &commit); err != nil {
-			return "", nil, fmt.Errorf("ghapi: decode commit from GET %s: %w", path, err)
+			return Commit{}, fmt.Errorf("ghapi: decode commit from GET %s: %w", path, err)
+		}
+		if commit.Files == nil {
+			return Commit{}, fmt.Errorf("ghapi: GET %s answered no list of files", path)
 		}
 		if page == 1 && len(commit.Parents) > 0 {
-			if parent, err = c.answeredSHA("GET "+path, commit.Parents[0].SHA); err != nil {
-				return "", nil, err
+			if read.Parent, err = c.answeredSHA("GET "+path, commit.Parents[0].SHA); err != nil {
+				return Commit{}, err
 			}
 		}
 		for _, f := range commit.Files {
-			for _, p := range []string{f.Filename, f.PreviousFilename} {
-				if p != "" {
-					seen[p] = true
-				}
+			if len(f.Patch) > MaxPatch || patches+len(f.Patch) > MaxCommitPatches {
+				f.Patch = ""
 			}
+			patches += len(f.Patch)
+			read.Files = append(read.Files, f)
 		}
 		if !hasNextPage(header.Get("Link")) {
-			break
+			return read, nil
 		}
 	}
-	paths := make([]string, 0, len(seen))
-	for p := range seen {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	return parent, paths, nil
 }
 
-// TreeEntries returns every entry of tree and its subtrees in GitHub's order, refusing a listing GitHub truncated.
+// ErrTreeTruncated is wrapped by TreeEntries for a listing GitHub cut, so a path it lacks may still exist.
+var ErrTreeTruncated = errors.New("ghapi: github truncated the listing")
+
+// TreeEntries returns every entry of tree, or of a commit's tree when given the commit, and its subtrees in GitHub's order, refusing a listing GitHub truncated with ErrTreeTruncated.
 func (c *Client) TreeEntries(ctx context.Context, repoFullName, tree string) ([]TreeEntry, error) {
 	repo, err := SafeRepo(repoFullName)
 	if err != nil {
@@ -509,7 +542,10 @@ func (c *Client) TreeEntries(ctx context.Context, repoFullName, tree string) ([]
 		return nil, err
 	}
 	if truncated {
-		return nil, fmt.Errorf("ghapi: github truncated the listing of tree %s of %s, so its files cannot all be named", tree, repo)
+		return nil, fmt.Errorf("%w of tree %s of %s, so its files cannot all be named", ErrTreeTruncated, tree, repo)
+	}
+	if listed == nil {
+		return nil, fmt.Errorf("ghapi: github GET tree %s of %s answered no listing", tree, repo)
 	}
 	return listed, nil
 }
