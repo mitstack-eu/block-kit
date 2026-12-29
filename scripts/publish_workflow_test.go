@@ -906,13 +906,13 @@ func TestPublishBlockWorkflow_OnlyACallerNamingHarborLogsInToItAndOnlyInThePubli
 		return fieldOf(all, "jobs."+job+".permissions.contents") + " " + fieldOf(all, "jobs."+job+".permissions.id-token") + " " + fieldOf(all, "jobs."+job+".permissions.actions")
 	}
 	at := func(name string) int { return stepAt(all, "publish", "name", name) }
-	earlierInOrder := slices.IsSorted([]int{at(ghcrLogin), at(harborSteps[1]), at(harborSteps[5]), at("Tag the template's image with the release version"), at("Push the image")})
+	earlierInOrder := slices.IsSorted([]int{at(ghcrLogin), at(harborSteps[1]), at("Post the record to the platform the caller names"), at(harborSteps[5]), at(harborSteps[3])})
 	cases := []struct{ name, got, want string }{
 		{"publish is granted what it was before Harbor", granted("publish"), "write write write"},
 		{"test-run is granted the read of its checkout alone", granted("test-run"), "read <absent> <absent>"},
 		{"a call naming any Harbor input has all of them checked", step(0, "if"), named + " || inputs.harbor-repository != '' || inputs.harbor-login-address != '' || inputs.harbor-earlier-images != ''"},
 		{"the earlier images are copied whenever a caller names them, also where its version is already released, and the copy ends when a registry stalls", step(5, "if") + " | " + step(5, "timeout-minutes"), "inputs.harbor-earlier-images != '' | 10"},
-		{"the earlier images are copied after both logins and before the version is tagged, so a failed copy releases nothing", strconv.FormatBool(earlierInOrder), "true"},
+		{"the earlier images are copied between the release's last step and the logout, so a login they outlast leaves the release whole", strconv.FormatBool(earlierInOrder), "true"},
 		{"the earlier images go to the repository the caller names", step(5, "env.HARBOR_REGISTRY") + step(5, "env.HARBOR_REPOSITORY") + step(5, "env.EARLIER_IMAGES"), "${{ inputs.harbor-registry }}${{ inputs.harbor-repository }}${{ inputs.harbor-earlier-images }}"},
 		{"the check reads the earlier images", step(0, "env.EARLIER_IMAGES"), "${{ inputs.harbor-earlier-images }}"},
 		{"a call naming any Harbor input and no registry the release goes to is refused", all[stepOf(all, "no-registry", "name", harborSteps[4])+"if"], step(0, "if")},
@@ -1017,7 +1017,7 @@ if [ -n "$HELD" ]; then echo "$HELD"; else echo "$UNREAD" >&2; exit 1; fi
 
 // A failed image leaves the run red and the others copied, and only one the run cannot read asks for access to its package.
 func TestPublishBlockWorkflow_EachEarlierImageIsHeldInHarborUnderATagNamingItsDigest(t *testing.T) {
-	const pkg, to = "ghcr.example.test/shop/old/billing-db", "registry.example.test/shop/billing-db:sha256-"
+	const pkg, to = "ghcr.io/shop/old/billing-db", "registry.example.test/shop/billing-db:sha256-"
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	copyOf := func(hex string) string { return "copy " + pkg + "@sha256:" + hex + " " + to + hex + "\n" }
 	for _, c := range []struct {
