@@ -27,7 +27,7 @@ fail() {
 
 main() {
   [ "$#" -eq 2 ] || { echo "Usage: copy-image.sh <registry>/<name>@sha256:<digest> <second registry>/<project>/<name>:<tag>" >&2; exit 2; }
-  local source="$1" target="$2" crane digest held
+  local source="$1" target="$2" crane digest held answer
   if ! [[ $source =~ $BY_DIGEST ]]; then
     echo "FAIL: the image '$source' names no digest, so nothing is copied to $target"
     exit 2
@@ -43,7 +43,14 @@ main() {
   fi
 
   # crane writes the tag after every layer, so a copy that stops part way leaves no tag.
-  "$crane" copy "$source" "$target" || fail "copying $source to $target failed"
+  if ! "$crane" copy "$source" "$target"; then
+    if ! answer=$("$crane" digest "$source" 2>&1 >/dev/null); then
+      # GitHub's registry gives one answer for an image it does not hold and for one it hides from the run.
+      [[ $source != ghcr.io/* ]] || answer+=". If GitHub's registry does hold it, ${GITHUB_REPOSITORY:-this repository} needs Read on the package ${source%@*}"
+      fail "copying $source to $target failed, and the source cannot be read: $answer"
+    fi
+    fail "copying $source to $target failed"
+  fi
   held=$("$crane" digest "$target") || fail "the digest $target names after the copy cannot be read"
   [ "$held" = "$digest" ] || fail "$target names $held after the copy, not $digest as $source does"
   echo "ok: $target names $digest, as $source does"
