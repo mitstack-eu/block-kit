@@ -66,24 +66,31 @@ func needsOf(all map[string]string, job string) []string {
 
 var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
-func TestGoTemplateWorkflows_PinEveryActionKeepNoCheckoutTokenAndPutNoExpressionInARunLine(t *testing.T) {
-	for _, name := range []string{"ci-go.yml", "security.yml", "scan-sbom.yml", "build-provider.yml"} {
-		all := templateFields(t, name)
+// publish-block.yml is held to the pins and the checkouts alone: it reads contents in every job and passes GitHub's own names in a run line.
+func TestReusableWorkflows_PinEveryActionKeepNoCheckoutTokenAndPutNoExpressionInARunLine(t *testing.T) {
+	for _, name := range []string{"ci-go.yml", "security.yml", "scan-sbom.yml", "build-provider.yml", "publish-block.yml"} {
+		all, template, checkouts := templateFields(t, name), name != "publish-block.yml", 0
 		for _, job := range jobsOf(all) {
 			for i, step := range jobSteps(all, job) {
 				where := name + " " + job + " step " + strconv.Itoa(i)
+				if strings.HasPrefix(step["uses"], "actions/checkout@") {
+					checkouts++
+				}
 				if uses := step["uses"]; uses != "" && !pinnedAction.MatchString(uses) {
 					t.Errorf("%s uses %q; want an action pinned by its full commit sha", where, uses)
 				}
 				if strings.HasPrefix(step["uses"], "actions/checkout@") && step["with.persist-credentials"] != "false" {
 					t.Errorf("%s checks out with persist-credentials %q; want false", where, step["with.persist-credentials"])
 				}
-				if strings.Contains(step["run"], "${{") {
+				if template && strings.Contains(step["run"], "${{") {
 					t.Errorf("%s run line holds an expression; want each value passed through env:\n%s", where, step["run"])
 				}
 			}
 		}
-		if fieldOf(all, "permissions") != "{}" {
+		if want := strings.Count(readFile(t, "../.github/workflows/"+name), "uses: actions/checkout@"); checkouts != want {
+			t.Errorf("the test read %d checkout steps, but %s has %d, so it missed some", checkouts, name, want)
+		}
+		if template && fieldOf(all, "permissions") != "{}" {
 			t.Errorf("%s top-level permissions = %q; want {}, so each job grants only what it needs", name, fieldOf(all, "permissions"))
 		}
 	}
