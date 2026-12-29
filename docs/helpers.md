@@ -363,8 +363,8 @@ the platform sends that release's jobs only to its copies, for good.
 
 ### Starting an operator in one line
 
-An operator that serves `/hook`, `/logs` and `/healthz` and nothing else needs
-no start code of its own. `operator.Main`, from the package
+An operator that serves `/hook`, `/logs`, `/healthz` and the root `/`, and
+nothing else, needs no start code of its own. `operator.Main`, from the package
 `github.com/mitstack-eu/block-kit/helpers/operator`, is its whole `main`:
 
 ```go
@@ -394,14 +394,43 @@ describes. `Main` does the rest, in this order:
    setting is empty, and serves through `sender.Serve`, which also starts the
    sender.
 
+`GET /` answers 200 as `/healthz` does, because a hosting platform may probe the
+root before it sends your operator any traffic.
+
+Because `Main` serves `/logs`, blockverify asks your block for a test named
+`TestNoSecretLeak_LogsEndpoint`, to prove that no secret shows there.
+[Testing a block](testing.md#the-tests-blockverify-requires) lists it.
+
 On SIGTERM or an interrupt, `Main` lets the calls and jobs under way finish
 for up to 25 seconds, which leaves room within the 30 seconds Kubernetes gives
 a pod to stop. A setting it cannot use, an error from `newConfig` or an address
 it cannot listen on ends the process with status 1 and a line that says which.
 
-An operator with a route of its own, or with work beside its calls, starts
-itself as the next section shows. It also starts the egress forwarder itself,
-with `egressforward.Start`, before its first call out.
+Two options change the stop, for an operator that does long work or works on
+after it has answered a call. This one interrupts the programs it runs, and
+gives them five minutes to undo what they hold:
+
+```go
+operator.Main(newConfig,
+	operator.WithStopLimit(5*time.Minute),
+	operator.WithWork(runs.Interrupt, runs.Wait))
+```
+
+`WithStopLimit` replaces the 25 seconds. The host must wait longer than that
+before it kills the process, so on Kubernetes set the pod's
+`terminationGracePeriodSeconds` a few seconds above it.
+
+`WithWork` names two functions of your own. `Main` calls the first as the stop
+begins, while the calls under way still run, so it tells your work to end and
+returns without waiting. `Main` calls the second once every call has ended, so
+it also waits for work the last call started. Its context ends at the stop
+limit, and it returns an error naming what is left when the work did not end.
+That error, or a call that outlasts the limit, ends the process with status 1
+and a line that says so.
+
+An operator with a route of its own starts itself as the next section shows. It
+also starts the egress forwarder itself, with `egressforward.Start`, before its
+first call out.
 
 ### Starting the sender
 
@@ -751,6 +780,46 @@ asks again. A 429 that names no wait backs off as a 5xx does. The sender logs
 each such answer with the platform's text. A result is sent again only while
 its claim can still hold.
 
+After a 5xx answer, or a call the network fails, the sender opens a new
+connection for its next request. The platform's name may point to another
+address by then, and an open connection would keep reaching the old one. For
+example, a fetch answered 503 waits one second, looks the name up again and
+asks the address it finds. A job running at that moment carries on: a message
+already on its way ends over the connection it has, and the job's result goes
+over the new one. A 429 or an empty answer comes from a platform that works, so
+it keeps the connection.
+
+A failed event is not sent again, and your operator may send the next one at
+once. The sender therefore replaces its connections at most once a second,
+however many events fail, and sends the ones in between over the connections it
+has. The limit does not count connections: requests sent together right after a
+replacement may each open one of their own.
+
+A fetch, an enrolment or a result waits at least that second after a failure, so
+it is asked again over a new connection, except when another message, such as an
+event, fails near it:
+
+1. An event fails while a fetch is held, and the sender replaces its
+   connections. If that fetch then fails too, the next one goes out over the
+   replacement, which may reach the same address.
+2. A fetch fails, and less than a second before its wait ends an event replaces
+   the connections and fails over the new ones. The fetch is then asked again
+   over those.
+
+If that attempt fails too, the first request sent a second or more after the
+last replacement opens a new connection and looks the name up again.
+
+The sender opens these connections through a clone of your
+`sender.Config.Client`'s `*http.Transport`, with your proxy and TLS settings.
+When you give none, it clones `http.DefaultTransport`. It never closes a
+connection your operator's other calls use.
+
+A transport of a type of your own cannot be cloned. The sender uses it as it
+is, and that transport decides when to open a new connection. Wrap your
+`*http.Transport` in such a type when the sender needs what a clone leaves out:
+a protocol you registered with `RegisterProtocol`, or an HTTP/2 setting you made
+through `golang.org/x/net/http2`.
+
 A 403 on a fetch ends `sender.Run` with `sender.ErrReleaseNotAdmitted`. The
 platform answers 403 while it does not accept the block release the copy runs
 for agent jobs, even though the copy's enrolment is valid, and no retry changes
@@ -767,9 +836,9 @@ ends the run. A 409 on any message stops the job, since the claim it was sent
 under is no longer current. An event the platform refuses is logged and not
 sent again.
 
-The code lives in `helpers/sender/sender.go`, `enrol.go` and `job.go`, and
-`helpers/sender/sender_test.go` drives it against a fake of the platform's
-three routes.
+The code lives in `helpers/sender/sender.go`, `enrol.go`, `connections.go` and
+`job.go`, and `helpers/sender/sender_test.go` drives it against a fake of the
+platform's three routes.
 
 ## Reading each thing once in a request
 
@@ -3958,7 +4027,9 @@ the repository is too large for one answer. `TreeEntries` returns the same
 listing, directories included, with each entry's mode, type and SHA, and with
 the size of each file.
 `ReadFileAt` then reads one file at that commit, and `CommitChanges` commits onto it, wrapping `ghapi.ErrNotFastForward` when main
-has moved on since.
+has moved on since, or moves while GitHub handles the push. `CommitFiles` commits onto
+main whatever it holds. After such a lost push it reads main again and lands on top,
+and it gives up after three pushes. Both return any other refusal as an error.
 
 A block that keeps a folder in a repository reads it with
 `ReadFolder(ctx, repo, path)` and compares it with the files it wants there.
@@ -4032,7 +4103,10 @@ The example leaves these cases open:
   for other files. Someone has to close that one.
 - `Propose` reads main again. A file that someone else adds or changes on main
   between the two reads is not judged by the block's own rule, and the pull
-  request can replace it.
+  request can replace it. To wait instead, read what each path of `p` holds with
+  `ReadFileAt`, and put that in the field `Replaces` of `p`.
+  [Keeping files on main through a pull request](#keeping-files-on-main-through-a-pull-request)
+  shows how.
 - `Propose` can fail while the branch of the open pull request holds a directory
   with the name of a wanted file. `InTheWay` cannot see that, because it knows
   only main. It lasts until main moves or someone deletes the branch.
@@ -4514,6 +4588,26 @@ does not hold. A path in `Removes` must not be empty or also appear in
 empty while `Removes` is not, for an upgrade that only drops files, and
 `Propose` refuses a proposal where both are.
 
+`Replaces` is optional too. It is for a block that reads main first and chooses
+its `Files` from what it finds, such as the next version after the one main
+holds. It maps a path to the content main held when the block read it, and to an
+empty string for a path main did not hold. An empty file counts as a path main
+does not hold. In this example the block read `COMMIT=1` before it chose
+`COMMIT=2`:
+
+```go
+Files:    map[string]string{"upstream.env": "COMMIT=2\n"},
+Replaces: map[string]string{"upstream.env": "COMMIT=1\n"},
+```
+
+When main holds anything else at one of those paths by the time `Propose` reads
+it, such as the files of another order, `Propose` writes nothing. It returns a
+`*handler.Waiting` that asks mitstack to send the call again, and the block then
+chooses its files from what main holds. `ReadProposal`, which a block's `validate`
+calls as shown further down, returns the same wait. A main that already carries
+the proposal is done, whatever `Replaces` says. A proposal without `Replaces`
+writes its files whatever main holds at their paths.
+
 While main already carries the files and holds none of the paths in `Removes`,
 `Propose` only closes the proposal's pull request where an earlier call left
 one open, since a merge queue would still merge it. Otherwise it
@@ -4711,17 +4805,77 @@ Require the queue through a ruleset to avoid all four.
 
 ### When two calls overlap
 
-`Propose`, `Withdraw` and `Remove` write through one branch and one pull
-request, and two instances of your block can run them at the same moment. Each
-moves its branch with `ghapi.MoveBranch` and opens a pull request only while
-main stands where it read it. When the branch, main or the pull request changed
-under the call, it returns a `*handler.Waiting` that asks mitstack to send the
-call again. Return that error as it is, and the next call reads what stands and
-finishes the work.
+`Propose`, `Withdraw` and `Remove` each write through a branch of their own and
+one pull request from it. Two instances of your block can run the same one at the
+same moment. Each moves its branch with `ghapi.MoveBranch`, which refuses when
+another call has moved the branch in between. Each checks that main still stands
+where it read it before it opens a pull request. When the branch, main or the
+pull request changed under the call, it returns a `*handler.Waiting` that asks
+mitstack to send the call again. Return that error as it is, and the next call
+reads what stands and finishes the work.
 
 An instance that stops between those steps leaves nothing the next call cannot
-take over. In a rare overlap a second pull request opens without a change. A
-later call then closes it unmerged, or merges it while it still holds no change.
+take over. In a rare overlap another instance, working on the same order, brings
+the change to main after this call's last check of main and before this call opens
+its pull request. That pull request then holds no change. This call finds that
+main already holds the change. It deletes its branch, and GitHub closes the pull
+request with it.
+
+The other call can also bring the change to main and delete the branch before
+this call writes it. If this call had found no branch, its write then brings the
+branch back. It opens no pull request, and deletes the branch the same way.
+
+A late call is one that finds, once it has written its branch, that main has moved
+since it read it. It deletes that branch only once main holds the change. It also
+leaves a branch that another call has moved, since that call then uses it.
+
+A finished `Remove` or `Withdraw` leaves no late pull request open, as long as
+GitHub shows the late call main as it stands. It deletes the branch itself after
+its change is on main. That closes a late pull request that is
+open by then, and GitHub opens none from a branch that is gone. When the late call
+writes the branch again after that and then stops, the branch stays, without a pull
+request.
+
+`Propose` leaves its branch in place. So the pull request of a late `Propose` can
+stay open when that call does not delete the branch:
+
+- The call ends before that, because its instance stops, its caller drops the
+  connection, or GitHub's answer to an earlier request gets lost.
+- GitHub does not show the late call what main holds. The late call reads main's
+  commit and its files first, and deletes nothing when one of those reads fails.
+- GitHub refuses the deletion or does not answer it.
+- Main does not hold the change when the late call looks. The order may not have
+  landed yet, the app may have edited the same file, or a newer order may have
+  landed. This pull request can hold a change.
+
+When a read or the deletion fails, the late call's error names what failed.
+
+The next `Propose` of the same proposal takes over or closes that pull request, and
+an unsubscribe closes it. GitHub does not document whether it can open two pull
+requests from one branch at the same moment. If it does, a call may also merge the
+second one while it holds no change.
+
+Two calls can also close the same pull request at the same moment. GitHub refuses
+the second close with a 422 whose error says `This issue was closed by another
+request. Reload it and try again.` The kit then reads the pull request, and goes
+on only when GitHub shows it closed. When GitHub shows it open, cannot show it,
+or refuses the close for another reason, the call returns an error.
+
+Two calls can delete the same branch. The second finds it gone and goes on,
+because GitHub says that the branch does not exist. When GitHub answers that it
+does not find the repository, the call returns that as an error.
+
+A block that does not call `Propose` when main already holds its files would
+leave a late call's pull request open. Such a block asks GitHub first, with one
+read:
+
+```go
+func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error)
+```
+
+The answer is `true` while a pull request of the proposal is open. The block
+then calls `Propose`, which closes it. When GitHub cannot be read, the error is a
+`*handler.Waiting`, which your block returns as it is.
 
 `Propose` cannot tell which of two different proposals is newer. When an older
 order can still run after a newer one, your block compares the two before it
@@ -4767,6 +4921,22 @@ returns them under the resource's name, so the unsubscribe answer reports
 them, as [Serving lifecycle calls](handler.md#what-the-handler-calls-for-each-call)
 describes. A path main held before the landing is never removed.
 
+mitstack can send an unsubscribe again after its removal has merged. Someone may
+have added a file at one of the removed paths by then, with the content the
+subscription's own file had. That file is theirs, so `Remove` leaves it, and does
+not list it in `Kept`. To tell, `Remove` reads the newest 100 commits that changed
+each unchanged file, one request per file. It leaves the file when the
+subscription's newest commit among them is its own removal. It knows that removal
+by its title, also when a person merged it without the trailer. It does not know
+one that a person merged under another title, and then removes the added file.
+
+A file the subscription landed again after its removal is still removed when that
+landing set [`Subscription` and
+`Resource`](#landing-again-when-the-first-answer-was-lost), which mark its commit
+as the subscription's. A file it landed again without them stays, unless the
+commit message carries the subscription's trailer. When GitHub cannot list the
+commits, `Remove` returns a `*handler.Waiting` and removes nothing.
+
 The pull request merges on the checks main requires, by branch protection or
 by a ruleset, and never past them. Until each required check reports success
 on it, `Remove` returns the `*handler.Waiting` that `handler.WaitOnRemoval`
@@ -4806,10 +4976,12 @@ the mark from the context its `Delete` was handed.
 
 `landing.Observer` reads such a resource from main. It is present while main
 carries at least one file recorded `created` at its recorded blob, and absent
-once main carries none. It also reads a repository proven deleted absent:
-the repository answers 404, and the installation the token belongs to lists
-its repositories as `repository_selection: "all"`, which means every
-repository of the owner, with one of the same owner. Any read that fails,
+once main carries none. During an unsubscribe it does not count a file that
+someone added after an earlier removal, just as `Remove` leaves that file. It also
+reads a repository proven deleted absent: the repository answers 404, and the
+installation the token belongs to lists its repositories as
+`repository_selection: "all"`, which means every repository of the owner, with one
+of the same owner. Any read that fails,
 such as a 403, a 5xx, a rate limit or a missing token, reads unknown, and
 `Remove` then waits with no write sent. During an unsubscribe marked
 `appDeleting`, the observer does not read main. It reads the landing present
@@ -4983,10 +5155,12 @@ Use it with care when you write or delete:
 - `landing.Remove` keeps a file whose content differs from the record. A block
   that deletes files itself compares the blob hashes first.
 
-A commit is this subscription's when its trailers name the subscription. When it
-also carries a `Mitstack-Landing` line, that line decides which files it created,
-and a line for another resource is passed over. A commit without one created the
-file when the commit before it did not hold the file.
+A commit is this subscription's when its trailers name the subscription. A commit
+whose message holds the title of the subscription's removal also counts, with or
+without a trailer. When a commit also carries a `Mitstack-Landing` line, that line
+decides which files it created, and a line for another resource is passed over. A
+commit without one created the file when the commit before it did not hold the
+file.
 
 A failed read is an error and never an empty record. A history with no commit in
 it is an error too, so call `ReadBack` only for paths the branch holds.
@@ -5170,7 +5344,26 @@ overlap: a second open pull request from one branch, a ref that already exists,
 and an `updateRefs` whose `beforeOid`, the `From` of a `BranchMove`, the branch
 has left. So a block's test can run two instances against one fake at once.
 GitHub does not document whether it also refuses the second of two pull requests
-opened at the same moment, so `AcceptSecondPulls()` makes the fake open both.
+opened at the same moment, so the fake's method `AcceptSecondPulls()` makes it
+open both. The same holds for a branch created twice at the same moment. Its
+method `AcceptSecondRefs()` makes it answer both creates as a success, and the
+second one moves the branch.
+
+GitHub refuses a push to main that another push beat, with a 422 in one of two
+wordings, and the fake gives both. It says `Update is not a fast forward` when
+main had moved before the push arrived, and `Reference cannot be updated` when
+main moves while the fake handles the push. A close of a pull request that
+another request closes meanwhile gets GitHub's 422, whose error says `This issue
+was closed by another request. Reload it and try again.` A `BeforeWrite` hook that
+seeds main brings about the second wording, and one that calls `ClosePull` brings
+about that refused close. `GET /pulls/<number>` answers one pull request with its
+state.
+
+The fake answers 404 to the deletion of a branch that is already gone, with the
+message `Reference does not exist`. GitHub has answered some of these deletions with
+404 and others with 422, both with that message. To test the 422, use the fake's
+method `Answer`. For a repository that is gone, the fake answers 404 with the
+message `Not Found`.
 
 A merge in the fake lands everything the branch changed since it left main, over
 all its commits. It refuses with 405 when main has changed one of those paths

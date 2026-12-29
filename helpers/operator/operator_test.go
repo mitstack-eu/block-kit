@@ -2,15 +2,18 @@
 package operator_test
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -97,19 +100,103 @@ type lines chan string
 
 func (l lines) Write(line []byte) (int, error) { l <- string(line); return len(line), nil }
 
-func TestRun_AnswersTheHealthCheckUntilSIGTERM(t *testing.T) {
+// started runs the operator in this process, and returns its address and a stop that sends SIGTERM and returns what the operator ended with.
+func started(t *testing.T, options ...operator.Option) (address string, stop func() error) {
+	t.Helper()
 	t.Setenv("MITSTACK_JWKS_URL", "https://platform.example/jwks.json")
 	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
-	logged, ended, address := make(lines, 100), make(chan error, 1), ""
+	logged, ended := make(lines, 100), make(chan error, 1)
 	log.SetOutput(logged)
-	defer log.SetOutput(os.Stderr)
-	go func() { ended <- operator.Run(newConfig, webhook.NewLogBuffer(1)) }()
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	go func() { ended <- operator.Run(newConfig, webhook.NewLogBuffer(1), options...) }()
 	for address == "" {
 		_, address, _ = strings.Cut(strings.TrimSpace(<-logged), "operator listening on ")
 	}
+	return address, func() error { return errors.Join(syscall.Kill(os.Getpid(), syscall.SIGTERM), <-ended) }
+}
+
+func TestRun_AnswersTheHealthCheckAndAProbeOfTheRootUntilSIGTERM(t *testing.T) {
+	address, stop := started(t)
 	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/healthz", nil), http.StatusOK, "ok")
-	if err := errors.Join(syscall.Kill(os.Getpid(), syscall.SIGTERM), <-ended); err != nil {
+	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/", nil), http.StatusOK, "ok")
+	answers(t, httptest.NewRequest(http.MethodGet, "http://"+address+"/unknown", nil), http.StatusNotFound, "not found")
+	if err := stop(); err != nil {
 		t.Errorf("the operator ended with %v on SIGTERM; want it to stop without an error", err)
+	}
+}
+
+// openCall leaves a call under way at address, which ends once finish sends its body.
+func openCall(t *testing.T, address string) (finish func()) {
+	t.Helper()
+	call, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = call.Close() })
+	_, _ = io.WriteString(call, "POST /hook HTTP/1.1\r\nHost: one-line-main\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n")
+	// The server sends 100 Continue once the handler reads the body, so the call is under way from then on.
+	if asked, err := bufio.NewReader(call).ReadString('\n'); err != nil || !strings.Contains(asked, "100 Continue") {
+		t.Fatalf("the operator answered %q, %v to a call whose body is still to come; want 100 Continue", asked, err)
+	}
+	return func() { _, _ = io.WriteString(call, "{}") }
+}
+
+func TestRun_ACallThatOutlastsTheGivenStopLimitEndsTheOperatorNamingTheLimit(t *testing.T) {
+	address, stop := started(t, operator.WithStopLimit(50*time.Millisecond), operator.WithWork(nil, nil))
+	openCall(t, address)
+
+	if err := stop(); err == nil || !strings.Contains(err.Error(), "within 50ms of the stop") {
+		t.Errorf("the operator ended with %v; want an error naming the 50ms it was given", err)
+	}
+}
+
+func TestRun_InterruptsTheWorkAsTheStopBeginsAndWaitsForItOnceTheCallsEnded(t *testing.T) {
+	const limit = time.Minute
+	interrupted, stopped := make(chan struct{}), make(chan error, 1)
+	var waiting atomic.Bool
+	var left time.Duration
+	address, stop := started(t, operator.WithStopLimit(limit), operator.WithWork(func() { close(interrupted) }, func(ctx context.Context) error {
+		waiting.Store(true)
+		deadline, _ := ctx.Deadline()
+		left = time.Until(deadline)
+		return nil
+	}))
+	finish := openCall(t, address)
+	select {
+	case <-interrupted:
+		t.Fatal("the work was interrupted before the operator was told to stop")
+	default:
+	}
+
+	go func() { stopped <- stop() }()
+	<-interrupted
+	if waiting.Load() {
+		t.Error("the operator waited for the work while a call was still under way, so it would miss work that call starts")
+	}
+	finish()
+
+	if err := <-stopped; err != nil || !waiting.Load() {
+		t.Errorf("the operator ended with %v and waited for the work = %t; want no error, true", err, waiting.Load())
+	}
+	if left <= 0 || left > limit {
+		t.Errorf("the work had %s left to end in; want at most the stop limit of %s", left, limit)
+	}
+}
+
+func TestRun_WorkLeftAtTheStopLimitEndsTheOperatorSayingSo(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	for want, wait := range map[string]func(context.Context) error{
+		"two programs are still running":                                func(ctx context.Context) error { <-ctx.Done(); return errors.New("two programs are still running") },
+		"the work beside the calls did not end within 50ms of the stop": func(context.Context) error { <-release; return nil },
+	} {
+		t.Run(want, func(t *testing.T) {
+			_, stop := started(t, operator.WithStopLimit(50*time.Millisecond), operator.WithWork(nil, wait))
+
+			if err := stop(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the operator ended with %v; want an error saying %q", err, want)
+			}
+		})
 	}
 }
 

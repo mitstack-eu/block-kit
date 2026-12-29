@@ -82,6 +82,8 @@ type Fake struct {
 	noStatus  bool
 	requests  []Request
 	before    func(method, path string) error
+	// arrived is what held read when the request now answered arrived, before BeforeWrite's hook or another request could change it.
+	arrived string
 	// private and renamed are what the repository answer reports, as MakePrivate and RenameTo set them.
 	private bool
 	renamed string
@@ -99,6 +101,8 @@ type Fake struct {
 	queue mergeQueue
 	// secondPulls is true once AcceptSecondPulls allows two open pull requests from one branch.
 	secondPulls bool
+	// secondRefs is true once AcceptSecondRefs lets the second create of a branch move it.
+	secondRefs bool
 }
 
 // Release is a release as Publish publishes it, with each file attached to it by name.
@@ -239,6 +243,13 @@ func (f *Fake) AcceptSecondPulls() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.secondPulls = true
+}
+
+// AcceptSecondRefs answers the second create of any branch but main as a success that moves it, as GitHub may for two callers at the same moment.
+func (f *Fake) AcceptSecondRefs() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secondRefs = true
 }
 
 func (f *Fake) Pulls() []Pull {
@@ -506,7 +517,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	query := r.URL.Path == "/graphql" && !strings.HasPrefix(str(body["query"]), "mutation")
 	f.mu.Lock()
-	before := f.before
+	before, arrived := f.before, f.held(r.URL.Path)
 	f.mu.Unlock()
 	if before != nil && r.Method != http.MethodGet && !query {
 		if err := before(r.Method, r.URL.Path); err != nil {
@@ -551,8 +562,30 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 		return
 	}
+	f.arrived = arrived
 	status, out := f.route(r.Method, rest, r, body)
 	reply(w, status, out)
+}
+
+// held is the commit the ref of path points at, or "open" for an open pull request, and empty for any other path.
+func (f *Fake) held(path string) string {
+	rest := strings.TrimPrefix(path, "/repos/"+f.Repo)
+	if ref, ok := strings.CutPrefix(rest, "/git/refs/"); ok {
+		return f.refs[ref]
+	}
+	if p := f.pull(strings.TrimPrefix(rest, "/pulls/")); p != nil && p.Open {
+		return "open"
+	}
+	return ""
+}
+
+// pull is the pull request of number, nil when there is none.
+func (f *Fake) pull(number string) *Pull {
+	n, _ := strconv.Atoi(number)
+	if n < 1 || n > len(f.pulls) {
+		return nil
+	}
+	return f.pulls[n-1]
 }
 
 func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) (int, any) {
@@ -591,6 +624,8 @@ func (f *Fake) route(method, rest string, r *http.Request, body map[string]any) 
 		return f.mergePull(strings.TrimSuffix(strings.TrimPrefix(rest, "/pulls/"), "/merge"), body)
 	case method == http.MethodPatch && strings.HasPrefix(rest, "/pulls/"):
 		return f.updatePull(strings.TrimPrefix(rest, "/pulls/"), body)
+	case method == http.MethodGet && strings.HasPrefix(rest, "/pulls/") && !strings.Contains(strings.TrimPrefix(rest, "/pulls/"), "/"):
+		return f.readPull(strings.TrimPrefix(rest, "/pulls/"))
 	case method == http.MethodGet && rest == "/branches/main":
 		return f.readBranch()
 	case method == http.MethodGet && rest == "/branches/main/protection":
@@ -784,7 +819,10 @@ func (f *Fake) createCommit(body map[string]any) (int, any) {
 
 func (f *Fake) createRef(body map[string]any) (int, any) {
 	ref := strings.TrimPrefix(str(body["ref"]), "refs/")
-	if _, ok := f.refs[ref]; ok {
+	if _, ok := f.refs[ref]; ok && f.secondRefs && ref != "heads/main" {
+		_, moved := f.updateRef(ref, map[string]any{"sha": body["sha"], "force": true})
+		return http.StatusCreated, moved
+	} else if ok {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Reference already exists"}
 	}
 	if ref == "heads/main" && f.protected() {
@@ -794,6 +832,7 @@ func (f *Fake) createRef(body map[string]any) (int, any) {
 	return http.StatusCreated, refBody(ref, f.refs[ref])
 }
 
+// updateRef gives a push that loses to another the message GitHub gives, which differs when the ref moved while this request was under way.
 func (f *Fake) updateRef(ref string, body map[string]any) (int, any) {
 	current, ok := f.refs[ref]
 	if !ok {
@@ -804,6 +843,9 @@ func (f *Fake) updateRef(ref string, body map[string]any) (int, any) {
 	}
 	next := str(body["sha"])
 	if force, _ := body["force"].(bool); !force && f.commits[next].parent != current {
+		if f.arrived != current {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Reference cannot be updated", "documentation_url": "https://docs.github.com/rest/git/refs#update-a-reference", "status": "422"}
+		}
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Update is not a fast forward"}
 	}
 	f.refs[ref] = next
@@ -812,7 +854,10 @@ func (f *Fake) updateRef(ref string, body map[string]any) (int, any) {
 }
 
 func (f *Fake) deleteRef(ref string) (int, any) {
-	if _, ok := f.refs[ref]; !ok || ref == "heads/main" {
+	if _, ok := f.refs[ref]; !ok {
+		return http.StatusNotFound, map[string]any{"message": "Reference does not exist", "documentation_url": "https://docs.github.com/rest/git/refs#delete-a-reference", "status": "404"}
+	}
+	if ref == "heads/main" {
 		return http.StatusUnprocessableEntity, map[string]any{"message": "Reference does not exist"}
 	}
 	delete(f.refs, ref)
@@ -917,14 +962,25 @@ func (f *Fake) land(p *Pull, message string) bool {
 	return true
 }
 
-// updatePull mirrors GitHub's update route, which closes a pull request unmerged or replaces its description.
-func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
-	n, _ := strconv.Atoi(number)
-	if n < 1 || n > len(f.pulls) {
+func (f *Fake) readPull(number string) (int, any) {
+	p := f.pull(number)
+	if p == nil {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
-	p := f.pulls[n-1]
+	return http.StatusOK, f.pullBody(p)
+}
+
+// updatePull mirrors GitHub's update route, which closes a pull request unmerged or replaces its description, and refuses a close that another request finishes first.
+func (f *Fake) updatePull(number string, body map[string]any) (int, any) {
+	p := f.pull(number)
+	if p == nil {
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
 	if str(body["state"]) == "closed" && !p.Merged {
+		if f.arrived == "open" && !p.Open {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed", "documentation_url": "https://docs.github.com/rest/pulls/pulls#update-a-pull-request", "status": "422",
+				"errors": []any{map[string]any{"resource": "PullRequest", "code": "custom", "message": "This issue was closed by another request. Reload it and try again."}}}
+		}
 		p.Open = false
 	}
 	if description, ok := body["body"].(string); ok {

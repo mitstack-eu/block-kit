@@ -23,7 +23,7 @@ reason.
 |---|---|
 | `trust-plumbing` | `manifest.yaml` exists and declares `contract: kit/v1`, your `go.mod` requires block-kit at or above the floor and no release of operator-kit, and a non-test file imports the kit's `handler`. No non-test file declares a function the kit owns, and a block that calls the GitHub API meets the rule in the next section |
 | `contract` | A non-test file imports `handler`, which serves the wire contract. The kit's own tests check the handler against its goldens, the sample request and answer bodies in `contract/goldens` and `contract/response-goldens`, so the suite proves your block answers through that tested code and reports it as the contract verdict |
-| `secret-safety` | A test whose name starts `TestNoSecretLeak` exists and passes. When a non-test file names the route `"/logs"`, a test named `TestNoSecretLeak_LogsEndpoint` must also exist and pass. When the manifest lists `verify-connection`, a test named `TestNoSecretLeak_VerifyConnection` must exist, send a `verify-connection` request and pass, so the entered credential reaches no answer, log line or `/logs` |
+| `secret-safety` | A test whose name starts `TestNoSecretLeak` exists and passes. An operator that serves `/logs` also needs a passing test named `TestNoSecretLeak_LogsEndpoint`. The suite takes it to serve `/logs` when a non-test file names the route `"/logs"` or imports `helpers/operator`, whose `operator.Main` serves it. When the manifest lists `verify-connection`, a test named `TestNoSecretLeak_VerifyConnection` must exist, send a `verify-connection` request and pass, so the entered credential reaches no answer, log line or `/logs` |
 | `guarded-client` | Runs only for a manifest that lists `verify-connection`, and reports `skipped` for every other block. No non-test file builds an HTTP client, transport or dialer of its own or uses `http.DefaultClient`, `http.Get`, `net.Dial` and the like, one imports `helpers/guardedhttp`, and `TestGuardedClient`, which calls `kittest.AssertGuardedClient` on the client the operator builds, exists and passes |
 | `teardown` | A test whose name starts `TestUnsubscribeDeletes` exists and passes. It proves that an unsubscribe deletes what a subscribe made, by checking that your fake provider holds nothing for the subscription afterwards. For a block declaring a file-landing type it also runs `TestDeclaredResources`, whose `kittest.AssertBlock` reads the fake repository's main after unsubscribe, and names the path or branch it reports, as [Testing a block](testing.md#proving-a-block-that-lands-files) describes |
 | `resources` | `TestDeclaredResources` exists, calls `kittest.AssertBlock` and passes, and the pass names the guards that ran |
@@ -655,15 +655,44 @@ The signed build record, the release tag and the post to the platform all come
 after that check. A version you released before you named the Harbor registry
 is copied too, when a push to `main` still carries that version.
 
+A cluster that runs your block may still start an older version, one a
+subscription uses, and pull its image from Harbor. Name each such image in
+`harbor-earlier-images`, by its digest and in the registry that holds it now.
+Separate them with new lines or spaces:
+
+```yaml
+      harbor-earlier-images: |
+        ghcr.io/shop/old/billing-db@sha256:1f0c2d4be7a95c3380d6f1b2a49e8c7750b3d2e6f18a4c9b7d05e3f6a2c81b94
+        ghcr.io/shop/old/billing-db@sha256:8a37e5d0c4b19f62a7d8e3510fbc26497e0d1a5b3c8f42e6907bd5a1c3e4f208
+```
+
+Every push to `main` then copies each one that `harbor-repository` lacks, even
+when your version is already released. The copies come after the release and
+its post to the platform. A copy gets the tag `sha256-<hex>`, the
+digest in a form a tag allows, because Harbor can remove an image that no tag
+names. The older image keeps its build record where it is. Only the image is
+copied, as for a new version.
+
+The job reads the images with the logins it already has, for your release
+registry and for Harbor. For a private package on GitHub's registry, name
+`ghcr-repository` and give your repository "Read" on that package, by the steps
+that end [Releasing to GitHub's registry](#releasing-to-githubs-registry). A
+call that names `ecr-repository` has no login there, so from GitHub's registry
+it can copy public packages alone.
+
 Two OpenBao words recur below. A role is the named set of rules that admits
 your repository, and its name ends in the repository's numeric id. A lease is
 the time a login lives before OpenBao ends it. Whoever runs the registry sets
 its length. The lease starts before the release registry gets the version, so it
-must last through that step and the copy together.
+must last through that step and the copy together, and then through any earlier
+images.
 
 | What went wrong | What the run leaves, and what to do |
 |---|---|
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
+| An image in `harbor-earlier-images` is not named by its digest | The run fails before it publishes or copies anything. Correct the input |
+| An earlier image could not be copied | The version is released, and the step names each copy that failed after trying them all. When it says your repository needs Read on a package, check the digest and give that access. Then re-run the failed jobs, which skip what Harbor already holds |
+| The earlier images took over ten minutes together, or the lease ended first | The version is released, and some earlier images are missing. Re-run the failed jobs, which log in anew and copy only those |
 | The version did not reach the release registry | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
 | The copy to Harbor failed, took over ten minutes or was cancelled | The release registry holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version there and copy it |
 | Only the logout failed | The release is complete, and the login lives until its lease ends |

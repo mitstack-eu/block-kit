@@ -68,9 +68,10 @@ type Config struct {
 	TokenFile        string
 	KeyFile          string
 	BlockID, Version string
-	Client           *http.Client
-	Clock            Clock
-	Logf             func(format string, args ...any)
+	// Client's *http.Transport, or the process's when it names none, is copied without what RegisterProtocol added to it, so the copy opens connections of its own; a transport of any other type is used as it is and keeps its connections.
+	Client *http.Client
+	Clock  Clock
+	Logf   func(format string, args ...any)
 }
 
 // ConfigFromEnv reads the settings a copy is given.
@@ -135,7 +136,8 @@ func run(ctx, jobsCtx context.Context, h http.Handler, cfg Config, held *inFligh
 			return err
 		}
 	}
-	c := &copyClient{cfg: cfg, origin: origin, byToken: byToken, held: held}
+	c := &copyClient{cfg: cfg, origin: origin, byToken: byToken, held: held, connections: ownConnections(cfg.Client, cfg.Clock)}
+	defer c.connections.close()
 	switch {
 	case stored == nil:
 	case cfg.EnrolmentCode != "" && stored.CodeHash != codeHash(cfg.EnrolmentCode):
@@ -196,10 +198,11 @@ func httpsOrigin(raw string) (string, error) {
 }
 
 type copyClient struct {
-	cfg     Config
-	origin  string
-	byToken bool
-	held    *inFlight
+	cfg         Config
+	origin      string
+	byToken     bool
+	held        *inFlight
+	connections *connections
 
 	// tokenMu guards key too, since a token copy enrols again while its jobs sign with the key.
 	tokenMu sync.Mutex

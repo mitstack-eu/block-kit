@@ -28,6 +28,8 @@ type Proposal struct {
 	Files map[string]string
 	// Removes names each path main no longer holds once the pull request merges, deleted by the commit that writes Files.
 	Removes []string
+	// Replaces is what main held at each path when the block chose Files, empty for a path main lacked or held empty, and a proposal writes nothing while main holds any other content there; with none, it writes whatever main holds.
+	Replaces map[string]string
 }
 
 // proposalName is the lowercase branch segment a proposal may use; checkProposal also refuses "remove" and "withdrawal", the branches of the subscription's removal and withdrawal.
@@ -60,6 +62,15 @@ func ReadProposal(ctx context.Context, c *ghapi.Client, p Proposal) (ProposalSta
 		return ProposalState{Carried: true}, nil
 	}
 	return a.standingState(ctx, s)
+}
+
+// ProposalOpen reports whether a pull request of p is open, in one read, whatever main holds.
+func ProposalOpen(ctx context.Context, c *ghapi.Client, p Proposal) (bool, error) {
+	if err := checkProposal(p); err != nil {
+		return false, err
+	}
+	_, open, err := api{c: c, repo: p.Repository}.openPullRequest(ctx, BranchPrefix(p.Subscription)+p.Name)
+	return open, p.unreadable(err)
 }
 
 // standingState is what a proposal Propose has yet to finish waits on, with no write.
@@ -117,7 +128,7 @@ func (a api) propose(ctx context.Context, s standing, p Proposal, message, body 
 	if err != nil {
 		return err
 	}
-	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, title: p.Title, body: body})
+	pr, found, err := a.pullRequest(ctx, draft{branch: s.branch, commit: commit, onto: s.head, body: body, Proposal: p})
 	if err != nil {
 		return err
 	}
@@ -170,6 +181,9 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 		s.carried = err == nil && !s.leftOpen
 		return s, p.unreadable(err)
 	}
+	if err := a.stillReplaces(ctx, head, p); err != nil {
+		return standing{}, err
+	}
 	if s.removed, err = a.heldPaths(ctx, head, p.Removes); err != nil {
 		return standing{}, p.unreadable(err)
 	}
@@ -177,6 +191,19 @@ func (a api) readStanding(ctx context.Context, p Proposal) (standing, error) {
 		return s, err
 	}
 	return a.readBuilt(ctx, s, p)
+}
+
+func (a api) stillReplaces(ctx context.Context, head string, p Proposal) error {
+	for _, path := range slices.Sorted(maps.Keys(p.Replaces)) {
+		content, _, err := Landing{Repository: a.repo}.provenAt(ctx, a.c, head, path)
+		if err != nil {
+			return p.unreadable(err)
+		}
+		if string(content) != p.Replaces[path] {
+			return a.overtaken("main", fmt.Errorf("%s no longer holds what the proposal %s replaces", path, p.Name))
+		}
+	}
+	return nil
 }
 
 func (p Proposal) unreadable(err error) error {

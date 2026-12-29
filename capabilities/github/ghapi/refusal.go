@@ -43,6 +43,17 @@ func refusesForGood(status int, header http.Header, text string) bool {
 	return false
 }
 
+// lostPush reports whether GitHub refused a ref update because another push reached the ref first, which it words one way when the ref moved earlier and another when both arrive at once, and answers 422 as it does other refusals.
+func lostPush(status int, body string) bool {
+	var answer struct {
+		Message string `json:"message"`
+	}
+	if status != http.StatusUnprocessableEntity || json.Unmarshal([]byte(body), &answer) != nil {
+		return false
+	}
+	return strings.EqualFold(answer.Message, "Update is not a fast forward") || strings.EqualFold(answer.Message, "Reference cannot be updated")
+}
+
 // answerMessage is GitHub's message followed by each of its errors, which GitHub sends as strings or as field objects, or the body as sent when it holds no message.
 func answerMessage(body []byte) string {
 	var answer struct {

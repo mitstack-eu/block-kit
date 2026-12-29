@@ -4,10 +4,12 @@ package sender_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,8 +153,9 @@ type heldResource struct {
 	release chan struct{}
 }
 
-func newHeldResource() *heldResource {
-	return &heldResource{FakeResource: &kittest.FakeResource{}, started: make(chan struct{}, 64), release: make(chan struct{})}
+func newHeldOperator(t *testing.T) (*heldResource, *testOperator) {
+	held := &heldResource{FakeResource: &kittest.FakeResource{}, started: make(chan struct{}, 64), release: make(chan struct{})}
+	return held, newTestOperator(t, held, held.FakeResource)
 }
 
 func (r *heldResource) Ensure(ctx context.Context, d contract.Desired) error {
@@ -210,12 +213,12 @@ func TestRun_AnOperatorGivenNeitherACodeNorATokenFileStartsNoSenderNamingBothAnd
 	require(t, platform.agentRequests() == 0, "the copy with no enrolment made %d requests to /v1/agent/*; want 0", platform.agentRequests())
 }
 
-func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyAloneAndAnswersAJob(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
+func TestRun_AnOperatorWithACodeBesideATokenFileInsideAKubernetesServiceEnrolsWithTheCodeAndKeyAloneAndFetchesAJobByItsEnrolmentAlone(t *testing.T) {
+	platform := newFakePlatform(t, "code-1", clusterToken)
 	op := newPlainOperator(t)
 	path := keyFile(t)
 	cfg := sender.ConfigFromEnv(env(map[string]string{"MITSTACK_API_ORIGIN": platform.srv.URL, "MITSTACK_ENROLMENT_CODE": "code-1",
-		"MITSTACK_SENDER_KEY_FILE": path, "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
+		sender.TokenFileSetting: tokenFile(t, clusterToken), "MITSTACK_SENDER_KEY_FILE": path, "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443"}))
 	cfg.Client = platform.srv.Client()
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
@@ -226,13 +229,12 @@ func TestRun_AnOperatorWithACodeInsideAKubernetesServiceEnrolsWithTheCodeAndKeyA
 	resp, err := contract.DecodeResponse(body)
 	require(t, result["job"] == "job_1" && result["claim"] == 1.0 && status == http.StatusOK && err == nil && !resp.Pending, "the copy answered %v with %d %s; want job_1 under claim 1 answered 200 and settled", result, status, body)
 	enrols := platform.requests("/v1/agent/enrol")
-	require(t, len(enrols) == 1, "the copy enrolled %d times; want 1", len(enrols))
-	e := enrols[0]
-	require(t, len(e.body) == 2 && e.body["code"] == "code-1" && e.body["publicKey"] != nil && e.auth == "", "the enrol request carried %s under Authorization %q; want the code and public key alone, and no header", e.raw, e.auth)
+	require(t, len(enrols) == 1 && len(enrols[0].body) == 2 && enrols[0].body["code"] == "code-1" && enrols[0].body["publicKey"] != nil && enrols[0].auth == "", "the copy enrolled with %v; want one enrolment carrying the code and public key alone, and no Authorization", enrols)
 	for _, r := range platform.requests("") {
 		carried := fmt.Sprint(r.header) + string(r.raw)
-		require(t, slices.Contains([]string{"/v1/agent/enrol", "/v1/agent/fetch", "/v1/agent/send"}, r.path) && !strings.Contains(carried, "serviceaccount") && !strings.Contains(carried, "eyJhbGciOiJSUzI1NiIs"),
+		require(t, slices.Contains([]string{"/v1/agent/enrol", "/v1/agent/fetch", "/v1/agent/send"}, r.path) && !strings.Contains(carried, "serviceaccount") && !strings.Contains(carried, "eyJhbGciOiJSUzI1NiIs") && !strings.Contains(carried, clusterToken),
 			"the copy sent %s with %s; want only the three agent routes and no service-account token", r.path, carried)
+		require(t, r.path != "/v1/agent/fetch" || len(r.raw) == 0 && r.query == "" && r.enrolment == "enr_1", "a fetch carried body %q and query %q under enrolment %q; want neither, under enr_1's token alone", r.raw, r.query, r.enrolment)
 	}
 	info, statErr := os.Stat(path)
 	require(t, statErr == nil && info.Mode().Perm() == 0o600, "the stored key file is %v, %v; want it written with mode 0600", info, statErr)
@@ -285,28 +287,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-func TestRun_ACopyWithATokenFileAndNoStoredKeyEnrolsWithTheTokenAndItsReleaseStoresItsKeyAndSendsNoCode(t *testing.T) {
-	platform := newFakePlatform(t, clusterToken)
-	op := newPlainOperator(t)
-	path := keyFile(t)
-	cfg := sender.ConfigFromEnv(env(map[string]string{sender.OriginSetting: platform.srv.URL,
-		sender.TokenFileSetting: tokenFile(t, clusterToken), sender.KeyFileSetting: path}))
-	cfg.Client = platform.srv.Client()
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
-
-	startSender(t, op.h, cfg)
-	result := platform.nextMessage("result")
-
-	e := platform.requests("/v1/agent/enrol")[0]
-	_, sentCode := e.body["code"]
-	require(t, e.body["serviceAccountToken"] == clusterToken && e.body["blockId"] == "test-block" && e.body["version"] == "1.0.0" && !sentCode && e.auth == "",
-		"the enrol request carried %s under Authorization %q; want the cluster token and release test-block 1.0.0, no code and no header", e.raw, e.auth)
-	stored, readErr := os.ReadFile(path)
-	info, statErr := os.Stat(path)
-	require(t, result["job"] == "job_1" && readErr == nil && statErr == nil && info.Mode().Perm() == 0o600 && strings.Contains(string(stored), "enr_1"),
-		"the copy answered %v and stored %q with mode %v (%v, %v); want job_1 answered and enrolment enr_1 stored under mode 0600", result, stored, info, readErr, statErr)
-}
-
 func TestRun_ATokenCopyRefusedAtEnrolmentOrIdledOutForSevenDaysEnrolsAgainWithTheTokenReadAfreshAndLogsNoToken(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -347,21 +327,6 @@ func TestRun_ATokenCopyRefusedAtEnrolmentOrIdledOutForSevenDaysEnrolsAgainWithTh
 			}
 		})
 	}
-}
-
-func TestRun_ACopyGivenACodeBesideATokenFileEnrolsWithTheCodeAndKeyAloneAsToday(t *testing.T) {
-	platform := newFakePlatform(t, "code-1", clusterToken)
-	op := newPlainOperator(t)
-	cfg := platform.config("code-1", keyFile(t))
-	cfg.TokenFile = tokenFile(t, clusterToken)
-	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
-
-	startSender(t, op.h, cfg)
-	result := platform.nextMessage("result")
-
-	enrols := platform.requests("/v1/agent/enrol")
-	require(t, len(enrols) == 1 && len(enrols[0].body) == 2 && enrols[0].body["code"] == "code-1" && enrols[0].body["publicKey"] != nil && result["job"] == "job_1",
-		"the copy enrolled with %v and answered %v; want one enrolment carrying the code and public key alone, then job_1 answered", enrols, result)
 }
 
 func TestRun_ATokenCopyRestartedKeepsItsStoredEnrolmentAndOneOfANewReleaseEnrolsAgain(t *testing.T) {
@@ -477,8 +442,7 @@ func TestRun_ALogsJobIsAnsweredByTheLogsHandlerWithinTenSeconds(t *testing.T) {
 
 func TestRun_ACopyHoldingEightJobsAsksForNoNinth(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	held := newHeldResource()
-	op := newTestOperator(t, held, held.FakeResource)
+	held, op := newHeldOperator(t)
 	for i := 1; i <= sender.MaxJobs+1; i++ {
 		platform.place(op.job(fmt.Sprintf("job_%d", i), op.body(map[string]any{
 			"subscriptionId": fmt.Sprintf("sub-%d", i), "idempotencyKey": fmt.Sprintf("idem-%d", i)})))
@@ -502,8 +466,7 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAnd
 	platform := newFakePlatform(t, "code-1")
 	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
 	platform.refuse, platform.retryAfter = map[string][]int{"result": {http.StatusServiceUnavailable, http.StatusTooManyRequests}}, "7"
-	held := newHeldResource()
-	op := newTestOperator(t, held, held.FakeResource)
+	held, op := newHeldOperator(t)
 	cfg, clock := platform.clockedConfig(t, "code-1")
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
@@ -528,13 +491,32 @@ func TestRun_ALongJobHasItsClaimRenewedEveryTwentySecondsHoweverSlowTheAnswerAnd
 	result := platform.nextMessage("result")
 
 	require(t, result["job"] == "job_1", "the long job's result was %v; want job_1's, sent again after its refusal", result)
+	sent := platform.requests("/v1/agent/send")
+	require(t, sent[len(sent)-2].conn != sent[len(sent)-3].conn, "the result answered 503 was sent again over the connection it was refused on; want a new one")
+}
+
+func TestRun_ARenewalItsJobsAnswerCutsShortKeepsTheConnection(t *testing.T) {
+	platform := newFakePlatform(t, "code-1")
+	platform.srv = platform.startServer("HTTP/2.0")
+	platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
+	held, op := newHeldOperator(t)
+	cfg, clock := platform.clockedConfig(t, "code-1")
+	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
+
+	startSender(t, op.h, cfg)
+	clock.fire(t, sender.RenewEvery)
+	await(t, platform.renewsHeld, 1, "renewals reached the platform")
+	held.release <- struct{}{}
+	platform.nextMessage("result")
+
+	sent := platform.requests("/v1/agent/send")
+	require(t, sent[len(sent)-1].conn == sent[0].conn, "the renewal went out over %s and the result over %s; want one connection", sent[0].conn, sent[len(sent)-1].conn)
 }
 
 func TestRun_AJobWhoseRenewalIsAnswered409IsStopped(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
 	platform.refuse = map[string][]int{"renew": {http.StatusConflict}}
-	held := newHeldResource()
-	op := newTestOperator(t, held, held.FakeResource)
+	held, op := newHeldOperator(t)
 	cfg, clock := platform.clockedConfig(t, "code-1")
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
@@ -591,16 +573,21 @@ func TestRun_AJobNothingRenewsStopsFiveSecondsBeforeItsClaimEndsWithItsHangingPr
 	require(t, result["job"] == "job_2", "the copy sent %v; want no result for the job it stopped, which the platform hands on", result)
 }
 
-func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(t *testing.T) {
+func TestRun_RefusedEventsAreLoggedAndOpenOneNewConnectionASecondOnlyAfterA5xxAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(t *testing.T) {
 	platform := newFakePlatform(t, "code-1")
-	platform.refuse = map[string][]int{"progress": {http.StatusBadRequest}}
+	platform.refuse = map[string][]int{"progress": {http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusBadRequest, http.StatusTemporaryRedirect}}
+	cfg, clock := platform.clockedConfig(t, "code-1")
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = events.EmitProgress(r.Context(), "first")
-		_ = events.EmitProgress(r.Context(), "dialled with hunter2 as its password")
+		// The next fetch is held by now, so it takes no connection the events could use.
+		<-platform.fetches
+		<-platform.fetches
+		for _, later := range []time.Duration{0, 0, 0, sender.FirstBackOff, sender.FirstBackOff, sender.FirstBackOff} {
+			clock.offset.Add(int64(later))
+			_ = events.EmitProgress(r.Context(), "dialled with hunter2 as its password")
+		}
 		w.WriteHeader(http.StatusBadRequest)
 	})
 	platform.place(fakeJob{Job: "job_1", Claim: 1, Operation: "subscribe", Body: []byte("not a request")})
-	cfg := platform.config("code-1", keyFile(t))
 	logged := captureLog(&cfg)
 
 	startSender(t, h, cfg)
@@ -609,6 +596,9 @@ func TestRun_ARefusedEventIsLoggedAndAJobWhoseBodyDoesNotDecodeSendsNoEventText(
 
 	require(t, progress["text"] == "[REDACTED]", "the job whose body does not decode sent progress text %q; want it cut whole", progress["text"])
 	require(t, logged.has("job_1", "progress"), "the copy logged %q; want a line naming job_1's refused progress", logged.all())
+	sent := platform.requests("/v1/agent/send")
+	require(t, sent[1].conn != sent[0].conn && sent[2].conn == sent[1].conn && sent[3].conn != sent[2].conn, "three events answered 503 at once and one a second later went out over %s, %s, %s and %s; want a new connection for the second and the fourth", sent[0].conn, sent[1].conn, sent[2].conn, sent[3].conn)
+	require(t, sent[4].conn == sent[3].conn && sent[5].conn == sent[3].conn, "events answered 400 and 307 and the next, a second apart, went out over %s, %s and %s; want one connection", sent[3].conn, sent[4].conn, sent[5].conn)
 }
 
 func TestRun_AHandlerThatPanicsHasItsJobAnswered500AndItsPanicLoggedWithoutTheJobsSecrets(t *testing.T) {
@@ -668,60 +658,143 @@ func TestRun_AFetchedJobIsAnsweredWithTheStatusAndBodyTodaysCallAnswers(t *testi
 	}
 }
 
-func TestRun_AFetchNamesNoReleaseAndCarriesOnlyItsEnrolmentsToken(t *testing.T) {
-	platform := newFakePlatform(t, "code-1")
-	op := newPlainOperator(t)
+func TestRun_AFetchOrEnrolmentIsAskedAgainOnceItsWaitEndsAndOverANewConnectionOnlyWhenThePlatformCouldNotAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, retryAfter string
+		fetch, enrol     []int
+		wait             time.Duration
+		opensNew         bool
+	}{
+		{"a fetch answered 503 opens a new one", "", []int{http.StatusServiceUnavailable}, nil, sender.FirstBackOff, true},
+		{"a fetch answered 500 opens a new one", "", []int{http.StatusInternalServerError}, nil, sender.FirstBackOff, true},
+		{"a fetch cut off with no answer opens a new one", "", []int{cutOff}, nil, sender.FirstBackOff, true},
+		{"an enrolment answered 503 opens a new one", "", nil, []int{http.StatusServiceUnavailable}, sender.FirstBackOff, true},
+		{"a fetch empty at once keeps its own", "", []int{http.StatusNoContent}, nil, sender.FirstBackOff, false},
+		{"a fetch answered 429 naming no wait keeps its own", "", []int{http.StatusTooManyRequests}, nil, sender.FirstBackOff, false},
+		{"a fetch answered 429 naming seven seconds keeps its own", "7", []int{http.StatusTooManyRequests}, nil, 7 * time.Second, false},
+		{"an enrolment answered 429 naming seven seconds keeps its own", "7", nil, []int{http.StatusTooManyRequests}, 7 * time.Second, false},
+		{"a fetch answered 429 naming a day waits the longest wait", "86400", []int{http.StatusTooManyRequests}, nil, sender.LongestRetryAfter, false},
+	} {
+		for _, proto := range protocols {
+			t.Run(tc.name+" over "+proto, func(t *testing.T) {
+				platform := newFakePlatform(t, "code-1")
+				platform.srv = platform.startServer(proto)
+				platform.fetchAnswers, platform.enrolAnswers, platform.retryAfter = tc.fetch, tc.enrol, tc.retryAfter
+				cfg, clock := platform.clockedConfig(t, "code-1")
 
-	stop := startSender(t, op.h, platform.config("code-1", keyFile(t)))
-	await(t, platform.fetches, 1, "fetches reached the platform")
-	_ = stop()
+				startSender(t, newPlainOperator(t).h, cfg)
+				endWait := clock.awaitAsked(t, tc.wait)
+				await(t, platform.fetches, len(tc.fetch), "fetches reached the platform")
+				select {
+				case <-platform.fetches:
+					t.Fatalf("a fetch reached the platform before the wait of %v ended; want none", tc.wait)
+				case <-time.After(50 * time.Millisecond):
+				}
+				endWait()
+				await(t, platform.fetches, 1, "fetches reached the platform")
 
-	for _, f := range platform.requests("/v1/agent/fetch") {
-		require(t, len(f.raw) == 0 && f.query == "" && f.enrolment == "enr_1", "a fetch carried body %q and query %q under enrolment %q; want neither, under enr_1's token alone", f.raw, f.query, f.enrolment)
+				asked := platform.requests("")
+				require(t, len(asked) == 3 && asked[2].proto == proto && (asked[2].conn != asked[0].conn) == tc.opensNew, "the copy made %d requests, the first over %s and the third over %s in %s; want 3 in %s, and a new connection: %v", len(asked), asked[0].conn, asked[2].conn, asked[2].proto, proto, tc.opensNew)
+				platform.awaitOpen(1)
+			})
+		}
 	}
 }
 
-func TestRun_AFetchAnswered503Or429NamingNoWaitOrEmptyAtOnceIsAskedAgainOnlyAfterABackOff(t *testing.T) {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests, http.StatusNoContent} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+func TestRun_ACopyWhoseHeldFetchIsRefusedFetchesNextFromTheMovedAddressAndItsJobInFlightDeliversItsResult(t *testing.T) {
+	for i := range 4 {
+		proto, proxied := protocols[i%2], i > 1
+		t.Run(fmt.Sprintf("%s, through a proxy %v", proto, proxied), func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			platform.fetchAnswers = []int{status}
-			op := newPlainOperator(t)
+			platform.renewHold, platform.renewsHeld = make(chan struct{}), make(chan struct{}, 8)
+			platform.refuse = map[string][]int{"renew": {http.StatusServiceUnavailable}}
+			platform.srv = platform.startServer(proto)
+			moved := platform.startServer(proto).Listener.Addr().String()
+			held, op := newHeldOperator(t)
 			cfg, clock := platform.clockedConfig(t, "code-1")
+			renewalRefused := make(chan struct{}, 8)
+			cfg.Logf = func(format string, args ...any) {
+				if strings.Contains(fmt.Sprintf(format, args...), "renewing job job_1: the platform could not answer: the platform answered 503") {
+					renewalRefused <- struct{}{}
+				}
+			}
+			var address atomic.Value
+			address.Store(platform.srv.Listener.Addr().String())
+			dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, network, address.Load().(string))
+			}
+			transport := cfg.Client.Transport.(*http.Transport)
+			transport.DialContext = dial
+			if proxied {
+				transport.DialContext, transport.Proxy = nil, http.ProxyURL(tunnelling(t, dial))
+			}
+			platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1"})))
 
 			startSender(t, op.h, cfg)
-			await(t, platform.fetches, 1, "fetches reached the platform")
-			before := len(platform.requests("/v1/agent/fetch"))
+			await(t, platform.fetches, 2, "fetches reached the platform")
+			clock.fire(t, sender.RenewEvery)
+			await(t, platform.renewsHeld, 1, "renewals reached the platform")
+			address.Store(moved)
+			platform.heldAnswers <- http.StatusServiceUnavailable
 			clock.fire(t, sender.FirstBackOff)
 			await(t, platform.fetches, 1, "fetches reached the platform")
 
-			require(t, before == 1, "the copy made %d fetches before its back-off ended; want 1", before)
+			next := platform.requests("/v1/agent/fetch")[2]
+			require(t, next.server == moved && next.proto == proto, "the fetch after the refusal reached %s in %s; want the moved address %s in %s", next.server, next.proto, moved, proto)
+			platform.renewHold <- struct{}{}
+			await(t, renewalRefused, 1, "refused renewals were logged")
+			// The new connection is old enough here for a refusal of its own to replace it.
+			clock.offset.Add(int64(sender.FirstBackOff))
+			held.release <- struct{}{}
+			status, body := resultOf(t, platform.nextMessage("result"))
+			require(t, status == http.StatusOK, "the job in flight as the fetch was refused answered %d %s; want 200", status, body)
+			sent := platform.requests("/v1/agent/send")
+			require(t, proto == "HTTP/1.1" || sent[len(sent)-1].conn == next.conn, "a renewal refused over the old connection moved the result off the new one, %s, to %s", next.conn, sent[len(sent)-1].conn)
 		})
 	}
 }
 
-func TestRun_AFetchOrEnrolmentAnswered429WaitsTheSecondsItNamesUpToTheLongestWaitAndAsksAgain(t *testing.T) {
-	cases := []struct {
-		name, retryAfter string
-		fetch, enrol     []int
-		wait             time.Duration
+func TestRun_ACopyOpensConnectionsOfItsOwnAndLeavesTheProcessesAndItsCallersOpen(t *testing.T) {
+	// Every test server holds one certificate, so the first one's client trusts them all.
+	process, trusting := http.DefaultTransport, newFakePlatform(t).startServer("HTTP/2.0").Client().Transport.(*http.Transport)
+	t.Cleanup(func() { http.DefaultTransport = process })
+	http.DefaultTransport = trusting
+	unset := &http.Transport{}
+	unset.Clone() // This makes net/http choose HTTP/2 as a first request does, which it would not once the trust is set.
+	unset.TLSClientConfig.RootCAs = trusting.TLSClientConfig.RootCAs
+	hook := func(string, *tls.Conn) http.RoundTripper { t.Error("the copy called its caller's hook"); return nil }
+	hooked := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: unset.TLSClientConfig.RootCAs, NextProtos: []string{"h2"}}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{"h2": hook}}
+	for _, tc := range []struct {
+		name     string
+		client   *http.Client
+		opensNew bool
 	}{
-		{"a fetch naming seven seconds", "7", []int{http.StatusTooManyRequests}, nil, 7 * time.Second},
-		{"an enrolment naming seven seconds", "7", nil, []int{http.StatusTooManyRequests}, 7 * time.Second},
-		{"a fetch naming a day waits the longest wait", "86400", []int{http.StatusTooManyRequests}, nil, sender.LongestRetryAfter},
-	}
-	for _, tc := range cases {
+		{"no client", nil, true},
+		{"a transport with nothing set but whom it trusts", &http.Client{Transport: unset}, true},
+		{"a transport whose HTTP/2 hook reaches its caller's connections", &http.Client{Transport: hooked}, true},
+		{"a caller's own type of transport goes on serving", &http.Client{Transport: struct{ http.RoundTripper }{trusting}}, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			platform := newFakePlatform(t, "code-1")
-			platform.fetchAnswers, platform.enrolAnswers, platform.retryAfter = tc.fetch, tc.enrol, tc.retryAfter
+			platform.srv = platform.startServer("HTTP/2.0")
+			platform.fetchAnswers = []int{http.StatusServiceUnavailable}
 			cfg, clock := platform.clockedConfig(t, "code-1")
+			cfg.Client = tc.client
+			processCalls := func() string {
+				resp, err := http.Get(platform.srv.URL + "/process")
+				require(t, err == nil && resp.Body.Close() == nil, "the process's own call: %v", err)
+				calls := platform.requests("/process")
+				return calls[len(calls)-1].conn
+			}
 
+			before := processCalls()
 			startSender(t, newPlainOperator(t).h, cfg)
-			clock.fire(t, tc.wait)
-			await(t, platform.fetches, len(tc.fetch)+1, "fetches reached the platform")
+			clock.fire(t, sender.FirstBackOff)
+			await(t, platform.fetches, 2, "fetches reached the platform")
+			after, f := processCalls(), platform.requests("/v1/agent/fetch")
 
-			enrols := len(platform.requests("/v1/agent/enrol"))
-			require(t, enrols == len(tc.enrol)+1, "the copy enrolled %d times; want %d, asking again once the wait ended", enrols, len(tc.enrol)+1)
+			require(t, (f[1].conn != f[0].conn) == tc.opensNew && f[1].proto == "HTTP/2.0", "the copy fetched from %s and then %s in %s; want a new connection: %v, in HTTP/2.0", f[0].conn, f[1].conn, f[1].proto, tc.opensNew)
+			require(t, after == before, "the process called from %s and then %s; want its connection kept", before, after)
 		})
 	}
 }
@@ -737,6 +810,7 @@ func TestRun_AFetchAnswered403EndsTheRunWithErrReleaseNotAdmittedAndLogsWhy(t *t
 	fetches := len(platform.requests("/v1/agent/fetch"))
 	require(t, errors.Is(err, sender.ErrReleaseNotAdmitted) && fetches == 1, "Run = %v after %d fetches; want ErrReleaseNotAdmitted after the one fetch", err, fetches)
 	require(t, logged.has("release", "verified"), "the copy logged %q; want a line saying the platform refuses its release as not verified", logged.all())
+	platform.awaitOpen(0)
 }
 
 func TestRun_AHookJobWhoseHandlerOutlivesItsCallLimitIsAnswered504NamingTheLimitAndItsSlotTakesTheNextJob(t *testing.T) {
