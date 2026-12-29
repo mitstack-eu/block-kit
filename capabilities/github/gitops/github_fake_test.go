@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/capabilities/github/gitops/gitopstest"
 )
 
 const fakeRepo = "acme/gitops"
@@ -41,8 +42,16 @@ type fakeGitHub struct {
 	// failStatus answers every request with that status and a body echoing the Authorization header.
 	failStatus int
 	// failOn answers 500 to each request whose path and "?" below the repository start with it.
-	failOn   string
+	failOn string
+	// truncated marks every tree listing as one GitHub cut.
+	truncated bool
+	// listedAs gives a path another entry in every listing, such as a link, a submodule or a SHA of another object format.
+	listedAs map[string]map[string]string
+	// stranger is the token of a caller GitHub shows no such repository.
+	stranger string
 	requests int
+	// asked is the kind of thing each request asked for, in order.
+	asked []string
 }
 
 func gitBlob(content string) string { return ghapi.BlobSHA([]byte(content)) }
@@ -104,6 +113,13 @@ func (f *fakeGitHub) received() int {
 	return f.requests
 }
 
+// askedSince is the kinds asked for since the first n requests, sorted.
+func (f *fakeGitHub) askedSince(n int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(slices.Values(f.asked[n:]))
+}
+
 func (f *fakeGitHub) refusals() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,7 +143,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.failStatus, message("upstream failure for "+r.Header.Get("Authorization")))
 		return
 	}
-	if got := r.Header.Get("Authorization"); got != "Bearer "+githubToken {
+	if got := r.Header.Get("Authorization"); f.stranger != "" && got == "Bearer "+f.stranger {
+		reply(w, http.StatusNotFound, message("Not Found"))
+		return
+	} else if got != "Bearer "+githubToken {
 		f.t.Errorf("%s %s carried Authorization %q, want the client's bearer token", r.Method, r.URL.Path, got)
 		reply(w, http.StatusUnauthorized, message("Bad credentials"))
 		return
@@ -139,6 +158,8 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, prefix)
+	kind, _, _ := strings.Cut(strings.TrimPrefix(rest, "git/"), "/")
+	f.asked = append(f.asked, kind)
 	if f.failOn != "" && strings.HasPrefix(rest+"?", f.failOn) {
 		reply(w, http.StatusInternalServerError, message("Server Error"))
 		return
@@ -180,6 +201,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.getCommit(w, strings.TrimPrefix(rest, "commits/"))
 
 	case r.Method == http.MethodGet && rest == "commits":
+		f.asked[len(f.asked)-1] = "last"
 		f.newestChanging(w, r.URL.Query().Get("sha"), r.URL.Query().Get("path"))
 
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "compare/"):
@@ -268,16 +290,25 @@ func (f *fakeGitHub) postBlob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGitHub) listTree(w http.ResponseWriter, sha string) {
-	files, ok := f.trees[sha]
+	tree := sha
+	if c, ok := f.commits[sha]; ok {
+		tree = c.tree
+	}
+	files, ok := f.trees[tree]
 	if !ok {
 		reply(w, http.StatusNotFound, message("Not Found"))
 		return
 	}
 	entries := []map[string]string{}
 	for p, content := range files {
-		entries = append(entries, map[string]string{"path": p, "mode": "100644", "type": "blob", "sha": gitBlob(content)})
+		if f.listedAs[p] == nil {
+			entries = append(entries, map[string]string{"path": p, "mode": "100644", "type": "blob", "sha": gitBlob(content)})
+		}
 	}
-	reply(w, http.StatusOK, map[string]any{"sha": sha, "truncated": false, "tree": entries})
+	for _, entry := range f.listedAs {
+		entries = append(entries, entry)
+	}
+	reply(w, http.StatusOK, map[string]any{"sha": sha, "truncated": f.truncated, "tree": entries})
 }
 
 func (f *fakeGitHub) postCommit(w http.ResponseWriter, r *http.Request) {
@@ -400,17 +431,19 @@ func (f *fakeGitHub) getCommit(w http.ResponseWriter, sha string) {
 		before = f.trees[f.commits[c.parent].tree]
 	}
 	after := f.trees[c.tree]
-	files := []map[string]string{}
-	for p, content := range after {
-		if old, ok := before[p]; !ok {
-			files = append(files, map[string]string{"filename": p, "status": "added"})
-		} else if old != content {
-			files = append(files, map[string]string{"filename": p, "status": "modified"})
+	held := func(files map[string]string, path string) []byte {
+		if content, ok := files[path]; ok {
+			return []byte(content)
 		}
+		return nil
 	}
-	for p := range before {
-		if _, ok := after[p]; !ok {
-			files = append(files, map[string]string{"filename": p, "status": "removed"})
+	either := maps.Clone(before)
+	maps.Copy(either, after)
+	files := []map[string]any{}
+	for p := range either {
+		was, is := held(before, p), held(after, p)
+		if (was == nil) != (is == nil) || string(was) != string(is) {
+			files = append(files, gitopstest.CommitFile(p, was, is))
 		}
 	}
 	reply(w, http.StatusOK, map[string]any{"sha": sha, "parents": parentsOf(c), "files": files})

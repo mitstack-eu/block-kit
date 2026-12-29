@@ -109,8 +109,8 @@ func TestGitHubRepository_ReadsAtARevisionAndAsksOnceARequestWhetherItExists(t *
 			t.Errorf("ReadFile of an absent path = %+v, %v, want nothing held and no error", absent, err)
 		}
 	}
-	if got := f.received() - before; got != 5+1 {
-		t.Errorf("five absent files cost %d requests, want one each and one for the revision", got)
+	if got := f.received() - before; got != 1 {
+		t.Errorf("five absent files cost %d requests, want one for the listing that lacks them", got)
 	}
 	_, unknownOK, unknownErr := repo.ReadFile(ctx, neverHeld, "a.yaml")
 	_, _, changedErr := repo.Changed(ctx, neverHeld)

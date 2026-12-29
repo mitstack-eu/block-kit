@@ -318,7 +318,11 @@ func TestTreeEntries(t *testing.T) {
 				{Path: "shop/a.css", Mode: "100644", Type: "blob", SHA: shaBase, Size: 12}, {Path: "shop/link", Mode: "120000", Type: "blob", SHA: shaRev2, Size: 5}},
 			requests: []string{treeOf}},
 		{name: "a listing GitHub truncated is an error", routes: map[string][]reply{treeOf: {{body: `{"truncated":true,"tree":[{"path":"a.yaml","type":"blob"}]}`}}},
-			call: of, want: []ghapi.TreeEntry(nil), err: errAny, errHas: "truncated", requests: []string{treeOf}},
+			call: of, want: []ghapi.TreeEntry(nil), err: ghapi.ErrTreeTruncated, errHas: "truncated", requests: []string{treeOf}},
+		{name: "a tree that holds nothing lists nothing", routes: map[string][]reply{treeOf: {{body: `{"truncated":false,"tree":[]}`}}},
+			call: of, want: []ghapi.TreeEntry{}, requests: []string{treeOf}},
+		{name: "an answer with no listing is an error, not a tree that holds nothing", routes: map[string][]reply{treeOf: {{body: `{"sha":"` + shaRev1 + `"}`}}},
+			call: of, want: []ghapi.TreeEntry(nil), err: errAny, errHas: "no listing", requests: []string{treeOf}},
 		{name: "a server error echoing the token never carries it", routes: map[string][]reply{treeOf: {{http.StatusInternalServerError, `{"message":"failure for {auth}"}`}}},
 			call: of, want: []ghapi.TreeEntry(nil), err: errAny, errHas: "returned 500", requests: []string{treeOf}},
 	})
@@ -406,6 +410,10 @@ var revisionCalls = map[string]func(c *ghapi.Client, repo, rev string) error{
 	},
 	"CommitParentAndPaths": func(c *ghapi.Client, repo, rev string) error {
 		_, _, err := c.CommitParentAndPaths(context.Background(), repo, rev)
+		return err
+	},
+	"ReadCommit": func(c *ghapi.Client, repo, rev string) error {
+		_, err := ghapi.ReadCommit(context.Background(), c, repo, rev)
 		return err
 	},
 	"LastCommitChanging": func(c *ghapi.Client, repo, rev string) error {
@@ -530,6 +538,40 @@ func TestHoldsCommit_ReadsHowTheCommitStandsToTheRevision(t *testing.T) {
 		apiCase{name: "a revision GitHub does not know beside a commit it does wraps ErrRevisionNotFound", routes: map[string][]reply{compare: {notFound}, commit: {{body: `{"sha":"` + shaRev2 + `","parents":[],"files":[]}`}}}, call: holds, want: false, err: ghapi.ErrRevisionNotFound, requests: []string{compare, commit}},
 		apiCase{name: "a commit GitHub does not know either is another error", routes: map[string][]reply{compare: {notFound}, commit: {{422, `{"message":"No commit found"}`}}}, call: holds, want: false, err: errAny, notErr: ghapi.ErrRevisionNotFound, errHas: "422", requests: []string{compare, commit}},
 	))
+}
+
+func TestReadCommit_KeepsEachFilesPatchWithinABound(t *testing.T) {
+	commit := get(gitops + "/commits/" + shaRev2)
+	file := func(path, patch string) string {
+		return fmt.Sprintf(`{"filename":%q,"status":"modified","additions":1,"deletions":2,"patch":%q}`, path, patch)
+	}
+	long, many := strings.Repeat("+", ghapi.MaxPatch+1), []string{}
+	for range ghapi.MaxCommitPatches/ghapi.MaxPatch + 1 {
+		many = append(many, file("a.yaml", long[1:]))
+	}
+	answer := func(files ...string) map[string][]reply {
+		return map[string][]reply{commit: {{body: `{"parents":[{"sha":"` + shaRev1 + `"}],"files":[` + strings.Join(files, ",") + `]}`}}}
+	}
+	read := func(c *ghapi.Client) (any, error) {
+		return ghapi.ReadCommit(context.Background(), c, revRepo, shaRev2)
+	}
+	kept := func(c *ghapi.Client) (any, error) {
+		got, err := ghapi.ReadCommit(context.Background(), c, revRepo, shaRev2)
+		size := 0
+		for _, f := range got.Files {
+			size += len(f.Patch)
+		}
+		return size, err
+	}
+	modified := ghapi.CommitFile{Path: "a.yaml", Status: "modified", Additions: 1, Deletions: 2, Patch: "@@ -1 +1 @@"}
+	runAPICases(t, []apiCase{
+		{name: "it returns the parent and each file as GitHub lists it", routes: answer(file("a.yaml", modified.Patch), `{"filename":"b.yaml","previous_filename":"c.yaml","status":"renamed"}`), call: read,
+			want: ghapi.Commit{Parent: shaRev1, Files: []ghapi.CommitFile{modified, {Path: "b.yaml", Previous: "c.yaml", Status: "renamed"}}}, requests: []string{commit}},
+		{name: "an answer with no list of files is an error, not a commit that changed nothing", routes: map[string][]reply{commit: {{body: `{"parents":[{"sha":"` + shaRev1 + `"}]}`}}}, call: read,
+			want: ghapi.Commit{}, err: errAny, errHas: "no list of files", requests: []string{commit}},
+		{name: "a patch over the bound of one file is left out", routes: answer(file("a.yaml", long), file("b.yaml", "short")), call: kept, want: len("short"), requests: []string{commit}},
+		{name: "patches over the bound of one commit are left out", routes: answer(many...), call: kept, want: ghapi.MaxCommitPatches, requests: []string{commit}},
+	})
 }
 
 func TestCommittedAt_ReadsWhenTheCommitWasCommitted(t *testing.T) {

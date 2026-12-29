@@ -737,6 +737,17 @@ func TestRepository_ServeGitHubCommitAnswersEachCommitAsTheKitsGitHubRepositoryR
 			if err != nil || parent != tc.parent || !reflect.DeepEqual(paths, tc.paths) {
 				t.Errorf("Changed(%s) through GitHub = %q, %q, %v; want %q, %q", tc.revision, parent, paths, err, tc.parent, tc.paths)
 			}
+			commit, err := ghapi.ReadCommit(context.Background(), github.Client, github.Repo, tc.revision)
+			if err != nil || len(commit.Files) != len(tc.paths) {
+				t.Fatalf("ReadCommit(%s) = %+v, %v; want %d files", tc.revision, commit, err, len(tc.paths))
+			}
+			for _, file := range commit.Files {
+				after, _, _ := repo.ReadFile(context.Background(), tc.revision, file.Path)
+				want, wantHeld, _ := repo.ReadFile(context.Background(), tc.parent, file.Path)
+				if before, held, ok := file.Before(after); !ok || held != wantHeld || string(before) != string(want) {
+					t.Errorf("the patch of %s leads back to %q, held %v, ok %v; want %q, %v", file.Path, before, held, ok, want, wantHeld)
+				}
+			}
 		})
 	}
 }
