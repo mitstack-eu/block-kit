@@ -405,9 +405,31 @@ for up to 25 seconds, which leaves room within the 30 seconds Kubernetes gives
 a pod to stop. A setting it cannot use, an error from `newConfig` or an address
 it cannot listen on ends the process with status 1 and a line that says which.
 
-An operator with a route of its own, or with work beside its calls, starts
-itself as the next section shows. It also starts the egress forwarder itself,
-with `egressforward.Start`, before its first call out.
+Two options change the stop, for an operator that does long work or works on
+after it has answered a call. This one interrupts the programs it runs, and
+gives them five minutes to undo what they hold:
+
+```go
+operator.Main(newConfig,
+	operator.WithStopLimit(5*time.Minute),
+	operator.WithWork(runs.Interrupt, runs.Wait))
+```
+
+`WithStopLimit` replaces the 25 seconds. The host must wait longer than that
+before it kills the process, so on Kubernetes set the pod's
+`terminationGracePeriodSeconds` a few seconds above it.
+
+`WithWork` names two functions of your own. `Main` calls the first as the stop
+begins, while the calls under way still run, so it tells your work to end and
+returns without waiting. `Main` calls the second once every call has ended, so
+it also waits for work the last call started. Its context ends at the stop
+limit, and it returns an error naming what is left when the work did not end.
+That error, or a call that outlasts the limit, ends the process with status 1
+and a line that says so.
+
+An operator with a route of its own starts itself as the next section shows. It
+also starts the egress forwarder itself, with `egressforward.Start`, before its
+first call out.
 
 ### Starting the sender
 
