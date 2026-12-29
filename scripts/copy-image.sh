@@ -44,9 +44,11 @@ main() {
 
   # crane writes the tag after every layer, so a copy that stops part way leaves no tag.
   if ! "$crane" copy "$source" "$target"; then
-    # GitHub's registry gives one answer for an image it does not hold and for one it hides from the run.
-    answer=$("$crane" digest "$source" 2>&1 >/dev/null) ||
-      fail "copying $source to $target failed, and the source cannot be read: $answer. If its registry does hold it, ${GITHUB_REPOSITORY:-this repository} needs Read on the package ${source%@*}"
+    if ! answer=$("$crane" digest "$source" 2>&1 >/dev/null); then
+      # GitHub's registry gives one answer for an image it does not hold and for one it hides from the run.
+      [[ $source != ghcr.io/* ]] || answer+=". If GitHub's registry does hold it, ${GITHUB_REPOSITORY:-this repository} needs Read on the package ${source%@*}"
+      fail "copying $source to $target failed, and the source cannot be read: $answer"
+    fi
     fail "copying $source to $target failed"
   fi
   held=$("$crane" digest "$target") || fail "the digest $target names after the copy cannot be read"

@@ -667,7 +667,8 @@ Separate them with new lines or spaces:
 ```
 
 Every push to `main` then copies each one that `harbor-repository` lacks, even
-when your version is already released. A copy gets the tag `sha256-<hex>`, the
+when your version is already released. The copies come after the release and
+its post to the platform. A copy gets the tag `sha256-<hex>`, the
 digest in a form a tag allows, because Harbor can remove an image that no tag
 names. The older image keeps its build record where it is. Only the image is
 copied, as for a new version.
@@ -675,20 +676,24 @@ copied, as for a new version.
 The job reads the images with the logins it already has, for your release
 registry and for Harbor. For a private package on GitHub's registry, name
 `ghcr-repository` and give your repository "Read" on that package, by the steps
-that end [Releasing to GitHub's registry](#releasing-to-githubs-registry).
+that end [Releasing to GitHub's registry](#releasing-to-githubs-registry). A
+call that names `ecr-repository` has no login there, so from GitHub's registry
+it can copy public packages alone.
 
 Two OpenBao words recur below. A role is the named set of rules that admits
 your repository, and its name ends in the repository's numeric id. A lease is
 the time a login lives before OpenBao ends it. Whoever runs the registry sets
-its length. The lease starts before any image is copied, so it must last through
-the earlier images, the release and its copy together.
+its length. The lease starts before the release registry gets the version, so it
+must last through that step and the copy together, and then through any earlier
+images.
 
 | What went wrong | What the run leaves, and what to do |
 |---|---|
 | Harbor's OpenBao does not admit your repository | The run fails with `refused the login of role github-<id>`, and neither registry gets the version. Ask whoever runs the registry to admit the repository, then re-run the failed jobs |
 | An image in `harbor-earlier-images` is not named by its digest | The run fails before it publishes or copies anything. Correct the input |
-| An earlier image could not be copied, or all of them took over ten minutes | The run releases no new version. The step names each image that failed and still tries the others. When it says your repository needs Read on a package, check the digest and give that access, then re-run the failed jobs. They skip what Harbor already holds |
-| The version did not reach the release registry | The version was not copied to Harbor. Fix what the step names, then re-run the failed jobs |
+| An earlier image could not be copied | The version is released, and the step names each copy that failed after trying them all. When it says your repository needs Read on a package, check the digest and give that access. Then re-run the failed jobs, which skip what Harbor already holds |
+| The earlier images took over ten minutes together, or the lease ended first | The version is released, and some earlier images are missing. Re-run the failed jobs, which log in anew and copy only those |
+| The version did not reach the release registry | Nothing was copied to Harbor. Fix what the step names, then re-run the failed jobs |
 | The copy to Harbor failed, took over ten minutes or was cancelled | The release registry holds the version. A new version has no build record and no release tag yet, while one you had already released still has both. Re-run only the failed jobs, which find the version there and copy it |
 | Only the logout failed | The release is complete, and the login lives until its lease ends |
 | The login's lease ended before the copy did | The copy fails as above. Re-run only the failed jobs. That run logs in anew and finds the version released, so the lease has only the copy to cover. If the copy alone takes longer, make the image smaller and release a new version |

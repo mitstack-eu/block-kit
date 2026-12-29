@@ -135,15 +135,15 @@
 # image Harbor was asked to hold and does not. A new version whose copy failed
 # stays released without a record, which a rerun of the failed jobs completes
 # once Harbor takes the copy. A version that has its record is still copied
-# where Harbor lacks it. A caller that sets none of the three inputs gets none
-# of these steps, and one that sets any of them but names no registry the
+# where Harbor lacks it. A caller that sets no input starting `harbor-` gets
+# none of these steps, and one that sets any of them but names no registry the
 # release goes to fails.
 #
 # `harbor-earlier-images` names images of earlier releases that Harbor holds
 # too, each by its digest. `publish` copies each one Harbor lacks, on every
 # push to the default branch, also when the manifest's version is already
-# released. The copy comes before the version tag, so a run that cannot copy
-# one releases no new version.
+# released. The copies come after the release and its post, so one that fails
+# turns the run red and leaves the new version released.
 #
 # Every event judges the block's image with the template's image gates, which
 # refuse an exception for a finding that has a fixed version. A Go block's
@@ -1174,24 +1174,6 @@ jobs:
           REGISTRY_LOGIN_REGISTRY: ${{ inputs.harbor-registry }}
         run: bash "$RUNNER_TEMP/block-kit-template/scripts/registry-login/registry-login.sh" login
 
-      # Harbor removes an image no tag names, so each copy's tag holds its
-      # digest. Every image is tried before the step fails.
-      - name: Copy each earlier image to Harbor under a tag naming its digest
-        if: inputs.harbor-earlier-images != ''
-        timeout-minutes: 10
-        env:
-          HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
-          HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
-          EARLIER_IMAGES: ${{ inputs.harbor-earlier-images }}
-        run: |
-          set -euo pipefail
-          status=0
-          read -rd '' -a images <<<"$EARLIER_IMAGES" || true
-          for image in "${images[@]}"; do
-            bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$image" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:sha256-${image##*:}" || status=1
-          done
-          exit "$status"
-
       # The template pushed the image under this commit's sha tag only once
       # every gate passed, and signed it. The version tag goes on that digest
       # only where the signature verifies as the template's at this release.
@@ -1438,6 +1420,25 @@ jobs:
             --record "$RUNNER_TEMP/published-record.json" \
             --platform "$RECORD_API_URL" \
             --summary "$GITHUB_STEP_SUMMARY"
+
+      # After the release, so a login these copies outlast leaves the version
+      # whole. A Harbor project can remove an image no tag names, so each
+      # copy's tag holds its digest.
+      - name: Copy each earlier image to Harbor under a tag naming its digest
+        if: inputs.harbor-earlier-images != ''
+        timeout-minutes: 10
+        env:
+          HARBOR_REGISTRY: ${{ inputs.harbor-registry }}
+          HARBOR_REPOSITORY: ${{ inputs.harbor-repository }}
+          EARLIER_IMAGES: ${{ inputs.harbor-earlier-images }}
+        run: |
+          set -euo pipefail
+          status=0
+          read -rd '' -a images <<<"$EARLIER_IMAGES" || true
+          for image in "${images[@]}"; do
+            bash "$RUNNER_TEMP/block-kit-template/scripts/copy-image.sh" "$image" "$HARBOR_REGISTRY/$HARBOR_REPOSITORY:sha256-${image##*:}" || status=1
+          done
+          exit "$status"
 
       # Last, so a revoke that fails turns the run red and skips no step of a
       # release both registries already hold.
