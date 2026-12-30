@@ -183,7 +183,7 @@ func (r *GitHubRepository) undo(ctx context.Context, revision string, after File
 		return File{}, false, nil
 	}
 	content, held, ok := commit.Files[i].Before(after.Content)
-	return File{Path: after.Path, Content: content, Held: held}, ok && !(held && mayBeLink(content)), nil
+	return File{Path: after.Path, Content: content, Held: held}, ok && (!held || !mayBeLink(content)), nil
 }
 
 // mayBeLink reports whether content could be the target of a link, whose patch GitHub shows without saying it is one.
