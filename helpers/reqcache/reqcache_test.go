@@ -43,6 +43,30 @@ func TestImmutable_KeepsNoFailureAndKeepsEachKeyApart(t *testing.T) {
 	}
 }
 
+func TestKept_AnswersOnlyWhatThisRequestReadToItsEndWithoutReadingOrWaiting(t *testing.T) {
+	ctx := reqcache.With(context.Background())
+	_, _ = reqcache.Immutable(ctx, "read", func() (int, error) { return 7, nil })
+	_, _ = reqcache.Immutable(ctx, "failed", func() (int, error) { return 8, errors.New("unreachable") })
+	got := map[string]bool{}
+	_, _ = reqcache.Immutable(ctx, "open", func() (int, error) {
+		_, got["open"] = reqcache.Kept[int](ctx, "open")
+		return 9, nil
+	})
+	seven, read := reqcache.Kept[int](ctx, "read")
+	_, got["failed"] = reqcache.Kept[int](ctx, "failed")
+	_, got["never asked"] = reqcache.Kept[int](ctx, "never asked")
+	_, got["of another request"] = reqcache.Kept[int](reqcache.With(context.Background()), "read")
+	_, got["outside a request"] = reqcache.Kept[int](context.Background(), "read")
+	if seven != 7 || !read {
+		t.Errorf("Kept of an answer read earlier = %d, %v, want 7, true", seven, read)
+	}
+	for key, kept := range got {
+		if kept {
+			t.Errorf("Kept of an answer %s said it holds one, want none", key)
+		}
+	}
+}
+
 func TestImmutable_CallersAtTheSameMomentShareOneReadAndNoneGetsAnothersFailure(t *testing.T) {
 	for name, tc := range map[string]struct {
 		first         func() (int, error)

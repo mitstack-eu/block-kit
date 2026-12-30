@@ -874,7 +874,7 @@ says more.
 
 | What is read | Kept for |
 |---|---|
-| A file of a commit, present or absent, the files a commit changed, and that GitHub knows the commit | The request, since a commit never changes |
+| A commit's listing, a file of a commit, present or absent, the files a commit changed, and that GitHub knows the commit | The request, since a commit never changes |
 | A cluster's node reports, and an app's newest Argo CD notification at a revision | The snapshot of one pass |
 | The repository's head | The snapshot of one pass in a read-only `validate` |
 
@@ -887,7 +887,7 @@ notification that arrives during the call. An observer must not wait for a
 change: within its pass, every repeat read gets the snapshot's first answer, so
 the change would never show. A read that failed is
 not remembered, so the next ask tries again. Nothing is shared between two
-requests.
+requests, so one organisation's request never gets what another's token read.
 
 A block with a source of its own calls `reqcache.Immutable(ctx, key, read)` for
 data that cannot change, and `reqcache.Viewed` for data that changes but may
@@ -895,7 +895,8 @@ be read once in a pass. Both read every time when the context carries no
 cache. Callers that ask for the same key at the same moment share one read. When
 that read fails, one of the others reads again, so no caller gets another's
 failure. A caller whose own context ends stops waiting. A `read` must not ask
-for its own key, since it would wait for itself.
+for its own key, since it would wait for itself. `reqcache.Kept(ctx, key)`
+returns what the request already read of a key, and neither reads nor waits.
 
 ## Holding a short-lived credential
 

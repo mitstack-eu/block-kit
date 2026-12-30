@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/observe"
 )
@@ -40,13 +42,13 @@ type Outcome struct {
 	Detail string
 }
 
-// Check judges the block's commit at revision by the objects d.Paths declare, as the newest node report of d.Cluster made since the verb shows them in d.Application at that commit or a later revision in which no commit changed one of d.Paths, since Argo CD notifies only of the whole Application.
+// Check judges the block's commit at revision by the objects d.Paths declare, as the newest node report of d.Cluster made since the verb shows them in d.Application at that commit or a later revision in which no commit changed one of d.Paths, or in a ReadOnly request one whose d.Paths are the same, since Argo CD notifies only of the whole Application.
 func Check(ctx context.Context, d Deployment, revision string) (Outcome, error) {
 	pending := Outcome{Verdict: VerdictPending, Revision: revision}
 	if err := d.complete(revision); err != nil {
 		return pending, err
 	}
-	line, err := lineageOf(ctx, d.Repository, revision, d.Paths)
+	line, err := lineageOf(ctx, d, revision)
 	if err != nil {
 		return pending, err
 	}
@@ -169,7 +171,12 @@ func (j judgement) counts(ctx context.Context, app observe.Application) (string,
 }
 
 func (j judgement) judgeObjects(ctx context.Context, app observe.Application) (Verdict, string, error) {
-	declared, err := objectsAt(ctx, j.d.Repository, j.own, j.d.Paths)
+	// Both revisions hold the block's files alike, and a request keeps each listing, so one that waits lists its own commit alone while the Application's revision moves on.
+	running := j.own
+	if _, listed := listAhead(ctx, j.d.Repository, app.Revision, 1); listed.whole {
+		running = app.Revision
+	}
+	declared, err := objectsAt(ctx, j.d.Repository, running, j.d.Paths)
 	if err != nil {
 		return VerdictPending, "", err
 	}
@@ -185,7 +192,7 @@ func (j judgement) judgeObjects(ctx context.Context, app observe.Application) (V
 			return VerdictPending, why, nil
 		}
 	}
-	return j.removedGone(ctx, app, declared)
+	return j.removedGone(ctx, app, running, declared)
 }
 
 // failed names the first object reading Degraded, or beside a failed sync Argo CD notified, the first not Synced.
@@ -222,13 +229,9 @@ func notReady(app observe.Application, o Object, got *observe.AppliedObject) str
 	return ""
 }
 
-// removedGone succeeds once no object the block's files declared before its own commit, and no longer do, is among those the Application applied, and never on a commit that declares and removes none.
-func (j judgement) removedGone(ctx context.Context, app observe.Application, declared []Object) (Verdict, string, error) {
-	parent, _, err := j.d.Repository.Changed(ctx, j.own)
-	if err != nil {
-		return VerdictPending, "", fmt.Errorf("gitops: reading the parent of %s: %w", j.own, err)
-	}
-	before, err := objectsAt(ctx, j.d.Repository, parent, j.d.Paths)
+// removedGone succeeds once no object the block's files declared before its own commit, and no longer do, is among those the Application applied, and never on a commit that declares and removes none; declared is what running, a revision holding the files as own does, declares.
+func (j judgement) removedGone(ctx context.Context, app observe.Application, running string, declared []Object) (Verdict, string, error) {
+	before, err := j.changedObjectsBefore(ctx, running)
 	if err != nil {
 		return VerdictPending, "", err
 	}
@@ -274,24 +277,83 @@ func find(app observe.Application, o Object) *observe.AppliedObject {
 	return nil
 }
 
-// objectsAt reads the objects each of paths declares at revision, passing over a path revision does not hold.
-func objectsAt(ctx context.Context, repo Repository, revision string, paths []string) ([]Object, error) {
+// changedObjectsBefore reads the objects declared before the block's own commit by each of its files that commit changed, which names a linked directory it removed and none of its files, or that running's listing cannot settle, such as a link, since any other file declares what it still does; running is a revision holding the files as own does.
+func (j judgement) changedObjectsBefore(ctx context.Context, running string) ([]Object, error) {
+	repo := j.d.Repository
+	parent, changed, err := repo.Changed(ctx, j.own)
+	if err != nil {
+		return nil, fmt.Errorf("gitops: reading the parent of %s: %w", j.own, err)
+	}
+	paths := j.d.Paths
+	ctx, listed := listAhead(ctx, repo, running, len(paths))
+	if len(changed) < ghapi.MaxCommitFiles {
+		paths = slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+			_, settled := listed.blob(path)
+			return settled && !slices.ContainsFunc(changed, func(c string) bool { return strings.HasPrefix(path+"/", c+"/") })
+		})
+	}
 	var objects []Object
 	for _, path := range paths {
-		content, ok, err := readAt(ctx, repo, revision, path)
+		before, err := beforeCommit(ctx, repo, commitRead{own: j.own, parent: parent, running: running}, path)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
-		}
-		declared, err := Objects(content)
+		declared, err := before.objects(parent)
 		if err != nil {
-			return nil, fmt.Errorf("gitops: reading the objects %s declares at %s: %w", path, revision, err)
+			return nil, err
 		}
 		objects = append(objects, declared...)
 	}
 	return objects, nil
+}
+
+// commitRead is a commit, its parent and a revision holding the read files as the commit does.
+type commitRead struct{ own, parent, running string }
+
+// beforeCommit takes the commit's change of path back from its content, or reads path at the parent when the repository has no patch that proves it.
+func beforeCommit(ctx context.Context, repo Repository, c commitRead, path string) (File, error) {
+	if r, ok := repo.(undoer); ok {
+		content, held, err := readAt(ctx, repo, c.running, path)
+		if err != nil {
+			return File{}, err
+		}
+		before, known, err := r.undo(ctx, c.own, File{Path: path, Content: content, Held: held})
+		if err != nil || known {
+			return before, err
+		}
+	}
+	content, held, err := readAt(ctx, repo, c.parent, path)
+	return File{Path: path, Content: content, Held: held}, err
+}
+
+// objectsAt reads the objects each of paths declares at revision, passing over a path revision does not hold.
+func objectsAt(ctx context.Context, repo Repository, revision string, paths []string) ([]Object, error) {
+	ctx, _ = listAhead(ctx, repo, revision, len(paths))
+	var objects []Object
+	for _, path := range paths {
+		content, held, err := readAt(ctx, repo, revision, path)
+		if err != nil {
+			return nil, err
+		}
+		declared, err := File{Path: path, Content: content, Held: held}.objects(revision)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, declared...)
+	}
+	return objects, nil
+}
+
+// objects reads what f declares, nothing when revision does not hold it.
+func (f File) objects(revision string) ([]Object, error) {
+	if !f.Held {
+		return nil, nil
+	}
+	declared, err := Objects(f.Content)
+	if err != nil {
+		return nil, fmt.Errorf("gitops: reading the objects %s declares at %s: %w", f.Path, revision, err)
+	}
+	return declared, nil
 }
 
 // Wait checks the commit every poll until the verdict is no longer pending, and a failed deploy is an outcome, not an error.
