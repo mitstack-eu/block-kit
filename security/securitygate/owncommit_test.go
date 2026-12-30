@@ -62,7 +62,7 @@ func TestOwnCommit_AcceptsAWorkflowThatNeverNamesAnotherCommit(t *testing.T) {
 
 func TestOwnCommit_RefusesEverySpellingOfAnotherCommitOrRepositoryAndEveryFileItCannotRead(t *testing.T) {
 	with := func(lines string) string { return strings.Replace(caller, "    with:\n", "    with:\n"+lines, 1) }
-	const named, unread = "ci.yml names another commit or repository", "ci.yml cannot be read"
+	const named, unread, unlisted = "ci.yml names another commit or repository", "ci.yml cannot be read", "ci.yml lists nothing under"
 	for name, c := range map[string]struct{ content, want string }{
 		"ref":                             {with("      ref: other\n"), named},
 		"repository":                      {with("      repository: acme/other\n"), named},
@@ -92,8 +92,9 @@ func TestOwnCommit_RefusesEverySpellingOfAnotherCommitOrRepositoryAndEveryFileIt
 		"an indented block scalar header": {with("      a: |2\n          b\n"), unread},
 		"a space before the colon":        {with("      ref : other\n"), unread},
 		"a key after a scalar in a list":  {with("      a:\n        - b: |\n            c\n          ref: other\n"), named},
-		"inputs given as an expression":   {strings.Replace(caller, "    with:\n", "    with: ${{ fromJSON(vars.INPUTS) }}\n    env:\n", 1), "ci.yml gives inputs as one value"},
-		"inputs given as a script":        {strings.Replace(caller, "    with:\n", "    with: |\n      ${{ fromJSON(vars.INPUTS) }}\n    env:\n", 1), "ci.yml gives inputs as one value"},
+		"inputs given as an expression":   {strings.Replace(caller, "    with:\n", "    with: ${{ fromJSON(vars.INPUTS) }}\n    env:\n", 1), unlisted},
+		"inputs given as a script":        {strings.Replace(caller, "    with:\n", "    with: |\n      ${{ fromJSON(vars.INPUTS) }}\n    env:\n", 1), unlisted},
+		"inputs given on the last line":   {caller + "    with: ${{ fromJSON(vars.INPUTS) }}\n", unlisted},
 		"no YAML at all":                  {"nothing\n", unread},
 		"an empty file":                   {"", "ci.yml calls no reusable workflow"},
 		"no call of a reusable workflow":  {"on: push\njobs:\n  a:\n    runs-on: x\n", "ci.yml calls no reusable workflow"},
