@@ -22,6 +22,11 @@
 #                              image another project publishes held there is recorded without stopping, while
 #                              the repository's own Go binaries, any other package of no shown origin, a
 #                              prebuilt image and an image taking build-args stay strict
+#   REGISTRY, SIGNER_IDENTITY, DEFAULT_BRANCH, GITHUB_REPOSITORY
+#                              where the repository publishes its images, the identity this template signs them
+#                              as, the branch it publishes from and its name; with all four, a base commit
+#                              that no longer builds is judged by the image it published, when that image's
+#                              signature proves the commit built it
 #   GITHUB_REPOSITORY_OWNER    the owner whose base images count as the repository's own
 #
 #   exit 0  every gate passed, and <out>/<name>.cdx.json is written, with <out>/<name>.tar unless push is false
@@ -273,13 +278,42 @@ third_party_layers() {
   echo "$name: the image starts with the ${#LAYERS[@]} layer(s) of $from, which another project publishes"
 }
 
+# workflow_files writes the workflow files of <commit> to <folder> byte for byte, since a checkout writes them by the
+# git attributes of the tree under test.
+workflow_files() {
+  local repo="$1" commit="$2" folder="$3" entries=() entry type blob
+  mkdir -p "$folder" && mapfile -d '' entries < <(git -C "$repo" ls-tree -z "$commit:.github/workflows") && wait "$!" || return 1
+  for entry in "${entries[@]}"; do
+    read -r _ type blob <<<"${entry%%$'\t'*}"
+    # GitHub reads no workflow from a folder below this one.
+    [ "$type" != tree ] || continue
+    git -C "$repo" cat-file blob "$blob" > "$folder/${entry#*$'\t'}" || return 1
+  done
+}
+
+# published_base sets PUBLISHED to the image the base commit published, by digest, and fails unless its signature proves
+# that a push of that commit to this repository's default branch ran this template, which built the commit itself.
+published_base() {
+  local repo="$1" name="$2" base="$3" work="$4" crane cosign
+  if ! workflow_files "$repo" "$base" "$work/workflows"; then
+    echo "$name: the base commit's workflow files cannot be read, so no image it published can be proven"
+    return 1
+  fi
+  crane=$(template_tool crane) && cosign=$(template_tool cosign) || return 1
+  securitygate published-base -crane "$crane" -cosign "$cosign" -files "$work/workflows" \
+    -registry "${REGISTRY:-}" -name "$name" -commit "$base" \
+    -template "${SIGNER_IDENTITY:-}" -issuer "$SIGNER_ISSUER" \
+    -repository "${GITHUB_REPOSITORY:-}" -branch "${DEFAULT_BRANCH:-}" > "$work/published" || return 1
+  PUBLISHED=$(< "$work/published")
+}
+
 # against_base fills BASELINE with the judge flags that carry what a third-party artifact held in the same image built
-# from the base commit, and HEAD_LAYERS with the head's layers of another project's base image, or leaves BASELINE
-# empty on any failure.
+# from the base commit, or in the one that commit published when it no longer builds, and HEAD_LAYERS with the head's
+# layers of another project's base image, or leaves BASELINE empty on any failure.
 against_base() {
   local repo="$1" base="$2" name="$3" dockerfile="$4" context="$5" trivy="$6" work="$7" modules module layer rc=0
   shift 7
-  local ref="block-kit-ci/$name:base" base_layers=() downloaded="" file
+  local ref="block-kit-ci/$name:base" base_layers=() downloaded="" file PUBLISHED="" from=()
   BASELINE=()
   if ! mkdir -p "$work"; then
     echo "$name: no folder for the base commit's files, so every finding is judged as new"
@@ -296,17 +330,24 @@ against_base() {
   if ! BUILDX_METADATA_PROVENANCE=min docker build --load -f "$work/tree/$dockerfile" -t "$ref" --metadata-file "$work/metadata.json" \
     "$@" "$work/tree/$context" > "$work/build.log" 2>&1; then
     tail -n 40 "$work/build.log"
-    echo "$name: the image did not build from the base commit, so every finding is judged as new"
-    return 0
-  fi
-  if [ "${#HEAD_LAYERS[@]}" -gt 0 ]; then
+    if ! published_base "$repo" "$name" "$base" "$work"; then
+      echo "$name: the image did not build from the base commit, so every finding is judged as new"
+      return 0
+    fi
+    ref=$PUBLISHED from=(--image-src remote)
+    echo "$name: the base commit published $ref and its signature proves that commit, so the image is judged against that one"
+    # Only a build records which base image and which downloads it took.
+    echo "$name: a package whose origin shows only in the base image's layers or in a pinned download stays strict"
+  elif [ "${#HEAD_LAYERS[@]}" -gt 0 ]; then
     third_party_layers "$name at the base commit" "$ref" "$(record_base_images "$work/metadata.json")"
     base_layers=("${LAYERS[@]}")
   fi
   "$trivy" image --config "" --ignorefile "" --secret-config "" --scanners vuln,license,secret --list-all-pkgs \
-    --format json --output "$work/trivy.json" "$ref" || rc=$?
-  [ "$rc" -ne 0 ] || downloaded=$(downloads_at_both "$name" "$ref" "$work/tree/$dockerfile" "$work")
-  docker image rm "$ref" > /dev/null 2>&1 || echo "$name: the image built from the base commit could not be removed" >&2
+    --format json --output "$work/trivy.json" "${from[@]}" "$ref" || rc=$?
+  if [ -z "$PUBLISHED" ]; then
+    [ "$rc" -ne 0 ] || downloaded=$(downloads_at_both "$name" "$ref" "$work/tree/$dockerfile" "$work")
+    docker image rm "$ref" > /dev/null 2>&1 || echo "$name: the image built from the base commit could not be removed" >&2
+  fi
   if [ "$rc" -ne 0 ]; then
     echo "$name: Trivy exited $rc on the image built from the base commit, so every finding is judged as new"
     return 0
