@@ -462,6 +462,9 @@ jobs:
           EXTRA_CHECK: ${{ inputs.extra-check }}
           REFUSE_FIXABLE_EXCEPTIONS: ${{ inputs.refuse-fixable-exceptions }}
           JUDGE_AGAINST_BASE: ${{ inputs.judge-images-against-base }}
+          REGISTRY: ${{ inputs.registry }}
+          SIGNER_IDENTITY: ${{ github.server_url }}/${{ job.workflow_ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -uo pipefail
           specs=$(jq -c '.[]' <<<"$IMAGES") || { echo "FAIL: the images input is no JSON list"; exit 1; }

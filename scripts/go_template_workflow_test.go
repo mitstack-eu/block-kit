@@ -464,6 +464,7 @@ func TestGoTemplate_JudgesTheImagesAndSettingsAgainstTheBaseCommitOfTheCallersOw
 	}
 	steps := jobSteps(ci, "image")
 	ownCheckout := stepWhere(ci, "image", func(s map[string]string) bool { return uses("actions/checkout")(s) && s["with.repository"] == "" })
+	gates := stepWhere(ci, "image", runs("scripts/image-gates.sh"))
 	at := slices.IndexFunc(steps, runs("scripts/scan-range.sh"))
 	order := at > slices.IndexFunc(steps, runs("mv block-kit-template")) && at < slices.IndexFunc(steps, runs("scripts/image-gates.sh"))
 	const event = " ${{ github.event_name }} ${{ github.event.pull_request.base.sha }} ${{ github.event.merge_group.base_sha }} ${{ github.event.before }} ${{ github.ref }} ${{ github.event.repository.default_branch }}"
@@ -472,7 +473,10 @@ func TestGoTemplate_JudgesTheImagesAndSettingsAgainstTheBaseCommitOfTheCallersOw
 		{"security and its scan step are handed it", fieldOf(ci, "jobs.security.with.third-party-files") + " " + stepWhere(sec, "scan", runs("scripts/scan-source.sh"))["env.THIRD_PARTY_FILES"],
 			"${{ inputs.third-party-files }} ${{ inputs.third-party-files }}"},
 		{"judge-images-against-base asks the image gates to judge each image against the same image built from the base commit", inputOf(ci, "judge-images-against-base"), "boolean false"},
-		{"image hands the gates the input", stepWhere(ci, "image", runs("scripts/image-gates.sh"))["env.JUDGE_AGAINST_BASE"], "${{ inputs.judge-images-against-base }}"},
+		{"image hands the gates the input, and the registry, its own signing identity and the default branch, which prove a published base image", fmt.Sprint(gates["env.JUDGE_AGAINST_BASE"], " ", gates["env.REGISTRY"], " ", gates["env.SIGNER_IDENTITY"], " ", gates["env.DEFAULT_BRANCH"]),
+			"${{ inputs.judge-images-against-base }} ${{ inputs.registry }} ${{ github.server_url }}/${{ job.workflow_ref }} ${{ github.event.repository.default_branch }}"},
+		{"image builds the run's own commit when the caller names neither input, as the gates assume of a published base image", ownCheckout["if"] + " " + ownCheckout["with.ref"],
+			"inputs.repository == '' ${{ inputs.ref && needs.source.outputs.commit || '' }}"},
 		{"image checks out the caller's whole history only when asked, so the base commit is there to build", ownCheckout["with.fetch-depth"], "${{ inputs.judge-images-against-base && '0' || '1' }}"},
 		{"image names the commits the caller's own event brings only when asked, after the kit is in place and before the gates", scanRange(ci, "image") + " " + fmt.Sprint(order),
 			"inputs.judge-images-against-base && inputs.repository == '' && inputs.ref == ''" + event + " true"},

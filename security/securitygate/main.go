@@ -15,6 +15,7 @@ const usage = `Usage:
   securitygate judge -tool <scanner> -report <file> -out <findings.json> [-image <reference>] [-exceptions <file>] [-expect-files <n>] [-today YYYY-MM-DD] [-refuse-fixable-exceptions] [-baseline <base findings.json> [-own-module <module>]... [-owner <owner>] [-third-party <file>] [-third-party-layer <diff id>]... [-downloaded-file <path>]...]
   securitygate report -findings <dir> -tools <tools.pin> -gates <json> -images <json> -expect <tool,...> -repository <owner/name> -commit <sha> -run <url> -out <file>
   securitygate coverage -floor <percent> [-output <file>] <profile>...
+  securitygate published-base -crane <program> -cosign <program> -files <.github/workflows folder> -registry <path> -name <image> -template <identity> -issuer <url> -repository <owner/name> -commit <sha> -branch <default branch>
 `
 
 func main() {
@@ -28,10 +29,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	commands := map[string]func([]string, io.Writer, io.Writer) int{
-		"exceptions": runExceptions,
-		"judge":      runJudge,
-		"report":     runReport,
-		"coverage":   runCoverage,
+		"exceptions":     runExceptions,
+		"judge":          runJudge,
+		"report":         runReport,
+		"coverage":       runCoverage,
+		"published-base": runPublishedBase,
 	}
 	cmd, ok := commands[args[0]]
 	if !ok {

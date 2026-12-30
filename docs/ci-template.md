@@ -571,7 +571,74 @@ Each image finding names in the findings file the `layer` that added it. Each
 carried finding stays in the findings file with `carried` set, the job log
 names it on a `carried:` line, and `security-report.json` counts it per
 severity. When the base cannot be built, scanned or listed, the job log says so
-and every finding stops.
+and every finding stops. An image that no longer builds has one more way, which
+the next section describes.
+
+#### When the base commit no longer builds
+
+A base commit can stop building although nobody changed it, for example when a
+download its `Dockerfile` names disappears. The image job then looks for the
+image that commit published when it was pushed to your default branch, and
+scans that one instead.
+
+The job accepts the published image only when its signature proves where it
+came from. All of this must hold:
+
+- The signature verifies for the digest the job scans. It comes from this
+  template, called by your repository, on a push of the base commit to your
+  default branch. The tag only finds the digest and proves nothing.
+- The template that signed it is release v0.135.0 or newer, and not newer than
+  the one running. Older releases could sign an image an earlier run had
+  pushed, without checking which commit that run built. Such an image keeps its
+  earlier signature, so releases v0.127.1 to v0.134.0 count only when the
+  registry lists exactly one signature. For these releases that list counts only
+  from the `ghcr.io` packages of your repository's own owner, whose name comes
+  from GitHub and not from the pull request. An image you publish elsewhere
+  stays strict for them.
+- No workflow file at the base commit that calls a reusable workflow names a
+  `ref` or a `repository`, the two inputs that make the template build another
+  commit. Such a file may call only this template or another workflow file of
+  the same commit, and every key in it called `with` must list something on the
+  lines below it. A variable called `REF` under `env` is allowed, but one
+  called `WITH` is not.
+- The check can read every workflow file at that commit. It reads plain block
+  style, with each key and its value on one line and scripts under `|` or `>`.
+  Any other form is refused, such as a quoted key, a `{ }` mapping with content,
+  an anchor or a tab. A link in place of a file is refused too.
+
+When any part is missing, unreadable or different, the job log says which one
+and every finding stops. The job logs in to `ghcr.io` only, so a private image
+in another registry cannot be read and stays strict.
+
+The rules above on what stays strict also hold for a published image. One group
+of findings carries from a built base only. It is a finding in a package that is
+neither an operating system package nor in another project's Go binary, and that
+came with the base image or a pinned download. Only a build records where such a
+package came from, so with a published image that finding stops.
+
+The signature names the commit but not the image, so another image of the same
+commit could stand in this one's place. Two people could arrange that:
+
+- Someone who can write to your packages can move the other image, with its
+  signature, to this image's name.
+- Someone who opens a pull request can change the image's `name` or its
+  `registry` in the workflow file. They can also change its `dockerfile` or
+  `context`, so that a base commit which still builds fails and the published
+  image is read instead. The same file decides whether this gate runs at all, so
+  keep it under review.
+
+The most either could do is carry a finding in another project's software which
+that other image held under the same ID, in the same file or the operating
+system, and in the same package. A finding in your own binaries, a secret or a
+licence is never carried.
+
+Releases v0.127.1 to v0.134.0 leave more room to someone who can write to your
+packages. They can put any image the same release signed under the commit's tag,
+even another repository's, and have the push job run again, which signs it. When
+they then take the earlier signature off the registry's list, the image looks as
+if it was signed once, although it was built from something else.
+
+Even then the image carries no other finding than those described above.
 
 ## Accepting a finding you cannot fix yet
 
@@ -847,5 +914,6 @@ This digest is the sha256 of the tarball. It differs from the one in the
 | The comparison of a stored file with its digest | `compare_stored` in `scripts/template-lib.sh` |
 | The push, the private check, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
 | The silencer check | `scripts/refuse-silencers.sh` |
+| The proof that a published image was built from the base commit | `published.go`, `signer.go`, `reused.go` and `owncommit.go` in `security/securitygate`, which `published_base` in `scripts/image-gates.sh` calls |
 | The stop rules, the exceptions and the report | `security/securitygate`, in `judge.go`, `exceptions.go` and `report.go` |
 | The pinned tools and the scanners' own settings | `security/tools.pin` and the other files in `security/` |

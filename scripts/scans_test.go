@@ -19,8 +19,8 @@ import (
 var fakeAWSKey = "AKIA" + "Q3EGRBCXZ5TVM2LN"
 
 type change struct {
-	write  map[string]string
-	remove []string
+	write, link map[string]string
+	remove      []string
 }
 
 func writes(path, content string) change { return change{write: map[string]string{path: content}} }
@@ -88,6 +88,11 @@ func gitRepo(t *testing.T, changes ...change) (dir string, shas []string) {
 	for i, c := range changes {
 		for path, content := range c.write {
 			writeFile(t, filepath.Join(dir, path), content)
+		}
+		for path, target := range c.link {
+			if err := os.Symlink(target, filepath.Join(dir, path)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for _, path := range c.remove {
 			git(t, dir, "rm", "-q", path)
