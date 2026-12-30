@@ -591,19 +591,20 @@ came from. All of this must hold:
   the one running. Older releases could sign an image an earlier run had
   pushed, without checking which commit that run built. Such an image keeps its
   earlier signature, so releases v0.127.1 to v0.134.0 count only when the
-  registry lists exactly one signature. That list counts only from the
-  `ghcr.io` packages of your repository's own owner. The owner's name comes
-  from GitHub, so a pull request cannot point the check at another registry. An
-  image you publish elsewhere stays strict for these releases.
+  registry lists exactly one signature. For these releases that list counts only
+  from the `ghcr.io` packages of your repository's own owner, whose name comes
+  from GitHub and not from the pull request. An image you publish elsewhere
+  stays strict for them.
 - No workflow file at the base commit that calls a reusable workflow names a
   `ref` or a `repository`, the two inputs that make the template build another
   commit. Such a file may call only this template or another workflow file of
-  the same commit, and lists each input on its own line under `with`. A variable
-  called `REF` under `env` is allowed.
+  the same commit, and every key in it called `with` must list something on the
+  lines below it. A variable called `REF` under `env` is allowed, but one
+  called `WITH` is not.
 - The check can read every workflow file at that commit. It reads plain block
   style, with each key and its value on one line and scripts under `|` or `>`.
   Any other form is refused, such as a quoted key, a `{ }` mapping with content,
-  an anchor or a tab.
+  an anchor or a tab. A link in place of a file is refused too.
 
 When any part is missing, unreadable or different, the job log says which one
 and every finding stops. The job logs in to `ghcr.io` only, so a private image
@@ -620,10 +621,11 @@ commit could stand in this one's place. Two people could arrange that:
 
 - Someone who can write to your packages can move the other image, with its
   signature, to this image's name.
-- Someone who opens a pull request can change the image's `name` in the
-  workflow file. They can also change its `dockerfile` or `context`, so that a
-  base commit which still builds fails and the published image is read instead.
-  The same file decides whether this gate runs at all, so keep it under review.
+- Someone who opens a pull request can change the image's `name` or its
+  `registry` in the workflow file. They can also change its `dockerfile` or
+  `context`, so that a base commit which still builds fails and the published
+  image is read instead. The same file decides whether this gate runs at all, so
+  keep it under review.
 
 The most either could do is carry a finding in another project's software which
 that other image held under the same ID, in the same file or the operating

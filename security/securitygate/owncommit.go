@@ -59,7 +59,7 @@ func buildsOwnCommit(folder, workflow, path string) error {
 			return fmt.Errorf("%s names another commit or repository under %s", name, strings.Join(keys[name][i].path, "."))
 		}
 		if path := unlistedInputs(keys[name]); path != "" {
-			return fmt.Errorf("%s gives inputs as one value under %s, which could name another commit", name, path)
+			return fmt.Errorf("%s lists nothing under %s, so its inputs could name another commit", name, path)
 		}
 	}
 	return nil

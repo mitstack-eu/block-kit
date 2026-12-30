@@ -279,14 +279,17 @@ third_party_layers() {
 }
 
 # workflow_files writes the workflow files of <commit> to <folder> byte for byte, since a checkout writes them by the
-# git attributes of the tree under test.
+# git attributes of the tree under test, and fails on a link, whose content is only the path it leads to.
 workflow_files() {
-  local repo="$1" commit="$2" folder="$3" entries=() entry type blob
+  local repo="$1" commit="$2" folder="$3" entries=() entry mode blob
   mkdir -p "$folder" && mapfile -d '' entries < <(git -C "$repo" ls-tree -z "$commit:.github/workflows") && wait "$!" || return 1
   for entry in "${entries[@]}"; do
-    read -r _ type blob <<<"${entry%%$'\t'*}"
-    # GitHub reads no workflow from a folder below this one.
-    [ "$type" != tree ] || continue
+    read -r mode _ blob <<<"${entry%%$'\t'*}"
+    case "$mode" in
+      100644 | 100755) ;;
+      040000) continue ;; # GitHub reads no workflow from a folder below this one
+      *) return 1 ;;
+    esac
     git -C "$repo" cat-file blob "$blob" > "$folder/${entry#*$'\t'}" || return 1
   done
 }
@@ -296,7 +299,7 @@ workflow_files() {
 published_base() {
   local repo="$1" name="$2" base="$3" work="$4" crane cosign
   if ! workflow_files "$repo" "$base" "$work/workflows"; then
-    echo "$name: the base commit's workflow files cannot be read, so no image it published can be proven"
+    echo "$name: the base commit's workflow files cannot all be read as regular files, so no image it published can be proven"
     return 1
   fi
   crane=$(template_tool crane) && cosign=$(template_tool cosign) || return 1

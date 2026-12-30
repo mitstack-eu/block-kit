@@ -9,10 +9,9 @@ import (
 // oldestReusing is the first release whose signature counts on an image signed exactly once, since a release before oldestProven could sign an earlier run's image again, which keeps its earlier signature. Raise it to oldestProven once no repository's main image is signed by an older release any more.
 var oldestReusing = release{0, 127, 1}
 
-// signedOnce fails unless the registry lists exactly one signature of the image and cosign fetched exactly one, since cosign skips a signature it cannot fetch without a word.
+// signedOnce fails unless the packages of the repository's owner, which a pull request cannot choose as it can the registry, list exactly one signature of the image and cosign fetched exactly one, since cosign skips one it cannot fetch without a word.
 func (p publishedBase) signedOnce(repository, digest, bundles string) error {
 	owner, _, _ := strings.Cut(strings.ToLower(p.repository), "/")
-	// The workflow file, which a pull request may edit, names the registry, and one its author runs can list what they like.
 	if packages := "ghcr.io/" + owner + "/"; !strings.HasPrefix(repository, packages) {
 		return fmt.Errorf("the list of an image outside %s proves nothing", packages)
 	}
