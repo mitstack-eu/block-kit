@@ -589,7 +589,12 @@ came from. All of this must hold:
   default branch. The tag only finds the digest and proves nothing.
 - The template that signed it is release v0.135.0 or newer, and not newer than
   the one running. Older releases could sign an image an earlier run had
-  pushed, without checking which commit that run built.
+  pushed, without checking which commit that run built. Such an image keeps its
+  earlier signature, so releases v0.127.1 to v0.134.0 count only when the
+  registry lists exactly one signature. That list counts only from the
+  `ghcr.io` packages of your repository's own owner. The owner's name comes
+  from GitHub, so a pull request cannot point the check at another registry. An
+  image you publish elsewhere stays strict for these releases.
 - No workflow file at the base commit that calls a reusable workflow names a
   `ref` or a `repository`, the two inputs that make the template build another
   commit. Such a file may call only this template or another workflow file of
@@ -624,6 +629,14 @@ The most either could do is carry a finding in another project's software which
 that other image held under the same ID, in the same file or the operating
 system, and in the same package. A finding in your own binaries, a secret or a
 licence is never carried.
+
+Releases v0.127.1 to v0.134.0 leave more room to someone who can write to your
+packages. They can put any image the same release signed under the commit's tag,
+even another repository's, and have the push job run again, which signs it. When
+they then take the earlier signature off the registry's list, the image looks as
+if it was signed once, although it was built from something else.
+
+Even then the image carries no other finding than those described above.
 
 ## Accepting a finding you cannot fix yet
 
@@ -899,6 +912,6 @@ This digest is the sha256 of the tarball. It differs from the one in the
 | The comparison of a stored file with its digest | `compare_stored` in `scripts/template-lib.sh` |
 | The push, the private check, the login and the signature | `scripts/push-images.sh`, `scripts/registry-login.sh` and `scripts/sign-images.sh` |
 | The silencer check | `scripts/refuse-silencers.sh` |
-| The proof that a published image was built from the base commit | `published.go`, `signer.go` and `owncommit.go` in `security/securitygate`, which `published_base` in `scripts/image-gates.sh` calls |
+| The proof that a published image was built from the base commit | `published.go`, `signer.go`, `reused.go` and `owncommit.go` in `security/securitygate`, which `published_base` in `scripts/image-gates.sh` calls |
 | The stop rules, the exceptions and the report | `security/securitygate`, in `judge.go`, `exceptions.go` and `report.go` |
 | The pinned tools and the scanners' own settings | `security/tools.pin` and the other files in `security/` |

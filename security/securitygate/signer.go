@@ -38,7 +38,7 @@ func parseTemplate(identity string) (path string, r release, err error) {
 }
 
 // signer names the template release and the caller's workflow file a signature claims, for cosign to verify, and fails on a claim no accepted release makes.
-func signer(raw []byte, template, repository, commit, branch string) (identity, workflow string, err error) {
+func signer(raw []byte, template, repository, commit, branch string, notOnce error) (identity, workflow string, err error) {
 	path, running, err := parseTemplate(template)
 	if err != nil {
 		return "", "", err
@@ -54,8 +54,10 @@ func signer(raw []byte, template, repository, commit, branch string) (identity, 
 		return "", "", err
 	case signedPath != path:
 		return "", "", fmt.Errorf("%s signed it, and only %s may", identity, path)
-	case signed.compare(oldestProven) < 0 || signed.compare(running) > 0:
-		return "", "", fmt.Errorf("%s signed it, and only the releases %s to %s are known to build the commit they sign for", identity, oldestProven, running)
+	case signed.compare(oldestReusing) < 0 || signed.compare(running) > 0:
+		return "", "", fmt.Errorf("%s signed it, and only the releases %s to %s are known to build the commit they sign for", identity, oldestReusing, running)
+	case signed.compare(oldestProven) < 0 && notOnce != nil:
+		return "", "", fmt.Errorf("%s signed it, and a release before %s counts only on an image with exactly one signature: %w", identity, oldestProven, notOnce)
 	}
 	host, _, _ := strings.Cut(strings.TrimPrefix(path, "https://"), "/")
 	config, err := certificateText(cert, 18)

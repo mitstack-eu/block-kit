@@ -79,8 +79,9 @@ func (p publishedBase) prove() (string, error) {
 		return "", fmt.Errorf("the signatures of %s cannot be read: %w", image, err)
 	}
 	refused := []error{fmt.Errorf("%s carries no signature that proves it was built from the base commit", image)}
+	notOnce := p.signedOnce(repository, digest, bundles)
 	for bundle := range strings.Lines(bundles) {
-		if err := p.counts(bundle, digest); err != nil {
+		if err := p.counts(bundle, digest, notOnce); err != nil {
 			refused = append(refused, err)
 			continue
 		}
@@ -89,9 +90,9 @@ func (p publishedBase) prove() (string, error) {
 	return "", errors.Join(refused...)
 }
 
-// counts fails unless bundle is a signature of digest by the base commit's own run, which built that commit.
-func (p publishedBase) counts(bundle, digest string) error {
-	identity, workflow, err := signer([]byte(bundle), p.template, p.repository, p.commit, p.branch)
+// counts fails unless bundle is a signature of digest by the base commit's own run, which built that commit; notOnce tells why the image has not exactly one signature.
+func (p publishedBase) counts(bundle, digest string, notOnce error) error {
+	identity, workflow, err := signer([]byte(bundle), p.template, p.repository, p.commit, p.branch, notOnce)
 	if err != nil {
 		return err
 	}
