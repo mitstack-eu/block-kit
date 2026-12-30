@@ -323,21 +323,21 @@ type TreeEntry struct {
 	Size int64  `json:"size"`
 }
 
-// listTree reads every entry of tree and its subtrees in one request, with whether GitHub truncated the listing.
-func (c *Client) listTree(ctx context.Context, repo, tree string) ([]TreeEntry, bool, error) {
+// listTree reads every entry of tree and its subtrees in one request, with whether GitHub truncated the listing, nil when its answer does not say.
+func (c *Client) listTree(ctx context.Context, repo, tree string) ([]TreeEntry, *bool, error) {
 	status, raw, _, err := c.get(ctx, "/repos/"+repo+"/git/trees/"+url.PathEscape(tree)+"?recursive=1", maxTreeBody)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	if status != http.StatusOK {
-		return nil, false, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
+		return nil, nil, fmt.Errorf("ghapi: github GET tree %s of %s returned %d: %s", tree, repo, status, safe.LogSafe(string(raw), c.Token))
 	}
 	var listed struct {
-		Truncated bool        `json:"truncated"`
+		Truncated *bool       `json:"truncated"`
 		Tree      []TreeEntry `json:"tree"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, false, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
+		return nil, nil, fmt.Errorf("ghapi: decode tree %s: %w", tree, err)
 	}
 	return listed.Tree, listed.Truncated, nil
 }
@@ -507,6 +507,9 @@ func ReadCommit(ctx context.Context, c *Client, repoFullName, revision string) (
 		if commit.Files == nil {
 			return Commit{}, fmt.Errorf("ghapi: GET %s answered no list of files", path)
 		}
+		if page == 1 && commit.Parents == nil {
+			return Commit{}, fmt.Errorf("ghapi: GET %s answered no list of parents, which a root commit answers empty", path)
+		}
 		if page == 1 && len(commit.Parents) > 0 {
 			if read.Parent, err = c.answeredSHA("GET "+path, commit.Parents[0].SHA); err != nil {
 				return Commit{}, err
@@ -541,11 +544,15 @@ func (c *Client) TreeEntries(ctx context.Context, repoFullName, tree string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if truncated {
-		return nil, fmt.Errorf("%w of tree %s of %s, so its files cannot all be named", ErrTreeTruncated, tree, repo)
-	}
-	if listed == nil {
+	switch {
+	case listed == nil:
 		return nil, fmt.Errorf("ghapi: github GET tree %s of %s answered no listing", tree, repo)
+	case truncated == nil:
+		return nil, fmt.Errorf("ghapi: github GET tree %s of %s did not say whether it truncated the listing", tree, repo)
+	case *truncated:
+		return nil, fmt.Errorf("%w of tree %s of %s, so its files cannot all be named", ErrTreeTruncated, tree, repo)
+	case slices.ContainsFunc(listed, func(e TreeEntry) bool { return e.Path == "" }):
+		return nil, fmt.Errorf("ghapi: github GET tree %s of %s listed an entry with no path", tree, repo)
 	}
 	return listed, nil
 }

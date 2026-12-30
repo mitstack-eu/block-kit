@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io/fs"
 	"iter"
+	"log"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
+	"github.com/mitstack-eu/block-kit/helpers/safe"
 )
 
 const (
@@ -79,6 +82,7 @@ func (r *GitHubRepository) list(ctx context.Context, revision string, paths int)
 			return listing{}, nil
 		}
 		if err != nil {
+			log.Printf("gitops: listing %s at %s failed, so each file is read by itself: %s", r.Repo, revision, safe.LogSafe(err.Error(), r.Client.Token))
 			return listing{}, err
 		}
 		return newListing(entries), nil
@@ -175,9 +179,16 @@ func (r *GitHubRepository) undo(ctx context.Context, revision string, after File
 		return File{}, false, err
 	}
 	i := slices.IndexFunc(commit.Files, func(f ghapi.CommitFile) bool { return f.Path == after.Path })
-	if i < 0 {
+	// A linked directory the commit removed held after under a path the commit does not name.
+	if i < 0 || slices.ContainsFunc(commit.Files, func(f ghapi.CommitFile) bool { return strings.HasPrefix(after.Path, f.Path+"/") }) {
 		return File{}, false, nil
 	}
 	content, held, ok := commit.Files[i].Before(after.Content)
-	return File{Path: after.Path, Content: content, Held: held}, ok, nil
+	return File{Path: after.Path, Content: content, Held: held}, ok && !(held && mayBeLink(content)), nil
+}
+
+// mayBeLink reports whether content could be the target of a link, whose patch GitHub shows without saying it is one.
+func mayBeLink(content []byte) bool {
+	declared, err := Objects(content)
+	return !bytes.Contains(content, []byte("\n")) && (err != nil || len(declared) == 0)
 }
