@@ -106,7 +106,6 @@ func listAhead(ctx context.Context, repo Repository, revision string, paths int)
 		return ctx, listing{}
 	}
 	ctx = reqcache.With(ctx)
-	// A failed listing says nothing of any path, so each is read and reports its own failure.
 	l, _ := r.list(ctx, revision, paths)
 	return ctx, l
 }

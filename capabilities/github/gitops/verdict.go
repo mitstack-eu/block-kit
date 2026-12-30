@@ -277,7 +277,7 @@ func find(app observe.Application, o Object) *observe.AppliedObject {
 	return nil
 }
 
-// changedObjectsBefore reads the objects declared before the block's own commit by each of its files that commit changed, or that running's listing cannot settle, such as a link, since any other file declares what it still does; running is a revision holding the files as own does.
+// changedObjectsBefore reads the objects declared before the block's own commit by each of its files that commit changed, which names a linked directory it removed and none of its files, or that running's listing cannot settle, such as a link, since any other file declares what it still does; running is a revision holding the files as own does.
 func (j judgement) changedObjectsBefore(ctx context.Context, running string) ([]Object, error) {
 	repo := j.d.Repository
 	parent, changed, err := repo.Changed(ctx, j.own)
@@ -289,7 +289,6 @@ func (j judgement) changedObjectsBefore(ctx context.Context, running string) ([]
 	if len(changed) < ghapi.MaxCommitFiles {
 		paths = slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
 			_, settled := listed.blob(path)
-			// A commit that removes a linked directory names the directory alone.
 			return settled && !slices.ContainsFunc(changed, func(c string) bool { return strings.HasPrefix(path+"/", c+"/") })
 		})
 	}
