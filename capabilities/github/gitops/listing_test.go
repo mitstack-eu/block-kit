@@ -3,10 +3,13 @@ package gitops_test
 // A request compares a repository's files by the git blob SHAs one listing of a commit names, and reads a file's content only where the listing cannot answer.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -221,9 +224,97 @@ func TestCheck_NamesAnObjectItsCommitRemovedWithoutReadingTheFilesOfTheParent(t 
 	}
 }
 
+func TestCheck_NamesAnObjectItsCommitRemovedFromWhatALinkLeadsTo(t *testing.T) {
+	declaring := func(objects ...int) []byte {
+		var held []string
+		for _, i := range objects {
+			held = append(held, string(parts(i+1, "v1")[part(i).Name+".json"]))
+		}
+		return []byte("[" + strings.Join(held, ",") + "]")
+	}
+	for name, tc := range map[string]struct {
+		before, change map[string][]byte
+		kept           int
+	}{
+		"a link whose target the commit changed": {
+			map[string][]byte{"app/b.json": []byte(linkTo("shared/b.json")), "shared/b.json": declaring(3, 9)}, map[string][]byte{"shared/b.json": declaring(3)}, 4},
+		"a file in a linked directory whose target the commit changed": {
+			map[string][]byte{"app": []byte(linkTo("shared")), "shared/b.json": declaring(3, 9)}, map[string][]byte{"shared/b.json": declaring(3)}, 4},
+		"a linked directory the commit removed": {map[string][]byte{"app": []byte(linkTo("shared")), "shared/b.json": declaring(9)}, map[string][]byte{"app": nil}, 3},
+		"a linked directory the commit replaced by files": {
+			map[string][]byte{"app": []byte(linkTo("shared")), "shared/b.json": declaring(3, 9)}, map[string][]byte{"app": nil, "app/b.json": declaring(3)}, 4},
+		"a link the commit removed": {map[string][]byte{"app/b.json": []byte(linkTo("shared/b.json")), "shared/b.json": declaring(9)}, map[string][]byte{"app/b.json": nil}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newLongHome(t)
+			maps.Copy(tc.before, parts(3, "v1"))
+			maps.Copy(tc.change, parts(3, "v2"))
+			h.own = landOn(t, h.github, landOn(t, h.github, h.own, tc.before), tc.change)
+			h.notify(h.own, "Succeeded", "Healthy", "")
+			var applied []gitopstest.Object
+			for i := range tc.kept {
+				applied = append(applied, gitopstest.Healthy(part(i)))
+			}
+			for want, running := range map[string][]gitopstest.Object{
+				string(gitops.VerdictPending):   append(slices.Clone(applied), gitopstest.Healthy(part(9))),
+				string(gitops.VerdictSucceeded): applied,
+			} {
+				h.reports = gitopstest.NewNodeReports()
+				h.report(h.own, running...)
+				d := h.deployment()
+				d.Repository, d.Paths, d.Desired.ReadOnly = h.github, []string{"app/b.json", "part-00.json", "part-01.json", "part-02.json"}, true
+
+				out, err := gitops.Check(reqcache.With(context.Background()), d, h.own)
+
+				if err != nil || string(out.Verdict) != want || want == string(gitops.VerdictPending) && !strings.Contains(out.Detail, "part-09, which the commit removed") {
+					t.Errorf("Check with %d objects applied = %s, %q, %v; want %s", len(running), out.Verdict, out.Detail, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCompareFiles_LogsWhyAListingFailedAndNeverTheToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answerTree func(map[string]any)
+		failOn     string
+		want       string
+	}{
+		"an answer that does not decode": {answerTree: func(answer map[string]any) { answer["tree"] = "no list" }, want: "decode tree"},
+		"a server error":                 {failOn: "git/trees/", want: "returned 500"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			github, f := newGitHubRepo(t)
+			files := parts(3, "v1")
+			revision := landOn(t, github, "", files)
+			f.answerTree, f.failOn = tc.answerTree, tc.failOn
+
+			for got, err := range gitops.CompareFiles(context.Background(), github, revision, files) {
+				if err != nil || !got.Same {
+					t.Errorf("CompareFiles beside a failed listing = %+v, %v; want each file read and the same", got, err)
+				}
+			}
+
+			lines := slices.DeleteFunc(strings.Split(logged.String(), "\n"), func(line string) bool { return !strings.Contains(line, tc.want) })
+			if len(lines) != 1 || !strings.Contains(lines[0], revision) || !strings.Contains(lines[0], fakeRepo) {
+				t.Errorf("the log says %q of the failed listing, want one line naming %q, the repository and %s", lines, tc.want, revision)
+			}
+			if strings.Contains(logged.String(), githubToken) {
+				t.Error("the log carries the token")
+			}
+		})
+	}
+}
+
 func TestCompareFiles(t *testing.T) {
 	const path = "dir/a.yaml"
 	content := []byte("a\n")
+	unnamed := func(answer map[string]any) {
+		answer["tree"] = slices.DeleteFunc(answer["tree"].([]map[string]string), func(e map[string]string) bool { return e["path"] == path })
+	}
 	entry := func(path, mode, kind, sha string) map[string]map[string]string {
 		return map[string]map[string]string{"dir/a.yaml": {"path": path, "mode": mode, "type": kind, "sha": sha}}
 	}
@@ -240,6 +331,7 @@ func TestCompareFiles(t *testing.T) {
 		listedAs map[string]map[string]string
 		cut      bool
 		failOn   string
+		answer   func(map[string]any)
 		want     gitops.Compared
 		reads    int
 	}{
@@ -251,6 +343,11 @@ func TestCompareFiles(t *testing.T) {
 		{name: "an empty file is no absent one", path: "empty.yaml", content: []byte{}, want: gitops.Compared{Path: "empty.yaml", Held: true, Same: true}},
 		{name: "an executable file", path: path, content: content, listedAs: entry(path, "100755", "blob", gitBlob("a\n")), want: same},
 		{name: "a listing GitHub cut names nothing absent", path: path, content: content, cut: true, want: same, reads: 3},
+		{name: "a listing that does not say whether GitHub cut it", path: path, content: content, answer: func(answer map[string]any) { unnamed(answer); delete(answer, "truncated") }, want: same, reads: 3},
+		{name: "a listing with an entry of no path", path: path, content: content, answer: func(answer map[string]any) {
+			unnamed(answer)
+			answer["tree"] = append(answer["tree"].([]map[string]string), map[string]string{"mode": "100644", "type": "blob", "sha": gitBlob("a\n")})
+		}, want: same, reads: 3},
 		{name: "a listing of more entries than a request keeps", path: path, content: content, listedAs: crowd, want: same, reads: 3},
 		{name: "a listing GitHub fails", path: path, content: content, failOn: "git/trees/", want: same, reads: 3},
 		{name: "a link, whose SHA is that of its target's name", path: path, content: []byte("b.yaml"), listedAs: entry(path, "120000", "blob", gitBlob("b.yaml")), want: differs, reads: 1},
@@ -264,7 +361,7 @@ func TestCompareFiles(t *testing.T) {
 			memory := gitopstest.NewRepository()
 			for _, repo := range []gitops.Repository{github, memory} {
 				revision, before := landOn(t, repo, "", held), f.received()
-				f.listedAs, f.truncated, f.failOn = tc.listedAs, tc.cut, tc.failOn
+				f.listedAs, f.truncated, f.failOn, f.answerTree = tc.listedAs, tc.cut, tc.failOn, tc.answer
 				files := map[string][]byte{tc.path: tc.content, "x.yaml": []byte("x\n"), "y.yaml": []byte("y\n")}
 				var paths []string
 				for got, err := range gitops.CompareFiles(context.Background(), repo, revision, files) {

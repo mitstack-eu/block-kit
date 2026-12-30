@@ -47,6 +47,8 @@ type fakeGitHub struct {
 	truncated bool
 	// listedAs gives a path another entry in every listing, such as a link, a submodule or a SHA of another object format.
 	listedAs map[string]map[string]string
+	// answerTree changes each answered listing before it is sent, nil for none.
+	answerTree func(answer map[string]any)
 	// stranger is the token of a caller GitHub shows no such repository.
 	stranger string
 	requests int
@@ -55,6 +57,21 @@ type fakeGitHub struct {
 }
 
 func gitBlob(content string) string { return ghapi.BlobSHA([]byte(content)) }
+
+// linkTo is how the fake's trees hold a link to target.
+func linkTo(target string) string { return "-> " + target }
+
+// follow answers what files hold at path as GitHub's contents do, through the links on the way.
+func follow(files map[string]string, path string) (content string, held bool) {
+	for at, content := range files {
+		target, link := strings.CutPrefix(content, linkTo(""))
+		if rest, within := strings.CutPrefix(path+"/", at+"/"); link && within {
+			return follow(files, strings.TrimSuffix(target+"/"+rest, "/"))
+		}
+	}
+	content, held = files[path]
+	return content, held
+}
 
 func hashOf(parts ...string) string {
 	h := sha1.New()
@@ -161,7 +178,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	kind, _, _ := strings.Cut(strings.TrimPrefix(rest, "git/"), "/")
 	f.asked = append(f.asked, kind)
 	if f.failOn != "" && strings.HasPrefix(rest+"?", f.failOn) {
-		reply(w, http.StatusInternalServerError, message("Server Error"))
+		reply(w, http.StatusInternalServerError, message("Server Error for "+r.Header.Get("Authorization")))
 		return
 	}
 
@@ -301,14 +318,22 @@ func (f *fakeGitHub) listTree(w http.ResponseWriter, sha string) {
 	}
 	entries := []map[string]string{}
 	for p, content := range files {
+		mode := "100644"
+		if target, link := strings.CutPrefix(content, linkTo("")); link {
+			mode, content = "120000", target
+		}
 		if f.listedAs[p] == nil {
-			entries = append(entries, map[string]string{"path": p, "mode": "100644", "type": "blob", "sha": gitBlob(content)})
+			entries = append(entries, map[string]string{"path": p, "mode": mode, "type": "blob", "sha": gitBlob(content)})
 		}
 	}
 	for _, entry := range f.listedAs {
 		entries = append(entries, entry)
 	}
-	reply(w, http.StatusOK, map[string]any{"sha": sha, "truncated": f.truncated, "tree": entries})
+	answer := map[string]any{"sha": sha, "truncated": f.truncated, "tree": entries}
+	if f.answerTree != nil {
+		f.answerTree(answer)
+	}
+	reply(w, http.StatusOK, answer)
 }
 
 func (f *fakeGitHub) postCommit(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +437,7 @@ func (f *fakeGitHub) getContents(w http.ResponseWriter, path, ref string) {
 		reply(w, http.StatusNotFound, message("No commit found for the ref "+ref))
 		return
 	}
-	content, ok := f.trees[c.tree][path]
+	content, ok := follow(f.trees[c.tree], path)
 	if !ok {
 		reply(w, http.StatusNotFound, message("Not Found"))
 		return
@@ -433,7 +458,7 @@ func (f *fakeGitHub) getCommit(w http.ResponseWriter, sha string) {
 	after := f.trees[c.tree]
 	held := func(files map[string]string, path string) []byte {
 		if content, ok := files[path]; ok {
-			return []byte(content)
+			return []byte(strings.TrimPrefix(content, linkTo("")))
 		}
 		return nil
 	}
