@@ -289,8 +289,8 @@ type request struct {
 	keySet provenKeySet
 
 	list, complete bool
-	// round is the newest round of facts at its making, and holds the one it vouches for or zero, both on the clock that is never set.
-	round, holds time.Time
+	// round is the newest round of facts at its making, and holds the one it vouches for or zero.
+	round, holds reading
 }
 
 // envelope is a request without its messages, which are put between the brackets that end it.
@@ -307,7 +307,7 @@ const envelopeEnd = "]}"
 func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, error) {
 	sentAt := l.times.next(wall)
 	list := l.listDue(now)
-	at := moment{sentAt: sentAt, now: now}
+	at := moment{sentAt: sentAt, now: reading{mono: now, wall: wall}}
 	req := request{sentAt: sentAt, countedBefore: l.times.Counts, list: list, round: l.facts.vouched.round, holds: l.facts.vouched.holds(list)}
 	l.times.Counts = sentAt
 	switch {
@@ -323,7 +323,7 @@ func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, err
 		return req, err
 	}
 	var holds []byte
-	if !req.holds.IsZero() {
+	if !req.holds.isZero() {
 		holds = fmt.Appendf(nil, `,"factsHoldAt":%q`, at.stamp(req.holds).Format(time.RFC3339Nano))
 	}
 	texts, size, err := l.fitting(head, len(keySet)+len(holds))
@@ -456,6 +456,7 @@ func (l *ledger) accepted(req request, got answer, now time.Time) []string {
 	}
 	return slices.Concat(lines, l.refused.lines(resources, got.refused, l.limits.MaxLogLines),
 		l.facts.accepted(req, got.taking, l.quietUntil, l.limits.MaxLogLines),
+		l.vouchingLines(req, got.taking),
 		l.keySet.settle(req.keySet.keySet, got.keySetRefused, l.quietUntil))
 }
 

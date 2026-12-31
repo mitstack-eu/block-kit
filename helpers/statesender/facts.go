@@ -20,8 +20,9 @@ func (n factName) String() string { return "the fact " + string(n) }
 
 type heldFact struct {
 	value json.RawMessage
-	// read is on the clock that is never set, so a step of the wall clock does not move the fact's time.
-	read time.Time
+	read  reading
+	// ahead is whether its time lay ahead of the clock, so nobody knows how old the reading is.
+	ahead bool
 	// sent is the newest form of the fact mitstack may have stored.
 	sent contract.Fact
 	// refused is whether mitstack refused this value, which goes as null until it changes or the next list, since a reader would go on with the value before it.
@@ -43,6 +44,8 @@ type factLedger struct {
 	refused refusalLog[factName]
 	said    saidLines
 	vouched vouching
+	// dropped is how many facts mitstack dropped at the last request it took.
+	dropped int
 }
 
 func newFactLedger() factLedger {
@@ -76,12 +79,20 @@ func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string 
 		if twice {
 			lines = append(lines, fmt.Sprintf("%s is listed twice, and its last entry counts", name))
 		}
-		read := now
-		if !fact.At.IsZero() {
-			read = now.Add(-max(wall.Sub(fact.At), 0))
-		}
 		before := l.facts.current[name]
-		next[name] = heldFact{value: value, read: read, sent: before.sent, refused: before.refused && bytes.Equal(before.value, value)}
+		same := bytes.Equal(before.value, value)
+		held := heldFact{value: value, read: reading{mono: now, wall: wall}, sent: before.sent, refused: before.refused && same}
+		switch age := wall.Sub(fact.At); {
+		case fact.At.IsZero():
+		case age >= 0:
+			held.read = reading{mono: now.Add(-age), wall: fact.At}
+		default:
+			held.ahead = true
+			if same {
+				held.read = before.read
+			}
+		}
+		next[name] = held
 	}
 	if len(leftOut) > 0 {
 		lines = slices.Insert(lines, 0, fmt.Sprintf("facts left out, since mitstack keeps %d names and %d bytes of values of one sender: %d, from %s on",
@@ -134,31 +145,43 @@ func (f *factLedger) leave(facts []contract.Fact) {
 
 // accepted records the facts of a request mitstack took, and returns the log lines that asks for.
 func (f *factLedger) accepted(req request, got taking, quietUntil time.Time, most int) []string {
-	refused := map[factName]bool{}
-	for _, r := range got.refusedFacts {
-		if r.Index < 0 || r.Index >= len(req.facts) {
-			continue
-		}
-		fact := req.facts[r.Index]
+	refused := f.refusedOf(req, got)
+	for _, fact := range req.facts {
 		name := factName(fact.Name)
-		refused[name] = true
-		if held, listed := f.current[name]; listed && bytes.Equal(held.value, fact.Value) && !bytes.Equal(fact.Value, null) {
+		if held, listed := f.current[name]; refused[name] && listed && bytes.Equal(held.value, fact.Value) && !bytes.Equal(fact.Value, null) {
 			held.refused = true
 			f.current[name], f.pending[name] = held, true
 		}
 	}
 	lines := f.refused.lines(factNames(req.facts), got.refusedFacts, most)
-	lines = append(lines, f.vouched.taken(req, refused, got.factsHoldAtRefused)...)
+	if got.factsDropped > 0 && f.dropped == 0 {
+		lines = append(lines, fmt.Sprintf("mitstack dropped facts of this sender to hold its limits: %d", got.factsDropped))
+	}
+	f.dropped = got.factsDropped
+	f.vouched.taken(req, refused, got.factsHoldAtRefused)
 	f.vouched.check(f.current, quietUntil)
 	return lines
 }
 
-// moment is one point in time as the request states it and as the clock that is never set gives it.
-type moment struct{ sentAt, now time.Time }
+func (f *factLedger) refusedOf(req request, got taking) map[factName]bool {
+	refused := map[factName]bool{}
+	for _, r := range got.refusedFacts {
+		if r.Index >= 0 && r.Index < len(req.facts) {
+			refused[factName(req.facts[r.Index].Name)] = true
+		}
+	}
+	return refused
+}
 
-// stamp is read, a time on the clock that is never set, as the request states it.
-func (m moment) stamp(read time.Time) time.Time {
-	return m.sentAt.Add(read.Sub(m.now)).Truncate(precision)
+// moment is one point in time as the request states it and as the sender's two clocks give it.
+type moment struct {
+	sentAt time.Time
+	now    reading
+}
+
+// stamp is read as the request states it, by its greater age of the two: the wall clock can be set, and the other one stands still while the host sleeps.
+func (m moment) stamp(read reading) time.Time {
+	return m.sentAt.Add(-max(m.now.mono.Sub(read.mono), m.now.wall.Sub(read.wall))).Truncate(precision)
 }
 
 // fittingFacts returns the pending facts that fit into room bytes, by name, with the JSON member that states them.

@@ -63,10 +63,12 @@ type heldState struct {
 
 // senderStates is what a subscription's sender has said, and for whom it may speak.
 type senderStates struct {
-	bound    map[string]bool
-	held     map[stateKey]heldState
-	facts    map[string]heldFact
-	vouched  vouched
+	bound   map[string]bool
+	held    map[stateKey]heldState
+	facts   map[string]heldFact
+	vouched vouched
+	// list is the newest complete list, with no request while one that was sent before it arrived last.
+	list     arrival
 	requests []ReceivedStateRequest
 	taken    int64
 }
@@ -124,9 +126,9 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 	sub.states.keep(ReceivedStateRequest{ReceivedAt: now, Body: body, Refused: refusals})
 	close(p.arrived)
 	p.arrived = make(chan struct{})
-	refusedFacts := sub.states.storeFacts(req.facts, req.sentAt, now)
-	answer(w, http.StatusOK, stateAnswer{Stored: stored, Unchanged: len(req.messages) - stored - len(refusals), Refused: refusals,
-		RefusedFacts: refusedFacts, FactsHoldAtRefused: sub.states.vouch(req, now), KeySetRefused: change.refusal})
+	refusedFacts, dropped := sub.states.storeFacts(req.facts, req.sentAt, now)
+	answer(w, http.StatusOK, stateAnswer{Stored: stored, Unchanged: len(req.messages) - stored - len(refusals), Refused: refusals, RefusedFacts: refusedFacts,
+		FactsDropped: dropped, FactsHoldAtRefused: sub.states.vouch(req, len(refusedFacts) > 0, now), KeySetRefused: change.refusal})
 }
 
 type stateAnswer struct {
@@ -134,6 +136,7 @@ type stateAnswer struct {
 	Unchanged          int            `json:"unchanged"`
 	Refused            []StateRefusal `json:"refused"`
 	RefusedFacts       []FactRefusal  `json:"refusedFacts,omitempty"`
+	FactsDropped       int            `json:"factsDropped,omitempty"`
 	FactsHoldAtRefused string         `json:"factsHoldAtRefused,omitempty"`
 	KeySetRefused      string         `json:"keySetRefused,omitempty"`
 }
