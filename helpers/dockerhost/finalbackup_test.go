@@ -12,6 +12,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
+	"github.com/mitstack-eu/block-kit/helpers/dockerhost/dockerhosttest"
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
@@ -45,20 +46,29 @@ func TestFinalBackup_AnswersEachStateTheHostReports(t *testing.T) {
 		{name: "a host that takes no backups fails naming why", report: `{"host":{` + heldVolume + `,"backups":{"error":"the host holds no backup public key"}}}`, says: "the host holds no backup public key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			asked := ""
-			f := finalBackup(tc.held, &asked)
+			report := received(1, tc.report)
+			facts := hostFacts(dockerhosttest.FactsOf(t, report))
+			facts.Desired = tc.d
+			for form, judge := range map[string]func(dockerhost.FinalBackup) (bool, error){
+				"Done": func(f dockerhost.FinalBackup) (bool, error) {
+					return f.Done(context.Background(), &hostReports{reports: []observe.NodeReport{report}}, tc.d, hostSub)
+				},
+				"DoneByFacts": func(f dockerhost.FinalBackup) (bool, error) { return f.DoneByFacts(context.Background(), facts) },
+			} {
+				asked := ""
 
-			done, err := f.Done(context.Background(), &hostReports{reports: []observe.NodeReport{received(1, tc.report)}}, tc.d, hostSub)
+				done, err := judge(finalBackup(tc.held, &asked))
 
-			var wait *handler.Waiting
-			if done != tc.done || errors.As(err, &wait) != tc.waits || (err != nil) != (tc.says != "") {
-				t.Errorf("Done over %s = %v, %v; want done %v, waits %v, says %q", tc.report, done, err, tc.done, tc.waits, tc.says)
-			}
-			if err != nil && !strings.Contains(err.Error(), tc.says) {
-				t.Errorf("Done over %s = %v; want it naming %q", tc.report, err, tc.says)
-			}
-			if asked != tc.asks {
-				t.Errorf("Done over %s asked for %q; want %q", tc.report, asked, tc.asks)
+				var wait *handler.Waiting
+				if done != tc.done || errors.As(err, &wait) != tc.waits || (err != nil) != (tc.says != "") {
+					t.Errorf("%s over %s = %v, %v; want done %v, waits %v, says %q", form, tc.report, done, err, tc.done, tc.waits, tc.says)
+				}
+				if err != nil && !strings.Contains(err.Error(), tc.says) {
+					t.Errorf("%s over %s = %v; want it naming %q", form, tc.report, err, tc.says)
+				}
+				if asked != tc.asks {
+					t.Errorf("%s over %s asked for %q; want %q", form, tc.report, asked, tc.asks)
+				}
 			}
 		})
 	}

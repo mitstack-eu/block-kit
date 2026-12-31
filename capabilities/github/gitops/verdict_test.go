@@ -132,6 +132,11 @@ func runVerdicts(t *testing.T, cases []verdictCase) {
 			if out.Detail == "" || strings.Contains(out.Detail, `phase ""`) || strings.Contains(out.Detail, `health ""`) {
 				t.Errorf("Detail = %q, want it to say why without an empty phase or health", out.Detail)
 			}
+			byFacts := h.deployment()
+			byFacts.NodeReports, byFacts.Facts = nil, h.reports
+			if got, err := gitops.Check(t.Context(), byFacts, h.own); err != nil || got.Verdict != out.Verdict || got.Judged != out.Judged {
+				t.Errorf("Check of a cluster that states facts = %+v, %v; want the node report's %+v", got, err, out)
+			}
 		})
 	}
 }

@@ -50,6 +50,8 @@ type step struct {
 	ClockOff *float64
 	Restart  bool
 	States   []contract.StateMessage
+	Facts    []contract.Fact
+	KeySet   json.RawMessage
 }
 
 func readScenario(t *testing.T, path string) (scenario, string) {
@@ -118,10 +120,11 @@ func playGo(t *testing.T, s scenario) string {
 		}
 		start := func() (*statesender.Sender, context.CancelFunc) {
 			sender, err := statesender.New(statesender.Config{Origin: "https://mitstack.test", TimeFile: timeFile,
-				Token:  func() (string, error) { return reportToken, nil },
-				Prove:  func(context.Context, []byte) (string, error) { return "a-proof", nil },
-				Client: &http.Client{Transport: s.answer(seen)},
-				Logf:   func(format string, args ...any) { seen.add("LOG", fmt.Sprintf(format, args...)) }})
+				Token:       func() (string, error) { return reportToken, nil },
+				Prove:       func(context.Context, []byte) (string, error) { return "a-proof", nil },
+				ProveKeySet: func(context.Context, []byte) (string, error) { return "a-key-set-proof", nil },
+				Client:      &http.Client{Transport: s.answer(seen)},
+				Logf:        func(format string, args ...any) { seen.add("LOG", fmt.Sprintf(format, args...)) }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,6 +146,12 @@ func playGo(t *testing.T, s scenario) string {
 				stop()
 				synctest.Wait()
 				sender, stop = start()
+			}
+			if step.KeySet != nil {
+				sender.ReportKeySet(step.KeySet)
+			}
+			if step.Facts != nil {
+				sender.ReportFacts(step.Facts)
 			}
 			if step.States != nil {
 				sender.Report(step.States)

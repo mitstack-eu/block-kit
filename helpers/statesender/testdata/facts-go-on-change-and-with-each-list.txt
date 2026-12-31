@@ -1,0 +1,12 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 420, "limits": {"listSeconds": 400},
+ "steps": [
+  {"at": 0, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}],
+   "facts": [{"name": "capacity", "value": {"memory": 7516192768, "cpu": 3.50, "note": "\u00e9 <b>\u2028\ud800", "big": 12345678901234567890123, "none": null}, "at": "2027-01-10T08:59:50Z"},
+    {"name": "agent", "value": {"release": "1.2.0"}}]},
+  {"at": 10, "facts": [{"name": "capacity", "value": {"cpu": 3.50, "note": "\u00e9 <b>\u2028\ud800", "big": 12345678901234567890123, "memory": 7516192768, "none": null}}, {"name": "agent", "value": {"release": "1.3.0"}}]},
+  {"at": 20, "facts": [{"name": "capacity", "value": {"cpu": 3.50, "note": "\u00e9 <b>\u2028\ud800", "big": 12345678901234567890123, "memory": 7516192768, "none": null}}, {"name": "agent", "value": {"release": "1.3.0"}}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}],"facts":[{"name":"agent","value":{"release":"1.2.0"},"at":"2027-01-10T09:00:00.000001Z"},{"name":"capacity","value":{"big":12345678901234567890123,"cpu":3.50,"memory":7516192768,"none":null,"note":"é <b>\u2028�"},"at":"2027-01-10T08:59:50.000001Z"}]}
++10s POST {"sentAt":"2027-01-10T09:00:10Z","nextBy":"2027-01-10T09:12:10Z","complete":false,"messages":[],"facts":[{"name":"agent","value":{"release":"1.3.0"},"at":"2027-01-10T09:00:10Z"}]}
++310s POST {"sentAt":"2027-01-10T09:05:10Z","nextBy":"2027-01-10T09:17:10Z","complete":false,"messages":[]}
++400s POST {"sentAt":"2027-01-10T09:06:40Z","nextBy":"2027-01-10T09:18:40Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}],"facts":[{"name":"agent","value":{"release":"1.3.0"},"at":"2027-01-10T09:00:20Z"},{"name":"capacity","value":{"big":12345678901234567890123,"cpu":3.50,"memory":7516192768,"none":null,"note":"é <b>\u2028�"},"at":"2027-01-10T09:00:20Z"}]}
