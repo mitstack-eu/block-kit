@@ -416,6 +416,19 @@ func TestGitHubTagged_ReportsATaggedRepositoryAsTheTypeTheBlockNames(t *testing.
 	}
 }
 
+func TestGitHubTagged_ReportsATrailerCommitsFilesAsTheTypeTheBlockNames(t *testing.T) {
+	lister := ghLister(ghWorld())
+	lister.WorkflowFileType = "github.deploy-workflow-file"
+
+	got := listTagged(t, lister, ghDesired(), ghSub)
+
+	for _, id := range []string{"acme/app-ci/.github/workflows/build.yml", "acme/app-ci/.github/workflows/dispatch.yml", "acme/app/Dockerfile"} {
+		if countTagged(got, observe.Tagged{Type: "github.deploy-workflow-file", ID: id}) != 1 || countTagged(got, observe.Tagged{Type: "github.workflow-file", ID: id}) != 0 {
+			t.Errorf("with WorkflowFileType github.deploy-workflow-file, ListTagged = %+v; want %s reported once, as that type alone", got, id)
+		}
+	}
+}
+
 func TestGitHubTagged_CountsNoBoundWebhookWithoutAProcessorURL(t *testing.T) {
 	api := ghWorld()
 	api.hooks["acme/app"] = append(api.hooks["acme/app"], observe.GitHubWebhook{ID: "23", URL: ""})

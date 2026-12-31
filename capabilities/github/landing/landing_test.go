@@ -86,6 +86,18 @@ func TestBlobHash_IsGitsBlobHash(t *testing.T) {
 	}
 }
 
+func TestLandsFiles_NamesEachTypeThatKeepsALandingRecord(t *testing.T) {
+	for typ, want := range map[string]bool{
+		"github.commit": true, "github.scaffold-commit": true, "github.scaffold-contribution": true,
+		"github.workflow-file": true, "github.deploy-workflow-file": true,
+		"github.repository": false, "": false,
+	} {
+		if got := landing.LandsFiles(typ); got != want {
+			t.Errorf("LandsFiles(%q) = %v, want %v", typ, got, want)
+		}
+	}
+}
+
 func TestLand_RecordsEachFileItCreatedInTheIdentityShapeADR0107Gives(t *testing.T) {
 	f, rec := landed(t)
 
