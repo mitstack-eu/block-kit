@@ -375,7 +375,36 @@ func (r *declaredRun) nextRead(name string) *time.Time {
 	return &at
 }
 
-// validateObserved never polls, answers redrive when any resource observed Unknown reports its work finished, and stops the probe at an Observe error, which a wait answers unknown and anything else classifies; a wait from the convergence read answers every resource unknown.
+// unsettled is the answer a validate gives because of one resource it could not read.
+type unsettled struct {
+	status int
+	resp   contract.Response
+}
+
+// or keeps u when it holds an answer, since a read the ended request cut off says nothing worse of the block.
+func (u *unsettled) or(status int, resp contract.Response) *unsettled {
+	if u != nil {
+		return u
+	}
+	return &unsettled{status: status, resp: resp}
+}
+
+// orWorse keeps the first of two waits or of two failures, and a failure over any wait.
+func (u *unsettled) orWorse(status int, resp contract.Response) *unsettled {
+	if u != nil && succeeded(u.status) && !succeeded(status) {
+		return &unsettled{status: status, resp: resp}
+	}
+	return u.or(status, resp)
+}
+
+// leaveUnread answers each of resources unknown, since the request ended before any of them was read.
+func (r *declaredRun) leaveUnread(resources []namedResource) {
+	for _, nr := range resources {
+		r.outcomes[nr.name] = contract.ResourceOutcome{Observe: r.unread(nr.name, r.notReached(nr.name))}
+	}
+}
+
+// validateObserved never polls, answers for every resource, and answers redrive when any resource observed Unknown reports its work finished; one resource it could not read leaves the others their answers and decides the whole, a failure before a wait, and a wait from the convergence read answers every resource unknown.
 func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Response) {
 	ctx = reqcache.Snapshot(ctx)
 	if c, ok := r.h.resource.(Converger); ok {
@@ -394,15 +423,29 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	present, absent, finished := 0, 0, false
 	r.healthCheck = true
 	states := make([]string, 0, len(r.resources))
-	for _, nr := range r.resources {
+	var worst *unsettled
+	for i, nr := range r.resources {
 		r.reached = nr.name
 		if ctx.Err() != nil {
-			return http.StatusOK, contract.Response{Pending: true, StatusDetail: r.notReached(nr.name), Resources: r.outcomes, SecretOutputs: secretOutputs, ResourceSecretOutputs: r.resourceSecretOutputs}
+			r.leaveUnread(r.resources[i:])
+			worst = worst.or(http.StatusOK, contract.Response{Pending: true, StatusDetail: r.notReached(nr.name), Resources: r.outcomes})
+			break
 		}
 		var entry contract.ResourceOutcome
 		obs, err := r.observeOnce(ctx, nr, &entry)
 		if err != nil {
-			return r.fail(nr.name, &entry, &entry.Observe, secretOutputs, err)
+			ended := ctx.Err() != nil
+			status, resp := r.fail(nr.name, &entry, &entry.Observe, nil, err)
+			if ended {
+				r.leaveUnread(r.resources[i+1:])
+				worst = worst.or(status, resp)
+				break
+			}
+			if !succeeded(status) {
+				markFailedInTime(ctx)
+			}
+			worst = worst.orWorse(status, resp)
+			continue
 		}
 		if obs.State == contract.Present {
 			entry.NextReadAt = r.nextRead(nr.name)
@@ -423,6 +466,13 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 			finished = finished || obs.Redrive
 		}
 		states = append(states, fmt.Sprintf("%q %s", nr.name, obs.State))
+	}
+
+	if worst != nil {
+		if worst.resp.Pending {
+			worst.resp.SecretOutputs, worst.resp.ResourceSecretOutputs = secretOutputs, r.resourceSecretOutputs
+		}
+		return worst.status, worst.resp
 	}
 
 	var resp contract.Response
@@ -565,6 +615,10 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	if u := obs.Unhealthy; u != nil {
 		unhealthy = &contract.Unhealthy{Cause: r.answeredCause(ref.Type, u.Cause), Detail: safe.Scrub(u.Detail, r.secrets...)}
 	}
+	var degraded *contract.Degraded
+	if g := obs.Degraded; g != nil {
+		degraded = &contract.Degraded{Cause: r.answeredCause(ref.Type, g.Cause), Detail: safe.Scrub(g.Detail, r.secrets...)}
+	}
 	var removing *contract.Removing
 	if m := obs.Removing; m != nil {
 		removing = &contract.Removing{WaitsOn: safe.Scrub(m.WaitsOn, r.secrets...)}
@@ -600,6 +654,7 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 		Identity:        identity,
 		Type:            ref.Type,
 		Unhealthy:       unhealthy,
+		Degraded:        degraded,
 		Removing:        removing,
 		WaitingOnPerson: waiting,
 		CatchingUp:      catchingUp,

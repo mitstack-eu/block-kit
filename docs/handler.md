@@ -555,6 +555,22 @@ context is done, the call stops before that resource, names it in
 `statusDetail`, and answers `pending:true`, or `absent:false` on an
 unsubscribe.
 
+### A validate that cannot read one resource
+
+A validate of the whole block answers for each of its resources, also when it
+cannot read one of them:
+
+| What happens to one resource | Its own entry in `resources` | The answer as a whole |
+|---|---|---|
+| Its observer returns an error | The error | The status and error of the first failure, once every other resource is read |
+| Its observer returns a wait, such as `handler.Wait` | State unknown, with the wait's detail | `pending:true` with the first wait's detail, unless another resource failed |
+| The time runs out before the handler reaches it | State unknown, with a detail that it was not reached | `pending:true`, unless a resource failed or waited before the time ran out |
+
+So one failed read hides no other answer, and a resource nobody read is
+answered neither present nor absent. The handler reads the resources one after
+the other, so an observer that hangs uses up the time of those behind it. Give
+the client that calls your provider a timeout.
+
 ### The line of a validate whose request ended
 
 A request ends when the platform stops waiting for the answer. The platform's
@@ -1021,11 +1037,11 @@ hand-over is for a value your provider makes while the operation runs.
 
 ## What the answer carries
 
-An answer's `resources` map holds, for each resource the call reached, the
-outcome of each of its calls, `ensure`, `observe` or `delete`, with the state,
-outputs, identity and type observed. Each entry's `error` and `statusDetail`
-are scrubbed of the request's secrets. A validate request and its answer look
-like this:
+An answer's `resources` map holds, for each resource the call reached, and on
+a validate for each one it did not reach too, the outcome of each of its
+calls, `ensure`, `observe` or `delete`, with the state, outputs, identity and
+type observed. Each entry's `error` and `statusDetail` are scrubbed of the
+request's secrets. A validate request and its answer look like this:
 
 ```json
 {"operation": "validate", "settlesAt": "2026-10-07T12:00:00Z",

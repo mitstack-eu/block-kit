@@ -23,6 +23,7 @@ behind the block's back. It returns a `contract.Observation`:
 | `Identity` | The values the observer read the resource by. Nil keeps the identity it was handed, and one holding a request secret is refused |
 | `Redrive` | Read only beside `Unknown`, as [Serving lifecycle calls](handler.md#work-that-outlasts-one-call) explains |
 | `Unhealthy` | Read only beside `Present`: the failure a resource that stands still meets, as [the next section](#a-resource-that-stands-but-fails) explains |
+| `Degraded` | Read only beside `Present`: what needs attention about a resource that works, as [A resource that works but needs attention](#a-resource-that-works-but-needs-attention) explains |
 | `Removing` | Read only beside `Present`: what a removal under way waits on, as [A resource being removed](#a-resource-being-removed) explains |
 | `WaitingOnPerson` | Read only beside `Unknown`: what a person must do before the resource can move on, as [A resource waiting on a person](#a-resource-waiting-on-a-person) explains |
 | `CatchingUp` | Read only beside `Unknown`: when a change the resource is moving to was made, and when it should be done, as [A resource catching up with a change](#a-resource-catching-up-with-a-change) explains |
@@ -80,14 +81,46 @@ return contract.Observation{State: contract.Present, Outputs: outputs,
 	}}, nil
 ```
 
-The engine still reads the resource present, so an unhealthy answer drives
-no lifecycle step, and the platform shows the failure by the type's entry.
+The engine still reads the resource present, and the platform shows the
+failure by the type's entry. When a health check finds the resource
+unhealthy, the platform can send the block's subscribe again, so your
+`Ensure` gets the chance to repair it.
 The handler scrubs request secrets from `Detail`. It leaves `Cause` whole when
 the type snapshot you pass as `Config.Types` lists it under the type's
 failures, so an app secret such as `container` cannot rewrite the cause
 `container-not-running`. It scrubs any other cause, and every cause of a block
 that passes no snapshot. `kittest.AssertBlock` fails a cause the type does not
 list.
+
+## A resource that works but needs attention
+
+A resource can do its work while something about it needs a person. Its
+observer then answers `Present` and sets `Degraded` to a `contract.Degraded`,
+with the cause and one sentence on what the observer saw:
+
+```go
+return contract.Observation{State: contract.Present, Outputs: outputs,
+	Degraded: &contract.Degraded{
+		Cause:  "the newest change to the files did not merge",
+		Detail: "pull request 4 has waited on a failed check for two days",
+	}}, nil
+```
+
+`Unhealthy` and `Degraded` give the resource its colour on mitstack:
+
+| Colour | Field | Meaning | Example |
+|---|---|---|---|
+| Red | `Unhealthy` | The resource cannot be used | An app's container has stopped, so its address answers nothing |
+| Orange | `Degraded` | The resource works, and something needs attention | The files of a repository are in place, but the newest change to them did not merge |
+
+The platform starts no repair for an orange resource. So when your block's
+next subscribe would fix the cause, set `Unhealthy`, even if the resource
+still works. Keep `Degraded` for a cause that a subscribe cannot fix. When an
+observation sets both, the handler passes both on and the platform shows red.
+
+The handler scrubs both values as it does those of `Unhealthy`.
+`kittest.AssertBlock` fails a `Degraded` beside any state but present, and one
+whose `Cause` or `Detail` is blank.
 
 ## A resource being removed
 

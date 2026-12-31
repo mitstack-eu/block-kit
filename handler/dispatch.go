@@ -128,13 +128,14 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 	if !answersStillWorking(req.Operation) || budget <= 0 {
 		return h.dispatchVerb(ctx, req, secrets)
 	}
-	verbCtx, cancel := context.WithTimeout(ctx, budget)
+	var failed bool
+	verbCtx, cancel := context.WithTimeout(context.WithValue(ctx, failedInTimeKey{}, &failed), budget)
 	defer cancel()
 
 	status, resp := h.dispatchVerb(verbCtx, req, secrets)
 
 	ranOut := errors.Is(verbCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-	if !ranOut || succeeded(status) && answerSettled(req.Operation, resp) {
+	if !ranOut || failed || succeeded(status) && answerSettled(req.Operation, resp) {
 		return status, resp
 	}
 	if !succeeded(status) {
@@ -144,6 +145,15 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 			req.Operation, status, safe.LogSafe(resp.Error, secrets...))
 	}
 	return http.StatusOK, stillWorking(req.Operation, status, resp)
+}
+
+type failedInTimeKey struct{}
+
+// markFailedInTime records that a read failed before the verb's time ran out, so dispatchVerbWithinLimit answers that failure and not still working when a later read uses up the time.
+func markFailedInTime(ctx context.Context) {
+	if failed, ok := ctx.Value(failedInTimeKey{}).(*bool); ok {
+		*failed = true
+	}
 }
 
 func succeeded(status int) bool { return status >= 200 && status < 300 }
