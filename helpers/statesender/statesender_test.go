@@ -212,27 +212,6 @@ func TestSender_TenMessagesWithOneRefusedCountAsNineAndLogTheOneWithItsReason(t 
 	})
 }
 
-func TestSender_ManyRefusedMessagesFillNoLog(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var got []exchange
-		var log []string
-		m := enrolled(t, origin)
-		sender := m.sender(t, m.taking(t, &got), &log)
-		states := resources(50)
-		for i := range states {
-			states[i].Subscription = "sub_stranger"
-		}
-
-		go sender.Run(t.Context())
-		sender.Report(states)
-		pass(3 * time.Hour)
-
-		if len(log) != 21 || log[20] != "state-sender: 30 more lines like these are left out" {
-			t.Errorf("fifty refused messages, sent four times, logged %d lines ending in %q; want 20 of them once and how many are left out", len(log), log[len(log)-1])
-		}
-	})
-}
-
 func TestSender_SendsThreeHundredResourcesAtStartInOneCompleteRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var got []exchange
@@ -395,6 +374,8 @@ func TestSender_LogsAFailedSendInOneLineWithoutATokenAProofOrABody(t *testing.T)
 		}, want: "mitstack gave no answer (context deadline exceeded)", after: statesender.CallTimeout},
 		"a token that cannot be read": {cfg: statesender.Config{Token: func() (string, error) { return "", errors.New("no such file") }},
 			want: "the report token could not be read (no such file)"},
+		"a token of two lines": {cfg: statesender.Config{Token: func() (string, error) { return reportToken + "\nmore", nil }},
+			want: "the report token could not be read (it is no token)"},
 		"a signer that repeats the body": {cfg: statesender.Config{Prove: func(_ context.Context, body []byte) (string, error) {
 			return "", fmt.Errorf("cannot sign %s with %s", body, reportToken)
 		}}, want: "the request could not be signed (cannot sign [REDACTED] with [REDACTED])"},
@@ -430,6 +411,25 @@ func TestSender_LogsAFailedSendInOneLineWithoutATokenAProofOrABody(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestSender_SendsATokenWithoutTheNewlineItsFileEndsIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		transport := m.taking(t, &got)
+		m.token += "\n"
+		sender := m.sender(t, transport, &log)
+
+		go sender.Run(t.Context())
+		sender.Report(resources(1))
+		pass(time.Minute)
+
+		if len(got) != 1 || got[0].status != http.StatusOK || len(log) != 0 {
+			t.Errorf("a token that ends in a newline gave %+v and logged %q; want one request answered with 200", got, log)
+		}
+	})
 }
 
 func TestSender_KeepsSendingWhenItsTimeFileCannotBeWrittenAndSaysSoOnce(t *testing.T) {
@@ -468,7 +468,7 @@ func TestSender_SendsNoTextThatIsNotUTF8(t *testing.T) {
 		if len(got) != 1 || len(got[0].Messages) != 1 || got[0].Messages[0].Reason != "a\ufffdb" {
 			t.Errorf("texts that are not UTF-8 gave %+v; want web alone, its reason with a replacement character", got)
 		}
-		if len(log) != 1 || !strings.Contains(log[0], "an entry is left out") {
+		if len(log) != 1 || !strings.Contains(log[0], "the entry \"sub_app/db\ufffd\" is left out") {
 			t.Errorf("the sender logged %q; want one line for the resource left out", log)
 		}
 	})
@@ -603,13 +603,19 @@ func TestScript_SendsSignedStatesTheStandInTakesUntilItsInputEnds(t *testing.T) 
 	}
 }
 
+// untaken is how the script ends when its input does while it still has states to send.
+const untaken = "state-sender: the sender ends with states mitstack did not take"
+
 func TestScript_LogsARefusalInOneLineWithoutATokenAProofOrABodyAndFollowsNoRedirect(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status int
+		// length is what the answer says of its own size, when it says so.
+		length string
 		want   string
 	}{
-		"a refusal that repeats the request": {http.StatusForbidden, "mitstack answered 403 (denied Bearer [REDACTED] [REDACTED] [REDACTED])"},
-		"a redirect":                         {http.StatusFound, "mitstack answered 302 (denied Bearer [REDACTED] [REDACTED] [REDACTED])"},
+		"a refusal that repeats the request": {http.StatusForbidden, "", "mitstack answered 403 (denied Bearer [REDACTED] [REDACTED] [REDACTED])"},
+		"a redirect":                         {http.StatusFound, "", "mitstack answered 302 (denied Bearer [REDACTED] [REDACTED] [REDACTED])"},
+		"an answer cut off":                  {http.StatusOK, "100000", "mitstack gave no answer (the answer broke off)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := make(chan string, 10)
@@ -617,6 +623,9 @@ func TestScript_LogsARefusalInOneLineWithoutATokenAProofOrABodyAndFollowsNoRedir
 				calls <- r.Method + " " + r.URL.Path
 				said := map[string]string{"error": "denied\n" + echo(r)}
 				w.Header().Set("Location", "/elsewhere")
+				if tc.length != "" {
+					w.Header().Set("Content-Length", tc.length)
+				}
 				w.WriteHeader(tc.status)
 				_ = json.NewEncoder(w).Encode(said)
 			}))
@@ -627,10 +636,13 @@ func TestScript_LogsARefusalInOneLineWithoutATokenAProofOrABodyAndFollowsNoRedir
 			run.say(t, `[]`)
 			run.stderr.Scan()
 			line := run.stderr.Text()
-			rest, err := run.end(t)
+			rest, _ := run.end(t)
 
-			if !strings.HasPrefix(line, "state-sender: "+tc.want+", so all states go again in ") || len(rest) != 0 || err != nil {
-				t.Errorf("the script logged %q and %q and ended with %v; want one line that says %q", line, rest, err, tc.want)
+			if !strings.HasPrefix(line, "state-sender: "+tc.want+", so all states go again in ") || !slices.Equal(rest, []string{untaken}) {
+				t.Errorf("the script logged %q and then %q; want one line that says %q before its last", line, rest, tc.want)
+			}
+			if got := run.cmd.ProcessState.ExitCode(); got != 1 {
+				t.Errorf("the script ended with %d; want 1", got)
 			}
 			if len(calls) != 1 {
 				t.Errorf("the script made %d calls; want 1", len(calls))
@@ -643,11 +655,11 @@ func TestScript_SaysWhichOfItsFilesItCannotUseWithoutRepeatingWhatItHolds(t *tes
 	for name, tc := range map[string]struct {
 		files map[string]string
 		want  string
-		code  int
+		rest  []string
 	}{
-		"a time file without a time": {map[string]string{"token": reportToken, "newest-time": "file-sentinel"}, "the time file cannot be used, so the sender stops: ", 1},
-		"a token of two lines":       {map[string]string{"token": "file-sentinel\nmore"}, "the report token could not be read (its file holds no token), so all states go again in ", 0},
-		"no token file":              {nil, "the report token could not be read (No such file or directory), so all states go again in ", 0},
+		"a time file without a time": {map[string]string{"token": reportToken, "newest-time": "file-sentinel"}, "the time file cannot be used, so the sender stops: ", nil},
+		"a token of two lines":       {map[string]string{"token": "file-sentinel\nmore"}, "the report token could not be read (its file holds no token), so all states go again in ", []string{untaken}},
+		"no token file":              {nil, "the report token could not be read (No such file or directory), so all states go again in ", []string{untaken}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.NotFoundHandler())
@@ -659,11 +671,11 @@ func TestScript_SaysWhichOfItsFilesItCannotUseWithoutRepeatingWhatItHolds(t *tes
 			_, _ = io.WriteString(run.stdin, "[]\n")
 			log, _ := run.end(t)
 
-			if len(log) != 1 || !strings.HasPrefix(log[0], "state-sender: "+tc.want) || strings.Contains(log[0], "file-sentinel") {
-				t.Errorf("the script logged %q; want one line that says %q", log, tc.want)
+			if len(log) == 0 || !strings.HasPrefix(log[0], "state-sender: "+tc.want) || strings.Contains(log[0], "file-sentinel") || !slices.Equal(log[1:], tc.rest) {
+				t.Errorf("the script logged %q; want a line that says %q, then %q", log, tc.want, tc.rest)
 			}
-			if got := run.cmd.ProcessState.ExitCode(); got != tc.code {
-				t.Errorf("the script ended with %d; want %d", got, tc.code)
+			if got := run.cmd.ProcessState.ExitCode(); got != 1 {
+				t.Errorf("the script ended with %d; want 1", got)
 			}
 		})
 	}

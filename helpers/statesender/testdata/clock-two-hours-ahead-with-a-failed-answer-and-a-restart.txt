@@ -10,6 +10,7 @@
 +0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}]}
 +60s POST {"sentAt":"2027-01-10T11:01:00.000001Z","nextBy":"2027-01-10T11:13:00.000001Z","complete":false,"messages":[{"subscription":"sub_a","resource":"web","state":"down","reason":"It does not run","at":"2027-01-10T11:01:00Z"}]}
 +60s LOG state-sender: mitstack answered 503 (states not stored), so all states go again in 27 seconds
++70s LOG state-sender: the sender ends with states mitstack did not take
 +70s POST {"sentAt":"2027-01-10T11:01:00.000003Z","nextBy":"2027-01-10T11:13:00.000003Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"down","reason":"It does not run","at":"2027-01-10T11:01:00.000002Z"}]}
 +70s LOG state-sender: mitstack answered 400 (sentAt lies ahead of mitstack's clock), so all states go again in 27 seconds
 +97s POST {"sentAt":"2027-01-10T09:01:37Z","nextBy":"2027-01-10T09:13:37Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"down","reason":"It does not run","at":"2027-01-10T09:01:37Z"}]}

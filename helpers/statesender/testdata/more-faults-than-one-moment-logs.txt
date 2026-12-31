@@ -1,0 +1,15 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "limits": {"maxLogLines": 1}, "end": 320,
+ "answers": [{"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "a", "reason": "not bound"}, {"index": 1, "subscription": "sub_b", "resource": "b", "reason": "not bound"}]}},
+  {"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "a", "reason": "not bound"}, {"index": 1, "subscription": "sub_b", "resource": "b", "reason": "not bound"}]}}],
+ "steps": [
+  {"at": 0, "states": [{"subscription": "", "resource": "j", "state": "ok"}, {"subscription": "", "resource": "k", "state": "ok"}, {"subscription": "sub_b", "resource": "a", "state": "ok"}, {"subscription": "sub_b", "resource": "b", "state": "ok"}]},
+  {"at": 10, "states": [{"subscription": "", "resource": "j", "state": "ok"}, {"subscription": "", "resource": "k", "state": "ok"}, {"subscription": "sub_b", "resource": "a", "state": "ok"}, {"subscription": "sub_b", "resource": "b", "state": "ok"}]}]}
+---
++0s LOG state-sender: the entry "/j" is left out, since its subscription or its resource is no name of 1 to 200 characters
++0s LOG state-sender: more lines like these follow later: 1
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":false,"messages":[{"subscription":"sub_b","resource":"a","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_b","resource":"b","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++0s LOG state-sender: mitstack refused sub_b/a (not bound)
++0s LOG state-sender: more lines like these follow later: 1
++10s LOG state-sender: the entry "/k" is left out, since its subscription or its resource is no name of 1 to 200 characters
++300s POST {"sentAt":"2027-01-10T09:05:00Z","nextBy":"2027-01-10T09:17:00Z","complete":false,"messages":[{"subscription":"sub_b","resource":"a","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_b","resource":"b","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++300s LOG state-sender: mitstack refused sub_b/b (not bound)

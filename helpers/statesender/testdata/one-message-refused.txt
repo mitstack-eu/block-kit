@@ -1,8 +1,9 @@
-{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 60,
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 950,
  "answers": [{"body": {"stored": 1, "unchanged": 0, "refused": [{"index": 1, "subscription": "sub_b", "resource": "api", "reason": "the subscription is neither the sender's own nor bound to it"}]}},
   {"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "api", "reason": "the subscription is neither the sender's own nor bound to it"}]}},
   {"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "api", "reason": "the subscription is removed or being removed"}]}},
   {},
+  {"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "api", "reason": "the subscription is removed or being removed"}]}},
   {"body": {"stored": 0, "unchanged": 0, "refused": [{"index": 0, "subscription": "sub_b", "resource": "api", "reason": "the subscription is removed or being removed"}]}}],
  "steps": [
   {"at": 0, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}, {"subscription": "sub_b", "resource": "api", "state": "ok"}]},
@@ -19,3 +20,6 @@
 +30s POST {"sentAt":"2027-01-10T09:00:30.000001Z","nextBy":"2027-01-10T09:12:30.000001Z","complete":false,"messages":[{"subscription":"sub_b","resource":"api","state":"down","reason":"It does not run","at":"2027-01-10T09:00:30Z"}]}
 +40s POST {"sentAt":"2027-01-10T09:00:40.000001Z","nextBy":"2027-01-10T09:12:40.000001Z","complete":false,"messages":[{"subscription":"sub_b","resource":"api","state":"ok","at":"2027-01-10T09:00:40Z"}]}
 +40s LOG state-sender: mitstack refused sub_b/api (the subscription is removed or being removed)
++340s POST {"sentAt":"2027-01-10T09:05:40Z","nextBy":"2027-01-10T09:17:40Z","complete":false,"messages":[{"subscription":"sub_b","resource":"api","state":"ok","at":"2027-01-10T09:00:40Z"}]}
++640s POST {"sentAt":"2027-01-10T09:10:40Z","nextBy":"2027-01-10T09:22:40Z","complete":false,"messages":[{"subscription":"sub_b","resource":"api","state":"ok","at":"2027-01-10T09:00:40Z"}]}
++940s POST {"sentAt":"2027-01-10T09:15:40Z","nextBy":"2027-01-10T09:27:40Z","complete":false,"messages":[]}

@@ -154,9 +154,9 @@ func TestStateMessages_AsksForThirtySecondsWhileNoKeySetIsReported(t *testing.T)
 	}
 }
 
-func TestNextStateRequest_HoldsUntilTheNextTakenRequestAndGivesItsExactBody(t *testing.T) {
+func TestNextStateRequest_HoldsUntilTheNextTakenRequestAndGivesItsExactBodyAndRefusals(t *testing.T) {
 	s := newSender(t)
-	refused, first, second := `{}`, stateRequest(at(time.Minute)), stateRequest(at(0))
+	refused, first, second := `{}`, stateRequest(at(time.Minute)), stateRequest(at(0), stateMessage("sub_stranger", "ok", "", at(0)))
 	s.say(t, refused)
 	s.say(t, first)
 	held := make(chan *httptest.ResponseRecorder)
@@ -174,6 +174,9 @@ func TestNextStateRequest_HoldsUntilTheNextTakenRequestAndGivesItsExactBody(t *t
 	var got platformstandin.ReceivedStateRequest
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Sequence != 2 || string(got.Body) != second {
 		t.Errorf("waiting past request 1 answered %d %s; want request 2 with the body %s", rec.Code, rec.Body, second)
+	}
+	if len(got.Refused) != 1 || got.Refused[0].Subscription != "sub_stranger" {
+		t.Errorf("a request with a stranger's message was kept with the refusals %+v; want that one", got.Refused)
 	}
 }
 

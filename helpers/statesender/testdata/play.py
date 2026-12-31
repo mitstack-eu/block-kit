@@ -71,11 +71,9 @@ def main(script, scenario_file, time_file):
     while True:
         sender = SCRIPT.Sender(call=played.call, time_file=time_file, wall=played.wall, mono=played.mono,
                                random=lambda: scenario["random"])
-        try:
-            sender.run(played.inbox)
-        except EOFError:
-            if not played.restarts():
-                return
+        sender.run(played.inbox)
+        if not played.restarts():
+            return
 
 
 if __name__ == "__main__":
