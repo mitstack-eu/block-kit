@@ -15,12 +15,14 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
-// Deployment is one block's deploy into an Argo CD Application with the sources its verdict reads, each required but Desired, whose zero VerbAt lets every report count.
+// Deployment is one block's deploy into an Argo CD Application with the sources its verdict reads, each required but Facts and Desired, whose zero VerbAt lets every report count.
 type Deployment struct {
 	Repository    Repository
 	Notifications Notifications
 	NodeReports   observe.NodeReportsAPI
-	Desired       contract.Desired
+	// Facts, when set, is read in place of NodeReports, which may then be nil and is asked only about a cluster that never stated the Application's fact.
+	Facts   observe.FactsAPI
+	Desired contract.Desired
 	// Application is the Argo CD Application that applies the block's files, as an identity's argocdApplication names it.
 	Application string
 	// Cluster is the subscription whose node reports carry Application, as an identity's clusterSubscription names it.
@@ -71,8 +73,8 @@ func (d Deployment) complete(revision string) error {
 	switch {
 	case revision == "":
 		return errors.New("gitops: no revision to judge")
-	case d.Repository == nil || d.Notifications == nil || d.NodeReports == nil || d.Application == "" || d.Cluster == "" || len(d.Paths) == 0:
-		return errors.New("gitops: a verdict needs the repository, the notifications, the node reports, the Argo CD Application, the cluster subscription and the block's paths")
+	case d.Repository == nil || d.Notifications == nil || d.NodeReports == nil && d.Facts == nil || d.Application == "" || d.Cluster == "" || len(d.Paths) == 0:
+		return errors.New("gitops: a verdict needs the repository, the notifications, the node reports or the facts, the Argo CD Application, the cluster subscription and the block's paths")
 	}
 	return nil
 }
@@ -131,9 +133,9 @@ func (j judgement) fromReport(ctx context.Context) (Outcome, error) {
 	if j.notice.holds {
 		out.Notification = j.notice.n
 	}
-	app, why, err := observe.NodeReported{API: j.d.NodeReports, Newest: 2}.ArgoCDApplication(ctx, j.d.Desired, j.d.Cluster, j.d.Application)
+	app, why, err := j.d.shownApplication(ctx)
 	if err != nil {
-		return out, fmt.Errorf("gitops: reading the node reports of %s: %w", j.d.Cluster, err)
+		return out, err
 	}
 	if why != "" {
 		out.Detail = fmt.Sprintf("cluster subscription %s: %s", j.d.Cluster, why)
@@ -147,6 +149,22 @@ func (j judgement) fromReport(ctx context.Context) (Outcome, error) {
 	out.Verdict, why, err = j.judgeObjects(ctx, app)
 	out.Detail = fmt.Sprintf("Argo CD Application %s at %s: %s", j.d.Application, app.Revision, why)
 	return out, err
+}
+
+func (d Deployment) shownApplication(ctx context.Context) (observe.Application, string, error) {
+	reported := observe.NodeReported{API: d.NodeReports, Newest: 2}
+	if d.Facts == nil {
+		app, why, err := reported.ArgoCDApplication(ctx, d.Desired, d.Cluster, d.Application)
+		if err != nil {
+			err = fmt.Errorf("gitops: reading the node reports of %s: %w", d.Cluster, err)
+		}
+		return app, why, err
+	}
+	app, why, err := observe.FactReported{API: d.Facts, Fallback: reported}.ArgoCDApplication(ctx, d.Desired, d.Cluster, d.Application)
+	if err != nil {
+		err = fmt.Errorf("gitops: reading the facts of %s: %w", d.Cluster, err)
+	}
+	return app, why, err
 }
 
 // counts says why the report's Application is no view of the block's commit, "" when it is one.

@@ -39,7 +39,7 @@ func Healthy(o gitops.Object) Object {
 	return Object{Object: o, Sync: "Synced", Health: "Healthy"}
 }
 
-// NodeReports is an in-memory observe.NodeReportsAPI answering each cluster subscription's reports.
+// NodeReports is an in-memory observe.NodeReportsAPI answering each cluster subscription's reports, and an observe.FactsAPI answering the same clusters' facts.
 type NodeReports struct {
 	mu      sync.Mutex
 	reports map[string][]nodeReport
@@ -119,14 +119,65 @@ func (r *NodeReports) AddTo(_ context.Context, d contract.Desired, cluster strin
 	if len(answered) == 0 {
 		return reports, nil
 	}
-	newest := slices.MaxFunc(answered, func(a, b nodeReport) int { return a.madeAt.Compare(b.madeAt) })
+	argocd := newestOf(answered).argocd
 	out := slices.Clone(reports)
 	for i := range out {
-		if out[i].Body, err = withArgoCD(out[i], newest.argocd); err != nil {
+		if out[i].Body, err = withArgoCD(out[i], argocd); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func newestOf(reports []nodeReport) nodeReport {
+	return slices.MaxFunc(reports, func(a, b nodeReport) int { return a.madeAt.Compare(b.madeAt) })
+}
+
+// Fact answers the fact applied-objects/<application> of a cluster that states what its newest report shows, for a Deployment that reads facts.
+func (r *NodeReports) Fact(_ context.Context, ask observe.FactAsk) (contract.Fact, error) {
+	answered, err := r.answer(contract.Desired{VerbAt: ask.NotBefore}, ask.Source)
+	if err != nil {
+		return contract.Fact{}, err
+	}
+	notRead := &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactNeverStated}
+	if len(answered) == 0 {
+		return contract.Fact{}, notRead
+	}
+	newest := newestOf(answered)
+	value, shown, err := newest.application(ask.Name)
+	if err != nil {
+		return contract.Fact{}, err
+	}
+	if !shown {
+		return contract.Fact{}, notRead
+	}
+	if newest.madeAt.Before(ask.NotBefore) {
+		notRead.Reason, notRead.At = observe.FactTooOld, newest.madeAt
+		return contract.Fact{}, notRead
+	}
+	return contract.Fact{Name: ask.Name, Value: value, At: newest.madeAt}, nil
+}
+
+// application is the Application the report shows that a cluster states as the fact named.
+func (n nodeReport) application(fact string) (json.RawMessage, bool, error) {
+	var argocd struct {
+		Applications []json.RawMessage `json:"applications"`
+	}
+	if err := json.Unmarshal(n.argocd, &argocd); err != nil {
+		return nil, false, fmt.Errorf("gitopstest: reading the applications of a report: %w", err)
+	}
+	for _, shown := range argocd.Applications {
+		var app struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(shown, &app); err != nil {
+			return nil, false, fmt.Errorf("gitopstest: reading an application of a report: %w", err)
+		}
+		if contract.AppliedObjectsFact(app.Name) == fact {
+			return shown, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 func (r *NodeReports) answer(d contract.Desired, cluster string) ([]nodeReport, error) {

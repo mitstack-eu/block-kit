@@ -1,0 +1,15 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 100, "limits": {"signOfLifeSeconds": 30},
+ "answers": [{}, {"none": "no route to host"}, {"body": {"stored": 0, "unchanged": 0, "refused": [], "keySetRefused": "its jwksProof has expired"}}],
+ "steps": [
+  {"at": 0, "states": [], "keySet": {"keys": [{"kty": "OKP", "kid": "a"}]}},
+  {"at": 10, "keySet": {"keys": [{"kty": "OKP", "kid": "b"}]}},
+  {"at": 20, "keySet": {"keys": [{"kty": "OKP", "kid": "a"}]}}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"a","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++10s POST {"sentAt":"2027-01-10T09:00:10Z","nextBy":"2027-01-10T09:12:10Z","complete":false,"messages":[],"keySet":{"keys":[{"kid":"b","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++10s LOG state-sender: mitstack gave no answer (no route to host), so all states go again in 27 seconds
++37s POST {"sentAt":"2027-01-10T09:00:37Z","nextBy":"2027-01-10T09:12:37Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"a","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++37s LOG state-sender: mitstack takes the states again, failed sends before this one: 1
++37s LOG state-sender: mitstack refused the key set (its jwksProof has expired)
++67s POST {"sentAt":"2027-01-10T09:01:07Z","nextBy":"2027-01-10T09:13:07Z","complete":false,"messages":[],"keySet":{"keys":[{"kid":"a","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++97s POST {"sentAt":"2027-01-10T09:01:37Z","nextBy":"2027-01-10T09:13:37Z","complete":false,"messages":[]}

@@ -44,6 +44,7 @@ type Database struct {
 	Type    string
 	Engine  Engine
 	Reports observe.NodeReportsAPI
+	Facts   observe.FactsAPI
 	// PasswordSecret names, from a subscription's request, the host secret holding its password; nil or "" keeps "password".
 	PasswordSecret func(d contract.Desired) string
 	// GitHub makes the client of the host's repository, nil for one that waits 30 seconds at most.
@@ -217,7 +218,7 @@ func (db Database) hosted(t target) hosted {
 	return hosted{
 		target: t, block: db.Block, container: db.container(t), what: t.app + "'s database", kind: "database",
 		landed:  []string{db.fileCompose(), db.fileEnvNames(), db.fileBackup(), reservationFile(db.Block)},
-		reports: db.Reports, now: db.now(),
+		reports: db.Reports, facts: db.Facts, now: db.now(),
 	}
 }
 

@@ -58,7 +58,11 @@ func EnvelopeFrom(ctx context.Context) (Envelope, bool) {
 
 const operatorEventsPath = "/v1/webhooks/operator-events"
 
-// PlatformFrom returns the platform's base URL, the callback URL without its operator-events path, and the callback's bearer token, so an operator can read a platform route as the request it serves.
+// platformOrigin admits no address the callback's token must not go to: one without https that is not this machine, and one that hides another host behind a user, a path or a query. A regexp match is the one check CodeQL's go/request-forgery query takes as a barrier.
+var platformOrigin = regexp.MustCompile(
+	`^(?:https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])|http://(?:localhost|127\.0\.0\.1|\[::1\]))(?::[0-9]{1,5})?$`)
+
+// PlatformFrom returns the platform's base URL, the callback URL without its operator-events path, and the callback's bearer token, so an operator can read a platform route as the request it serves; an address that is neither an https origin nor one on this machine is an error.
 func PlatformFrom(ctx context.Context) (baseURL, token string, err error) {
 	env, ok := EnvelopeFrom(ctx)
 	if !ok || env.Callback == nil {
@@ -67,6 +71,9 @@ func PlatformFrom(ctx context.Context) (baseURL, token string, err error) {
 	base, found := strings.CutSuffix(env.Callback.URL, operatorEventsPath)
 	if !found {
 		return "", "", fmt.Errorf("the events callback URL does not end in %s", operatorEventsPath)
+	}
+	if !platformOrigin.MatchString(base) {
+		return "", "", errors.New("the events callback names neither an https origin, such as https://api.example.com, nor an address on this machine")
 	}
 	return base, env.Callback.Token, nil
 }

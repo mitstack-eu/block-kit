@@ -279,6 +279,7 @@ func TestSignScript_RefusesAnArgumentItCannotSignAsSignWould(t *testing.T) {
 		{"a stream subject carrying a quote", []string{"stream", keyPath, hostKid, platform, `sub_"1`, "1793400000"}},
 		{"a stream origin that is not https", []string{"stream", keyPath, hostKid, "http://api.test.local", "sub_1", "1793400000"}},
 		{"a stream time that is not a whole number", []string{"stream", keyPath, hostKid, platform, "sub_1", "now"}},
+		{"a key set proof of a file that is not there", []string{"keyset-proof", keyPath, hostKid, platform, bodyPath + ".none", "1793400000"}},
 		{"a stream with no subject", []string{"stream", keyPath, hostKid, platform, "1793400000"}},
 		{"an unknown mode", []string{"verify", keyPath, hostKid}},
 	} {
@@ -372,6 +373,60 @@ func TestVerifySubject_RefusesATokenThatIsNotSignedForTheAudienceNowOrNamesNoSub
 				t.Fatalf("VerifySubject = %q, %v; want no subject and an error saying the token %s", subject, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestKeySetAudience_BindsTheRFC8785FormOfASetAndRefusesOneItCannotPutInThatForm(t *testing.T) {
+	spaced := `{ "keys" : [ {"kty":"OKP", "crv":"Ed25519","kid":"host-1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","n":1,"ok":true,"none":null} ] }`
+
+	got, err := reportproof.KeySetAudience([]byte(spaced))
+
+	if want := "jwks-sha256:4014151b62473146a749c68e0598432e75dd3cc071ab756d16d460c18df24b29"; got != want || err != nil {
+		t.Errorf("KeySetAudience(%s) = %q, %v; want %q, the SHA-256 of the set without spaces and with its members in order", spaced, got, err, want)
+	}
+	for _, unbound := range []string{`{"keys":[{"kid":"é"}]}`, `{"n":1.50}`, `{"n":1e3}`, `{} {}`, `{`} {
+		if got, err := reportproof.KeySetAudience([]byte(unbound)); err == nil {
+			t.Errorf("KeySetAudience(%s) = %q; want an error, since the kit does not write its RFC 8785 form", unbound, got)
+		}
+	}
+}
+
+func TestSignKeySetAndSignScript_MakeOneProofOfANewKeySetThatOnlyThatSetAndTheOldKeyVerify(t *testing.T) {
+	keyPath, old := opensslKey(t)
+	pinned := reportproof.KeySet(hostKid, old.Public().(ed25519.PublicKey))
+	next, another := reportproof.KeySet("host-2", newKey(t).Public().(ed25519.PublicKey)), reportproof.KeySet("host-3", newKey(t).Public().(ed25519.PublicKey))
+	setPath := filepath.Join(t.TempDir(), "key-set.json")
+	if err := os.WriteFile(setPath, next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+
+	proof, err := reportproof.SignKeySet(old, hostKid, next, platform, now)
+	fromScript, scriptErr := runSignScript(t, "keyset-proof", keyPath, hostKid, platform, setPath, strconv.FormatInt(now.Unix(), 10))
+
+	if err != nil || scriptErr != nil || fromScript != proof {
+		t.Fatalf("SignKeySet made\n%s (%v)\nand sign.sh keyset-proof printed\n%s (%v); want one proof", proof, err, fromScript, scriptErr)
+	}
+	for _, tc := range []struct {
+		name, proof    string
+		keySet, pinned []byte
+		origin         string
+		at             time.Time
+		want           string
+	}{
+		{"the set it was made for", proof, next, pinned, platform, now, ""},
+		{"another set", proof, another, pinned, platform, now, "its jwksProof was minted for another key set"},
+		{"a pinned set without its key", proof, next, another, platform, now, "its jwksProof is not a token signed by a key in the published set"},
+		{"another platform", proof, next, pinned, "https://elsewhere.example", now, "its jwksProof does not name the platform's audience"},
+		{"a proof of a report body", reportproof.Sign(old, hostKid, body, platform, now), next, pinned, platform, now, "its jwksProof names no jwks-sha256: digest of a key set"},
+		{"an hour later", proof, next, pinned, platform, now.Add(time.Hour), "its jwksProof has expired"},
+		{"an hour earlier", proof, next, pinned, platform, now.Add(-time.Hour), "its jwksProof is not valid yet"},
+		{"no proof", "", next, pinned, platform, now, "it carries no jwksProof"},
+		{"a set with no RFC 8785 form", proof, []byte(`{"n":1.50}`), pinned, platform, now, "the reported key set has no RFC 8785 form to bind a jwksProof to"},
+	} {
+		if err := reportproof.VerifyKeySet(tc.proof, tc.keySet, tc.pinned, tc.origin, tc.at); (err == nil) != (tc.want == "") || err != nil && err.Error() != tc.want {
+			t.Errorf("%s: VerifyKeySet = %v; want %q", tc.name, err, tc.want)
+		}
 	}
 }
 

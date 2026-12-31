@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -183,7 +184,11 @@ type reportBody struct {
 	SubscriptionResourcesComplete bool            `json:"subscriptionResourcesComplete"`
 	SubscriptionResourceKinds     []string        `json:"subscriptionResourceKinds"`
 	ArgoCD                        json.RawMessage `json:"argocd"`
+	// source names what the members come from in a reader's text, empty for the newest node report.
+	source string
 }
+
+func (b reportBody) from() string { return cmp.Or(b.source, "the newest node report") }
 
 func readBody(raw json.RawMessage) (reportBody, error) {
 	var body reportBody
@@ -291,11 +296,7 @@ func (o NodeReported) ObserveHealth(ctx context.Context, r contract.ResourceRef)
 
 // newest is the newest report of the identity's cluster made since the verb, or nil with the unknown observation that says why there is none.
 func (o NodeReported) newest(ctx context.Context, r contract.ResourceRef) (*reportBody, contract.Observation, error) {
-	cluster := r.Identity["clusterSubscription"]
-	if cluster == "" {
-		cluster = r.Desired.SubscriptionID
-	}
-	newest, why, err := o.newestOf(ctx, r.Desired, cluster)
+	newest, why, err := o.newestOf(ctx, r.Desired, clusterOf(r))
 	if err != nil {
 		return nil, contract.Observation{}, err
 	}
@@ -303,6 +304,10 @@ func (o NodeReported) newest(ctx context.Context, r contract.ResourceRef) (*repo
 		return nil, unknown("resource %q: %s", r.Name, why), nil
 	}
 	return newest, contract.Observation{}, nil
+}
+
+func clusterOf(r contract.ResourceRef) string {
+	return cmp.Or(r.Identity["clusterSubscription"], r.Desired.SubscriptionID)
 }
 
 type newestReport struct {
@@ -363,15 +368,20 @@ func (o NodeReported) ArgoCDApplication(ctx context.Context, d contract.Desired,
 	if err != nil || newest == nil {
 		return Application{}, why, err
 	}
-	apps, ok := newest.applications()
+	read, why := newest.application(app)
+	return read, why, nil
+}
+
+func (b reportBody) application(app string) (Application, string) {
+	apps, ok := b.applications()
 	if !ok {
-		return Application{}, "the newest node report could not list Argo CD's Applications", nil
+		return Application{}, b.from() + " could not list Argo CD's Applications"
 	}
 	i := slices.IndexFunc(apps, func(a reportedApplication) bool { return a.Name == app })
 	if i < 0 {
-		return Application{}, fmt.Sprintf("the newest node report names no Argo CD Application %q", app), nil
+		return Application{}, fmt.Sprintf("%s names no Argo CD Application %q", b.from(), app)
 	}
-	return apps[i].read(), "", nil
+	return apps[i].read(), ""
 }
 
 func (b reportBody) applications() ([]reportedApplication, bool) {
@@ -385,7 +395,7 @@ func (b reportBody) applications() ([]reportedApplication, bool) {
 func labelled(r contract.ResourceRef, newest reportBody, kind, name string) contract.Observation {
 	var listed []reportedObject
 	if json.Unmarshal(newest.SubscriptionResources, &listed) != nil {
-		return unknown("resource %q: the newest node report could not list the subscription's objects", r.Name)
+		return unknown("resource %q: %s could not list the subscription's objects", r.Name, newest.from())
 	}
 	want := reportedObject{Namespace: r.Identity["namespace"], Kind: kind, Name: name, Subscription: r.Desired.SubscriptionID}
 	for _, item := range listed {
@@ -397,7 +407,7 @@ func labelled(r contract.ResourceRef, newest reportBody, kind, name string) cont
 		return unknown("resource %q: the newest node report does not list it, but proves no absence: it carries no madeAt", r.Name)
 	}
 	if !newest.SubscriptionResourcesComplete && !slices.Contains(newest.SubscriptionResourceKinds, want.Kind) {
-		return unknown("resource %q: the newest node report does not list it, but proves no absence: it neither marks its list complete nor read kind %q whole", r.Name, want.Kind)
+		return unknown("resource %q: %s does not list it, but proves no absence: it neither marks its list complete nor read kind %q whole", r.Name, newest.from(), want.Kind)
 	}
 	return absent()
 }
@@ -427,11 +437,11 @@ func enrolled(cluster string, e *Enrolment) string {
 func appliedBy(r contract.ResourceRef, newest reportBody, app, kind, name string) (contract.Observation, Health) {
 	apps, ok := newest.applications()
 	if !ok {
-		return unknown("resource %q: the newest node report could not list Argo CD's Applications", r.Name), unreadHealth
+		return unknown("resource %q: %s could not list Argo CD's Applications", r.Name, newest.from()), unreadHealth
 	}
 	i := slices.IndexFunc(apps, func(a reportedApplication) bool { return a.Name == app })
 	if i < 0 || apps[i].Resources == nil {
-		return unknown("resource %q: the newest node report lists no objects the Argo CD Application %q applied", r.Name, app), unreadHealth
+		return unknown("resource %q: %s lists no objects the Argo CD Application %q applied", r.Name, newest.from(), app), unreadHealth
 	}
 	application := apps[i]
 	for _, o := range *application.Resources {

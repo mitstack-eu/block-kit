@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Sends the states read from standard input to mitstack: each change, a sign of life while nothing changes, and now and then a complete list.
 
-Usage: send-states.py --origin URL --token-file FILE --key-file FILE --kid ID --sign SIGN_SH --time-file FILE
-Each input line is a JSON list of the state of every resource, as {"subscription", "resource", "state", "reason", "judgedAgainst"}.
+Usage: send-states.py --origin URL --token-file FILE --key-file FILE --kid ID --sign SIGN_SH --time-file FILE [--old-key-file FILE --old-kid ID]
+Each input line is a JSON list of the state of every resource, as {"subscription", "resource", "state", "reason", "judgedAgainst"},
+or an object with at least one of these members, where one that is missing stays as the lines before gave it:
+  states  that list, and nothing is sent before a line holds one
+  facts   the list of every fact read on the host, as {"name", "value", "at"}, where "at" is when its reading began, such as
+          2027-01-10T09:00:00Z, or missing for now
+  keySet  the public key set of the host, which a set changed from the one mitstack holds needs the old key to prove, while its
+          file is there
 It exists so a host that runs no Go sends what the Go form of the state sender sends. End its input when the states can no longer be read, since its signs of life say they still hold.
 """
 import argparse
@@ -50,8 +56,23 @@ class Unsent(Exception):
     """The request never left the host."""
 
 
+class Unsigned(Exception):
+    """The signer gave no proof."""
+
+
 class BadInput(Exception):
     """The input holds no states the sender can read."""
+
+
+class BadTime(Exception):
+    """A fact names no time its reading can have begun at."""
+
+
+class Number:
+    """A number of the input with the digits it was written with, which a Python number would not keep."""
+
+    def __init__(self, text):
+        self.text = text
 
 
 def log(text):
@@ -66,9 +87,13 @@ def is_text(text, longest):
     return len(text) <= longest and not any(is_control(c) or "\ud800" <= c <= "\udfff" for c in text)
 
 
+def without_surrogates(text):
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
 def one_line(text, longest):
     """Returns text as mitstack takes it: no control character or lone surrogate, trimmed, and cut to longest characters."""
-    text = "".join(" " if is_control(c) else "\ufffd" if "\ud800" <= c <= "\udfff" else c for c in text).strip()
+    text = "".join(" " if is_control(c) else c for c in without_surrogates(text)).strip()
     return text if len(text) <= longest else text[: longest - 1] + "…"
 
 
@@ -102,10 +127,46 @@ class LogLines:
             log("more lines like these follow later: %d" % self.more)
 
 
+def log_fresh(lines, said):
+    """Logs the lines that are not in said, the ones the list before gave, and returns the ones this list gave."""
+    fresh = LogLines()
+    now_said = {line for line in dict.fromkeys(lines) if line in said or fresh.add(line)}
+    fresh.end()
+    return now_said
+
+
+def log_refusals(sent, refused, logged, what):
+    """Logs each refused one of sent, pairs of a key and its name, that was not logged with that reason already, and keeps it in logged."""
+    said, lines = {}, LogLines()
+    for index, reason in refused:
+        if not 0 <= index < len(sent):
+            lines.add("mitstack refused a %s %d, which this request does not hold" % (what, index))
+            continue
+        key, name = sent[index]
+        known = reason in (logged.get(key, ""), said.get(key, ""))
+        said[key] = reason if known or lines.add("mitstack refused %s (%s)" % (name, reason)) else None
+    for key, _ in sent:
+        logged.pop(key, None)
+    logged.update(said)
+    lines.end()
+
+
 def encoded(value):
     """Returns value as the compact JSON the Go form writes, which escapes the two Unicode line separators."""
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     return text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").encode()
+
+
+def canonical(value):
+    """Returns a value read_exact gave as the compact JSON the Go form writes, with its keys in order and its numbers as they stand."""
+    if isinstance(value, dict):
+        members = {without_surrogates(name): member for name, member in value.items()}
+        return b"{" + b",".join(encoded(name) + b":" + canonical(members[name]) for name in sorted(members)) + b"}"
+    if isinstance(value, list):
+        return b"[" + b",".join(map(canonical, value)) + b"]"
+    if isinstance(value, Number):
+        return value.text.encode()
+    return encoded(without_surrogates(value) if isinstance(value, str) else value)
 
 
 def stamp(micros):
@@ -121,6 +182,24 @@ def parse_stamp(text):
         raise ValueError("%r is no time" % text)
     at = datetime.datetime.strptime(found.group(1) + "+0000", "%Y-%m-%dT%H:%M:%S%z")
     return (at - EPOCH) // datetime.timedelta(microseconds=1) + int((found.group(2) or "").ljust(6, "0"))
+
+
+def read_time(given):
+    """Returns the microseconds since 1970 of an RFC 3339 time with any zone and any number of decimals, and raises BadTime for anything else."""
+    found = isinstance(given, str) and re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))", given)
+    if not found:
+        raise BadTime
+    local, decimals, sign, hours, minutes = found.groups()
+    try:
+        at = datetime.datetime(*map(int, re.split("[-T:]", local)), tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise BadTime from None
+    ahead = int((sign or "+") + "1") * (int(hours or 0) * 60 + int(minutes or 0)) * 60 * SECOND
+    micros = (at - EPOCH) // datetime.timedelta(microseconds=1) + int((decimals or "")[:6].ljust(6, "0")) - ahead
+    if micros < 0:
+        raise BadTime
+    return micros
 
 
 def retry_after_seconds(value, now):
@@ -186,13 +265,146 @@ class Request:
         self.body = b""
         self.messages = []
         self.left = []
+        # The facts it states, as pairs of a name and its time.
+        self.facts = []
+        self.key_set = None
+
+
+class Facts:
+    """Decides which facts the next request holds, and states each with the time its reading began."""
+
+    def __init__(self):
+        # Each fact has its value as JSON, read as its time on the clock that is never set, and the value and the time mitstack may have stored last.
+        self.current = {}
+        self.pending = set()
+        self.refused = {}
+        self.said = set()
+
+    def take(self, facts, wall, now):
+        kept, lines, left_out = {}, [], []
+        for name, value, at, fault in facts:
+            if not name or not is_text(name, LIMITS["maxNameChars"]):
+                lines.append("the fact %s is left out, since its name is no text of 1 to %d characters"
+                             % (encoded(one_line(name, LIMITS["maxLogChars"])).decode(), LIMITS["maxNameChars"]))
+                continue
+            if name not in kept and len(kept) == LIMITS["maxFactNames"]:
+                # mitstack would drop another name for this one, and the two would take turns.
+                left_out.append(name)
+                continue
+            if not fault and len(value) > LIMITS["maxFactBytes"]:
+                fault = "its value is over %d bytes" % LIMITS["maxFactBytes"]
+            if fault:
+                # A reader waits on null, and would go on with the last value of a fact left out.
+                value = b"null"
+                lines.append("the fact %s is stated as null, since %s" % (name, fault))
+            if name in kept:
+                lines.append("the fact %s is listed twice, and its last entry counts" % name)
+            read = now if at is None else now - max(wall - at, 0) / SECOND
+            before = self.current.get(name, {"value": None, "sent": (None, 0)})
+            kept[name] = {"value": value, "read": read, "sent": before["sent"]}
+        if left_out:
+            lines.insert(0, "facts left out, since mitstack keeps %d names of one sender: %d, from %s on"
+                         % (LIMITS["maxFactNames"], len(left_out), left_out[0]))
+        changed = {name for name, held in kept.items() if name not in self.current or self.current[name]["value"] != held["value"]}
+        self.pending = {name for name in self.pending | changed if name in kept}
+        self.refused = {name: reason for name, reason in self.refused.items() if name in kept}
+        self.current = kept
+        self.said = log_fresh(lines, self.said)
+
+    def list_all(self):
+        self.pending = set(self.current)
+
+    def fitting(self, sent_at, now, room):
+        """Returns the pending facts that fit into room bytes, as pairs of a name and its time, and the JSON member that states them."""
+        start, end = b',"facts":[', b"]"
+        room -= len(start) + len(end)
+        facts, texts = [], []
+        for name in sorted(self.pending):
+            held = self.current[name]
+            at = self.at(held, sent_at, now)
+            text = b'{"name":' + encoded(name) + b',"value":' + held["value"] + b',"at":' + encoded(stamp(at)) + b"}"
+            room -= len(text) + 1
+            if len(facts) == LIMITS["maxFacts"] or room < 0:
+                break
+            facts.append((name, at))
+            texts.append(text)
+        self.pending -= {name for name, _ in facts}
+        return facts, start + b",".join(texts) + end if facts else b""
+
+    @staticmethod
+    def at(held, sent_at, now):
+        """Returns the fact's time, and puts a changed value past the one mitstack may hold, or mitstack would keep that one."""
+        value, newest = held["sent"]
+        read = sent_at - round((now - held["read"]) * SECOND)
+        return read if held["value"] == value else max(read, newest + 1)
+
+    def went(self, facts):
+        """Records facts that left in a request, which mitstack may have stored."""
+        for name, at in facts:
+            self.current[name]["sent"] = (self.current[name]["value"], at)
+
+
+class KeySet:
+    """Decides when a request states the key set, and proves it until mitstack takes it."""
+
+    def __init__(self, prove):
+        self.prove = prove
+        self.current = self.taken = None
+        self.pending = False
+        self.refused = self.said_of_proof = ""
+        # When a refused set goes again.
+        self.again_at = float("-inf")
+        self.said = set()
+
+    def take(self, key_set):
+        lines = []
+        if len(key_set) > LIMITS["maxKeySetBytes"]:
+            lines.append("the key set is left out, since it is no JSON object of at most %d bytes" % LIMITS["maxKeySetBytes"])
+        elif key_set != self.current:
+            self.current, self.pending, self.refused = key_set, True, ""
+        self.said = log_fresh(lines, self.said)
+
+    def member(self, whole, now):
+        """Returns the key set's members for a request with a complete list, a changed set or a refused one whose time has come."""
+        if self.current is None or not (whole or self.pending or self.refused and now >= self.again_at):
+            return b""
+        self.pending = False
+        proof = "" if self.current == self.taken else self.proof()
+        return b',"keySet":' + self.current + (b',"jwksProof":' + encoded(proof) if proof else b"")
+
+    def proof(self):
+        """Returns the proof of a changed set, or "" when the prover has none or fails, since the states and facts still go out."""
+        said = proof = ""
+        try:
+            proof = self.prove(self.current)
+        except Unsigned as e:
+            said = "the key set goes without a proof of its change (%s)" % e
+        if said and said != self.said_of_proof:
+            log(said)
+        self.said_of_proof = said
+        return proof
+
+    def settle(self, refused, again_at):
+        """Records what mitstack answered to the key set of a request it took, and when a refused one goes again."""
+        if not refused:
+            self.taken = self.current
+        elif refused != self.refused:
+            log("mitstack refused the key set (%s)" % refused)
+        self.refused, self.again_at = refused, again_at
+
+    def unsure(self):
+        """Records that mitstack may hold the set of a request without an answer, so the set it took before needs a proof again."""
+        if self.current != self.taken:
+            self.taken = None
 
 
 class Sender:
     """Decides what the next request holds and when it is due, as the ledger of the Go form does, and sends it."""
 
-    def __init__(self, call, time_file, wall, mono, random):
+    def __init__(self, call, time_file, wall, mono, random, prove_key_set):
         self.call, self.wall, self.mono, self.random = call, wall, mono, random
+        self.facts = Facts()
+        self.key_set = KeySet(prove_key_set)
         self.times = Times(time_file)
         self.known = self.left_out = False
         self.current = {}
@@ -203,10 +415,12 @@ class Sender:
         self.said_of_states = set()
         # The resources whose newest message mitstack refused, with the reason that was logged, or None.
         self.refused = {}
+        # When they go again although facts or a key set leave no quiet for a sign of life.
+        self.again_at = float("-inf")
         self.said_no_fit = False
 
     def run(self, inbox):
-        """Sends until inbox raises EOFError, and returns whether no state was left to send."""
+        """Sends until inbox raises EOFError, and returns whether nothing was left to send."""
         while True:
             wait = self.wait()
             if wait is not None and wait <= 0:
@@ -218,20 +432,35 @@ class Sender:
                 break
             if got is not None:
                 self.take(*got)
-        took_all = not self.known or not self.need_list and not self.pending
-        if not took_all:
+        if self.known and (self.need_list or self.pending):
             log("the sender ends with states mitstack did not take")
-        return took_all
+            return False
+        if self.pending_beside_states():
+            log("the sender ends with facts or a key set mitstack did not take")
+            return False
+        return True
+
+    def pending_beside_states(self):
+        return bool(self.facts.pending) or self.key_set.pending
 
     def wait(self):
         if not self.known:
             return None
         due = self.not_before
-        if not self.need_list and not self.pending:
+        if not self.need_list and not self.pending and not self.pending_beside_states():
             due = max(due, min(self.list_at, self.quiet_until))
         return due - self.mono()
 
-    def take(self, states, wall):
+    def take(self, given, wall):
+        """Records what one line of the input gave, as heard returns it."""
+        if "keySet" in given:
+            self.key_set.take(given["keySet"])
+        if "facts" in given:
+            self.facts.take(given["facts"], wall, self.mono())
+        if "states" in given:
+            self.take_states(given["states"], wall)
+
+    def take_states(self, states, wall):
         kept, lines, self.left_out = clean(states)
         changed = []
         for key, state in kept.items():
@@ -248,21 +477,24 @@ class Sender:
         self.refused = {key: reason for key, reason in self.refused.items() if key in kept}
         if not self.need_list:
             self.pending += in_order(changed)
-        fresh = LogLines()
-        self.said_of_states = {line for line in dict.fromkeys(lines) if line in self.said_of_states or fresh.add(line)}
-        fresh.end()
+        self.said_of_states = log_fresh(lines, self.said_of_states)
 
     def request(self):
-        """Makes the next request, marked complete when a list is due, it fits and no entry was left out."""
+        """Makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no
+        state is left over."""
         req = Request(self.times.next(self.wall()), self.times.counts)
         self.times.counts = req.sent_at
         now = self.mono()
         whole = self.need_list or now >= self.list_at
-        if whole or not self.pending:
+        if whole:
+            self.facts.list_all()
+        if whole or not self.pending and (now >= self.again_at or not self.pending_beside_states()):
             self.pending = in_order(self.current[key] for key in (self.current if whole else self.refused) if key in self.current)
             for state in self.pending:
                 state["at"] = min(state["at"], req.sent_at)
-        texts = self.fitting(envelope(req.sent_at, False))
+        key_set = self.key_set.member(whole, now)
+        req.key_set = bool(key_set)
+        texts, size = self.fitting(len(envelope(req.sent_at, False)) + len(key_set))
         fits = len(texts) == len(self.pending)
         if whole:
             if not fits and not self.said_no_fit:
@@ -270,19 +502,24 @@ class Sender:
             self.said_no_fit = not fits
             self.need_list, self.list_at = False, now + LIMITS["listSeconds"]
         req.messages, req.left = self.pending[: len(texts)], self.pending[len(texts):]
-        req.body = envelope(req.sent_at, whole and fits and not self.left_out)[:-2] + b",".join(texts) + b"]}"
+        facts = b""
+        if not req.left:
+            req.facts, facts = self.facts.fitting(req.sent_at, now, LIMITS["maxBodyBytes"] - size)
+        head = envelope(req.sent_at, whole and fits and not self.left_out)[:-2]
+        req.body = head + b",".join(texts) + b"]" + facts + key_set + b"}"
         self.pending = []
         return req
 
-    def fitting(self, head):
-        size, texts = len(head), []
+    def fitting(self, size):
+        """Returns the pending messages one request holds beside size bytes, as JSON, and that request's size at most."""
+        texts = []
         for state in self.pending:
             text = encoded(message(state))
-            size += len(text) + 1
-            if texts and (len(texts) == LIMITS["maxMessages"] or size > LIMITS["maxBodyBytes"]):
+            if texts and (len(texts) == LIMITS["maxMessages"] or size + len(text) + 1 > LIMITS["maxBodyBytes"]):
                 break
+            size += len(text) + 1
             texts.append(text)
-        return texts
+        return texts, size
 
     def send(self):
         req = self.request()
@@ -308,33 +545,29 @@ class Sender:
         self.failed(req, problem, asked, ahead, unsent or 400 <= status < 500)
 
     def accepted(self, req, refused):
+        self.facts.went(req.facts)
         if self.failures:
             log("mitstack takes the states again, failed sends before this one: %d" % self.failures)
         self.failures = 0
         self.times.accepted = req.sent_at
         self.times.keep()
         self.pending = req.left + self.pending
-        self.not_before = self.mono() + LIMITS["sendGapSeconds"]
-        self.quiet_until = self.mono() + LIMITS["signOfLifeSeconds"]
-        self.log_refusals(req.messages, refused)
-
-    def log_refusals(self, messages, refused):
-        """Logs each refused message whose resource was not logged with that reason already."""
-        said, lines = {}, LogLines()
-        for index, reason in refused:
-            if not 0 <= index < len(messages):
-                lines.add("mitstack refused a message %d, which this request does not hold" % index)
-                continue
-            key = key_of(messages[index])
-            known = reason in (self.refused.get(key, ""), said.get(key, ""))
-            said[key] = reason if known or lines.add("mitstack refused %s/%s (%s)" % (key + (reason,))) else None
-        for state in messages:
-            self.refused.pop(key_of(state), None)
-        self.refused.update(said)
-        lines.end()
+        now = self.mono()
+        self.not_before = now + LIMITS["sendGapSeconds"]
+        self.quiet_until = now + LIMITS["signOfLifeSeconds"]
+        if refused.messages:
+            self.again_at = self.quiet_until
+        log_refusals([(key_of(state), "%s/%s" % key_of(state)) for state in req.messages], refused.messages, self.refused, "message")
+        log_refusals([(name, "the fact " + name) for name, _ in req.facts], refused.facts, self.facts.refused, "fact")
+        if req.key_set:
+            self.key_set.settle(refused.key_set, self.quiet_until)
 
     def failed(self, req, problem, asked, ahead, stored_nothing):
         self.failures += 1
+        if not stored_nothing:
+            self.facts.went(req.facts)
+            if req.key_set:
+                self.key_set.unsure()
         if ahead:
             self.times.counts = self.times.accepted
         elif stored_nothing:
@@ -415,15 +648,27 @@ def read_error(raw):
     return one_line(said.get("error", ""), LIMITS["maxLogChars"]), said.get("code")
 
 
+class Refused:
+    """What mitstack did not take of a request it took: messages and facts as pairs of index and reason, and the reason for the key set."""
+
+    def __init__(self, said):
+        self.messages = read_pairs(said.get("refused"))
+        self.facts = read_pairs(said.get("refusedFacts") or [])
+        self.key_set = one_line(said.get("keySetRefused") or "", LIMITS["maxLogChars"])
+
+
 def read_refused(raw):
-    """Returns the refused messages of mitstack's answer as pairs of index and reason, or None for a body that is not its own."""
-    said = read_json(raw)
-    refused = said.get("refused") if isinstance(said, dict) else None
-    if not isinstance(refused, list):
+    """Returns what mitstack's answer refuses, or None for a body that is not its own."""
+    try:
+        return Refused(read_json(raw))
+    except (AttributeError, TypeError):
         return None
-    pairs = [(r.get("index"), r.get("reason")) if isinstance(r, dict) else (None, None) for r in refused]
+
+
+def read_pairs(refused):
+    pairs = [(refusal.get("index"), refusal.get("reason")) for refusal in refused]
     if not all(type(index) is int and isinstance(reason, str) for index, reason in pairs):
-        return None
+        raise TypeError("a refusal names no index or no reason")
     return [(index, one_line(reason, LIMITS["maxLogChars"])) for index, reason in pairs]
 
 
@@ -439,10 +684,11 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect
 
 
 class Caller:
-    """Signs each body, posts it, and keeps the token, the proof and the body out of what it returns and raises."""
+    """Signs each body, posts it, and keeps the token, the proofs and the body out of what it returns and raises."""
 
     def __init__(self, args):
         self.args = args
+        self.key_set_proof = ""
 
     def __call__(self, body):
         try:
@@ -453,8 +699,11 @@ class Caller:
         # An HTTP library's error for a token it cannot send repeats the token in a form no search for it finds.
         if not re.fullmatch(r"[!-~]+", token):
             raise Unsent("the report token could not be read (its file holds no token)")
-        proof = self.prove(body, token)
-        secrets = [token, proof, body.decode()]
+        try:
+            proof = self.sign("proof", self.args.key_file, self.args.kid, body, [token, body.decode()])
+        except Unsigned as e:
+            raise Unsent("the request could not be signed (%s)" % e) from None
+        secrets = [token, proof, self.key_set_proof, body.decode()]
         req = urllib.request.Request(self.args.origin + ROUTE, data=body, method="POST")
         for name, value in (("Authorization", "Bearer " + token), ("Content-Type", "application/json"), (PROOF_HEADER, proof)):
             req.add_header(name, value)
@@ -468,22 +717,30 @@ class Caller:
         except Exception as e:
             raise Unanswered(scrub(str(getattr(e, "reason", None) or e) or type(e).__name__, secrets)) from None
 
-    def prove(self, body, token):
+    def prove_key_set(self, key_set):
+        """Returns the old key's proof of key_set, or "" while the host keeps no old key."""
+        self.key_set_proof = ""
+        if self.args.old_key_file and os.path.exists(self.args.old_key_file):
+            self.key_set_proof = self.sign("keyset-proof", self.args.old_key_file, self.args.old_kid, key_set, [])
+        return self.key_set_proof
+
+    def sign(self, mode, key_file, kid, content, secrets):
+        """Returns the proof the signer gives of content, and keeps secrets out of what it raises."""
         try:
             with tempfile.NamedTemporaryFile() as f:
-                f.write(body)
+                f.write(content)
                 f.flush()
-                cmd = [self.args.sign, "proof", self.args.key_file, self.args.kid, self.args.origin, f.name, str(int(time.time()))]
+                cmd = [self.args.sign, mode, key_file, kid, self.args.origin, f.name, str(int(time.time()))]
                 proof = subprocess.run(cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                        timeout=LIMITS["callTimeoutSeconds"]).stdout.strip()
         except subprocess.CalledProcessError as e:
-            raise Unsent("the request could not be signed (%s)" % scrub(e.stderr or "exit %d" % e.returncode, [token, body.decode()])) from None
+            raise Unsigned(scrub(e.stderr or "exit %d" % e.returncode, secrets)) from None
         except subprocess.TimeoutExpired:
-            raise Unsent("the request could not be signed (the signer did not end in time)") from None
+            raise Unsigned("the signer did not end in time") from None
         except (OSError, ValueError) as e:
-            raise Unsent("the request could not be signed (%s)" % scrub(str(e), [token, body.decode()])) from None
+            raise Unsigned(scrub(str(e), secrets)) from None
         if not re.fullmatch(r"[!-~]+", proof):
-            raise Unsent("the request could not be signed (the signer gave no proof)")
+            raise Unsigned("the signer gave no proof")
         return proof
 
 
@@ -532,14 +789,52 @@ def is_states(value):
         isinstance(entry, dict) and all(isinstance(entry.get(name, ""), str) for name in FIELDS) for entry in value)
 
 
+def read_exact(text):
+    """Returns the JSON text as Python values with each number as it was written, and raises ValueError for NaN and Infinity, which are no JSON."""
+    def refuse(name):
+        raise ValueError(name + " is no JSON")
+    return json.loads(text, parse_int=Number, parse_float=Number, parse_constant=refuse)
+
+
+def heard(line):
+    """Returns the states, the facts and the key set of an input line read_exact gave, and raises ValueError for any other line."""
+    given = {"states": line} if isinstance(line, list) else line
+    if not isinstance(given, dict) or not given or given.keys() - {"states", "facts", "keySet"}:
+        raise ValueError("the line holds something else than states, facts and a key set")
+    if not is_states(given.get("states", [])) or not isinstance(given.get("facts", []), list):
+        raise ValueError("the states or the facts are no list")
+    if not isinstance(given.get("keySet", {}), dict):
+        raise ValueError("the key set is no object")
+    kept = dict(given)
+    if "facts" in given:
+        kept["facts"] = [heard_fact(fact) for fact in given["facts"]]
+    if "keySet" in given:
+        kept["keySet"] = canonical(given["keySet"])
+    return kept
+
+
+def heard_fact(fact):
+    """Returns a fact's name, its value as JSON, its time in microseconds or None for now, and why it cannot be stated as it is, or ""."""
+    if not isinstance(fact, dict) or not isinstance(fact.get("name", ""), str):
+        raise ValueError("a fact is no object with a name")
+    name, at = fact.get("name", ""), fact.get("at")
+    if "value" not in fact:
+        return name, None, None, "its value is no JSON"
+    try:
+        return name, canonical(fact["value"]), None if at is None else read_time(at), ""
+    except BadTime:
+        return name, None, None, "its time is no RFC 3339 time from 1970 on"
+
+
 def read_input(lines, inbox):
-    """Puts each input line on inbox with the time it arrived, then the exception that ends the sender."""
+    """Puts what each input line gives on inbox with the time it arrived, then the exception that ends the sender."""
     try:
         for line in lines:
-            states = read_json(line)
-            if not is_states(states):
-                raise BadInput("a line of the input is no JSON list of states")
-            inbox.put((states, time.time_ns() // 1000))
+            try:
+                given = heard(read_exact(line))
+            except (ValueError, RecursionError):
+                raise BadInput("a line of the input is no JSON list of states") from None
+            inbox.put((given, time.time_ns() // 1000))
         inbox.put(EOFError())
     except BadInput as e:
         inbox.put(e)
@@ -564,7 +859,11 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("--origin", "--token-file", "--key-file", "--kid", "--sign", "--time-file"):
         parser.add_argument(name, required=True)
+    for name in ("--old-key-file", "--old-kid"):
+        parser.add_argument(name)
     args = parser.parse_args(argv)
+    if bool(args.old_key_file) != bool(args.old_kid):
+        parser.error("--old-key-file and --old-kid go together")
     at = urllib.parse.urlsplit(args.origin)
     if not at.netloc or "@" in at.netloc or args.origin != "https://" + at.netloc:
         parser.error("--origin is not an https origin such as https://api.example.com")
@@ -573,9 +872,10 @@ def parse_args(argv):
 
 def main(argv):
     args = parse_args(argv)
+    caller = Caller(args)
     try:
-        sender = Sender(call=Caller(args), time_file=args.time_file, wall=lambda: time.time_ns() // 1000, mono=time.monotonic,
-                        random=randomness.random)
+        sender = Sender(call=caller, time_file=args.time_file, wall=lambda: time.time_ns() // 1000, mono=time.monotonic,
+                        random=randomness.random, prove_key_set=caller.prove_key_set)
     except (OSError, ValueError) as e:
         log("the time file cannot be used, so the sender stops: %s" % e)
         return 1

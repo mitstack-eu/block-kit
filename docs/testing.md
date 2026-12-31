@@ -1209,7 +1209,8 @@ describes and the example below shows.
 | `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised`, and a report whose sender address the stand-in cannot read gets 500 and is not kept |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token`. This route answers 404 `subscription not found` for a subscription with no published digest |
 | `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, a whole number of 0 or more, from the IP address `?from` names when given, written as dotted IPv4 or as IPv6, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and this route too answers 404 `subscription not found` for a subscription with no published digest |
-| `POST /v1/state-messages` | The state sender of your block's program | 200 with how many messages were `stored` and `unchanged` and a list of those `refused`, each with the platform's reason. The request needs an issued report token and a proof signed by the pinned key. Before the first node report pins one, it gets 503 with a `Retry-After` of 30 seconds |
+| `POST /v1/state-messages` | The state sender of your block's program | 200 with how many messages were `stored` and `unchanged` and a list of those `refused`, each with the platform's reason. The request needs an issued report token and a proof signed by the pinned key. A request may also hold `facts` and a `keySet`, which is pinned when the subscription has none, and later only with a valid `jwksProof`. The answer then lists refused facts under `refusedFacts` and says under `keySetRefused` why a key set was not taken. A request without a `keySet` gets 503 with a `Retry-After` of 30 seconds while none is pinned |
+| `GET /v1/subscriptions/{id}/source-facts?name=<fact>` | Your test, or a block's `observe.FactsClient` | The fact's `name`, `value` and `at`, under `standIn.Token`. A fact the subscription never stated gets 404 with the code `fact_not_found`. One older than the time `&notBefore=` gives gets 409 with the code `fact_too_old` and its `at`. A name or time that cannot be read gets 400, and a subscription with no published digest gets 403 |
 | `PUT /stand-in/v1/subscriptions/{id}/bound/{bound}` | Your test, at `platformstandin.BindPath` | 204, and from then on the sender of `{id}` may also send states of `{bound}`, as if an app were bound to it, under `standIn.Token` |
 | `GET /stand-in/v1/subscriptions/{id}/next-state-request` | Your test, at `platformstandin.NextStateRequestPath` | The first request of state messages after the sequence `?after` names that the stand-in answered with 200, held until it lands or the read ends, under `standIn.Token`. The answer is a `platformstandin.ReceivedStateRequest`, whose `Refused` lists the messages that do not count, so check that it is empty |
 
@@ -1223,14 +1224,15 @@ is listed `refused` with the reason `reportproof.Verify` gives. A report with
 no proof is `unsigned` until the server first signs one, and `refused` after
 that.
 
-The stand-in differs from the platform in seven ways:
+The stand-in differs from the platform in eight ways:
 
-1. It keeps a pinned key set against any other set. A report carrying a
-   different set is still kept, but its new set is ignored and its proof is
+1. It keeps a pinned key set against any other set a node report carries. Such
+   a report is still kept, but its new set is ignored and its proof is
    checked against the pinned set, so a report signed only by a new key is
    listed `refused`. The platform takes a new set when the report's
    `jwksProof` member, a signature over the new set by a pinned key, checks
-   out.
+   out. The stand-in takes a new set that way only from a request of state
+   messages.
 2. Its enrolment route, `POST /v1/cluster-enrolments`, answers 401
    `enrolment refused` for a subscription with no published digest, where
    the platform answers 503. That route checks the sender's token against
@@ -1247,6 +1249,8 @@ The stand-in differs from the platform in seven ways:
    answers 429.
 7. It counts every change of one resource within one request as stored, where
    the platform stores only the newest of them.
+8. It answers `source-facts` for every published subscription, where the
+   platform answers a block only for a subscription bound to the block's own.
 
 ### Starting the stand-in from a test
 

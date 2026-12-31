@@ -338,6 +338,7 @@ block's Hetzner client implements in a few lines.
 | `GitHubRepository` | `github.repository` | `repo` | `repo`, the repository's full name |
 | `GitHubCommit` | `github.commit` | `repo`, `sha` | `sourceSha`, and `sourceBranch` when the identity holds a `branch` |
 | `NodeReported` | A resource the platform cannot reach, such as `kubernetes.namespace` | `kind`, `name`, and `argocdApplication` for an object Argo CD applied | Presence from the cluster's node reports, and Argo CD's health of an object it applied through `ObserveHealth`, as below |
+| `FactReported` | The same resources as `NodeReported` | The same | What `NodeReported` answers, from the cluster's facts, as [Reading one fact of a cluster or a host](#reading-one-fact-of-a-cluster-or-a-host) describes |
 
 `EC2Container` runs a short probe script on the instance through a
 `HostCommander`, the interface you implement to run a script on an EC2
@@ -767,6 +768,132 @@ An API that embeds `NodeReportsClient` to leave out some reports, such as
 unsigned ones, must do so in both its own `NewestClusterReports` and its own
 `ClusterReports`. With `Newest` set, the check calls the first, and it calls
 the second when it reads every report. The embedded methods leave nothing out.
+
+### Reading one fact of a cluster or a host
+
+A cluster or a Docker host can also state each thing it reads as a fact: one
+name, one JSON value and the time the reading began. The nodes of a cluster are
+one fact, and the pods of each namespace are another. A changed fact reaches
+the platform at once, and your block reads that one value where a node report
+holds everything. `contract/facts.go` lists the names, such as
+`contract.FactNodes` and `contract.PodsFact("app-alpha")`.
+
+`observe.ReadFact` decodes a fact into your own type and returns the time it
+was read at. This reads what each node of a cluster can give its pods, such as
+`{"cpu": "3950m", "memory": "7712Mi"}`. It takes no value older than 72
+minutes, the longest a running sender leaves a fact unsent:
+
+```go
+type node struct {
+	Name        string            `json:"name"`
+	Allocatable map[string]string `json:"allocatable"`
+}
+
+nodes, readAt, err := observe.ReadFact[[]node](ctx, observe.FactsClient{}, observe.FactAsk{
+	Source: cluster, Name: contract.FactNodes, NotBefore: time.Now().Add(-statesender.FactsFreshFor),
+})
+```
+
+A fact that tells your block nothing is an `*observe.FactNotReadError`, and
+its `Reason` says why:
+
+| `Reason` | When |
+|---|---|
+| `observe.FactNeverStated` | The cluster never stated a fact of this name, as before its first one or on a release that sends node reports alone |
+| `observe.FactAwaited` | Only from `observe.ReadIndexed`: the index names the thing, and its own fact has not arrived yet |
+| `observe.FactTooOld` | Its newest value was read before `NotBefore`. `At` holds that time |
+| `observe.FactUnreadable` | The value is `null`, the output of a command that failed on the machine, or of another shape than your type |
+
+None of them says that the thing is gone. An observer answers
+`contract.Unknown` on them, and a removal waits, since taking a thing for gone
+would delete something that stands. Only a fact that was read, and whose value
+is empty, says there is nothing. Any other error, such as a platform that does
+not answer, comes back as a plain error.
+
+To prove that a change arrived, ask with the call's `VerbAt` as `NotBefore`.
+A fact whose value stays the same goes out once an hour, so such a read can
+wait that long. Ask that way only for a value the change itself moves.
+
+#### Reading a thing that may be gone
+
+A cluster states five lists thing by thing. Each has an index, a fact named
+like the list alone that names every thing with an entry in it:
+
+| Index | A thing's own fact |
+|---|---|
+| `subscription-objects` | `subscription-objects/<subscription>` |
+| `applied-objects` | `applied-objects/<application>` |
+| `pods` | `pods/<namespace>` |
+| `storage-claims` | `storage-claims/<namespace>` |
+| `databases` | `databases/<namespace>` |
+
+`observe.ReadIndexed` reads the index and the thing's own fact, and the newer
+of the two decides. This asks which databases a namespace holds:
+
+```go
+read, err := observe.ReadIndexed[[]database](ctx, observe.FactsClient{}, observe.IndexedAsk{
+	Source: cluster, Index: contract.FactDatabases, Name: "app-alpha", NotBefore: r.Desired.VerbAt,
+})
+```
+
+Both readings must be from `NotBefore` or later to count:
+
+| Index | The thing's own fact | Answer |
+|---|---|---|
+| Names the thing, whether it is newer or older | Counts | Its value |
+| Leaves the thing out, and is newer | Any | `read.Gone` is true |
+| Leaves the thing out, and is no newer | Counts | Its value |
+| Missing, too old or unreadable | Counts | Its value |
+| Names the thing, or leaves it out and is no newer | Missing, too old or unreadable | An error, so your block waits |
+| Missing, too old or unreadable | Missing, too old or unreadable | An error, so your block waits |
+
+So an index that only names the thing never overrules the thing's own fact. An
+Update that takes one of two databases away changes the namespace's own fact,
+while the index stays as it was.
+
+An index says in `complete` whether its list was read whole. When it was not,
+`kinds` names the object kinds that were, and the index proves a thing gone only
+for a `Kind` it names there. Without that proof the answer is an error.
+
+To judge every thing of a list, such as every pod on a server before the server
+goes, read the index first and then the fact of each name in it. Wait when the
+index or one of those facts cannot be read. Without the index you could not tell
+that a namespace is missing.
+
+`ingresses` is one fact with every Ingress of the cluster, because a block
+refuses a hostname that an app in any other namespace serves. A missing, old,
+`null` or unreadable `ingresses` never means that no other app serves the name,
+so the block waits.
+
+`backup-windows/<namespace>` has no index. A missing one is unknown, and never a
+database without backups.
+
+#### Observing an object by its facts
+
+`observe.FactReported` answers what `NodeReported` answers, from the cluster's
+facts. It reads `subscription-objects/<subscription>` with its index for an
+object the block made itself, and `applied-objects/<application>` for one
+Argo CD applied:
+
+```go
+observe.FactReported{
+	API:      observe.FactsClient{},
+	Fallback: observe.NodeReported{API: observe.NodeReportsClient{}, Newest: 2},
+}
+```
+
+It asks `Fallback` only about a cluster that never stated the facts, so your
+block works on clusters of both kinds. The code is in `observe/facts.go`.
+
+Each subscription has a fact of its own, and the observer reads only the one of
+the subscription it is asked about. Once an index read since the verb no longer
+names the subscription, the answer is `contract.Absent`. An Argo CD Application
+that states no fact is `contract.Unknown`, whatever the index says, as in a node
+report that does not list it.
+
+After a verb it takes only facts read since then. When the verb changed
+nothing on the cluster, the answer stays `contract.Unknown` until the facts go
+out again, which can take the hour above.
 
 ### The state member of a report
 

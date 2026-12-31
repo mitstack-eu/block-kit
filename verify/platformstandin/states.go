@@ -65,12 +65,13 @@ type heldState struct {
 type senderStates struct {
 	bound    map[string]bool
 	held     map[stateKey]heldState
+	facts    map[string]heldFact
 	requests []ReceivedStateRequest
 	taken    int64
 }
 
 func newSenderStates() senderStates {
-	return senderStates{bound: map[string]bool{}, held: map[stateKey]heldState{}}
+	return senderStates{bound: map[string]bool{}, held: map[stateKey]heldState{}, facts: map[string]heldFact{}}
 }
 
 func (p *Platform) bind(w http.ResponseWriter, r *http.Request) {
@@ -90,12 +91,12 @@ func (p *Platform) bind(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
-	subID, body, ok := p.provenStates(w, r)
+	subID, body, change, ok := p.provenStates(w, r)
 	if !ok {
 		return
 	}
 	now := time.Now().UTC()
-	sentAt, messages, problem := readStateRequest(body, now)
+	sentAt, messages, facts, problem := readStateRequest(body, now)
 	if problem != nil {
 		answer(w, http.StatusBadRequest, problem)
 		return
@@ -103,6 +104,9 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sub := p.subs[subID]
+	if change.keySet != nil {
+		sub.keySet = change.keySet
+	}
 	stored, refusals := 0, []StateRefusal{}
 	for i, raw := range messages {
 		message, reason := readStateMessage(raw, now)
@@ -119,67 +123,90 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 	sub.states.keep(ReceivedStateRequest{ReceivedAt: now, Body: body, Refused: refusals})
 	close(p.arrived)
 	p.arrived = make(chan struct{})
-	answer(w, http.StatusOK, map[string]any{"stored": stored, "unchanged": len(messages) - stored - len(refusals), "refused": refusals})
+	answer(w, http.StatusOK, stateAnswer{Stored: stored, Unchanged: len(messages) - stored - len(refusals), Refused: refusals,
+		RefusedFacts: sub.states.storeFacts(facts, sentAt, now), KeySetRefused: change.refusal})
 }
 
-// provenStates returns the sender's subscription and the body its key signed, or answers the refusal itself in the order the platform checks.
-func (p *Platform) provenStates(w http.ResponseWriter, r *http.Request) (string, []byte, bool) {
+type stateAnswer struct {
+	Stored        int            `json:"stored"`
+	Unchanged     int            `json:"unchanged"`
+	Refused       []StateRefusal `json:"refused"`
+	RefusedFacts  []FactRefusal  `json:"refusedFacts,omitempty"`
+	KeySetRefused string         `json:"keySetRefused,omitempty"`
+}
+
+// provenStates returns the sender's subscription, the body its key signed and the key set the body states, or answers the refusal itself in the order the platform checks.
+func (p *Platform) provenStates(w http.ResponseWriter, r *http.Request) (string, []byte, keySetChange, bool) {
 	p.mu.Lock()
 	subID, ok := p.reportTokens[hexSHA256(bearer(r))]
-	var keySet json.RawMessage
+	var pinned json.RawMessage
 	if ok {
-		keySet = p.subs[subID].keySet
+		pinned = p.subs[subID].keySet
 	}
 	p.mu.Unlock()
 	if !ok {
 		refuse(w, http.StatusUnauthorized, reportTokenRefused)
-		return "", nil, false
+		return "", nil, keySetChange{}, false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, stateBodyLimit))
 	if maxErr := (*http.MaxBytesError)(nil); errors.As(err, &maxErr) {
 		refuse(w, http.StatusRequestEntityTooLarge, "state messages body is over 1 MiB")
-		return "", nil, false
+		return "", nil, keySetChange{}, false
 	}
 	if err != nil {
 		refuse(w, http.StatusBadRequest, "could not read the state messages body")
-		return "", nil, false
+		return "", nil, keySetChange{}, false
 	}
-	if keySet == nil {
+	stated, proof := statedKeySet(body)
+	if pinned == nil && stated == nil {
 		w.Header().Set("Retry-After", keySetWait)
 		refuse(w, http.StatusServiceUnavailable, "no key set recorded to check the signature against")
-		return "", nil, false
+		return "", nil, keySetChange{}, false
 	}
-	if err := reportproof.Verify(r.Header.Get(reportproof.Header), body, keySet, p.origin, time.Now()); err != nil {
-		refuse(w, http.StatusUnauthorized, "the request needs a valid "+reportproof.Header+" of its body")
-		return "", nil, false
+	now := time.Now()
+	change := p.judgeStatedKeySet(pinned, stated, proof, now)
+	signing := pinned
+	if change.keySet != nil {
+		signing = change.keySet
 	}
-	return subID, body, true
+	if err := reportproof.Verify(r.Header.Get(reportproof.Header), body, signing, p.origin, now); err != nil {
+		reason := "the request needs a valid " + reportproof.Header + " of its body"
+		if change.refusal != "" {
+			reason += ", and the key set it states is refused: " + change.refusal
+		}
+		refuse(w, http.StatusUnauthorized, reason)
+		return "", nil, keySetChange{}, false
+	}
+	return subID, body, change, true
 }
 
-// readStateRequest returns the request's time and its messages still unread, or the body that refuses it whole.
-func readStateRequest(body []byte, now time.Time) (time.Time, []json.RawMessage, map[string]string) {
+// readStateRequest returns the request's time and its messages and facts still unread, or the body that refuses it whole.
+func readStateRequest(body []byte, now time.Time) (time.Time, []json.RawMessage, []json.RawMessage, map[string]string) {
 	var in struct {
 		SentAt   string            `json:"sentAt"`
 		NextBy   string            `json:"nextBy"`
 		Complete bool              `json:"complete"`
 		Messages []json.RawMessage `json:"messages"`
+		Facts    []json.RawMessage `json:"facts"`
 	}
 	if json.Unmarshal(body, &in) != nil || in.Messages == nil {
-		return time.Time{}, nil, map[string]string{"error": `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false if it is there`}
+		return time.Time{}, nil, nil, map[string]string{"error": `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false and "facts" an array if they are there`}
 	}
 	sentAt, sentErr := time.Parse(time.RFC3339, in.SentAt)
 	nextBy, nextErr := time.Parse(time.RFC3339, in.NextBy)
 	switch {
 	case len(in.Messages) > stateMessagesMax:
-		return sentAt, nil, map[string]string{"error": "one request holds at most 10000 messages"}
+		return sentAt, nil, nil, map[string]string{"error": "one request holds at most 10000 messages"}
+	case len(in.Facts) > factsKept:
+		return sentAt, nil, nil, map[string]string{"error": "one request holds at most 1000 facts"}
 	case sentErr != nil || nextErr != nil:
-		return sentAt, nil, map[string]string{"error": "sentAt and nextBy must be times in RFC 3339 form"}
+		return sentAt, nil, nil, map[string]string{"error": "sentAt and nextBy must be times in RFC 3339 form"}
 	case !nextBy.After(sentAt):
-		return sentAt, nil, map[string]string{"error": "nextBy must lie after sentAt"}
+		return sentAt, nil, nil, map[string]string{"error": "nextBy must lie after sentAt"}
 	case sentAt.After(now.Add(reportproof.Leeway)):
-		return sentAt, nil, map[string]string{"error": "sentAt lies ahead of mitstack's clock", "code": sentAtAhead}
+		return sentAt, nil, nil, map[string]string{"error": "sentAt lies ahead of mitstack's clock", "code": sentAtAhead}
 	}
-	return sentAt, in.Messages, nil
+	return sentAt, in.Messages, in.Facts, nil
 }
 
 // readStateMessage returns the message and why the platform refuses it, or "", and leaves either name empty when it is no name.
@@ -194,10 +221,10 @@ func readStateMessage(raw json.RawMessage, now time.Time) (contract.StateMessage
 	}
 	malformed := json.Unmarshal(raw, &in) != nil || raw[0] != '{'
 	message := contract.StateMessage{State: in.State, Reason: in.Reason, JudgedAgainst: in.JudgedAgainst}
-	if in.Subscription != "" && isStateText(in.Subscription, stateNameLimit) {
+	if isStateName(in.Subscription) {
 		message.Subscription = in.Subscription
 	}
-	if in.Resource != "" && isStateText(in.Resource, stateNameLimit) {
+	if isStateName(in.Resource) {
 		message.Resource = in.Resource
 	}
 	at, err := time.Parse(time.RFC3339, in.At)

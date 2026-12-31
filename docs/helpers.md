@@ -293,6 +293,11 @@ without its `/v1/webhooks/operator-events` path, and the callback's token. A
 block calls another platform route with that base URL and token, acting for
 the call it serves, as `observe.NodeReportsClient` does to read node reports.
 
+Because the token goes to that address, `PlatformFrom` answers an error for one
+that is not an https origin such as `https://api.example.com`. A port may
+follow the host, and nothing else. A platform on the same machine, at
+`localhost`, `127.0.0.1` or `[::1]`, may use http.
+
 `events.ReportCommit(ctx, repository, commit)` tells the platform that a commit
 landed on a repository a cluster or a Docker host reads. The platform passes
 the report down that cluster's or host's commit stream, so the cluster's Argo
@@ -1552,6 +1557,44 @@ if release.Failed {
 }
 ```
 
+### Reading a host by its facts
+
+A host can also state each thing it reads as a [fact](#stating-what-your-program-read),
+one named value with the time it was read. A fact arrives as soon as its value
+changes, and your block reads only the facts it needs. `dockerhost.HostFacts`
+gives the answers of a node report from those facts:
+
+```go
+host := dockerhost.HostFacts{
+	API: observe.FactsClient{}, Desired: d, Host: hostSubscription,
+	Fallback: observe.NodeReportsClient{},
+}
+commit, err := host.SyncedCommit(ctx)
+var notRead *observe.FactNotReadError
+if errors.As(err, &notRead) {
+	return contract.Observation{State: contract.Unknown, StatusDetail: err.Error()}, nil
+}
+```
+
+| Method | Answers as |
+|---|---|
+| `Capacity(ctx, part)` and `CheckRoom(ctx, ask, others)` | `dockerhost.Capacity` and `dockerhost.CheckRoom` |
+| `SyncedCommit(ctx)` and `ProbeDir(ctx)` | The report's methods of the same names |
+| `AppContainers(ctx, app)` | `report.AppContainers`, with `Logs` and `HealthCheck` empty, since a fact holds no output |
+| `AppHealth(ctx, app, subscription, causes)` | `report.AppHealth`, without the words of a failing health check |
+| `AppRelease(ctx, app, subscription)` and `ReleaseAgainst(ctx, app, subscription, asked)` | The report's methods of the same names |
+
+A fact can be missing, unreadable, or older than 72 minutes, which is the
+longest a running sender leaves one unsent. The method then returns a
+`handler.WaitForSignal` wait that holds an `*observe.FactNotReadError`. The
+error says nothing about the thing itself, so never take the thing for gone on
+it. An observer answers `contract.Unknown`, as above. A removal returns the
+error, so the platform tries again later and nothing is removed.
+
+Set `Fallback` while some hosts still run a release that sends node reports
+alone. `HostFacts` reads the newest report of a host that has never stated its
+`agent` fact. A host that has stated it once is read by its facts from then on.
+
 ### Judging a release against the image a deploy asked for
 
 A deploy is mitstack writing a new image for an app into the host's
@@ -1869,6 +1912,10 @@ gone itself: its own observer read the host's server absent, and the request
 carries that as `d.Absences`, as [The request your code
 receives](handler.md#the-request-your-code-receives) describes.
 
+`DoneByFacts(ctx, host)` answers the same from a `dockerhost.HostFacts`, for a
+block that [reads the host by its facts](#reading-a-host-by-its-facts). It
+waits on a fact it cannot read and asks for no backup meanwhile.
+
 `Done` reads the host through `NewestReport(ctx, api, d, hostSubscription)`,
 which first calls `d.AttestedAbsent(hostSubscription)`. For an attested host,
 `NewestReport` returns a report that lists no volume and reads no node report,
@@ -1926,6 +1973,7 @@ are these:
 | `Type` | The catalogue type of the database resource, the type the manifest's resource names |
 | `Engine` | What the engine needs, in the table below |
 | `Reports` | Where the host's node reports come from: `observe.NodeReportsClient{}` in production, and the fake in a test |
+| `Facts` | `observe.FactsClient{}` to [read the host by its facts](#reading-a-host-by-its-facts), and nil to read its node reports alone. Give `Reports` too, since the container's output and its count of tables are no facts, and a host that states no facts yet is read by its reports |
 | `GitHub` | Makes the client of the host's repository. Leave it nil in production, and the client waits 30 seconds at most per call |
 | `Now` | The clock, nil for the system clock |
 
@@ -2165,8 +2213,11 @@ silent host, a lagging agent or a container's state.
 `dockerhosttest.NewDatabase(t, db)` serves the block's own `Database` from a
 fresh fake at a fixed clock. It fails the test on a request to the host whose
 GitHub token is not `dockerhosttest.Token`, the token every subscription the
-harness builds carries. The `dockerhosttest.Database` it answers gives a
-block's tests these:
+harness builds carries. When your `Database` sets any `Facts`, the fake answers
+the same state as facts. For a test that holds a recorded node report,
+`dockerhosttest.FactsOf(t, report)` gives the facts of that host. The
+`dockerhosttest.Database` that `NewDatabase` answers gives a block's tests
+these:
 
 | Name | What a test gets |
 |---|---|
@@ -2249,6 +2300,7 @@ repeats that resource's name.
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
 | `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
 | `Reports` | `observe.NodeReportsClient{}`, or in your tests the fake host `dockerhosttest.Host` |
+| `Facts` | `observe.FactsClient{}` to [read the host by its facts](#reading-a-host-by-its-facts), or the same fake host. `Reports` is then read only for the output of a container that is not healthy, which no fact holds, and for a host that states no facts yet. It may be nil, and an answer then quotes no output |
 | `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
 
 | Method | What it does |
@@ -3362,9 +3414,10 @@ It comes in two forms that send the same bytes:
 
 Both sign as a sender that already enrolled, as [Sending a server's own
 report](#sending-a-servers-own-report) describes. mitstack checks each request
-against the key set of the sender's first node report, so it answers 503 until
-that report arrives. A sender may speak for the resources of its own
-subscription and of the subscriptions bound to it, such as the apps on a host.
+against the sender's key set. It has one from the sender's first node report,
+or from a request that [states the key set](#stating-the-key-set), and answers
+503 until then. A sender may speak for the resources of its own subscription
+and of the subscriptions bound to it, such as the apps on a host.
 
 ### Sending from a Go program
 
@@ -3424,19 +3477,143 @@ When its input ends, the script ends too. Its exit status says how that went:
 
 | Exit | Meaning |
 |---|---|
-| 0 | The input ended, and no state was left to send |
-| 1 | The input ended with states still to send, or the script cannot use the time file |
-| 2 | A line of the input is no list of states, or an argument is wrong |
+| 0 | The input ended, and nothing was left to send |
+| 1 | The input ended with states, facts or a key set still to send, or the script cannot use the time file |
+| 2 | A line of the input cannot be read, or an argument is wrong |
+
+### Stating what your program read
+
+A state says how a resource is doing. A fact is a thing your program read on
+the machine, such as the room it has left, and other blocks read it through
+mitstack. State a fact with its name, its value as JSON, and the time its
+reading began.
+
+In Go, hand over every fact each time you have read them again:
+
+```go
+sender.ReportFacts([]contract.Fact{
+	{Name: contract.FactCapacity, Value: capacity, At: readAt},
+	{Name: contract.ContainersFact("shop"), Value: containers, At: readAt},
+})
+```
+
+The script takes them on a line that is an object. It holds at least one of the
+members `states`, `facts` and `keySet`, and one that is missing stays as an
+earlier line gave it:
+
+```json
+{"states":[{"subscription":"sub_app","resource":"web","state":"ok"}],"facts":[{"name":"capacity","value":{"allocatable":{"cpuMillis":3500,"memoryBytes":7516192768,"diskBytes":150323855360}},"at":"2027-01-10T09:00:00Z"}]}
+```
+
+`contract/facts.go` holds the names readers look for, so take a name from
+there. Seven rules keep a reader from a wrong answer:
+
+| Rule | Why |
+|---|---|
+| Hand over every fact on every round, even when nothing changed | The sender sends a changed fact at once and every fact with each complete list. A fact you hand over again carries its new time, so readers see it is fresh |
+| State a thing that is gone with an empty value, such as `[]`, unless its list has an index | mitstack keeps the last value of a name you leave out, so a reader would still see the old one until it is too old |
+| Hand over an index with the facts of its things, from one reading and with one time, and name in it every thing that still has an entry | A reader takes a thing that a newer index leaves out for gone, and may then remove what belongs to it. [Stating a list thing by thing](#stating-a-list-thing-by-thing) shows how |
+| State `{}` for a thing the machine never had, such as the `release/<app>` of an app without a release command or the `probe` of a host without one | A fact that was never stated makes its reader wait |
+| State `null` for a thing you could not read | Its readers then wait. An empty value would tell them the thing is gone, and without the entry they go on with the last value |
+| Hand over facts of one moment in one call with one time, such as a Docker host's `agent`, `containers/<app>` and `volumes` | A reader may compare them. A removal takes a volume for missing only when `volumes` was read no earlier than `agent` |
+| Put no log, command output or usage figure in a fact | It would change on every round, and it may hold a secret |
+
+A fact's value holds at most 64 KiB, and its name at most 200 characters. The
+sender logs a fact it cannot send. When the name is at fault, it leaves the
+fact out. When the value is no JSON or too large, it states `null`, so readers
+wait and do not go on with the last value. The script does the same with a time
+it cannot read.
+
+Facts go after the states, so those that do not fit the 1 MiB of a request go
+in the next one. Nothing goes out before your program has handed over its first
+list of states, which may be empty.
+
+#### Stating a list thing by thing
+
+A cluster states its labelled objects per subscription, its applied objects per
+Argo CD Application, and its pods, storage claims and databases per namespace.
+Beside those facts it states an index, a `contract.FactIndex` that names each
+thing with an entry:
+
+```go
+sender.ReportFacts([]contract.Fact{
+	{Name: contract.FactDatabases, Value: json.RawMessage(`{"names":["app-alpha","app-beta"],"complete":true}`), At: readAt},
+	{Name: contract.DatabasesFact("app-alpha"), Value: alpha, At: readAt},
+	{Name: contract.DatabasesFact("app-beta"), Value: beta, At: readAt},
+})
+```
+
+| What happened | What you hand over |
+|---|---|
+| A thing lost its last entry | The index without its name, and no fact of its own any more. Its name comes free for another thing |
+| You read every entry of the list | `"complete": true` |
+| You read only some object kinds whole | `"complete": false`, and those kinds in `kinds` |
+| You could not read the list | `null` for the index and for each of its things you stated before |
+| The list holds nothing | `"names": []`. An index without `names` counts as unreadable |
+
+Put the index ahead of its things. The two may arrive in different requests, and
+a reader then waits for the thing's own fact.
+
+#### How many facts one machine can state
+
+mitstack keeps 1,000 names of each sender. A cluster takes:
+
+| Names on a cluster | How many |
+|---|---|
+| `subscription-objects/<subscription>` | One per subscription |
+| `applied-objects/<application>` | One per Argo CD Application |
+| `pods`, `storage-claims`, `databases` and `backup-windows`, each followed by `/<namespace>` | Four per namespace |
+| The five indexes | Five in all |
+| `nodes`, `ingresses`, `ingress-answers`, `gateways`, `runners` and `etcd-members` | Six in all |
+
+So the subscriptions, the Applications and four times the namespaces may add up
+to 989. An app with one namespace, one Application and two subscriptions, its
+own and its database's, takes seven names, so 141 such apps fit.
+
+Of a longer list the sender states the first 1,000 names and leaves out the
+rest. It logs how many and the first of them, once for as long as that stays the
+same:
+
+```text
+state-sender: facts left out, since mitstack keeps 1000 names of one sender: 12, from pods/shop on
+```
+
+Put the indexes and what a reader needs most first, in the same order each
+round. The reader of a name left out waits, since the fact was never stated or
+is too old. It never takes the thing for gone, because the index still names
+it.
+
+### Stating the key set
+
+mitstack checks each request against your sender's public keys, its key set.
+A sender that sends node reports states it there. One that sends none hands it
+over with `sender.ReportKeySet(keySet)`, or in the script's `keySet` member.
+The sender states it when it changes and with each complete list.
+
+mitstack takes a sender's first key set as it comes. It takes a changed one
+only with a proof signed by a key it already holds. Without that, somebody with
+a stolen report token could put their own keys in place of yours. How you give
+the proof depends on your program:
+
+| Your program | What you give |
+|---|---|
+| Go with its own key | `Config.ProveKeySet`, which calls `reportproof.SignKeySet` with the old key |
+| Go on a Kubernetes cluster | `Config.ProveKeySet`, which asks the cluster for a token while it still signs with the old key. The token's audiences are mitstack's origin and what `reportproof.KeySetAudience(keySet)` returns |
+| The script | `--old-key-file` and `--old-kid`, which name the key used until now. Delete the old key's file once mitstack holds the new set, and the script goes on without it |
+
+The sender asks for the proof on each request that states the new set, until
+mitstack takes it. When there is no proof, the states and facts still go out.
 
 ### When the sender sends
 
 | Moment | What goes out |
 |---|---|
-| The first list after a start | One complete list, which tells mitstack these are all the resources you watch |
+| The first list after a start | One complete list, which tells mitstack these are all the resources you watch. Every fact and the key set go along |
 | A state, its reason or its `JudgedAgainst` changes | The change at once, together with every other change still waiting, at most one request every two seconds |
-| Five minutes without a request | The sign of life, an empty request. Only a state mitstack refused before goes along again. Each request promises the next within 12 minutes |
-| An hour since the last complete list | A complete list |
-| mitstack did not take a request | A complete list of the states of that moment, after a wait |
+| The value of a fact or the key set changes | The same |
+| Five minutes without a request | The sign of life, an empty request. Only a state or a key set mitstack refused before goes along again. Each request promises the next within 12 minutes |
+| An hour since the last complete list | A complete list, with every fact and the key set |
+| mitstack did not take a request | A complete list of the states of that moment, with every fact and the key set, after a wait |
 
 The wait starts at 30 seconds and doubles to at most five minutes. A random
 part takes up to a fifth off, so many senders do not come back at once. When
@@ -3469,7 +3646,8 @@ does not take that resource for one you no longer watch.
 mitstack can still refuse one message, for example of a subscription that is not
 bound to the sender yet. The others count as usual. The sender logs the refused
 one with mitstack's reason and sends it again with each sign of life, until
-mitstack takes it.
+mitstack takes it. While changing facts leave no quiet for a sign of life, it
+goes along with one of their requests every five minutes.
 
 One request holds at most 1 MiB and 10,000 messages. A complete list that does
 not fit goes out in several requests, none of them marked complete, because
@@ -3491,7 +3669,17 @@ too, and the sender keeps trying at its normal waits. A fault in one state that
 stays the same is logged once. At most 20 such lines come at one time, then one
 that counts the rest, and the next list or answer logs 20 of those.
 
-A sender that ends too early for its last states says so:
+A fact or a key set mitstack refuses gives one line with mitstack's reason. A
+refused fact goes again with the next complete list or once its value changes,
+and a refused key set after five minutes:
+
+```text
+state-sender: mitstack refused the fact agent (the value is not valid UTF-8)
+state-sender: mitstack refused the key set (it carries no jwksProof)
+```
+
+A sender that ends too early for its last states says so, and names facts or a
+key set in place of the states when only those are left:
 
 ```text
 state-sender: the sender ends with states mitstack did not take

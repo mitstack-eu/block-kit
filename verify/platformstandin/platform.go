@@ -1,4 +1,4 @@
-// Package platformstandin is a stand-in for the platform's cluster enrolment, report, node-reports and state-messages routes, judged with the same proof check, which a block's scratch test starts on a scratch Hetzner server in place of the platform.
+// Package platformstandin is a stand-in for the platform's cluster enrolment, report, node-reports, state-messages and source-facts routes, judged with the same proof check, which a block's scratch test starts on a scratch Hetzner server in place of the platform.
 package platformstandin
 
 import (
@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,6 +121,7 @@ func New(origin, token string) *Platform {
 	p.mux.HandleFunc("POST /v1/cluster-reports", p.report)
 	p.mux.HandleFunc("POST /v1/state-messages", p.stateMessages)
 	p.mux.HandleFunc("GET /v1/subscriptions/{id}/node-reports", p.nodeReports)
+	p.mux.HandleFunc("GET /v1/subscriptions/{id}/source-facts", p.sourceFacts)
 	p.mux.HandleFunc("PUT "+PublishPath("{id}"), p.publish)
 	p.mux.HandleFunc("GET "+NextReportPath("{id}"), p.nextReport)
 	p.mux.HandleFunc("PUT "+BindPath("{id}", "{bound}"), p.bind)
@@ -404,23 +406,22 @@ func reportedKeySet(report []byte) (json.RawMessage, bool) {
 		return nil, false
 	}
 	keySet := bytes.TrimSpace(members["jwks"])
+	return json.RawMessage(keySet), isPublicKeySet(keySet)
+}
+
+func isPublicKeySet(keySet []byte) bool {
 	if len(keySet) == 0 || len(keySet) > keySetBytes || keySet[0] != '{' {
-		return nil, false
+		return false
 	}
 	var set map[string]json.RawMessage
 	if err := json.Unmarshal(keySet, &set); err != nil {
-		return nil, false
+		return false
 	}
 	var keys []map[string]json.RawMessage
 	if err := json.Unmarshal(set["keys"], &keys); err != nil || len(keys) == 0 || len(keys) > keySetMaxKeys {
-		return nil, false
+		return false
 	}
-	for _, key := range keys {
-		if !isPublicJWK(key) {
-			return nil, false
-		}
-	}
-	return json.RawMessage(keySet), true
+	return !slices.ContainsFunc(keys, func(key map[string]json.RawMessage) bool { return !isPublicJWK(key) })
 }
 
 func isPublicJWK(key map[string]json.RawMessage) bool {

@@ -234,6 +234,33 @@ func TestSender_SendsThreeHundredResourcesAtStartInOneCompleteRequest(t *testing
 	})
 }
 
+func TestSender_WithMoreFactNamesThanMitstackKeepsStatesTheFirstOnesOfItsListAndLogsTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		sender := m.sender(t, m.taking(t, &got), &log)
+		name := func(i int) string { return fmt.Sprintf("n%04d", 1002-i) }
+		facts := make([]contract.Fact, 1002)
+		for i := range facts {
+			facts[i] = contract.Fact{Name: name(i), Value: json.RawMessage("[]")}
+		}
+
+		go sender.Run(t.Context())
+		sender.ReportFacts(facts)
+		sender.Report(nil)
+		pass(2 * time.Hour)
+
+		for i, want := range map[int]int{0: http.StatusOK, 999: http.StatusOK, 1000: http.StatusNotFound, 1001: http.StatusNotFound} {
+			m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name="+name(i), readerToken, nil, want)
+		}
+		want := []string{"state-sender: facts left out, since mitstack keeps 1000 names of one sender: 2, from n0002 on"}
+		if !slices.Equal(log, want) {
+			t.Errorf("1002 facts logged %q; want %q", log, want)
+		}
+	})
+}
+
 func TestSender_SplitsAListTooLargeForOneRequestAndCallsNoPartComplete(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var got []exchange
@@ -510,7 +537,16 @@ type script struct {
 	cmd    *exec.Cmd
 }
 
-// startScript starts the script with files, by name, beside the ones it makes itself.
+func keyFile(t *testing.T, key ed25519.PrivateKey) string {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// startScript starts the script with files, by name, beside the ones it makes itself; old.pem is the key a changed key set is proven with.
 func startScript(t *testing.T, server *httptest.Server, key ed25519.PrivateKey, files map[string]string) script {
 	t.Helper()
 	dir := t.TempDir()
@@ -519,13 +555,9 @@ func startScript(t *testing.T, server *httptest.Server, key ed25519.PrivateKey, 
 			t.Fatal(err)
 		}
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, content := range map[string][]byte{
 		"sign.sh":     []byte(reportproof.SignScript),
-		"key.pem":     pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
+		"key.pem":     []byte(keyFile(t, key)),
 		"trusted.pem": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o700); err != nil {
@@ -535,7 +567,8 @@ func startScript(t *testing.T, server *httptest.Server, key ed25519.PrivateKey, 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, "python3", "-I", writeScript(t), "--origin", server.URL, "--token-file", filepath.Join(dir, "token"),
-		"--key-file", filepath.Join(dir, "key.pem"), "--kid", kid, "--sign", filepath.Join(dir, "sign.sh"), "--time-file", filepath.Join(dir, "newest-time"))
+		"--key-file", filepath.Join(dir, "key.pem"), "--kid", kid, "--sign", filepath.Join(dir, "sign.sh"), "--time-file", filepath.Join(dir, "newest-time"),
+		"--old-key-file", filepath.Join(dir, "old.pem"), "--old-kid", kid)
 	// A proxy that nothing answers at fails every call that would go through it.
 	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+filepath.Join(dir, "trusted.pem"), "HTTPS_PROXY=http://127.0.0.1:1")
 	stdin, err1 := cmd.StdinPipe()
@@ -600,6 +633,83 @@ func TestScript_SendsSignedStatesTheStandInTakesUntilItsInputEnds(t *testing.T) 
 	}
 	if err != nil || len(log) != 0 {
 		t.Errorf("the script ended with %v and logged %q; want exit 0 and nothing", err, log)
+	}
+}
+
+func TestBothForms_MoveTheSenderToANewKeyThatStatesFactsOnceTheOldOneProvesIt(t *testing.T) {
+	const free = `{"free":6.50,"node":"worker-1"}`
+	_, next, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySet := reportproof.KeySet(kid, next.Public().(ed25519.PublicKey))
+	for form, state := range map[string]func(*testing.T, mitstack, *httptest.Server){
+		"go": func(t *testing.T, m mitstack, server *httptest.Server) {
+			moved := m
+			moved.key = next
+			sender := newSender(t, statesender.Config{Origin: m.origin, Client: server.Client(), Token: func() (string, error) { return m.token, nil },
+				Prove: func(_ context.Context, body []byte) (string, error) {
+					return reportproof.Sign(next, kid, body, m.origin, time.Now()), nil
+				},
+				ProveKeySet: func(_ context.Context, set []byte) (string, error) {
+					return reportproof.SignKeySet(m.key, kid, set, m.origin, time.Now())
+				}}, &[]string{})
+			sender.ReportKeySet(keySet)
+			sender.ReportFacts([]contract.Fact{{Name: contract.FactNodes, Value: json.RawMessage(free)}})
+			sender.Report(nil)
+			go sender.Run(t.Context())
+		},
+		"script": func(t *testing.T, m mitstack, server *httptest.Server) {
+			run := startScript(t, server, next, map[string]string{"token": m.token, "old.pem": keyFile(t, m.key)})
+			run.say(t, `{"states":[],"facts":[{"name":"nodes","value":`+free+`}],"keySet":`+string(keySet)+`}`)
+		},
+	} {
+		t.Run(form, func(t *testing.T) {
+			var m mitstack
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.ServeHTTP(w, r) }))
+			t.Cleanup(server.Close)
+			m = enrolled(t, server.URL)
+
+			state(t, m, server)
+			m.next(t, 0)
+
+			read := m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name=nodes", readerToken, nil, http.StatusOK)
+			if !strings.Contains(string(read), `"value":`+free) {
+				t.Errorf("the fact a sender stated with its new key reads as %s; want %s", read, free)
+			}
+		})
+	}
+}
+
+func TestScript_StatesAFactWithoutATimeItCanReadAsNullAndKeepsSending(t *testing.T) {
+	for name, at := range map[string]string{
+		"a word":              `"today"`,
+		"a number":            `1799571600`,
+		"a day no month has":  `"2027-02-30T09:00:00Z"`,
+		"a time of no zone":   `"2027-01-10T09:00:00"`,
+		"a zone no clock has": `"2027-01-10T09:00:00+24:00"`,
+		"a time before 1970":  `"1969-12-31T23:59:59Z"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var m mitstack
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.ServeHTTP(w, r) }))
+			t.Cleanup(server.Close)
+			m = enrolled(t, server.URL)
+			run := startScript(t, server, m.key, map[string]string{"token": m.token})
+
+			run.say(t, `{"states":[{"subscription":"sub_app","resource":"web","state":"ok"}],"facts":[{"name":"agent","value":{"exitCode":0},"at":`+at+`}]}`)
+			first := m.next(t, 0)
+			log, err := run.end(t)
+
+			read := m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name=agent", readerToken, nil, http.StatusOK)
+			if len(first.Messages) != 1 || !strings.Contains(string(read), `"value":null`) {
+				t.Errorf("the script sent %d states and the fact reads as %s; want the one state and null", len(first.Messages), read)
+			}
+			want := []string{"state-sender: the fact agent is stated as null, since its time is no RFC 3339 time from 1970 on"}
+			if err != nil || !slices.Equal(log, want) {
+				t.Errorf("the script ended with %v and logged %q; want exit 0 and %q", err, log, want)
+			}
+		})
 	}
 }
 
@@ -687,6 +797,9 @@ func TestScript_EndsWithoutRepeatingAnInputLineThatIsNoList(t *testing.T) {
 		"an object":                `{"states":"password-sentinel"}`,
 		"an entry that is text":    `["password-sentinel"]`,
 		"a state that is a number": `[{"subscription":"sub_app","resource":"password-sentinel","state":1}]`,
+		"a fact that is text":      `{"facts":["password-sentinel"]}`,
+		"a value Go cannot read":   `{"facts":[{"name":"password-sentinel","value":NaN}]}`,
+		"a key set that is text":   `{"keySet":"password-sentinel"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.NotFoundHandler())

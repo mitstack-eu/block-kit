@@ -1,0 +1,6 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 5,
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "agent", "value": 1, "at": "2027-01-10T10:59:50.123456789+02:00"}, {"name": "install", "value": 2, "at": "2027-01-10T03:29:50.5-05:30"},
+   {"name": "probe", "value": 3, "at": null}, {"name": "tls", "value": 4, "at": "2027-01-10T08:59:50.1234567Z"}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T08:59:50.123456Z"},{"name":"install","value":2,"at":"2027-01-10T08:59:50.5Z"},{"name":"probe","value":3,"at":"2027-01-10T09:00:00Z"},{"name":"tls","value":4,"at":"2027-01-10T08:59:50.123456Z"}]}
