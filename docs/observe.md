@@ -814,8 +814,8 @@ A fact whose value stays the same goes out once an hour, so such a read can
 wait that long. Ask that way only for a value the change itself moves.
 
 `observe.FactReported` answers what `NodeReported` answers, from the cluster's
-facts. It reads `subscription-objects` for an object the block made itself, and
-`applied-objects/<application>` for one Argo CD applied:
+facts. It reads `subscription-objects/<subscription>` for an object the block
+made itself, and `applied-objects/<application>` for one Argo CD applied:
 
 ```go
 observe.FactReported{
@@ -826,6 +826,12 @@ observe.FactReported{
 
 It asks `Fallback` only about a cluster that never stated the fact, so your
 block works on clusters of both kinds. The code is in `observe/facts.go`.
+
+Each subscription has a fact of its own, and the observer reads only the one of
+the subscription it is asked about. A cluster states an empty list once the
+objects of a subscription are gone, and the answer is then `contract.Absent`. A
+subscription that never had an object there has no such fact, so its answer is
+`contract.Unknown`.
 
 After a verb it takes only a fact read since then. When the verb changed
 nothing on the cluster, the answer stays `contract.Unknown` until the fact goes
