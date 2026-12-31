@@ -41,7 +41,7 @@ type WebContainer struct {
 	DataDir   string
 	DiskBytes int64
 	Reports   observe.NodeReportsAPI
-	// Facts, when set, is read in place of Reports, which may then be nil and is asked only about a host that states no facts yet.
+	// Facts, when set, is read in place of Reports, which may then be nil and is asked only for the output of a container that is not healthy and about a host that states no facts yet.
 	Facts observe.FactsAPI
 	// GitHub makes the client of the host's repository, nil for one that waits 30 seconds at most.
 	GitHub func(base, token string) *ghapi.Client

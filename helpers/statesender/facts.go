@@ -49,12 +49,13 @@ func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string 
 			lines = append(lines, fmt.Sprintf("the fact %q is left out, since its name is no text of 1 to %d characters",
 				oneLine(fact.Name, l.limits.MaxLogChars), l.limits.MaxNameChars))
 			continue
+		// A reader waits on null, and would go on with the last value of a fact left out.
 		case !valid:
-			lines = append(lines, fmt.Sprintf("%s is left out, since its value is no JSON", name))
-			continue
+			value = json.RawMessage("null")
+			lines = append(lines, fmt.Sprintf("%s is stated as null, since its value is no JSON", name))
 		case len(value) > l.limits.MaxFactBytes:
-			lines = append(lines, fmt.Sprintf("%s is left out, since its value is over %d bytes", name, l.limits.MaxFactBytes))
-			continue
+			value = json.RawMessage("null")
+			lines = append(lines, fmt.Sprintf("%s is stated as null, since its value is over %d bytes", name, l.limits.MaxFactBytes))
 		}
 		if _, twice := next[name]; twice {
 			lines = append(lines, fmt.Sprintf("%s is listed twice, and its last entry counts", name))
@@ -148,6 +149,8 @@ type keySetLedger struct {
 	taken json.RawMessage
 	// refused is the reason mitstack last gave against the current set.
 	refused string
+	// againAt is when a refused set goes again.
+	againAt time.Time
 	said    saidLines
 }
 
@@ -171,15 +174,20 @@ func (l *ledger) takeKeySet(keySet json.RawMessage) []string {
 
 // unprovenKeySet returns the key set the next request at now states and mitstack may not know yet, or nil.
 func (l *ledger) unprovenKeySet(now time.Time) json.RawMessage {
-	if !l.listDue(now) && !l.keySet.pending || bytes.Equal(l.keySet.current, l.keySet.taken) {
+	if !l.keySet.due(now, l.listDue(now)) || bytes.Equal(l.keySet.current, l.keySet.taken) {
 		return nil
 	}
 	return l.keySet.current
 }
 
-// state returns the key set's members for a request with a complete list or a changed set, and leaves a set that proven does not hold for the next request.
-func (k *keySetLedger) state(list bool, proven provenKeySet) ([]byte, provenKeySet, error) {
-	if len(k.current) == 0 || !list && !k.pending {
+// due is whether a request at now states the key set: with a complete list, once it changed, and again a while after mitstack refused it.
+func (k *keySetLedger) due(now time.Time, list bool) bool {
+	return list || k.pending || k.refused != "" && !now.Before(k.againAt)
+}
+
+// state returns the key set's members for a request it is due in, and leaves a set that proven does not hold for the next request.
+func (k *keySetLedger) state(due bool, proven provenKeySet) ([]byte, provenKeySet, error) {
+	if len(k.current) == 0 || !due {
 		return nil, provenKeySet{}, nil
 	}
 	stated := provenKeySet{keySet: k.current}
@@ -199,8 +207,15 @@ func (k *keySetLedger) state(list bool, proven provenKeySet) ([]byte, provenKeyS
 	return slices.Concat(member, []byte(`,"jwksProof":`), proof), stated, err
 }
 
-// settle records what mitstack answered to the key set of a request it took.
-func (k *keySetLedger) settle(stated json.RawMessage, refused string) []string {
+// unsure records that mitstack may hold the set of a request without an answer, so the set it took before needs a proof again.
+func (k *keySetLedger) unsure(stated json.RawMessage) {
+	if stated != nil && !bytes.Equal(stated, k.taken) {
+		k.taken = nil
+	}
+}
+
+// settle records what mitstack answered to the key set of a request it took, and that a refused one goes again at againAt.
+func (k *keySetLedger) settle(stated json.RawMessage, refused string, againAt time.Time) []string {
 	if stated == nil {
 		return nil
 	}
@@ -210,7 +225,7 @@ func (k *keySetLedger) settle(stated json.RawMessage, refused string) []string {
 	// A set handed over since then has no answer yet.
 	said := ""
 	if bytes.Equal(stated, k.current) {
-		said, k.refused = k.refused, refused
+		said, k.refused, k.againAt = k.refused, refused, againAt
 	}
 	if refused == said || refused == "" {
 		return nil
