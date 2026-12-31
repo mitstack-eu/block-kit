@@ -1,4 +1,5 @@
 {"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 3620, "limits": {"maxFactNames": 2, "signOfLifeSeconds": 7200},
+ "answers": [{}, {"body": {"stored": 0, "unchanged": 0, "refused": [], "factsDropped": 1}}],
  "steps": [
   {"at": 0, "states": [], "facts": [{"name": "nodes", "value": 1}, {"name": "", "value": 1}, {"name": "pods/shop", "value": [1]}, {"name": "nodes", "value": 2}, {"name": "databases/blog", "value": [1]}, {"name": "databases/shop", "value": [1]}]},
   {"at": 10, "facts": [{"name": "nodes", "value": 2}, {"name": "pods/shop", "value": [1]}, {"name": "databases/blog", "value": [2]}, {"name": "databases/shop", "value": [1]}]},
@@ -11,4 +12,5 @@
 +0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"nodes","value":2,"at":"2027-01-10T09:00:00Z"},{"name":"pods/shop","value":[1],"at":"2027-01-10T09:00:00Z"}]}
 +20s LOG state-sender: facts left out, since mitstack keeps 2 names and 67108864 bytes of values of one sender: 1, from pods/shop on
 +20s POST {"sentAt":"2027-01-10T09:00:20Z","nextBy":"2027-01-10T09:12:20Z","complete":false,"messages":[],"facts":[{"name":"databases/blog","value":[2],"at":"2027-01-10T09:00:20Z"}],"factsHoldAt":"2027-01-10T09:00:10Z"}
++20s LOG state-sender: mitstack dropped facts of this sender to hold its limits: 1
 +3600s POST {"sentAt":"2027-01-10T10:00:00Z","nextBy":"2027-01-10T10:12:00Z","complete":true,"messages":[],"facts":[{"name":"databases/blog","value":[2],"at":"2027-01-10T09:00:30Z"},{"name":"nodes","value":2,"at":"2027-01-10T09:00:30Z"}]}

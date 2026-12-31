@@ -11,6 +11,7 @@
 +0s LOG state-sender: the fact agent is listed twice, and its last entry counts
 +0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":{"a":2},"at":"2027-01-10T09:00:00Z"}]}
 +0s LOG state-sender: mitstack refused the fact agent (the value is not valid UTF-8)
++0s LOG state-sender: mitstack is not told that the facts still hold, since it refused the fact agent
 +2s POST {"sentAt":"2027-01-10T09:00:02Z","nextBy":"2027-01-10T09:12:02Z","complete":false,"messages":[],"facts":[{"name":"agent","value":null,"at":"2027-01-10T09:00:00.000001Z"}]}
 +4s POST {"sentAt":"2027-01-10T09:00:04Z","nextBy":"2027-01-10T09:12:04Z","complete":false,"messages":[],"facts":[{"name":"probe","value":true,"at":"2027-01-10T09:00:00Z"}]}
 +6s POST {"sentAt":"2027-01-10T09:00:06Z","nextBy":"2027-01-10T09:12:06Z","complete":false,"messages":[],"facts":[{"name":"tls","value":null,"at":"2027-01-10T09:00:00Z"}]}

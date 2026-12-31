@@ -637,6 +637,15 @@ func TestSender_SendsNoTextThatIsNotUTF8(t *testing.T) {
 	})
 }
 
+// A time of time.Now is compared on the clock that stands still while the host sleeps, unless its reading of that clock is taken off.
+func TestNew_ReadsTheWallClockWithoutTheClockThatStandsStillInAPause(t *testing.T) {
+	var log []string
+
+	if at := newSender(t, statesender.Config{}, &log).Wall(); at != at.Round(0) {
+		t.Errorf("the sender reads its wall clock as %v; want it without a reading of the other clock", at)
+	}
+}
+
 func TestNew_RefusesAConfigItCannotSendWith(t *testing.T) {
 	broken := filepath.Join(t.TempDir(), "newest-time")
 	if err := os.WriteFile(broken, []byte("yesterday"), 0o600); err != nil {

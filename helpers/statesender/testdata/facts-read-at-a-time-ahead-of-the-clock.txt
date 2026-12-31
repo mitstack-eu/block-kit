@@ -1,0 +1,16 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 1010, "limits": {"listSeconds": 700},
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "agent", "value": 1}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 100, "facts": [{"name": "agent", "value": 1, "at": "2027-01-10T09:02:00Z"}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 310, "facts": [{"name": "agent", "value": 2, "at": "2027-01-10T09:06:00Z"}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 400, "facts": [{"name": "agent", "value": 2, "at": "2027-01-10T09:10:00Z"}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 800, "facts": [{"name": "agent", "value": 2}, {"name": "volumes", "value": ["data"]}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:00:00Z"},{"name":"volumes","value":["data"],"at":"2027-01-10T09:00:00Z"}]}
++300s POST {"sentAt":"2027-01-10T09:05:00Z","nextBy":"2027-01-10T09:17:00Z","complete":false,"messages":[]}
++300s LOG state-sender: mitstack is not told that the facts still hold, since the time of the fact agent lies ahead of the clock
++310s POST {"sentAt":"2027-01-10T09:05:10Z","nextBy":"2027-01-10T09:17:10Z","complete":false,"messages":[],"facts":[{"name":"agent","value":2,"at":"2027-01-10T09:05:10Z"}]}
++610s POST {"sentAt":"2027-01-10T09:10:10Z","nextBy":"2027-01-10T09:22:10Z","complete":false,"messages":[]}
++700s POST {"sentAt":"2027-01-10T09:11:40Z","nextBy":"2027-01-10T09:23:40Z","complete":true,"messages":[],"facts":[{"name":"agent","value":2,"at":"2027-01-10T09:05:10Z"},{"name":"volumes","value":["data"],"at":"2027-01-10T09:06:40Z"}]}
++1000s POST {"sentAt":"2027-01-10T09:16:40Z","nextBy":"2027-01-10T09:28:40Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:13:20Z"}
++1000s LOG state-sender: mitstack is told again that the facts still hold

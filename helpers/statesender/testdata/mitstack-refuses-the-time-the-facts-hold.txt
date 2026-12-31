@@ -11,4 +11,5 @@
 +300s LOG state-sender: mitstack refused factsHoldAt (factsHoldAt lies ahead of mitstack's clock)
 +600s POST {"sentAt":"2027-01-10T09:10:00Z","nextBy":"2027-01-10T09:22:00Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:00:10Z"}
 +900s POST {"sentAt":"2027-01-10T09:15:00Z","nextBy":"2027-01-10T09:27:00Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:00:10Z"}
++900s LOG state-sender: mitstack is told again that the facts still hold
 +1200s POST {"sentAt":"2027-01-10T09:20:00Z","nextBy":"2027-01-10T09:32:00Z","complete":false,"messages":[]}
