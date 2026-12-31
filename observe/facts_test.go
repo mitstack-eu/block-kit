@@ -223,7 +223,7 @@ func factsClient(t *testing.T, handle http.HandlerFunc) (observe.FactsClient, co
 }
 
 func TestFactsClient_TellsAFactNotHeldAndAnOlderOneFromAPlatformThatCannotAnswer(t *testing.T) {
-	const older = "2026-10-07T11:00:00Z"
+	const older, heldUntil = "2026-10-07T11:00:00Z", "2026-10-07T11:30:00Z"
 	for name, tc := range map[string]struct {
 		status int
 		body   string
@@ -232,6 +232,7 @@ func TestFactsClient_TellsAFactNotHeldAndAnOlderOneFromAPlatformThatCannotAnswer
 	}{
 		"never stated":               {404, `{"error":"none","code":"fact_not_found"}`, observe.FactNeverStated, ""},
 		"only an older one":          {409, `{"error":"old","code":"fact_too_old","at":"` + older + `"}`, observe.FactTooOld, older},
+		"one that held for longer":   {409, `{"error":"old","code":"fact_too_old","at":"` + older + `","holdsAt":"` + heldUntil + `"}`, observe.FactTooOld, heldUntil},
 		"a route it does not have":   {404, `404 page not found`, "", ""},
 		"a source it does not read":  {403, `{"error":"the token's subscription is not bound to this source"}`, "", ""},
 		"a platform that is failing": {500, `{}`, "", ""},
@@ -253,6 +254,74 @@ func TestFactsClient_TellsAFactNotHeldAndAnOlderOneFromAPlatformThatCannotAnswer
 				t.Errorf("an older fact is named with the time %v; want %s", missing.At, tc.at)
 			}
 		})
+	}
+}
+
+func TestReadFact_GivesTheTimeUntilWhichItsSourceSaidTheFactHolds(t *testing.T) {
+	const readAt, heldUntil = "2026-10-07T12:00:30Z", "2026-10-07T12:05:00Z"
+	for name, tc := range map[string]struct {
+		more, value, want string
+		reason            observe.FactReason
+	}{
+		"held since it was read":                    {`,"holdsAt":"` + heldUntil + `"`, `[]`, heldUntil, ""},
+		"not held past its reading":                 {`,"holdsAt":"` + readAt + `"`, `[]`, readAt, ""},
+		"from a platform that states no such time":  {``, `[]`, readAt, ""},
+		"a reading that failed and holds as failed": {`,"holdsAt":"` + heldUntil + `"`, `null`, heldUntil, observe.FactUnreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, ctx := factsClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"name":"volumes","value":` + tc.value + `,"at":"` + readAt + `"` + tc.more + `}`))
+			})
+
+			_, at, err := observe.ReadFact[[]string](ctx, client, observe.FactAsk{Source: factCluster, Name: contract.FactVolumes})
+
+			var missing *observe.FactNotReadError
+			if errors.As(err, &missing) {
+				at = missing.At
+			}
+			if notRead(err) != tc.reason || at.Format(time.RFC3339) != tc.want {
+				t.Errorf("reading it gave the time %v, %v; want %s with the reason %q", at, err, tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestReadIndexed_AThingItsSourceStoppedListingIsGoneHoweverLongItHeldBefore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		index, own string
+		gone       bool
+	}{
+		"its index changed after it last held": {`"at":"2026-10-07T12:06:00Z","holdsAt":"2026-10-07T12:20:00Z"`, `"at":"2026-10-07T12:00:30Z","holdsAt":"2026-10-07T12:05:00Z"`, true},
+		"both hold until the same reading":     {`"at":"2026-10-07T12:00:30Z","holdsAt":"2026-10-07T12:20:00Z"`, `"at":"2026-10-07T12:06:00Z","holdsAt":"2026-10-07T12:20:00Z"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, ctx := factsClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("name") == contract.FactPods {
+					_, _ = w.Write([]byte(`{"name":"pods","value":{"names":[],"complete":true},` + tc.index + `}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"name":"pods/app-alpha","value":["web"],` + tc.own + `}`))
+			})
+
+			got, err := observe.ReadIndexed[[]string](ctx, client, observe.IndexedAsk{Source: factCluster, Index: contract.FactPods, Name: "app-alpha"})
+
+			if got.Gone != tc.gone || err != nil || got.At.Format(time.TimeOnly) != "12:20:00" {
+				t.Errorf("its pods read as %+v, %v; want gone %v at 12:20:00", got, err, tc.gone)
+			}
+		})
+	}
+}
+
+func TestFactsClient_ReadsAValueOfTheLargestLengthWhoseAnswerEscapesEveryCharacter(t *testing.T) {
+	text := strings.Repeat("<", 256<<10-2)
+	client, ctx := factsClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"nodes","value":"` + strings.ReplaceAll(text, "<", `\u003c`) + `","at":"2026-10-07T12:00:30Z"}`))
+	})
+
+	got, _, err := observe.ReadFact[string](ctx, client, observe.FactAsk{Source: factCluster, Name: contract.FactNodes})
+
+	if got != text || err != nil {
+		t.Errorf("a value of 256 KiB reads as %d bytes, %v; want its %d", len(got), err, len(text))
 	}
 }
 

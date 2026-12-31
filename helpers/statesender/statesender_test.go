@@ -29,8 +29,12 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
+	"github.com/mitstack-eu/block-kit/helpers/dockerhost/dockerhosttest"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
 	"github.com/mitstack-eu/block-kit/helpers/statesender"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/block-kit/verify/platformstandin"
 )
 
@@ -44,10 +48,11 @@ const (
 )
 
 type sent struct {
-	SentAt   time.Time               `json:"sentAt"`
-	NextBy   time.Time               `json:"nextBy"`
-	Complete bool                    `json:"complete"`
-	Messages []contract.StateMessage `json:"messages"`
+	SentAt      time.Time               `json:"sentAt"`
+	NextBy      time.Time               `json:"nextBy"`
+	Complete    bool                    `json:"complete"`
+	Messages    []contract.StateMessage `json:"messages"`
+	FactsHoldAt time.Time               `json:"factsHoldAt"`
 }
 
 func decode(t *testing.T, body []byte) sent {
@@ -240,8 +245,8 @@ func TestSender_WithMoreFactNamesThanMitstackKeepsStatesTheFirstOnesOfItsListAnd
 		var log []string
 		m := enrolled(t, origin)
 		sender := m.sender(t, m.taking(t, &got), &log)
-		name := func(i int) string { return fmt.Sprintf("n%04d", 1002-i) }
-		facts := make([]contract.Fact, 1002)
+		name := func(i int) string { return fmt.Sprintf("n%05d", 10_002-i) }
+		facts := make([]contract.Fact, 10_002)
 		for i := range facts {
 			facts[i] = contract.Fact{Name: name(i), Value: json.RawMessage("[]")}
 		}
@@ -251,14 +256,117 @@ func TestSender_WithMoreFactNamesThanMitstackKeepsStatesTheFirstOnesOfItsListAnd
 		sender.Report(nil)
 		pass(2 * time.Hour)
 
-		for i, want := range map[int]int{0: http.StatusOK, 999: http.StatusOK, 1000: http.StatusNotFound, 1001: http.StatusNotFound} {
-			m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name="+name(i), readerToken, nil, want)
+		for i, want := range map[int]int{0: http.StatusOK, 9999: http.StatusOK, 10_000: http.StatusNotFound, 10_001: http.StatusNotFound} {
+			m.fact(t, name(i), want)
 		}
-		want := []string{"state-sender: facts left out, since mitstack keeps 1000 names of one sender: 2, from n0002 on"}
+		want := []string{"state-sender: facts left out, since mitstack keeps 10000 names and 67108864 bytes of values of one sender: 2, from n00002 on"}
 		if !slices.Equal(log, want) {
-			t.Errorf("1002 facts logged %q; want %q", log, want)
+			t.Errorf("10,002 facts logged %q; want %q", log, want)
 		}
 	})
+}
+
+func (m mitstack) fact(t *testing.T, name string, want int) contract.Fact {
+	t.Helper()
+	var held contract.Fact
+	if err := json.Unmarshal(m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name="+name, readerToken, nil, want), &held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func TestSender_StatesValuesOfTheLargestLengthWithoutHoldingBackTheFactBehindThem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		sender := m.sender(t, m.taking(t, &got), &log)
+		largest := json.RawMessage(`"` + strings.Repeat(`\n`, 128<<10-1) + `"`)
+		facts := []contract.Fact{{Name: "small", Value: json.RawMessage("12")}}
+		for i := range 5 {
+			facts = append(facts, contract.Fact{Name: fmt.Sprintf("large-%d", i), Value: largest})
+		}
+
+		go sender.Run(t.Context())
+		sender.ReportFacts(facts)
+		sender.Report(nil)
+		pass(time.Minute)
+
+		for _, fact := range facts {
+			if held := m.fact(t, fact.Name, http.StatusOK); !bytes.Equal(held.Value, fact.Value) {
+				t.Errorf("mitstack holds %s as %d bytes; want the %d it was reported with", fact.Name, len(held.Value), len(fact.Value))
+			}
+		}
+		for i, e := range got {
+			if e.bytes > 1<<20 || e.status != http.StatusOK {
+				t.Errorf("request %d has %d bytes and got %d; want at most 1 MiB, taken", i, e.bytes, e.status)
+			}
+		}
+		if len(log) != 0 {
+			t.Errorf("the sender logged %q; want nothing", log)
+		}
+	})
+}
+
+func TestSender_LetsARemovalEndWithinOneBeatOnAHostThatReadsItsVolumesBeforeItsAgent(t *testing.T) {
+	host := dockerhosttest.New(t, dockerhosttest.Repo, dockerhosttest.Sub, "org-wiki", "org-wiki")
+	wiki := dockerhost.WebContainer{Block: "org-wiki", Resource: "wiki", Kind: "wiki", Image: "example.org/wiki:1.4@sha256:0f9e",
+		Port: 8080, DataDir: "/srv/pages", DiskBytes: 5 << 30, Facts: host, GitHub: host.GitHub}
+	desired := contract.Desired{
+		Identity: contract.Identity{SubscriptionID: "sub_wiki", BlockID: "org-wiki", OrgID: "org_0123456789ab"},
+		Params:   map[string]string{"appName": "notes"},
+		Secrets:  map[string]map[string]string{"github": {"token": dockerhosttest.Token, "owner": dockerhosttest.Owner}},
+		Bindings: map[string]map[string]string{"host": dockerhosttest.Requirements()["host"]["hetzner.docker-host"]},
+	}
+	ask := dockerhost.WebContainerAsk{Hostname: "notes.apps.example.org", CPUMillis: 500, MemoryBytes: 1 << 29}
+	if _, err := wiki.Land(t.Context(), desired, ask); err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]json.RawMessage{}
+	for _, name := range []string{contract.FactVolumes, contract.FactAgent} {
+		fact, err := host.Fact(t.Context(), observe.FactAsk{Source: dockerhosttest.Sub, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read[name] = fact.Value
+	}
+	var started, aBeatLater dockerhosttest.Facts
+	var ended time.Time
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		sender := m.sender(t, m.taking(t, &got), &log)
+		held := func() dockerhosttest.Facts {
+			return dockerhosttest.Facts{contract.FactVolumes: m.fact(t, contract.FactVolumes, http.StatusOK), contract.FactAgent: m.fact(t, contract.FactAgent, http.StatusOK)}
+		}
+		round := func() {
+			volumesRead := time.Now()
+			pass(5 * time.Second)
+			sender.ReportFacts([]contract.Fact{{Name: contract.FactVolumes, Value: read[contract.FactVolumes], At: volumesRead}, {Name: contract.FactAgent, Value: read[contract.FactAgent], At: time.Now()}})
+			pass(25 * time.Second)
+		}
+
+		go sender.Run(t.Context())
+		sender.Report(nil)
+		round()
+		started = held()
+		for range 11 {
+			round()
+		}
+		aBeatLater, ended = held(), time.Now()
+	})
+	wiki.Now = func() time.Time { return ended }
+
+	wiki.Facts = started
+	early := wiki.Remove(t.Context(), desired)
+	wiki.Facts = aBeatLater
+	late := wiki.Remove(t.Context(), desired)
+
+	var waiting *handler.Waiting
+	if !errors.As(early, &waiting) || late != nil || len(host.Under("notes")) != 0 {
+		t.Errorf("Remove = %v at the start and %v a beat later, leaving %d files; want a wait and then nothing left", early, late, len(host.Under("notes")))
+	}
 }
 
 func TestSender_SplitsAListTooLargeForOneRequestAndCallsNoPartComplete(t *testing.T) {
@@ -360,6 +468,34 @@ func TestSender_SendsAChangeReportedWhileACallIsUnderWay(t *testing.T) {
 
 		if len(got) != 2 || len(got[1].Messages) != 1 || got[1].Messages[0].State != contract.StateDown {
 			t.Errorf("a change during a call gave %+v; want the list and then the change alone", got)
+		}
+	})
+}
+
+func TestSender_VouchesForNoFactThatChangedWhileACallWasUnderWayUntilMitstackTookTheChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		release := make(chan struct{})
+		sender := m.sender(t, roundTrip(func(r *http.Request) (*http.Response, error) {
+			<-release
+			return m.taking(t, &got).RoundTrip(r)
+		}), &log)
+		facts := []contract.Fact{{Name: "agent", Value: json.RawMessage("1")}, {Name: "volumes", Value: json.RawMessage("[]")}}
+		go sender.Run(t.Context())
+		sender.ReportFacts(facts)
+		sender.Report(nil)
+		pass(10 * time.Second)
+
+		facts[0].Value = json.RawMessage("2")
+		sender.ReportFacts(facts)
+		changed := time.Now()
+		close(release)
+		pass(6 * time.Minute)
+
+		if len(got) != 3 || !got[1].FactsHoldAt.IsZero() || !got[2].FactsHoldAt.Equal(changed) {
+			t.Errorf("a fact changed during a call gave %+v; want the change without factsHoldAt and then a beat with it at %v", got, changed)
 		}
 	})
 }

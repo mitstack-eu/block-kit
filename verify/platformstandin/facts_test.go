@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,9 +85,9 @@ func TestSourceFacts_AnswersTheNewestFactAndEachReadItRefusesWithThePlatformsCod
 		status      int
 		want        map[string]any
 	}{
-		"the newest by its own time":       {path, readerToken, 200, map[string]any{"name": "nodes", "value": map[string]any{"free": 2.0}, "at": newest}},
-		"one of the very time asked for":   {path + "&notBefore=" + newest, readerToken, 200, map[string]any{"name": "nodes", "value": map[string]any{"free": 2.0}, "at": newest}},
-		"a newer one than there is":        {path + "&notBefore=" + at(0), readerToken, 409, map[string]any{"error": "the source's newest fact of this name is older than notBefore", "code": "fact_too_old", "at": newest}},
+		"the newest by its own time":       {path, readerToken, 200, map[string]any{"name": "nodes", "value": map[string]any{"free": 2.0}, "at": newest, "holdsAt": newest}},
+		"one of the very time asked for":   {path + "&notBefore=" + newest, readerToken, 200, map[string]any{"name": "nodes", "value": map[string]any{"free": 2.0}, "at": newest, "holdsAt": newest}},
+		"a newer one than there is":        {path + "&notBefore=" + at(0), readerToken, 409, map[string]any{"error": "the source's newest fact of this name is older than notBefore", "code": "fact_too_old", "at": newest, "holdsAt": newest}},
 		"a name never stated":              {strings.Replace(path, "nodes", "runners", 1), readerToken, 404, map[string]any{"error": "mitstack holds no fact of this name from the source", "code": "fact_not_found"}},
 		"another token":                    {path, "another", 401, map[string]any{"error": "source facts read refused"}},
 		"a source the token does not read": {strings.Replace(path, subscription, "sub_none", 1), readerToken, 403, map[string]any{"error": "the token's subscription is not bound to this source"}},
@@ -112,7 +113,7 @@ func TestSourceFacts_ARefusedFactIsNamedAndTheOneBesideItCounts(t *testing.T) {
 		"a number for a name":         {`{"name":1,"value":1,"at":"` + now + `"}`, "", noObject},
 		"a name over 200 characters":  {fact(strings.Repeat("é", 201), "1", now), "", noName},
 		"no value":                    {`{"name":"pods","at":"` + now + `"}`, "pods", "the fact has no value"},
-		"a value over 64 KiB":         {fact("pods", `"`+strings.Repeat("x", 64<<10)+`"`, now), "pods", "the value is over 64 KiB"},
+		"a value over 256 KiB":        {fact("pods", `"`+strings.Repeat("x", 256<<10-1)+`"`, now), "pods", "the value is over 256 KiB"},
 		"a value that is no text":     {fact("pods", "\"\xff\"", now), "pods", "the value is not valid UTF-8"},
 		"no time":                     {`{"name":"pods","value":1}`, "pods", "at is not a time in RFC 3339 form"},
 		"a time two minutes too late": {fact("pods", "1", at(-2*time.Minute)), "pods", "at lies ahead of mitstack's clock"},
@@ -148,6 +149,94 @@ func TestSourceFacts_FactsThatAreNoListOrTooManyRefuseTheRequestWhole(t *testing
 		if text, _ := got.Body["error"].(string); got.Status != http.StatusBadRequest || !strings.HasSuffix(text, tc.want) {
 			t.Errorf("%s answered %d %v; want 400 ending in %q", name, got.Status, got.Body, tc.want)
 		}
+	}
+}
+
+func TestSourceFacts_ATimeASenderVouchesForCountsForWhatItStatedSinceItsNewestCompleteListAndBeforeThatTime(t *testing.T) {
+	s := newSender(t)
+	read, held, later := at(10*time.Minute), at(5*time.Minute), at(time.Minute)
+	holds := func(at string) string { return `,"factsHoldAt":"` + at + `"` }
+	s.say(t, factRequest(`,"complete":true`, fact("left-out", "1", read), fact("nodes", "1", read)))
+	s.say(t, factRequest(`,"complete":true`, fact("nodes", "1", read)))
+	s.say(t, factRequest("", fact("in-a-second-request", "1", read)))
+	for _, step := range []struct {
+		request string
+		want    map[string]string
+	}{
+		{factRequest(holds(held), fact("beside-the-time", "1", read)), map[string]string{"left-out": read, "nodes": held, "in-a-second-request": held, "beside-the-time": read}},
+		{factRequest(holds(at(7 * time.Minute))), map[string]string{"nodes": held, "beside-the-time": read}},
+		{factRequest(holds(later)), map[string]string{"left-out": read, "nodes": later, "beside-the-time": later}},
+		{factRequest(`,"complete":true`), map[string]string{"nodes": read}},
+	} {
+		if got := s.say(t, step.request); got.Status != http.StatusOK || got.Body["factsHoldAtRefused"] != nil {
+			t.Fatalf("%s answered %d %v; want 200 with nothing refused", step.request, got.Status, got.Body)
+		}
+		for name, want := range step.want {
+			got := s.read(t, "name="+name)
+
+			text, _ := got.Body["holdsAt"].(string)
+			holdsAt, _ := time.Parse(time.RFC3339, text)
+			if wanted, _ := time.Parse(time.RFC3339, want); !holdsAt.Equal(wanted.Truncate(time.Microsecond)) {
+				t.Errorf("after %s the fact %s reads as %d %v; want it to hold at %s", step.request, name, got.Status, got.Body, want)
+			}
+		}
+	}
+}
+
+func TestSourceFacts_AVouchedTimeThePlatformCannotUseIsRefusedAloneAndMovesNothing(t *testing.T) {
+	const noTime = "factsHoldAt is not a time in RFC 3339 form"
+	for name, tc := range map[string]struct {
+		stated  string
+		refused any
+	}{
+		"two minutes ahead of the platform's clock": {`"` + at(-2*time.Minute) + `"`, "factsHoldAt lies ahead of mitstack's clock"},
+		"text that is no time":                      {`"yesterday"`, noTime},
+		"a number":                                  {`12`, noTime},
+		"null, which states none":                   {`null`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSender(t)
+			read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+			s.say(t, factRequest(`,"complete":true`, fact("nodes", "1", read)))
+
+			got := s.say(t, factRequest(`,"factsHoldAt":`+tc.stated, fact("pods", "3", read)))
+
+			if got.Status != http.StatusOK || got.Body["factsHoldAtRefused"] != tc.refused || got.Body["refusedFacts"] != nil {
+				t.Errorf("factsHoldAt %s answered %d %v; want 200 with it alone refused as %v", tc.stated, got.Status, got.Body, tc.refused)
+			}
+			if nodes, pods := s.read(t, "name=nodes"), s.read(t, "name=pods"); nodes.Body["holdsAt"] != read || pods.Body["value"] != 3.0 {
+				t.Errorf("then nodes reads as %v and pods as %v; want nodes held at %s and pods stored", nodes.Body, pods.Body, read)
+			}
+		})
+	}
+}
+
+func TestSourceFacts_PastTenThousandNamesOr64MiBOfValuesTheOneStatedLongestAgoLeaves(t *testing.T) {
+	for name, tc := range map[string]struct {
+		facts, inOne int
+		value        string
+	}{
+		"10,001 names":          {10_001, 1000, "1"},
+		"257 values of 256 KiB": {257, 3, `"` + strings.Repeat("x", 256<<10-2) + `"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSender(t)
+			facts := make([]string, tc.facts)
+			for i := range facts {
+				facts[i] = fact(fmt.Sprintf("fact-%d", i), tc.value, at(time.Minute))
+			}
+
+			s.say(t, factRequest("", facts[0]))
+			for batch := range slices.Chunk(facts[1:], tc.inOne) {
+				if got := s.say(t, factRequest("", batch...)); got.Status != http.StatusOK || got.Body["refusedFacts"] != nil {
+					t.Fatalf("%d facts answered %d %v; want 200 with none refused", len(batch), got.Status, got.Body)
+				}
+			}
+
+			if first, second := s.read(t, "name=fact-0"), s.read(t, "name=fact-1"); first.Status != http.StatusNotFound || second.Status != http.StatusOK {
+				t.Errorf("the first fact answers %d and the second %d; want 404 and 200", first.Status, second.Status)
+			}
+		})
 	}
 }
 
