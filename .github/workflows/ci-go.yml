@@ -82,7 +82,7 @@ on:
         type: string
         default: ''
       runs-on:
-        description: The runner labels, as a JSON list, of every job holding no OIDC grant
+        description: The runner labels, as a JSON list, of every job holding no OIDC grant and given no runner of its own below
         type: string
         default: '["ubuntu-latest"]'
       build-runs-on:
