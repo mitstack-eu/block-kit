@@ -88,9 +88,10 @@ func TestDeclared_AValidateAnswersForEveryResourceWhenSomeFailOrWaitAndTakesTheW
 	badGateway, throttled := errors.New("github answered 502"), errors.New("describe role: throttled")
 	later := &handler.Waiting{Detail: "the role is still attaching"}
 	present, absent := contract.Observation{State: contract.Present}, contract.Observation{State: contract.Absent}
+	panics := cloudBlock(func(context.Context, string) error { panic("assignment to entry in nil map") })
 	for _, tc := range []struct {
 		name                string
-		deploy, push, audit *observer
+		deploy, push, audit handler.Observer
 		status              int
 		detail              string
 		want                [3]contract.State
@@ -99,6 +100,8 @@ func TestDeclared_AValidateAnswersForEveryResourceWhenSomeFailOrWaitAndTakesTheW
 		{"the first fails and the rest are absent", &observer{err: badGateway}, fixed(absent), fixed(absent), http.StatusInternalServerError, "github answered 502", [3]contract.State{failed, contract.Absent, contract.Absent}},
 		{"two fail", &observer{err: badGateway}, &observer{err: throttled}, fixed(present), http.StatusInternalServerError, "github answered 502", [3]contract.State{failed, failed, contract.Present}},
 		{"the first is refused", &observer{err: handler.Refuse("no-access", "the token reads no role")}, fixed(present), fixed(present), http.StatusBadRequest, "refused:no-access: the token reads no role", [3]contract.State{failed, contract.Present, contract.Present}},
+		{"the first panics", panics, fixed(present), fixed(present), http.StatusInternalServerError, "handler: the block panicked during validate", [3]contract.State{failed, contract.Present, contract.Present}},
+		{"the first is refused and the second panics", &observer{err: handler.Refuse("no-access", "the token reads no role")}, panics, fixed(present), http.StatusBadRequest, "refused:no-access: the token reads no role", [3]contract.State{failed, failed, contract.Present}},
 		{"the second waits", fixed(present), &observer{err: heldRead}, fixed(present), http.StatusOK, heldRead.Error(), [3]contract.State{contract.Present, contract.Unknown, contract.Present}},
 		{"the second waits and the rest are absent", fixed(absent), &observer{err: heldRead}, fixed(absent), http.StatusOK, heldRead.Error(), [3]contract.State{contract.Absent, contract.Unknown, contract.Absent}},
 		{"two wait", fixed(present), &observer{err: heldRead}, &observer{err: later}, http.StatusOK, heldRead.Error(), [3]contract.State{contract.Present, contract.Unknown, contract.Unknown}},
@@ -108,7 +111,7 @@ func TestDeclared_AValidateAnswersForEveryResourceWhenSomeFailOrWaitAndTakesTheW
 		t.Run(tc.name, func(t *testing.T) {
 			obs := map[string]handler.Observer{"deploy-role": tc.deploy, "ecr-push-role": tc.push, "audit-role": tc.audit}
 
-			status, resp := serveRoleBlock(t, context.Background(), "validate", obs)
+			status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, obs: obs, op: "validate", fields: map[string]any{"settling": true}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
 
 			waits := tc.status == http.StatusOK
 			if status != tc.status || resp.Pending != waits || resp.Absent != nil || cmp.Or(resp.StatusDetail, resp.Error) != tc.detail || waits != carries(resp.LookAgainAt, &heldRead.Until) {
@@ -120,6 +123,31 @@ func TestDeclared_AValidateAnswersForEveryResourceWhenSomeFailOrWaitAndTakesTheW
 				if o == nil || tc.want[i] == failed && (o.Error == "" || o.State != "") || tc.want[i] != failed && (o.Error != "" || o.State != tc.want[i]) {
 					t.Errorf("%s observe = %+v, want it answered %s", name, o, tc.want[i])
 				}
+			}
+		})
+	}
+}
+
+func TestDeclared_AValidateBeforeASubscribeAnswersTheFirstResourceItCannotReadAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		detail string
+	}{
+		{"a refused read", handler.Refuse("no-access", "the token reads no role"), http.StatusBadRequest, "refused:no-access: the token reads no role"},
+		{"a waiting read", heldRead, http.StatusOK, heldRead.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			push, audit := fixed(contract.Observation{State: contract.Present}), fixed(contract.Observation{State: contract.Present})
+
+			status, resp := serveRoleBlock(t, context.Background(), "validate", map[string]handler.Observer{"deploy-role": &observer{err: tc.err}, "ecr-push-role": push, "audit-role": audit})
+
+			if status != tc.status || cmp.Or(resp.StatusDetail, resp.Error) != tc.detail {
+				t.Errorf("validate answered %d, detail %q, error %q; want %d saying %q", status, resp.StatusDetail, resp.Error, tc.status, tc.detail)
+			}
+			if reads := len(push.calls()) + len(audit.calls()); reads != 0 {
+				t.Errorf("validate read %d resources after the one it could not read, want none while its caller waits a few seconds only", reads)
 			}
 		})
 	}

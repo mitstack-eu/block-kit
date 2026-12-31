@@ -335,7 +335,7 @@ func TestServe_AVerbStillRunningAtAnswerWithinLessTheMarginIsAnsweredStillWorkin
 	}
 }
 
-func TestServe_AValidateWhoseReadUsesUpTheCallAnswersTheRestAsNotReadAndKeepsAnEarlierFailure(t *testing.T) {
+func TestServe_AValidateWhoseReadUsesUpTheCallLeavesOutTheRestAndKeepsAnEarlierFailure(t *testing.T) {
 	present := contract.Observation{State: contract.Present}
 	for _, tc := range []struct {
 		name   string
@@ -357,23 +357,20 @@ func TestServe_AValidateWhoseReadUsesUpTheCallAnswersTheRestAsNotReadAndKeepsAnE
 			slow, last := cloudBlock(func(ctx context.Context, _ string) error { return untilTheCallEnds(ctx) }), fixed(present)
 			started := time.Now()
 
-			status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"answerWithin": stillWorkingWithin},
+			status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"answerWithin": stillWorkingWithin, "settling": true},
 				obs: map[string]handler.Observer{"deploy-role": tc.first, "ecr-push-role": slow, "audit-role": last}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
 
 			if took := time.Since(started); took >= stillWorkingWithin*time.Second {
 				t.Errorf("validate answered after %v, want before answerWithin %ds passes", took, stillWorkingWithin)
 			}
-			if len(resp.Resources) != 3 {
-				t.Fatalf("validate answered resources %+v, want all three", resp.Resources)
+			if _, read := resp.Resources["audit-role"]; read || len(resp.Resources) != 2 || len(last.calls()) != 0 {
+				t.Fatalf("validate answered resources %+v after %d reads of audit-role, want the two it reached alone", resp.Resources, len(last.calls()))
 			}
 			if status != tc.status || resp.Absent != nil || !tc.want(resp) {
 				t.Errorf("validate answered %d %+v; want %d, %s", status, resp, tc.status, tc.name)
 			}
 			if o := resp.Resources["ecr-push-role"].Observe; o.State == contract.Present || o.State == contract.Absent {
 				t.Errorf("ecr-push-role observe = %+v, want neither present nor absent, since its read never finished", o)
-			}
-			if o := resp.Resources["audit-role"].Observe; o.State != contract.Unknown || !strings.Contains(o.StatusDetail, `"audit-role" not reached`) || len(last.calls()) != 0 {
-				t.Errorf("audit-role observe = %+v after %d reads, want unknown and not reached after none", o, len(last.calls()))
 			}
 		})
 	}
