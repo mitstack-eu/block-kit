@@ -3861,9 +3861,9 @@ that deleted the repository itself may count as done. The code is in
 `capabilities/github/ghapi/secret.go`.
 
 `ghapi.DeleteVariables(ctx, client, repo, names...)` removes Actions variables
-in the same way, and reads the repository itself on the first 404. It removes
-a variable by its name, whoever made it. So pass only names your block recorded
-as its own. The code is in `capabilities/github/ghapi/removal.go`.
+in the same way, and lists the repository's variables on the first 404. It
+removes a variable by its name, whoever made it. So pass only names your block
+recorded as its own. The code is in `capabilities/github/ghapi/removal.go`.
 
 ```go
 gh := ghapi.NewClient(base.String(), token, nil)

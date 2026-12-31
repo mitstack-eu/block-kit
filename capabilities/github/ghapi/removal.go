@@ -19,17 +19,15 @@ func DeleteVariables(ctx context.Context, c *Client, repoFullName string, names 
 			return err
 		}
 	}
-	findRepo := func() error {
-		_, err := c.ReadRepository(ctx, repo)
-		return err
-	}
-	return removal{kind: "variable", repo: repo, route: "/repos/" + repo + "/actions/variables/", findRepo: findRepo}.each(ctx, c, names)
+	route := "/repos/" + repo + "/actions/variables"
+	findRepo := func() error { return c.ReadJSON(ctx, route+"?per_page=1", maxRepoBody, &struct{}{}) }
+	return removal{kind: "variable", repo: repo, route: route + "/", findRepo: findRepo}.each(ctx, c, names)
 }
 
-// removal deletes entries of one kind that a repository's Actions hold, each at route plus its name.
 type removal struct {
 	kind, repo, route string
-	findRepo          func() error
+	// findRepo must fail unless the token can reach the entries, since a repository it can only read would make a hidden entry look gone.
+	findRepo func() error
 }
 
 func (r removal) each(ctx context.Context, c *Client, names []string) error {
@@ -62,7 +60,8 @@ func (r removal) one(ctx context.Context, c *Client, name string) (gone bool, er
 		return false, err
 	case status == http.StatusNotFound:
 		return true, nil
-	case status == http.StatusNoContent || status == http.StatusOK:
+	// A 200 is no removal, since the HTTP client follows a 301 or 302 to a DELETE with a GET.
+	case status == http.StatusNoContent:
 		return false, nil
 	}
 	return false, AnswerError("DELETE "+path, status, header, raw, c.Token)

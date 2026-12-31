@@ -16,7 +16,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 )
 
-// ErrRepoNotFound says that the repository itself answers 404, so a caller that deleted it may count its secrets and variables as gone.
+// ErrRepoNotFound says that GitHub answered 404 to a read in a repository, which is gone, hidden from the token or lacks what the path names, so only a caller that deleted the repository itself may count its secrets and variables as gone.
 var ErrRepoNotFound = errors.New("ghapi: the repository answers 404, so it is gone or the token cannot see it")
 
 // maxPublicKeyBody bounds GitHub's answer for a repository's Actions public key, which holds a key id and 44 base64 characters.
