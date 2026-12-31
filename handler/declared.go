@@ -649,13 +649,14 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	if len(obs.Identity) > 0 {
 		identity = obs.Identity
 	}
+	secrets := slices.Concat(r.secrets, slices.Collect(maps.Values(obs.SecretOutputs)), slices.Collect(maps.Values(obs.OwnSecrets)))
 	var unhealthy *contract.Unhealthy
 	if u := obs.Unhealthy; u != nil {
-		unhealthy = &contract.Unhealthy{Cause: r.answeredCause(ref.Type, u.Cause), Detail: safe.Scrub(u.Detail, r.secrets...)}
+		unhealthy = &contract.Unhealthy{Cause: r.answeredCause(ref.Type, u.Cause, secrets), Detail: safe.Scrub(u.Detail, secrets...)}
 	}
 	var degraded *contract.Degraded
 	if g := obs.Degraded; g != nil {
-		degraded = &contract.Degraded{Cause: r.answeredCause(ref.Type, g.Cause), Detail: safe.Scrub(g.Detail, r.secrets...)}
+		degraded = &contract.Degraded{Cause: r.answeredCause(ref.Type, g.Cause, secrets), Detail: safe.Scrub(g.Detail, secrets...)}
 	}
 	var removing *contract.Removing
 	if m := obs.Removing; m != nil {
@@ -726,13 +727,13 @@ func (r *declaredRun) answeredSettings(name string, s contract.Settings) (*contr
 	return &answered, nil
 }
 
-// answeredCause leaves a cause whole when the type snapshot lists it under typ's failures, the one source naming it a cause word rather than a secret, and scrubs any other cause.
-func (r *declaredRun) answeredCause(typ, cause string) string {
+// answeredCause leaves a cause whole when the type snapshot lists it under typ's failures, the one source naming it a cause word rather than a secret, and scrubs any other cause of secrets.
+func (r *declaredRun) answeredCause(typ, cause string, secrets []string) string {
 	t, _ := r.h.types.Lookup(typ)
 	if slices.ContainsFunc(t.Failures, func(f contract.SnapshotFailure) bool { return f.Cause == cause }) {
 		return cause
 	}
-	return safe.Scrub(cause, r.secrets...)
+	return safe.Scrub(cause, secrets...)
 }
 
 // fail answers as errorResponse classifies err, carrying every resource outcome recorded so far, and answers a Waiting err with the resource unknown, pending with the secret outputs gathered so far or absent:false on an unsubscribe, since what stands is unread rather than failed.

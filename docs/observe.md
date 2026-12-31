@@ -89,10 +89,11 @@ can send the block's subscribe again, so your `Ensure` gets the chance to
 repair it.
 
 A new cause needs no change to the resource's catalogue type. The handler
-scrubs request secrets from every `Detail`, and from every `Cause` but one: a
-cause the type lists under `failures` in the snapshot you pass as
-`Config.Types`. That cause stays whole, so an app secret such as `container`
-cannot rewrite the cause `container-not-running`.
+scrubs the request's secrets, and the secret outputs and own secrets of the
+same observation, from every `Detail` and from every `Cause` but one: a cause
+the type lists under `failures` in the snapshot you pass as `Config.Types`.
+That cause stays whole, so an app secret such as `container` cannot rewrite
+the cause `container-not-running`.
 
 `kittest.AssertBlock` fails any cause beside a state other than present. It
 passes a cause the type lists in every other respect, and fails an unlisted
@@ -101,10 +102,8 @@ one that:
 - is blank;
 - is longer than 256 characters;
 - holds a line break or another control character;
-- holds a secret the request carries, which it finds by the `[REDACTED]` the
-  handler put in its place;
-- holds a secret output or an own secret the same answer returns. The handler
-  does not mask those, so keep them out of the `Detail` too.
+- holds a secret, which it finds by the `[REDACTED]` the handler put in its
+  place.
 
 ## A resource that works but needs attention
 
