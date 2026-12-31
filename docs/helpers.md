@@ -3860,6 +3860,11 @@ answers 404 too, the call fails with `ghapi.ErrRepoNotFound`, which a block
 that deleted the repository itself may count as done. The code is in
 `capabilities/github/ghapi/secret.go`.
 
+`ghapi.DeleteVariables(ctx, client, repo, names...)` removes Actions variables
+in the same way, and reads the repository itself on the first 404. It removes
+a variable by its name, whoever made it. So pass only names your block recorded
+as its own. The code is in `capabilities/github/ghapi/removal.go`.
+
 ```go
 gh := ghapi.NewClient(base.String(), token, nil)
 err := gh.SetActionsSecrets(ctx, "acme/widget-ci", map[string]string{
@@ -4495,6 +4500,28 @@ value. An administrator sets it on the repository or its organisation, as
 [Where CI runs it](block-checks.md#where-ci-runs-it) explains. Until then the
 run fails before any credential is handed out, and your block never sets the
 variable itself.
+
+### The label of each size a runner offers
+
+A job that holds no credential, such as an app's tests, may ask for a larger
+runner. `credentialrunner.BySize` returns the bound runner's label for each size
+it publishes one for:
+
+```go
+labels := credentialrunner.BySize(d.Bindings["runner"])
+label, offered := labels["large"]
+```
+
+| Size | The runner's output that holds its label |
+|---|---|
+| `small` | `runsOn` |
+| `medium` | `runsOnMedium` |
+| `large` | `runsOnLarge` |
+
+A size the runner publishes no label for is missing from the map. Refuse the
+request then, before you write anything, because a job on a label no runner
+carries waits in the queue and never starts. Keep using `For` for a job that
+holds a credential, since `BySize` never looks at `isolatesJobs`.
 
 ## Following an open-source project
 

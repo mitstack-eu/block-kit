@@ -16,7 +16,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 )
 
-// ErrRepoNotFound is returned by DeleteActionsSecrets when the repository answers 404 too, so a caller that deleted the repository itself may count its secrets as gone.
+// ErrRepoNotFound says that the repository itself answers 404, so a caller that deleted it may count its secrets and variables as gone.
 var ErrRepoNotFound = errors.New("ghapi: the repository answers 404, so it is gone or the token cannot see it")
 
 // maxPublicKeyBody bounds GitHub's answer for a repository's Actions public key, which holds a key id and 44 base64 characters.
@@ -146,40 +146,8 @@ func (c *Client) DeleteActionsSecrets(ctx context.Context, repoFullName string, 
 			return err
 		}
 	}
-	if len(names) == 0 {
-		return nil
-	}
-	if err := contract.RefuseWrite(ctx, http.MethodDelete); err != nil {
-		return fmt.Errorf("ghapi: removing Actions secrets from %s: %w", repo, err)
-	}
-
-	repoFound := false
-	for i, name := range names {
-		gone, err := c.deleteSecret(ctx, repo, name)
-		if err == nil && gone && !repoFound {
-			err = c.findSecretsRepo(ctx, repo)
-			repoFound = err == nil
-		}
-		if err != nil {
-			return fmt.Errorf("ghapi: removing secret %s from %s failed; secrets removed before it: %s: %w", name, repo, listOrNone(names[:i]), err)
-		}
-	}
-	return nil
-}
-
-// deleteSecret reports gone when GitHub answers 404, which it sends alike for a secret and for a repository that is missing.
-func (c *Client) deleteSecret(ctx context.Context, repo, name string) (gone bool, err error) {
-	path := "/repos/" + repo + "/actions/secrets/" + name
-	status, header, raw, err := c.sendDelete(ctx, path)
-	switch {
-	case err != nil:
-		return false, err
-	case status == http.StatusNotFound:
-		return true, nil
-	case status == http.StatusNoContent || status == http.StatusOK:
-		return false, nil
-	}
-	return false, AnswerError("DELETE "+path, status, header, raw, c.Token)
+	findRepo := func() error { return c.findSecretsRepo(ctx, repo) }
+	return removal{kind: "secret", repo: repo, route: "/repos/" + repo + "/actions/secrets/", findRepo: findRepo}.each(ctx, c, names)
 }
 
 // findSecretsRepo reads the repository's Actions public key, which answers 200 whenever the token can reach the repository's secrets.
