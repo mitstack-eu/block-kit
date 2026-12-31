@@ -1848,6 +1848,20 @@ func TestCheckBlock(t *testing.T) {
 	degraded := func(cause, detail string, anyState bool) mutation {
 		return amended(func(o *contract.Observation) { o.Degraded = &contract.Degraded{Cause: cause, Detail: detail} }, anyState)
 	}
+	unhealthyAndDegraded := func(cause string) mutation {
+		return amended(func(o *contract.Observation) {
+			o.Unhealthy = &contract.Unhealthy{Cause: cause, Detail: "the volume has been attaching for two hours"}
+			o.Degraded = &contract.Degraded{Cause: cause, Detail: "3% is free"}
+		}, false)
+	}
+	namingAppSecret := func(b *fakeBlock, in *kittest.Block) {
+		const marker = "marker-value-6d20"
+		in.Desired.AppSecrets, in.Upgrade.AppSecrets = map[string]string{"VOLUME_KEY": marker}, map[string]string{"VOLUME_KEY": marker}
+		unhealthyAndDegraded("the provider refused the key "+marker)(b, in)
+	}
+	eachReading := func(said ...string) [][]string {
+		return [][]string{append([]string{`resource "aws.ebs-volume"`, "unhealthy"}, said...), append([]string{`resource "aws.ebs-volume"`, "degraded"}, said...)}
+	}
 	removing := func(waitsOn string, anyState bool) mutation {
 		return amended(func(o *contract.Observation) { o.Removing = &contract.Removing{WaitsOn: waitsOn} }, anyState)
 	}
@@ -1930,15 +1944,17 @@ func TestCheckBlock(t *testing.T) {
 		{"a github block whose Ensure never tags its app repository fails, naming it untagged", github("github.repository"), [][]string{{`resource "github.repository"`, "untagged"}}, true},
 		{"a docs repository left untagged beside a tagged app repository fails, naming docs", github("docs"), [][]string{{`resource "docs"`, "untagged"}}, true},
 		{"a present resource answered unhealthy with a cause its type lists passes", host(unhealthy("the volume is still creating, attaching or detaching", false)), nil, true},
-		{"a present resource answered unhealthy with a cause its type does not list fails, naming the cause and the type", host(unhealthy("the resource stopped answering", false)),
-			[][]string{{`resource "aws.ebs-volume"`, `"the resource stopped answering"`, "aws.ebs-volume"}}, true},
+		{"a present resource answered unhealthy and degraded with a cause its type does not list passes", host(unhealthyAndDegraded("the resource stopped answering")), nil, true},
+		{"a cause of 256 two-byte characters passes", host(unhealthyAndDegraded(strings.Repeat("é", 256))), nil, true},
+		{"a cause of 257 characters fails, naming the resource and the limit", host(unhealthyAndDegraded(strings.Repeat("é", 257))), eachReading("257 characters", "at most 256"), true},
+		{"an empty cause fails, naming the resource", host(unhealthyAndDegraded("")), eachReading("blank cause"), true},
+		{"a cause that breaks over two lines fails, naming the resource", host(unhealthyAndDegraded("the mount failed\nexit status 32")), eachReading(`"the mount failed\nexit status 32"`, "one sentence"), true},
+		{"a cause holding a secret the request carries fails, showing it masked", host(namingAppSecret), eachReading(`"the provider refused the key [REDACTED]"`, "secret"), true},
 		{"a resource answered unhealthy while absent fails, since only a present resource is unhealthy", host(unhealthy("the volume is still creating, attaching or detaching", true)),
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"a present resource answered degraded passes", host(degraded("the volume is nearly full", "3% is free", false)), nil, true},
 		{"a resource answered degraded while absent fails, since only a present resource is degraded", host(degraded("the volume is nearly full", "3% is free", true)),
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
-		{"a resource answered degraded with a blank cause fails, naming the resource", host(degraded(" ", "3% is free", false)),
-			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank cause"}}, true},
 		{"a resource answered degraded with a blank detail fails, naming the resource", host(degraded("the volume is nearly full", "", false)),
 			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank detail"}}, true},
 		{"an unknown resource answered waiting on a person, naming the action, passes", host(waitingOnce), nil, true},

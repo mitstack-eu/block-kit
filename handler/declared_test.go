@@ -80,7 +80,7 @@ func TestDeclared_AStateMessageReachesTheObserverOfTheResourceItNamesAloneAndAny
 	}
 }
 
-func TestDeclared_AValidateAnswersTheIdentityReadAndAnUnhealthyCauseWholeOnlyWhenTheResourcesTypeListsItUnderFailures(t *testing.T) {
+func TestDeclared_AValidateAnswersTheIdentityReadAndACauseWithEachRequestSecretMaskedUnlessTheResourcesTypeListsIt(t *testing.T) {
 	const token = "ghp_unlisted-cause-leak-41c9"
 	listing := []func(*handler.Config){func(c *handler.Config) {
 		c.Types = contract.TypeSnapshot{Version: 1, Types: []contract.SnapshotType{{ID: "aws.iam-role", Failures: []contract.SnapshotFailure{{Class: "permanent", Cause: "container-not-running"}}}}}
@@ -96,15 +96,21 @@ func TestDeclared_AValidateAnswersTheIdentityReadAndAnUnhealthyCauseWholeOnlyWhe
 		t.Run(tc.name, func(t *testing.T) {
 			obs := asObservers(blockObservers(standingCloud()))
 			read := map[string]string{"roleName": "a-role-read"}
-			obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited"}})
+			seen := contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited"}
+			obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &seen, Degraded: (*contract.Degraded)(&seen)})
 			fields := githubToken(token)
 			fields["appSecrets"] = map[string]any{"APP_ROLE": "container"}
 
 			_, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate", fields: fields, config: tc.config})
 
 			want := contract.Unhealthy{Cause: tc.want, Detail: "shop-web's [REDACTED] reads exited"}
-			if got := resp.Resources["a"].Observe; got == nil || !maps.Equal(got.Identity, read) || got.Unhealthy == nil || *got.Unhealthy != want || resp.Pending {
-				t.Errorf("a observe = %+v, pending %t; want the identity its observer read, %v, and settled present with unhealthy %+v", got, resp.Pending, read, want)
+			got := resp.Resources["a"].Observe
+			if got == nil || got.Unhealthy == nil || got.Degraded == nil {
+				t.Fatalf("a observe = %+v; want it both unhealthy and degraded", got)
+			}
+			if !maps.Equal(got.Identity, read) || *got.Unhealthy != want || *got.Degraded != contract.Degraded(want) || resp.Pending {
+				t.Errorf("a observe = identity %v, unhealthy %+v, degraded %+v, pending %t; want the identity its observer read, %v, and settled present with %+v as both",
+					got.Identity, *got.Unhealthy, *got.Degraded, resp.Pending, read, want)
 			}
 		})
 	}
