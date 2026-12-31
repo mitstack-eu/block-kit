@@ -532,7 +532,7 @@ type blockCheck struct {
 	problems []string
 	notes    []string
 	kept     map[string][]contract.Kept
-	// failedCauses holds each resource and problem with its cause already reported, so a cause every answer repeats fails once.
+	// failedCauses holds each resource and problem already reported, so a problem every answer repeats fails once.
 	failedCauses map[[2]string]bool
 	// failedRemovals holds each resource whose removing answer already failed, so an answer every observe repeats fails once.
 	failedRemovals map[string]bool
@@ -1143,7 +1143,7 @@ func (c *blockCheck) answeredOK(operation string, status int, resp contract.Resp
 	return status, resp, false
 }
 
-// readableCauses fails an observe answering a resource unhealthy or degraded with a cause its owner cannot read, or degraded with a blank detail, since the platform shows both as the block wrote them.
+// readableCauses fails an observe answering a resource unhealthy or degraded beside a state other than present, which the engine never reads, or in words the owner the platform shows them to cannot read.
 func (c *blockCheck) readableCauses(resp contract.Response) {
 	for _, name := range sortedKeys(resp.Resources) {
 		o := resp.Resources[name].Observe

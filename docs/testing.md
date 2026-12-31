@@ -114,7 +114,7 @@ found. `examples/hetzner-firewall/config.go` does this with a label selector.
 
 On every answer, the check also reads each observe that names a resource
 `Unhealthy` or `Degraded`. A cause the resource's catalogue type does not list
-must be one sentence of at most 256 characters that holds no secret, as
+must not be blank, run past 256 characters, or hold a line break or a secret, as
 [A resource that stands but fails](observe.md#a-resource-that-stands-but-fails)
 explains. Any cause beside a state other than present fails too, because the
 engine reads one only beside present. A `Degraded` with a blank `Detail` fails

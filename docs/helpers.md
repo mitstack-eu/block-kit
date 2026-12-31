@@ -1668,11 +1668,12 @@ answers.
 and one for a container reading unhealthy, as
 [A resource that stands but fails](observe.md#a-resource-that-stands-but-fails)
 says to write a cause. The detail names the container and what it reads, such
-as `shop-web reads restarting`, and quotes none of its output. One failure
-then reads the same at every restart. The platform applies the block again
-once for an unhealthy cause, a re-drive, and then waits naming the cause while
-that cause and its detail stay the same. The container's last lines stay in
-the part's logs.
+as `shop-web reads restarting`. It quotes no log line, so a crash loop reads
+the same at every restart. An unhealthy container's detail ends with what its
+health check said, which may change between two readings. The platform applies
+the block again once for an unhealthy cause, a re-drive, and then waits naming
+the cause while that cause and its detail stay the same. The container's last
+lines stay in the part's logs.
 
 `report.AppHealth(app, subscription, causes)` judges the containers the report
 lists under the app with that subscription. It answers the first failed one's
