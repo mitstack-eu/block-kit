@@ -1576,7 +1576,7 @@ if errors.As(err, &notRead) {
 | `Capacity(ctx, part)` and `CheckRoom(ctx, ask, others)` | `dockerhost.Capacity` and `dockerhost.CheckRoom` |
 | `SyncedCommit(ctx)` and `ProbeDir(ctx)` | The report's methods of the same names |
 | `AppContainers(ctx, app)` | `report.AppContainers`, with `Logs` and `HealthCheck` empty, since a fact holds no output |
-| `AppHealth(ctx, app, subscription, causes)` | `report.AppHealth` |
+| `AppHealth(ctx, app, subscription, causes)` | `report.AppHealth`, without the words of a failing health check |
 | `AppRelease(ctx, app, subscription)` and `ReleaseAgainst(ctx, app, subscription, asked)` | The report's methods of the same names |
 
 A fact can be missing, unreadable, or older than 72 minutes, which is the
@@ -2295,7 +2295,7 @@ repeats that resource's name.
 | `Command` | A command in place of the image's own, one word per item. Leave it out to run the image's own |
 | `DataDir`, `DiskBytes` | Where the kept folder mounts, and the size of its volume, which never changes after the first subscribe. The host gives the folder to the user the image declares, and leaves it to root when the image declares none. Declare that user by number, since the host looks a name up by running `id` inside the image, and does not start the container when the image has no such command |
 | `Reports` | `observe.NodeReportsClient{}`, or in your tests the fake host `dockerhosttest.Host` |
-| `Facts` | `observe.FactsClient{}` to [read the host by its facts](#reading-a-host-by-its-facts), or the same fake host. `Reports` is then read only for a host that states no facts yet, and may be nil |
+| `Facts` | `observe.FactsClient{}` to [read the host by its facts](#reading-a-host-by-its-facts), or the same fake host. `Reports` is then read only for the output of a container that is not healthy, which no fact holds, and for a host that states no facts yet. It may be nil, and an answer then quotes no output |
 | `GitHub`, `Now` | A test's own GitHub client and clock, nil in production |
 
 | Method | What it does |
@@ -3507,15 +3507,21 @@ there. Five rules keep a reader from a wrong answer:
 |---|---|
 | Hand over every fact on every round, even when nothing changed | The sender sends a changed fact at once and every fact with each complete list. A fact you hand over again carries its new time, so readers see it is fresh |
 | State a thing that is gone with an empty value, such as `[]` | mitstack keeps the last value of a name you leave out, so a reader would still see the old one until it is too old |
+| State `{}` for a thing the machine never had, such as the `release/<app>` of an app without a release command or the `probe` of a host without one | A fact that was never stated makes its reader wait |
 | State `null` for a thing you could not read | Its readers then wait. An empty value would tell them the thing is gone, and without the entry they go on with the last value |
-| Hand over facts of one moment in one call, such as `agent` with the containers it started | A reader may compare them |
+| Hand over facts of one moment in one call with one time, such as a Docker host's `agent`, `containers/<app>` and `volumes` | A reader may compare them. A removal takes a volume for missing only when `volumes` was read no earlier than `agent` |
 | Put no log, command output or usage figure in a fact | It would change on every round, and it may hold a secret |
 
 A fact's value holds at most 64 KiB, and its name at most 200 characters. The
-sender logs a fact it cannot send and leaves it out. mitstack keeps the 1,000
-newest names of each sender. Facts go after the states, so those that do not
-fit the 1 MiB of a request go in the next one. Nothing goes out before your
-program has handed over its first list of states, which may be empty.
+sender logs a fact it cannot send. When the name is at fault, it leaves the
+fact out. When the value is no JSON or too large, it states `null`, so readers
+wait and do not go on with the last value. The script does the same with a time
+it cannot read.
+
+mitstack keeps the 1,000 newest names of each sender. Facts go after the
+states, so those that do not fit the 1 MiB of a request go in the next one.
+Nothing goes out before your program has handed over its first list of states,
+which may be empty.
 
 ### Stating the key set
 
@@ -3545,7 +3551,7 @@ mitstack takes it. When there is no proof, the states and facts still go out.
 | The first list after a start | One complete list, which tells mitstack these are all the resources you watch. Every fact and the key set go along |
 | A state, its reason or its `JudgedAgainst` changes | The change at once, together with every other change still waiting, at most one request every two seconds |
 | The value of a fact or the key set changes | The same |
-| Five minutes without a request | The sign of life, an empty request. Only a state mitstack refused before goes along again. Each request promises the next within 12 minutes |
+| Five minutes without a request | The sign of life, an empty request. Only a state or a key set mitstack refused before goes along again. Each request promises the next within 12 minutes |
 | An hour since the last complete list | A complete list, with every fact and the key set |
 | mitstack did not take a request | A complete list of the states of that moment, with every fact and the key set, after a wait |
 
@@ -3580,7 +3586,8 @@ does not take that resource for one you no longer watch.
 mitstack can still refuse one message, for example of a subscription that is not
 bound to the sender yet. The others count as usual. The sender logs the refused
 one with mitstack's reason and sends it again with each sign of life, until
-mitstack takes it.
+mitstack takes it. While changing facts leave no quiet for a sign of life, it
+goes along with one of their requests every five minutes.
 
 One request holds at most 1 MiB and 10,000 messages. A complete list that does
 not fit goes out in several requests, none of them marked complete, because
@@ -3603,7 +3610,8 @@ stays the same is logged once. At most 20 such lines come at one time, then one
 that counts the rest, and the next list or answer logs 20 of those.
 
 A fact or a key set mitstack refuses gives one line with mitstack's reason. A
-refused fact goes again with the next complete list or once its value changes:
+refused fact goes again with the next complete list or once its value changes,
+and a refused key set after five minutes:
 
 ```text
 state-sender: mitstack refused the fact agent (the value is not valid UTF-8)
