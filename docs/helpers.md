@@ -1531,8 +1531,8 @@ An app with no release command, or one the report names no release of, reads
 as not failed. While `Failed` holds, your block still answers
 `contract.Present`, since its files are in place, and sets `Unhealthy` on the
 observation, so the platform shows that cause and detail until a release
-passes. The cause must appear, word for word, under failures in the
-platform's catalogue entry for your resource:
+passes. Write the cause as one sentence, and put what the report says in the
+detail:
 
 ```go
 const releaseFailed = "the app's release command failed, so the host serves the previous image or none"
@@ -1664,17 +1664,16 @@ answers.
 
 `container.Unhealthy(causes)` turns a failed answer into the observation's
 `Unhealthy`, and answers nil otherwise. `causes` is a
-`dockerhost.ContainerCauses` naming the cause your catalogue type lists, word
-for word, for a container not running and for one reading unhealthy. The
-catalogue type is the platform's description of what your block creates, and
-your block's `type-snapshot.json` copies it. The kit's test harness,
-`kittest`, which your block's tests run, fails on a cause the type does not
-list. The detail names the container and what it reads, such as
-`shop-web reads restarting`, and quotes none of its output. One failure then reads the
-same at every restart. The platform applies the block again once for an
-unhealthy cause, a re-drive, and then waits naming the cause while that cause
-and its detail stay the same. The container's last lines stay in the part's
-logs.
+`dockerhost.ContainerCauses` holding one sentence for a container not running
+and one for a container reading unhealthy, as
+[A resource that stands but fails](observe.md#a-resource-that-stands-but-fails)
+says to write a cause. The detail names the container and what it reads, such
+as `shop-web reads restarting`. It quotes no log line, so a crash loop reads
+the same at every restart. An unhealthy container's detail ends with what its
+health check said, which may change between two readings. The platform applies
+the block again once for an unhealthy cause, a re-drive, and then waits naming
+the cause while that cause and its detail stay the same. The container's last
+lines stay in the part's logs.
 
 `report.AppHealth(app, subscription, causes)` judges the containers the report
 lists under the app with that subscription. It answers the first failed one's
@@ -2256,7 +2255,7 @@ repeats that resource's name.
 |---|---|
 | `Land(ctx, d, ask)` | Writes the container's files once every check passes, and answers the identity to record. It commits nothing when the host already holds them |
 | `Check(ctx, d, ask)` | Runs the same checks and writes nothing, for a dry run before the subscribe |
-| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check. Copy both word for word from the failures your resource's catalogue type lists |
+| `Observe(ctx, d, causes)` | Reads the container absent, unknown while the host has yet to run it, or present. `causes` is a `dockerhost.ContainerCauses`: its `NotRunning` is the sentence answered when the container stopped, and its `Unhealthy` the one for a failed health check |
 | `Remove(ctx, d)` | Asks the host for a final backup, waits until it is uploaded, and then removes the files. A removal tried again more than three hours after that backup started asks for a new one. It leaves a directory another subscription holds as it is, and a `route.caddy` that serves another container now |
 
 `Observe`, `Remove`, `Land` and `Check` all fail when the container's compose

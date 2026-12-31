@@ -71,9 +71,9 @@ the name and type of the cluster object from its own app.
 
 A resource can stand and still fail, such as a volume stuck attaching. Its
 observer answers `Present` and sets `Unhealthy` to a `contract.Unhealthy`.
-Its `Cause` is one of the causes the resource's catalogue type lists under
-`failures`, copied word for word, and its `Detail` is one sentence on what
-the observer saw:
+Write its `Cause` as one sentence in your block's own words, saying what is
+wrong. Put the values the observer saw, such as a time or a count, in its
+`Detail`. The cause then reads the same for as long as the failure lasts:
 
 ```go
 return contract.Observation{State: contract.Present, Outputs: outputs,
@@ -83,16 +83,27 @@ return contract.Observation{State: contract.Present, Outputs: outputs,
 	}}, nil
 ```
 
-The engine still reads the resource present, and the platform shows the
-failure by the type's entry. When a health check finds the resource
-unhealthy, the platform can send the block's subscribe again, so your
-`Ensure` gets the chance to repair it.
-The handler scrubs request secrets from `Detail`. It leaves `Cause` whole when
-the type snapshot you pass as `Config.Types` lists it under the type's
-failures, so an app secret such as `container` cannot rewrite the cause
-`container-not-running`. It scrubs any other cause, and every cause of a block
-that passes no snapshot. `kittest.AssertBlock` fails a cause the type does not
-list.
+The engine still reads the resource present, and the platform shows the cause
+and the detail. When a health check finds the resource unhealthy, the platform
+can send the block's subscribe again, so your `Ensure` gets the chance to
+repair it.
+
+A new cause needs no change to the resource's catalogue type. The handler
+scrubs the request's secrets, and the secret outputs and own secrets of the
+same observation, from every `Detail` and from every `Cause` but one: a cause
+the type lists under `failures` in the snapshot you pass as `Config.Types`.
+That cause stays whole, so an app secret such as `container` cannot rewrite
+the cause `container-not-running`.
+
+`kittest.AssertBlock` fails any cause beside a state other than present. It
+passes a cause the type lists in every other respect, and fails an unlisted
+one that:
+
+- is blank;
+- is longer than 256 characters;
+- holds a line break or another control character;
+- holds a secret, which it finds by the `[REDACTED]` the handler put in its
+  place.
 
 ## A resource that works but needs attention
 
@@ -120,9 +131,9 @@ next subscribe would fix the cause, set `Unhealthy`, even if the resource
 still works. Keep `Degraded` for a cause that a subscribe cannot fix. When an
 observation sets both, the handler passes both on and the platform shows red.
 
-The handler scrubs both values as it does those of `Unhealthy`.
-`kittest.AssertBlock` fails a `Degraded` beside any state but present, and one
-whose `Cause` or `Detail` is blank.
+Write the cause and the detail of a `Degraded` by the same rules. The handler
+scrubs both as it does those of `Unhealthy`, and `kittest.AssertBlock` fails
+the same causes. It also fails a `Degraded` whose `Detail` is blank.
 
 ## A resource with a state message
 

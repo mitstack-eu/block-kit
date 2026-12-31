@@ -64,7 +64,7 @@ func (c Container) Read() ContainerReading {
 	return ContainerHealthy
 }
 
-// ContainerCauses are the causes a resource type lists, word for word, for its container not running and reading unhealthy.
+// ContainerCauses are the causes a block answers for its container not running and reading unhealthy, each one sentence.
 type ContainerCauses struct {
 	NotRunning, Unhealthy string
 }

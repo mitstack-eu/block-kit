@@ -80,8 +80,8 @@ func TestDeclared_AStateMessageReachesTheObserverOfTheResourceItNamesAloneAndAny
 	}
 }
 
-func TestDeclared_AValidateAnswersTheIdentityReadAndAnUnhealthyCauseWholeOnlyWhenTheResourcesTypeListsItUnderFailures(t *testing.T) {
-	const token = "ghp_unlisted-cause-leak-41c9"
+func TestDeclared_AValidateAnswersTheIdentityReadAndACauseWithEachSecretMaskedUnlessTheResourcesTypeListsIt(t *testing.T) {
+	const token, output, own = "ghp_unlisted-cause-leak-41c9", "marker-output-77ab", "marker-own-12cd"
 	listing := []func(*handler.Config){func(c *handler.Config) {
 		c.Types = contract.TypeSnapshot{Version: 1, Types: []contract.SnapshotType{{ID: "aws.iam-role", Failures: []contract.SnapshotFailure{{Class: "permanent", Cause: "container-not-running"}}}}}
 	}}
@@ -91,20 +91,22 @@ func TestDeclared_AValidateAnswersTheIdentityReadAndAnUnhealthyCauseWholeOnlyWhe
 	}{
 		{name: "a listed cause beside an app secret spelling one of its words reads whole", cause: "container-not-running", want: "container-not-running", config: listing},
 		{name: "a cause the type does not list stays masked", cause: "the role lacks permission for " + token, want: "the role lacks permission for [REDACTED]", config: listing},
+		{name: "a cause quoting a secret output and an own secret of its own observation is masked", cause: "the role refused " + output + " and " + own, want: "the role refused [REDACTED] and [REDACTED]", config: listing},
 		{name: "a block passing no type snapshot masks its cause as before", cause: "container-not-running", want: "[REDACTED]-not-running"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs := asObservers(blockObservers(standingCloud()))
-			read := map[string]string{"roleName": "a-role-read"}
-			obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited"}})
+			read, seen := map[string]string{"roleName": "a-role-read"}, contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited with " + own}
+			obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &seen, Degraded: (*contract.Degraded)(&seen),
+				SecretOutputs: map[string]string{"roleToken": output}, OwnSecrets: map[string]string{"roleKey": own}})
 			fields := githubToken(token)
 			fields["appSecrets"] = map[string]any{"APP_ROLE": "container"}
 
 			_, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate", fields: fields, config: tc.config})
 
-			want := contract.Unhealthy{Cause: tc.want, Detail: "shop-web's [REDACTED] reads exited"}
-			if got := resp.Resources["a"].Observe; got == nil || !maps.Equal(got.Identity, read) || got.Unhealthy == nil || *got.Unhealthy != want || resp.Pending {
-				t.Errorf("a observe = %+v, pending %t; want the identity its observer read, %v, and settled present with unhealthy %+v", got, resp.Pending, read, want)
+			want := contract.Unhealthy{Cause: tc.want, Detail: "shop-web's [REDACTED] reads exited with [REDACTED]"}
+			if got := resp.Resources["a"].Observe; got == nil || !maps.Equal(got.Identity, read) || got.Unhealthy == nil || *got.Unhealthy != want || got.Degraded == nil || *got.Degraded != contract.Degraded(want) || resp.Pending {
+				t.Errorf("a observe = %+v, pending %t; want the identity its observer read, %v, and settled present, unhealthy and degraded with %+v", got, resp.Pending, read, want)
 			}
 		})
 	}

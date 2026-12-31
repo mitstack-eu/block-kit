@@ -404,7 +404,7 @@ type Observation struct {
 	OwnSecrets map[string]string
 }
 
-// Unhealthy, read beside State Present alone, names one failure a resource meets while the engine still reads it present: Cause is a cause its catalogue type lists under failures, word for word, and Detail says what was seen.
+// Unhealthy, read beside State Present alone, names one failure a resource meets while the engine still reads it present: Cause says what is wrong in one sentence of the block's own, never blank, and Detail what was seen.
 type Unhealthy struct {
 	Cause  string `json:"cause"`
 	Detail string `json:"detail"`
