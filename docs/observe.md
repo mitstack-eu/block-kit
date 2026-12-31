@@ -901,6 +901,9 @@ report that does not list it.
 After a verb it takes only facts read since then. When the verb changed
 nothing on the cluster, the answer stays `contract.Unknown` until the cluster
 says that its facts still hold, at most five minutes after it read them again.
+The sender's log names a fact that holds this back, as [How a reader knows that
+an unchanged fact still
+holds](helpers.md#how-a-reader-knows-that-an-unchanged-fact-still-holds) lists.
 
 ### The state member of a report
 
