@@ -1971,18 +1971,19 @@ The compose file's volume, `<Service>-data`, carries the label
 volume with that label as a file of that size, so the database can never
 fill more of the host's disk.
 
-The container carries three labels, by which a host that sees it stop can say
-what stopped:
+The container carries these labels, so a host that sees it stop can say what
+stopped:
 
 | Label | What it names |
 |---|---|
 | `mitstack.dev/subscription` | The block's subscription |
-| `mitstack.dev/resource` | The resource your manifest declares, `database` here |
+| `mitstack.dev/resource` | The resource your manifest declares, which is `database` here |
 | `mitstack.dev/app` | The app |
+| `mitstack.dev/engine-version` | The engine's version, only when the block offers a choice of versions |
 
-A container that an earlier kit release wrote has no `mitstack.dev/resource`.
-Your block's first deploy on this release adds the label, and the host then
-recreates that container once, on the same volume.
+A container written by an older kit release has no `mitstack.dev/resource`. It
+gets the label at your block's next deploy, and the host then recreates it once,
+on the same volume.
 
 Once a subscription asks for a group or a login, the four files change in
 three places:
@@ -2304,10 +2305,10 @@ Say your block is called `org-wiki`, and someone subscribes with the `appName`
 | `notes/org-wiki.backup` | The volume the host backs up every 24 hours |
 | `notes/reservations/org-wiki.json` | The CPU, memory and disk the container reserves |
 
-The container carries the same three labels as
-[a database's container](#a-database-for-each-app-on-the-docker-host), with
-your `WebContainer`'s `Resource` as `mitstack.dev/resource`. One that an earlier
-kit release wrote is recreated once in the same way.
+The container carries the first three labels of
+[a database's container](#what-a-subscribe-writes). Its `mitstack.dev/resource`
+is the `Resource` you set below. A container from a release that wrote no such
+label is recreated once at the next deploy, as a database's is.
 
 ```go
 wiki := dockerhost.WebContainer{
