@@ -4437,8 +4437,9 @@ A block can add a check to an app's CI pipeline, on each pull request or on each
 delivery of the app's new version. It offers the check in the output
 `ciCheckContribution` of the resource it reports with the type
 `github.workflow-file`. The block that runs the pipeline takes that output as an
-input and calls the workflow. `capabilities/github/cicheck` holds the JSON of
-the output, so both sides can share one shape:
+input and calls the workflow the check names, or runs the script it brings.
+`capabilities/github/cicheck` holds the JSON of the output, so both sides can
+share one shape. This check calls a workflow:
 
 ```go
 offered, err := json.Marshal(cicheck.Contribution{Checks: []cicheck.Check{{
@@ -4486,6 +4487,26 @@ so the workflow decodes it before use.
 [Reporting a check on an app's commit](check-actions.md) shows how a check with
 `NeedsAppRepo` gets a token to the app's repository and shows its result on the
 pull request.
+
+A check can bring its own script instead, so the app's pipeline needs no access
+to a workflow in your block's repository. Here `pagesScript` holds the text of
+the script:
+
+```go
+cicheck.Check{
+	Name:     "pages",
+	When:     cicheck.OnPullRequest,
+	Script:   pagesScript,
+	Runtime:  cicheck.RuntimeNode,
+	MustPass: true,
+}
+```
+
+`Runtime` is the program that runs the script, `RuntimeBash` or `RuntimeNode`.
+`MustPass` asks the pipeline to hold back the merge until the script passes.
+Leave `Uses` out, because a check either calls a workflow or brings a script.
+The block that runs the pipeline judges each offer, and its README says which
+other fields may stand beside a script and how large a script may be.
 
 ## Choosing the runner of a job that holds a credential
 
