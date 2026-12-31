@@ -111,8 +111,13 @@ func panicked(blockID, subscriptionID, operation string, p any, secrets []string
 		safe.LogSafe(subscriptionID, secrets...),
 		operation,
 		panicValueForLog(p, secrets))
-	return errors.New("handler: the block panicked during " + operation)
+	return panicError("handler: the block panicked during " + operation)
 }
+
+// panicError tells a block's panic, which no lack of time caused, from an error its call returned.
+type panicError string
+
+func (e panicError) Error() string { return string(e) }
 
 // stillWorkingDetail opens the detail of an answer given because the verb's time ran out before the call's limit.
 const stillWorkingDetail = "still working: the call's time ran out before the verb finished, so the next call carries on"

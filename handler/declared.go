@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -402,11 +403,16 @@ func (u *unsettled) orWorse(status int, resp contract.Response) *unsettled {
 func (r *declaredRun) observeRecovering(ctx context.Context, nr namedResource, entry *contract.ResourceOutcome) (obs contract.Observation, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			markFailed(ctx)
 			err = panicked(r.d.BlockID, r.d.SubscriptionID, r.operation, p, r.secrets)
 		}
 	}()
 	return r.observeOnce(ctx, nr, entry)
+}
+
+// timeRanOut also reads the deadline, since a client's own timeout can end its call just before ctx reports an error.
+func timeRanOut(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return ctx.Err() != nil || bounded && !time.Now().Before(deadline)
 }
 
 // validateObserved never polls, and answers redrive when any resource observed Unknown reports its work finished; one resource it could not read leaves the others their answers and decides the whole, a failure before a wait, and a wait from the convergence read answers every resource unknown.
@@ -431,16 +437,17 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	var worst *unsettled
 	for _, nr := range r.resources {
 		r.reached = nr.name
-		if ctx.Err() != nil {
+		if timeRanOut(ctx) {
 			worst = worst.or(http.StatusOK, contract.Response{Pending: true, StatusDetail: r.notReached(nr.name), Resources: r.outcomes})
 			break
 		}
 		var entry contract.ResourceOutcome
 		obs, err := r.observeRecovering(ctx, nr, &entry)
 		if err != nil {
-			ended := ctx.Err() != nil
+			ended := timeRanOut(ctx)
 			status, resp := r.fail(nr.name, &entry, &entry.Observe, nil, err)
-			if ended || r.beforeSubscribe {
+			var p panicError
+			if ended && !errors.As(err, &p) {
 				worst = worst.or(status, resp)
 				break
 			}
@@ -448,6 +455,9 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 				markFailed(ctx)
 			}
 			worst = worst.orWorse(status, resp)
+			if ended || r.beforeSubscribe {
+				break
+			}
 			continue
 		}
 		if obs.State == contract.Present {
