@@ -91,6 +91,8 @@ func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 		{"the scripts job takes its lint from kit-ref", step("scripts", "with.ref", "${{ inputs.kit-ref }}"), "true"},
 		{"the scripts job lints the block with the kit's script", step("scripts", "run", "bash block-kit/scripts/lint-scripts.sh block"), "true"},
 		{"the scripts job fails a block whose shipped files fetch a tool from a release page", step("scripts", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
+		{"an OpenTofu block's scans wait for the runner gate, so where it failed they are skipped and the secrets check, which every block's main requires, fails",
+			fieldOf(all, "jobs.security.needs"), "credential-runner"},
 		{"an OpenTofu block alone, since the Go template scans a Go block, runs the template's security workflow at this release, refusing an exception for a vulnerability a fixed version clears",
 			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only && " + offTestRuns + " true"},
 	}
@@ -110,6 +112,7 @@ func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPasse
 		{"a Go block whose template call was skipped fails naming the result", "false", "skipped", "skipped", "ci-go.yml ended skipped"},
 		{"an OpenTofu block whose scans passed passes", "true", "skipped", "success", ""},
 		{"an OpenTofu block whose scans failed fails naming the result", "true", "skipped", "failure", "security.yml ended failure"},
+		{"an OpenTofu block whose scans were skipped fails naming the result", "true", "skipped", "skipped", "security.yml ended skipped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runNamed(t, "secrets", name, t.TempDir(), "", "OPENTOFU_ONLY="+c.opentofu, "GO="+c.goResult, "SECURITY="+c.security)
@@ -1107,7 +1110,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobPullsTheBaseImagesInItsOwnBuildAndFa
 		wantExit   bool
 		wantOutput string
 	}{
-		{"the build pulls what the Dockerfile names and hands on the image it built", "", true, "id=sha256:feed\n"},
+		{"the build pulls what the Dockerfile names, also where the runner holds a copy, and hands on the image it built", "", true, "id=sha256:feed\n"},
 		{"a base image Docker cannot pull fails the step and hands on no image", "buildx", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1120,7 +1123,7 @@ func TestPublishBlockWorkflow_TheOpenTofuJobPullsTheBaseImagesInItsOwnBuildAndFa
 			if (exit == 0) != tc.wantExit {
 				t.Errorf("exit %d, output:\n%s\nwant success %v", exit, out, tc.wantExit)
 			}
-			if got, want := strings.ReplaceAll(dockerCalls(t, log), temp, "TEMP"), "docker buildx build --iidfile TEMP/block.iid -t block:c0ffee ."; got != want {
+			if got, want := strings.ReplaceAll(dockerCalls(t, log), temp, "TEMP"), "docker buildx build --pull --iidfile TEMP/block.iid -t block:c0ffee ."; got != want {
 				t.Errorf("docker calls =\n%s\nwant\n%s", got, want)
 			}
 			if got, _ := os.ReadFile(output); string(got) != tc.wantOutput {
