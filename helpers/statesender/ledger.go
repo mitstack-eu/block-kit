@@ -239,11 +239,15 @@ func (l *ledger) untaken() []string {
 
 func (l *ledger) pendingBesideStates() bool { return len(l.facts.pending) > 0 || l.keySet.pending }
 
-func (l *ledger) listDue(now time.Time) bool {
-	// Only a complete list takes a name out, so one that cannot be complete does not go early for it.
-	takeOutAt := l.facts.vouched.listAt
-	early := !takeOutAt.IsZero() && !now.Before(takeOutAt) && !l.leftOut && !l.saidNoFit
-	return l.needList || !now.Before(l.listAt) || early
+func (l *ledger) listDue(now time.Time) bool { return l.needList || !now.Before(l.nextList()) }
+
+// nextList is when the next list goes: each hour, and early to take a fact's name out, which only a list that can be complete does.
+func (l *ledger) nextList() time.Time {
+	early := l.facts.vouched.listAt
+	if early.IsZero() || l.leftOut || l.saidNoFit {
+		return l.listAt
+	}
+	return earliest(early, l.listAt)
 }
 
 // due is when the next request goes out, and false while no states are known.
@@ -253,10 +257,15 @@ func (l *ledger) due() (time.Time, bool) {
 		return time.Time{}, false
 	case l.needList || len(l.pending) > 0 || l.pendingBesideStates():
 		return l.notBefore, true
-	case l.listAt.Before(l.quietUntil):
-		return latest(l.notBefore, l.listAt), true
 	}
-	return latest(l.notBefore, l.quietUntil), true
+	return latest(l.notBefore, earliest(l.nextList(), l.quietUntil)), true
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func latest(a, b time.Time) time.Time {
@@ -414,6 +423,7 @@ func (l *ledger) settle(req request, got answer, now time.Time, random float64) 
 	switch {
 	case got.ahead:
 		l.times.Counts = l.times.Accepted
+		l.facts.ranAhead(l.times.Accepted)
 	case got.storedNothing():
 		l.times.Counts = req.countedBefore
 	}
