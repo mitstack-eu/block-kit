@@ -103,7 +103,7 @@ func TestStateMessages_RefusesAWholeRequestAsThePlatformDoes(t *testing.T) {
 	proof := func(body string) string { return reportproof.Sign(s.key, kid, []byte(body), origin, time.Now()) }
 	ahead := stateRequest(at(-2 * time.Minute))
 	many := stateRequest(at(0), strings.Repeat("1,", 10_000)+"1")
-	shape := `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false if it is there`
+	shape := `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false and "facts" an array if they are there`
 	for name, tc := range map[string]struct {
 		standIn           http.Handler
 		token, body, sign string

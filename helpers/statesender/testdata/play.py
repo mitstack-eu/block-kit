@@ -48,7 +48,8 @@ class Played:
         step = self.steps.pop(0)
         if not step.get("restarted"):
             self.off = step.get("clockOff", self.off)
-        return (step["states"], self.wall()) if "states" in step else None
+        said = {name: step["exact"][name] for name in ("states", "facts", "keySet") if name in step}
+        return (SCRIPT.heard(said), self.wall()) if said else None
 
     def restarts(self):
         if not self.steps:
@@ -64,13 +65,17 @@ def main(script, scenario_file, time_file):
     SCRIPT = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(SCRIPT)
     with open(scenario_file, encoding="utf-8") as f:
-        scenario = json.loads(f.read().split("\n---\n")[0])
+        text = f.read().split("\n---\n")[0]
+    scenario = json.loads(text)
+    # The script's own parser keeps each number of a fact as it was written.
+    for step, exact in zip(scenario["steps"], SCRIPT.read_exact(text)["steps"]):
+        step["exact"] = exact
     SCRIPT.LIMITS.update(scenario.get("limits", {}))
     played = Played(scenario)
     SCRIPT.log = lambda text: played.line("LOG", "state-sender: " + text)
     while True:
         sender = SCRIPT.Sender(call=played.call, time_file=time_file, wall=played.wall, mono=played.mono,
-                               random=lambda: scenario["random"])
+                               random=lambda: scenario["random"], prove_key_set=lambda key_set: "a-key-set-proof")
         sender.run(played.inbox)
         if not played.restarts():
             return

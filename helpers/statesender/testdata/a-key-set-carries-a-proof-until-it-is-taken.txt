@@ -1,0 +1,16 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 310, "limits": {"listSeconds": 100, "maxKeySetBytes": 40},
+ "answers": [{}, {"body": {"stored": 0, "unchanged": 0, "refused": [], "keySetRefused": "its jwksProof has expired"}},
+  {"body": {"stored": 0, "unchanged": 0, "refused": [], "keySetRefused": "its jwksProof has expired"}}],
+ "steps": [
+  {"at": 0, "states": [], "keySet": {"keys": [{"kty": "OKP", "kid": "a"}]}},
+  {"at": 10, "keySet": {"keys": [{"kid": "a", "kty": "OKP"}]}},
+  {"at": 20, "keySet": {"keys": [{"kty": "OKP", "kid": "b"}]}},
+  {"at": 305, "keySet": {"keys": [{"kty": "OKP", "kid": "longer than allowed"}]}}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"a","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++20s POST {"sentAt":"2027-01-10T09:00:20Z","nextBy":"2027-01-10T09:12:20Z","complete":false,"messages":[],"keySet":{"keys":[{"kid":"b","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++20s LOG state-sender: mitstack refused the key set (its jwksProof has expired)
++100s POST {"sentAt":"2027-01-10T09:01:40Z","nextBy":"2027-01-10T09:13:40Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"b","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++200s POST {"sentAt":"2027-01-10T09:03:20Z","nextBy":"2027-01-10T09:15:20Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"b","kty":"OKP"}]},"jwksProof":"a-key-set-proof"}
++300s POST {"sentAt":"2027-01-10T09:05:00Z","nextBy":"2027-01-10T09:17:00Z","complete":true,"messages":[],"keySet":{"keys":[{"kid":"b","kty":"OKP"}]}}
++305s LOG state-sender: the key set is left out, since it is no JSON object of at most 40 bytes

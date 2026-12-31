@@ -1,0 +1,19 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 38, "limits": {"maxFacts": 1, "maxFactBytes": 20},
+ "answers": [{"body": {"stored": 0, "unchanged": 0, "refused": [], "refusedFacts": [{"index": 0, "name": "agent", "reason": "the value is not valid UTF-8"}]}}, {}, {"none": "no route to host"}],
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "", "value": 1}, {"name": "volumes", "value": "a value of 22 bytes "}, {"name": "tls"},
+   {"name": "probe", "value": true}, {"name": "agent", "value": {"a": 1}}, {"name": "agent", "value": {"a": 2}}]},
+  {"at": 10, "facts": [{"name": "agent", "value": {"a": 3}}, {"name": "probe", "value": true}]}]}
+---
++0s LOG state-sender: the fact "" is left out, since its name is no text of 1 to 200 characters
++0s LOG state-sender: the fact volumes is left out, since its value is over 20 bytes
++0s LOG state-sender: the fact tls is left out, since its value is no JSON
++0s LOG state-sender: the fact agent is listed twice, and its last entry counts
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":{"a":2},"at":"2027-01-10T09:00:00Z"}]}
++0s LOG state-sender: mitstack refused the fact agent (the value is not valid UTF-8)
++2s POST {"sentAt":"2027-01-10T09:00:02Z","nextBy":"2027-01-10T09:12:02Z","complete":false,"messages":[],"facts":[{"name":"probe","value":true,"at":"2027-01-10T09:00:00Z"}]}
++10s POST {"sentAt":"2027-01-10T09:00:10Z","nextBy":"2027-01-10T09:12:10Z","complete":false,"messages":[],"facts":[{"name":"agent","value":{"a":3},"at":"2027-01-10T09:00:10Z"}]}
++10s LOG state-sender: mitstack gave no answer (no route to host), so all states go again in 27 seconds
++37s POST {"sentAt":"2027-01-10T09:00:37Z","nextBy":"2027-01-10T09:12:37Z","complete":true,"messages":[],"facts":[{"name":"agent","value":{"a":3},"at":"2027-01-10T09:00:10Z"}]}
++37s LOG state-sender: mitstack takes the states again, failed sends before this one: 1
++38s LOG state-sender: the sender ends with facts or a key set mitstack did not take
