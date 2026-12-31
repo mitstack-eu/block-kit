@@ -122,7 +122,7 @@ func TestWebContainer_LandsOneDirectoryWithItsContainerRouteSizedVolumeAndDailyB
 			"healthcheck": {"test": ["CMD", "/mitstack-probe/mitstack-probe", "http://127.0.0.1:8080/"],
 				"interval": "30s", "timeout": "5s", "retries": 5, "start_period": "60s"},
 			"security_opt": ["no-new-privileges:true"],
-			"labels": {"mitstack.dev/subscription": "sub_wiki", "mitstack.dev/app": "notes"},
+			"labels": {"mitstack.dev/subscription": "sub_wiki", "mitstack.dev/resource": "wiki", "mitstack.dev/app": "notes"},
 			"networks": ["default"]
 		}},
 		"networks": {"default": {"name": "app-notes"}},

@@ -428,7 +428,7 @@ func TestDatabase_RendersTheVersionItsInputNamesWithTheHealthCheckCountingTheTab
 
 			s := e.Compose(t, "shop").Services["store"]
 			want := []any{tc.image, []string{tc.volume}, tc.environment, []string{"CMD-SHELL", tablesCheck},
-				map[string]string{"mitstack.dev/subscription": "sub_db_shop", "mitstack.dev/app": "shop", "mitstack.dev/engine-version": tc.version}}
+				map[string]string{"mitstack.dev/subscription": "sub_db_shop", "mitstack.dev/resource": "database", "mitstack.dev/app": "shop", "mitstack.dev/engine-version": tc.version}}
 			got := []any{s.Image, s.Volumes, s.Environment, s.Healthcheck.Test, s.Labels}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("version %s renders the image, volume, environment, health check and labels %q; want %q", tc.version, got, want)
