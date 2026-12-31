@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -82,7 +83,8 @@ func TestProcessors_TagEachRecordWithTheSubscriptionAndNeverMaskTheHostsOwnNames
 		t.Errorf("resource/subscription is %v (error %v); want %v", got["resource/subscription"], err, want)
 	}
 	redaction, _ := got["redaction"].(map[string]any)
-	if ignored := []string{telemetry.SubscriptionKey, "container.name", "k8s.pod.name"}; !reflect.DeepEqual(redaction["ignored_keys"], ignored) {
+	ignored := []string{telemetry.SubscriptionKey, "container.name", "k8s.pod.name"}
+	if !reflect.DeepEqual(redaction["ignored_keys"], ignored) {
 		t.Errorf("the redaction ignores the keys %v; want %v", redaction["ignored_keys"], ignored)
 	}
 }
@@ -102,9 +104,7 @@ func TestOTLPBackend_ReadsTheBoundResourcesOutputs(t *testing.T) {
 		"subscriptionId":      "sub_backend",
 	}
 
-	got := telemetry.OTLPBackend(outputs)
-
-	if got != backend {
+	if got := telemetry.OTLPBackend(outputs); got != backend {
 		t.Errorf("OTLPBackend(%v) = %+v; want %+v", outputs, got, backend)
 	}
 }
@@ -113,10 +113,10 @@ func TestExportValidate_RefusesAnExportNoCollectorCanTrust(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		mutate  func(*telemetry.Export)
-		refused string
+		verdict string
 	}{
-		{"every address over https", func(*telemetry.Export) {}, ""},
-		{"a backend that takes no traces", func(e *telemetry.Export) { e.TracesEndpoint = "" }, ""},
+		{"every address over https", func(*telemetry.Export) {}, "<nil>"},
+		{"a backend that takes no traces", func(e *telemetry.Export) { e.TracesEndpoint = "" }, "<nil>"},
 		{"a metrics endpoint over plain http", func(e *telemetry.Export) { e.MetricsEndpoint = "http://metrics.backend.example" }, "metrics endpoint"},
 		{"no logs endpoint", func(e *telemetry.Export) { e.LogsEndpoint = "" }, "logs endpoint"},
 		{"a traces endpoint over plain http", func(e *telemetry.Export) { e.TracesEndpoint = "http://traces.backend.example" }, "traces endpoint"},
@@ -127,22 +127,16 @@ func TestExportValidate_RefusesAnExportNoCollectorCanTrust(t *testing.T) {
 			export := backend
 			tc.mutate(&export)
 
-			err := export.Validate()
-
-			if tc.refused == "" && err != nil {
-				t.Errorf("Validate(%+v) = %v; want it accepted", export, err)
-			}
-			if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
-				t.Errorf("Validate(%+v) = %v; want an error naming the %s", export, err, tc.refused)
+			if got := fmt.Sprint(export.Validate()); !strings.Contains(got, tc.verdict) {
+				t.Errorf("Validate(%+v) = %s; want %s", export, got, tc.verdict)
 			}
 		})
 	}
 }
 
 func TestExportTokenAuth_SendsTheTokenBareUnderTheBackendsHeader(t *testing.T) {
-	got := backend.TokenAuth("/run/telemetry/token")
-
-	if want := map[string]any{"header": "X-TOKEN", "scheme": "", "filename": "/run/telemetry/token"}; !reflect.DeepEqual(got, want) {
+	want := map[string]any{"header": "X-TOKEN", "scheme": "", "filename": "/run/telemetry/token"}
+	if got := backend.TokenAuth("/run/telemetry/token"); !reflect.DeepEqual(got, want) {
 		t.Errorf("TokenAuth = %v; want %v", got, want)
 	}
 }
