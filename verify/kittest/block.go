@@ -1151,10 +1151,10 @@ func (c *blockCheck) readableCauses(resp contract.Response) {
 			continue
 		}
 		if u := o.Unhealthy; u != nil {
-			c.failCause(name, c.causeProblem(o, "unhealthy", u.Cause))
+			c.failCause(name, c.causeProblem(resp, o, "unhealthy", u.Cause))
 		}
 		if g := o.Degraded; g != nil {
-			problem := c.causeProblem(o, "degraded", g.Cause)
+			problem := c.causeProblem(resp, o, "degraded", g.Cause)
 			if problem == "" && strings.TrimSpace(g.Detail) == "" {
 				problem = "observed degraded with a blank detail, which must say what the block saw"
 			}
@@ -1177,24 +1177,35 @@ func (c *blockCheck) failCause(name, problem string) {
 
 const maxCauseLength = 256
 
-// causeProblem is what is wrong with cause, which o answers for a resource it calls reading, or empty; a cause the resource's type lists passes in any form, since the catalogue's own review judged it.
-func (c *blockCheck) causeProblem(o *contract.CallOutcome, reading, cause string) string {
+// causeProblem is what is wrong with cause, which o of resp answers for a resource it calls reading, or empty; a cause the resource's type lists passes in any form, since the catalogue's own review judged it.
+func (c *blockCheck) causeProblem(resp contract.Response, o *contract.CallOutcome, reading, cause string) string {
 	t, _ := c.in.Config.Types.Lookup(o.Type)
+	listed := slices.ContainsFunc(t.Failures, func(f contract.SnapshotFailure) bool { return f.Cause == cause })
+	cause = safe.Scrub(cause, answeredSecrets(resp)...)
 	switch length := utf8.RuneCountInString(cause); {
 	case o.State != contract.Present:
 		return fmt.Sprintf("observed %s with the %s cause %q, but only a present resource is %s", o.State, reading, cause, reading)
-	case slices.ContainsFunc(t.Failures, func(f contract.SnapshotFailure) bool { return f.Cause == cause }):
+	case listed:
 		return ""
 	case strings.TrimSpace(cause) == "":
 		return fmt.Sprintf("observed %s with a blank cause, which must say what is wrong", reading)
 	case strings.Contains(cause, safe.RedactionMarker):
-		return fmt.Sprintf("observed %s with the cause %q, in which the handler masked a secret the request carries; write the cause in fixed words", reading, cause)
+		return fmt.Sprintf("observed %s with the cause %q, which held a secret where it is masked; write the cause in fixed words", reading, cause)
 	case strings.ContainsFunc(cause, unicode.IsControl):
 		return fmt.Sprintf("observed %s with the cause %q, which holds a line break or another control character; write it as one sentence", reading, cause)
 	case length > maxCauseLength:
 		return fmt.Sprintf("observed %s with a cause of %d characters, which may hold at most %d; put what the block saw in the detail", reading, length, maxCauseLength)
 	}
 	return ""
+}
+
+// answeredSecrets are the secret values resp returns, which the handler leaves unmasked in its texts since the request never carried them.
+func answeredSecrets(resp contract.Response) []string {
+	secrets := slices.Collect(maps.Values(resp.SecretOutputs))
+	for _, outputs := range resp.ResourceSecretOutputs {
+		secrets = slices.AppendSeq(secrets, maps.Values(outputs))
+	}
+	return slices.AppendSeq(secrets, maps.Values(resp.OwnSecrets))
 }
 
 // removingWaits fails an observe answering a removal under way beside a state other than present, which the engine never reads, or naming nothing it waits on, since the platform shows what the removal waits on.

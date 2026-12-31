@@ -101,8 +101,10 @@ one that:
 - is blank;
 - is longer than 256 characters;
 - holds a line break or another control character;
-- holds a request secret, which it finds by the `[REDACTED]` the handler put in
-  its place.
+- holds a secret the request carries, which it finds by the `[REDACTED]` the
+  handler put in its place;
+- holds a secret output or an own secret the same answer returns. The handler
+  does not mask those, so keep them out of the `Detail` too.
 
 ## A resource that works but needs attention
 
