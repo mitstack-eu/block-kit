@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"maps"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
+	"github.com/mitstack-eu/block-kit/helpers/telemetry"
 )
 
 // otlpGRPCPort is where the Collector's otlp receiver opens OTLP/gRPC by default.
@@ -137,12 +139,27 @@ func TestTelemetryCollector_AnswersAnAppRecordWithNoLoginOrAWrongPassword401AndE
 	}
 }
 
-func TestTelemetryCollector_MasksATokenAndAnEmailInAnAppsSpan(t *testing.T) {
+func TestTelemetryCollector_MasksEveryFixtureSecretInAnAppsSpanAndKeepsTheRest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "telemetry", "testdata", "secrets.json"))
+	if err != nil {
+		t.Fatalf("reading the fixture secrets: %v", err)
+	}
+	var fixtures []struct{ Key, Value, Secret string }
+	if err := json.Unmarshal(raw, &fixtures); err != nil || len(fixtures) == 0 {
+		t.Fatalf("decoding the fixture secrets: %v after %d", err, len(fixtures))
+	}
+	attributes := []any{map[string]any{"key": "http.request.method", "value": map[string]any{"stringValue": "POST"}}}
+	for _, f := range fixtures {
+		attributes = append(attributes, map[string]any{"key": f.Key, "value": map[string]any{"stringValue": f.Value}})
+	}
+	encoded, err := json.Marshal(attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	next, _ := startCollector(t)
 	network := appNetwork(t)
 	span := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b175","name":"sign-in",` +
-		`"kind":2,"startTimeUnixNano":"1764660000000000000","endTimeUnixNano":"1764660001000000000","attributes":[` +
-		`{"key":"note","value":{"stringValue":"token=fixture-token-0000"}},{"key":"customer","value":{"stringValue":"ada@example.com"}}]}]}]}]}`
+		`"kind":2,"startTimeUnixNano":"1764660000000000000","endTimeUnixNano":"1764660001000000000","attributes":` + string(encoded) + `}]}]}]}`
 
 	status := postFromApp(t, network, shopUser+":"+shopPassword, "/v1/traces", span)
 
@@ -150,8 +167,13 @@ func TestTelemetryCollector_MasksATokenAndAnEmailInAnAppsSpan(t *testing.T) {
 		t.Fatalf("POST /v1/traces with shop's login answered %d; want 200", status)
 	}
 	push := holding(pushesUntil(next, map[string]string{"/otlp/v1/traces": "sign-in"}), "sign-in")
-	if strings.Contains(push, "fixture-token-0000") || strings.Contains(push, "ada@example.com") {
-		t.Errorf("the span reached the backend as %q; want its token and email masked", push)
+	for _, f := range fixtures {
+		if strings.Contains(push, f.Secret) {
+			t.Errorf("the span reached the backend as %q; want %q of its attribute %s masked", push, f.Secret, f.Key)
+		}
+	}
+	if !holdsAttribute(push, "http.request.method", "POST") {
+		t.Errorf("the span reached the backend as %q; want its harmless attribute http.request.method kept", push)
 	}
 }
 
@@ -303,7 +325,7 @@ func startCollector(t *testing.T) (next func() string, edgeLog string) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	export := dockerhost.TelemetryExport{
+	export := telemetry.Export{
 		MetricsEndpoint: backend.URL + "/otlp/v1/metrics", LogsEndpoint: backend.URL + "/otlp/v1/logs",
 		TracesEndpoint: backend.URL + "/otlp/v1/traces", TokenHeader: "X-TOKEN",
 	}

@@ -13,10 +13,11 @@ import (
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/helpers/dockerhost"
+	"github.com/mitstack-eu/block-kit/helpers/telemetry"
 )
 
 var (
-	cockpit = dockerhost.TelemetryExport{
+	cockpit = telemetry.Export{
 		MetricsEndpoint: "https://6170692e.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics",
 		LogsEndpoint:    "https://6170692e.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs",
 		TokenHeader:     "X-TOKEN",
@@ -35,12 +36,12 @@ const (
 
 var appPipelines = []string{"logs/apps", "metrics/apps"}
 
-func withTraces(e dockerhost.TelemetryExport) dockerhost.TelemetryExport {
+func withTraces(e telemetry.Export) telemetry.Export {
 	e.TracesEndpoint = cockpitTraces
 	return e
 }
 
-func renderedConfig(t *testing.T, e dockerhost.TelemetryExport) map[string]any {
+func renderedConfig(t *testing.T, e telemetry.Export) map[string]any {
 	t.Helper()
 	file, err := hostTelemetry.Config(e, telemetrySub)
 	if err != nil {
@@ -65,19 +66,37 @@ func decodeJSON(t *testing.T, raw []byte) map[string]any {
 	return v
 }
 
-func TestOTLPBackend_ReadsTheBoundResourcesOutputs(t *testing.T) {
-	outputs := map[string]string{
-		"otlpMetricsEndpoint": cockpit.MetricsEndpoint,
-		"otlpLogsEndpoint":    cockpit.LogsEndpoint,
-		"otlpTokenHeader":     cockpit.TokenHeader,
-		"otlpTracesEndpoint":  cockpitTraces,
-		"subscriptionId":      "sub_cockpit",
+func TestTelemetry_RunsTheSharedImageWithTheSharedPartsAndEveryMask(t *testing.T) {
+	config := renderedConfig(t, withTraces(cockpit))
+	unit, err := hostTelemetry.Unit()
+
+	if err != nil {
+		t.Fatalf("Unit(): %v", err)
 	}
-
-	got := dockerhost.OTLPBackend(outputs)
-
-	if want := withTraces(cockpit); got != want {
-		t.Errorf("OTLPBackend(%v) = %+v; want %+v", outputs, got, want)
+	if !strings.Contains(unit.Content, " "+telemetry.Image+" --config=") {
+		t.Errorf("the unit runs\n%s\nwant the shared image %s", unit.Content, telemetry.Image)
+	}
+	shared, err := telemetry.Processors(telemetrySub, "container.name")
+	if err != nil {
+		t.Fatalf("Processors(): %v", err)
+	}
+	encoded, err := json.Marshal(shared)
+	if err != nil {
+		t.Fatalf("encoding the shared processors: %v", err)
+	}
+	processors := section(config, "processors")
+	for name, want := range decodeJSON(t, encoded) {
+		if !reflect.DeepEqual(processors[name], want) {
+			t.Errorf("the %s processor is\n%v\nwant the shared one\n%v", name, processors[name], want)
+		}
+	}
+	var onSpans []string
+	statements, _ := section(processors, "transform/app")["trace_statements"].([]any)
+	for _, group := range statements {
+		onSpans = append(onSpans, namesIn(group, "statements")...)
+	}
+	if !slices.Contains(onSpans, telemetry.DropUnmaskable) {
+		t.Errorf("the apps' spans pass the statements %q; want the shared %q among them", onSpans, telemetry.DropUnmaskable)
 	}
 }
 
@@ -235,7 +254,7 @@ func TestTelemetryConfig_WritesEachAppRecordsAppAndSubscriptionFromItsLoginAndNe
 func TestTelemetryConfig_ExportsAppTracesOnlyWhenTheBackendNamesATracesEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
-		export     dockerhost.TelemetryExport
+		export     telemetry.Export
 		wantTraces string
 	}{
 		{"a backend with no traces endpoint keeps the logs and metrics pipelines alone", cockpit, ""},
@@ -312,27 +331,17 @@ func namesIn(pipeline any, key string) []string {
 func TestTelemetryConfig_RefusesAnExportOrContainerItCannotTrust(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		mutate func(*dockerhost.Telemetry, *dockerhost.TelemetryExport, *string)
+		mutate func(*dockerhost.Telemetry, *telemetry.Export, *string)
 	}{
-		{"a metrics endpoint over plain http", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) {
-			e.MetricsEndpoint = "http://6170692e.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
-		}},
-		{"no logs endpoint", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) { e.LogsEndpoint = "" }},
-		{"a traces endpoint over plain http", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) {
-			e.TracesEndpoint = "http://6170692e.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
-		}},
-		{"no token header", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) { e.TokenHeader = "" }},
-		{"a token header carrying a second line", func(_ *dockerhost.Telemetry, e *dockerhost.TelemetryExport, _ *string) {
-			e.TokenHeader = "X-TOKEN\r\nHost: evil.example.com"
-		}},
-		{"no subscription id", func(_ *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, sub *string) { *sub = "" }},
-		{"a container name carrying a shell command", func(h *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, _ *string) {
+		{"a host bound to no backend", func(_ *dockerhost.Telemetry, e *telemetry.Export, _ *string) { *e = telemetry.OTLPBackend(nil) }},
+		{"no subscription id", func(_ *dockerhost.Telemetry, _ *telemetry.Export, sub *string) { *sub = "" }},
+		{"a container name carrying a shell command", func(h *dockerhost.Telemetry, _ *telemetry.Export, _ *string) {
 			h.Containers = []string{"agent;reboot"}
 		}},
-		{"the edge named again", func(h *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, _ *string) {
+		{"the edge named again", func(h *dockerhost.Telemetry, _ *telemetry.Export, _ *string) {
 			h.Containers = []string{"caddy"}
 		}},
-		{"a container named twice", func(h *dockerhost.Telemetry, _ *dockerhost.TelemetryExport, _ *string) {
+		{"a container named twice", func(h *dockerhost.Telemetry, _ *telemetry.Export, _ *string) {
 			h.Containers = []string{"pull-agent", "pull-agent"}
 		}},
 	} {
@@ -380,8 +389,8 @@ func TestTelemetryUnit_StartsTheCollectorWithEachLogPathDockerNames(t *testing.T
 			t.Errorf("docker run %q; want -e %s", args, env)
 		}
 	}
-	if got := args[len(args)-2:]; !slices.Equal(got, []string{dockerhost.TelemetryImage, "--config=/run/mitstack-telemetry/config.yaml"}) {
-		t.Errorf("docker run ends with %q; want the pinned image %s and its config", got, dockerhost.TelemetryImage)
+	if got := args[len(args)-2:]; !slices.Equal(got, []string{telemetry.Image, "--config=/run/mitstack-telemetry/config.yaml"}) {
+		t.Errorf("docker run ends with %q; want the pinned image %s and its config", got, telemetry.Image)
 	}
 }
 

@@ -21,6 +21,7 @@ package has [a page of its own](gitops.md).
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
 | `helpers/dockerhost` | Sets up a host that runs apps as Docker containers behind a caddy edge, sizes and observes an app on one, runs an app's database or an org's one web container on one, or ships the host's journal, logs and metrics to the org's telemetry backend |
+| `helpers/telemetry` | Runs the OpenTelemetry Collector on a host or a cluster, as [What every Collector shares](#what-every-collector-shares) describes |
 | `helpers/dotenv` | Lists the names a file of `NAME=value` lines in an app's repository assigns, through `Names`, and leaves every value behind, as [The settings an app reads](../README.md#the-settings-an-app-reads) describes |
 | `helpers/reach` | Serves an app at a URL and reports whether it answers |
 | `helpers/operator` | Serves only the kit's own routes, so its `main` can be one line, as [Starting an operator in one line](#starting-an-operator-in-one-line) describes |
@@ -2376,7 +2377,9 @@ Its `Bindings` field holds those outputs, keyed by the type name.
 The Collector sends through one exporter with TLS verification on, which
 means it checks the backend's certificate. Before a log line leaves the host,
 the Collector masks any value shaped like a password, token, key, email
-address, IP address or card number.
+address, IP address or card number. The image and the masks come from
+`helpers/telemetry`, as [What every Collector shares](#what-every-collector-shares)
+describes.
 
 A program on the host can hand the Collector its own log records too, such as
 the result of a backup run. It posts them as OTLP over plain HTTP to
@@ -2425,10 +2428,12 @@ Collector refuses to start without it.
 The Collector stamps each app's record with the app and subscription its login
 names, as `service.namespace` and `mitstack.subscription.id`, over any the
 record claims itself. The app's records go through the same masking as the
-host's.
+host's. An app's span, one timed step of a trace, also loses the attributes
+`http.request.body` and `url.query` and those of its credential headers,
+because no mask finds every secret in them.
 
 Traces leave the host only when the backend names a traces endpoint.
-`dockerhost.OTLPBackend` reads it from the bound resource's
+`telemetry.OTLPBackend` reads it from the bound resource's
 `otlpTracesEndpoint` output into the `TracesEndpoint` field, and the Collector
 then runs a traces pipeline for the apps' records.
 
@@ -2437,7 +2442,7 @@ the edge's, and renders the Collector's two files:
 
 ```go
 t := dockerhost.Telemetry{Containers: []string{"pull-agent"}}
-config, err := t.Config(dockerhost.OTLPBackend(d.Bindings["scaleway.cockpit"]), d.SubscriptionID)
+config, err := t.Config(telemetry.OTLPBackend(d.Bindings["scaleway.cockpit"]), d.SubscriptionID)
 if err != nil {
 	return err
 }
@@ -2452,12 +2457,9 @@ on the config.
 | Name | What it is |
 |---|---|
 | `dockerhost.Telemetry` | The setup, whose `Containers` field names the containers to ship logs from beside the edge, each once |
-| `dockerhost.TelemetryExport` | Where the Collector pushes: its metrics, logs and optional traces endpoints and the header the push token goes in |
-| `dockerhost.OTLPBackend(outputs)` | The `TelemetryExport` the outputs of a bound `otlp-backend` resource give |
-| `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, stamping every record with the subscription id |
+| `t.Config(export, subscription)` | The Collector's config at `TelemetryDir`/`config.yaml`, pushing to the `telemetry.Export` you pass and stamping every record with the subscription id |
 | `t.Unit()` | The systemd unit at `/etc/systemd/system/` named `TelemetryUnitName`, which runs the Collector read-only with every capability dropped but `SYS_CHROOT`, which the journal reader needs |
 | `dockerhost.TelemetryUnitName` | The unit's name, `mitstack-telemetry.service` |
-| `dockerhost.TelemetryImage` | The Collector image the unit runs, pinned by digest |
 | `dockerhost.TelemetryDir` | The directory holding the config and the push token, `/run/mitstack-telemetry`, which sits in memory |
 | `dockerhost.TelemetryMetrics` | The address on the host where the Collector serves its own metrics, `http://127.0.0.1:8888/metrics` |
 | `dockerhost.TelemetryOTLPLogs` | The address on the host where a program posts its own OTLP log records, `http://127.0.0.1:4318/v1/logs` |
@@ -2538,7 +2540,7 @@ placeholders that `Config` accepts. Any HTTPS address serves as an endpoint,
 any HTTP field name as the header, and any non-empty text as the subscription:
 
 ```go
-config, err := t.Config(dockerhost.TelemetryExport{
+config, err := t.Config(telemetry.Export{
 	MetricsEndpoint: "https://otlp-backend.invalid/v1/metrics",
 	LogsEndpoint:    "https://otlp-backend.invalid/v1/logs",
 	TokenHeader:     "X-Leased-Header",
@@ -2565,6 +2567,54 @@ The `telemetrycollector` build tag runs the rendered unit against the real
 Collector image and a fake backend answering 401, proving the masking and the
 failed-export count:
 `go test -tags telemetrycollector -run '^TestTelemetryCollector_' ./helpers/dockerhost`.
+
+## What every Collector shares
+
+A block that sets up a host or a cluster may run the OpenTelemetry Collector
+on it, the agent that pushes logs, metrics and traces to the org's telemetry
+backend. `helpers/telemetry` holds the parts that must be the same wherever
+the Collector runs, so every host is measured and masked one way. Take them
+from here and keep no copy in your block.
+
+| Name | What it is |
+|---|---|
+| `telemetry.Image` | The Collector's image, pinned by tag and digest. `ImageName`, `ImageTag` and `ImageDigest` hold its parts, for a chart that takes them apart |
+| `telemetry.Processors(subscription, ignoredKeys...)` | The processors every Collector runs, keyed by the names below, or an error for an empty subscription. The masks leave the value of each key in `ignoredKeys` alone, such as `container.name` |
+| `telemetry.SubscriptionKey` | The attribute that names a record's subscription, `mitstack.subscription.id` |
+| `telemetry.TagDatapoint` | A `transform` statement that copies the subscription onto each datapoint of a metric |
+| `telemetry.DropUnmaskable` | A `transform` statement that removes the attributes `http.request.body`, `url.query` and those of the credential headers from a span |
+| `telemetry.Export` | Where the Collector pushes: its metrics, logs and optional traces endpoints and the header the push token goes in |
+| `telemetry.OTLPBackend(outputs)` | The `Export` the outputs of a bound `otlp-backend` resource give |
+| `export.Validate()` | An error for an endpoint that is not HTTPS, a missing metrics or logs endpoint, and a header that is no HTTP field name |
+| `export.TokenAuth(tokenFile)` | The `bearertokenauth` extension that sends the push token in that file under the backend's header |
+
+`Processors` returns these four:
+
+| Processor | What it does |
+|---|---|
+| `memory_limiter` | Refuses records before the Collector runs out of memory |
+| `redaction` | Masks secrets and personal data by key name and by the shape of the value |
+| `resource/subscription` | Writes the subscription id over any a record claims |
+| `batch` | Groups records into fewer pushes |
+
+Each value is a plain map, so it marshals to JSON, which the Collector reads as
+YAML. Your block adds its own processors to the map and names the pipelines
+itself. A pipeline runs only the processors it lists, so list `redaction` in
+every one:
+
+```go
+export := telemetry.OTLPBackend(d.Bindings["scaleway.cockpit"])
+if err := export.Validate(); err != nil {
+	return err
+}
+processors, err := telemetry.Processors(d.SubscriptionID, "container.name")
+if err != nil {
+	return err
+}
+processors["transform/spans"] = map[string]any{
+	"trace_statements": []string{telemetry.DropUnmaskable},
+}
+```
 
 ## Reporting whether an app answers
 
