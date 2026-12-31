@@ -44,8 +44,8 @@ type heldFact struct {
 	request int64
 }
 
-// storeFacts keeps the newest fact of each name, and returns those the platform refuses.
-func (s *senderStates) storeFacts(raws []json.RawMessage, sentAt, now time.Time) []FactRefusal {
+// storeFacts keeps the newest fact of each name, and returns those the platform refuses and how many it dropped for its limits.
+func (s *senderStates) storeFacts(raws []json.RawMessage, sentAt, now time.Time) ([]FactRefusal, int) {
 	var refusals []FactRefusal
 	newest := map[string]contract.Fact{}
 	for i, raw := range raws {
@@ -63,11 +63,11 @@ func (s *senderStates) storeFacts(raws []json.RawMessage, sentAt, now time.Time)
 			s.facts[name] = heldFact{fact: fact, sentAt: sentAt, request: s.taken}
 		}
 	}
-	s.dropOldestFacts()
-	return refusals
+	return refusals, s.dropOldestFacts()
 }
 
-func (s *senderStates) dropOldestFacts() {
+func (s *senderStates) dropOldestFacts() int {
+	before := len(s.facts)
 	newestFirst := slices.SortedFunc(maps.Values(s.facts), func(a, b heldFact) int {
 		return cmp.Or(cmp.Compare(b.request, a.request), cmp.Compare(a.fact.Name, b.fact.Name))
 	})
@@ -77,24 +77,29 @@ func (s *senderStates) dropOldestFacts() {
 			delete(s.facts, held.fact.Name)
 		}
 	}
+	return before - len(s.facts)
 }
 
-// vouched is until when a sender said that its facts hold, by the request that said so, and the newest complete list it said it after.
-type vouched struct {
-	at      time.Time
+// arrival is when a request was sent, by the sender's clock, and which one of that sender's it was, from 1.
+type arrival struct {
+	sentAt  time.Time
 	request int64
+}
 
-	listSentAt  time.Time
-	listRequest int64
+// vouched is until when a sender said that its facts hold, by the request that said so and the complete list it was said for.
+type vouched struct {
+	at       time.Time
+	by, list arrival
 }
 
 // vouch notes a complete list, and until when a request says that the facts before it hold, and returns why the platform refuses that time, or "".
-func (s *senderStates) vouch(req stateRequest, now time.Time) string {
-	if req.complete {
-		s.vouched.listRequest = s.taken
-		if sentAt := req.sentAt.Truncate(time.Microsecond); sentAt.After(s.vouched.listSentAt) {
-			s.vouched.listSentAt = sentAt
-		}
+func (s *senderStates) vouch(req stateRequest, factRefused bool, now time.Time) string {
+	by := arrival{sentAt: req.sentAt.Truncate(time.Microsecond), request: s.taken}
+	if req.complete && by.sentAt.After(s.list.sentAt) {
+		s.list = by
+	} else if req.complete {
+		// The platform cannot tell what the sender holds after a list that is not the newest sent.
+		s.list.request = 0
 	}
 	if req.factsHoldAt == nil || bytes.Equal(req.factsHoldAt, []byte("null")) {
 		return ""
@@ -104,23 +109,37 @@ func (s *senderStates) vouch(req stateRequest, now time.Time) string {
 		return badHoldTime
 	}
 	at, err := time.Parse(time.RFC3339, text)
+	at = at.UTC().Truncate(time.Microsecond)
+	order := cmp.Or(at.Compare(s.vouched.at), by.sentAt.Compare(s.vouched.by.sentAt))
 	switch {
 	case err != nil:
 		return badHoldTime
 	case at.After(now.Add(reportproof.Leeway)):
 		return "factsHoldAt lies ahead of mitstack's clock"
-	}
-	if at = at.UTC().Truncate(time.Microsecond); at.After(s.vouched.at) {
-		s.vouched.at, s.vouched.request = at, s.taken
+	case factRefused:
+		return "a fact of this request is refused, so mitstack may hold an older value of it"
+	case s.list.sentAt.IsZero():
+		return "the sender has sent no complete list yet"
+	case req.complete:
+		return "a request that starts a complete list vouches for no fact"
+	case s.list.request == 0:
+		return "vouching waits for the sender's next complete list"
+	case !by.sentAt.After(s.list.sentAt):
+		return "the request was not sent after the sender's newest complete list"
+	case order < 0:
+		return "factsHoldAt is before the time the sender vouched for last"
+	case order > 0:
+		s.vouched = vouched{at: at, by: by, list: s.list}
 	}
 	return ""
 }
 
-// answered is the fact as a read gives it, held for longer only when the newest complete list or a later request stated it, and one before the request that vouched for it.
+// answered is the fact as a read gives it, held for longer only when it was stated from the start of the list the vouched time was given for until the request that gave it, by both clocks.
 func (s *senderStates) answered(held heldFact) contract.Fact {
 	fact, v := held.fact, s.vouched
 	fact.HoldsAt = fact.At
-	if v.at.After(fact.At) && !held.sentAt.Before(v.listSentAt) && held.request >= v.listRequest && held.request < v.request {
+	if v.at.After(fact.At) && !held.sentAt.Before(v.list.sentAt) && held.sentAt.Before(v.by.sentAt) &&
+		held.request >= v.list.request && held.request < v.by.request {
 		fact.HoldsAt = v.at
 	}
 	return fact

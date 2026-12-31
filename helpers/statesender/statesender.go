@@ -104,7 +104,9 @@ func New(cfg Config) (*Sender, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Sender{cfg: cfg, wall: time.Now, random: rand.Float64, wake: make(chan struct{}, 1), ledger: newLedger(kept)}
+	// Two times of time.Now compare on the clock that stands still while the host sleeps, and Round(0) takes that clock off.
+	wall := func() time.Time { return time.Now().Round(0) }
+	s := &Sender{cfg: cfg, wall: wall, random: rand.Float64, wake: make(chan struct{}, 1), ledger: newLedger(kept)}
 	if cfg.Client != nil {
 		s.client = *cfg.Client
 	}
@@ -244,6 +246,7 @@ type answer struct {
 type taking struct {
 	refused, refusedFacts             []refusal
 	keySetRefused, factsHoldAtRefused string
+	factsDropped                      int
 }
 
 type refusal struct {
@@ -336,6 +339,7 @@ func (s *Sender) readTaken(raw []byte, err error, secrets []string) answer {
 	var said struct {
 		Refused            *[]refusal `json:"refused"`
 		RefusedFacts       []refusal  `json:"refusedFacts"`
+		FactsDropped       int        `json:"factsDropped"`
 		KeySetRefused      string     `json:"keySetRefused"`
 		FactsHoldAtRefused string     `json:"factsHoldAtRefused"`
 	}
@@ -347,7 +351,7 @@ func (s *Sender) readTaken(raw []byte, err error, secrets []string) answer {
 			refused[i].Reason = s.clean(errors.New(refused[i].Reason), secrets...)
 		}
 	}
-	return answer{taken: true, taking: taking{refused: *said.Refused, refusedFacts: said.RefusedFacts,
+	return answer{taken: true, taking: taking{refused: *said.Refused, refusedFacts: said.RefusedFacts, factsDropped: said.FactsDropped,
 		keySetRefused:      s.clean(errors.New(said.KeySetRefused), secrets...),
 		factsHoldAtRefused: s.clean(errors.New(said.FactsHoldAtRefused), secrets...)}}
 }

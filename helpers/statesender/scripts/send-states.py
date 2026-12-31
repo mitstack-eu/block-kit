@@ -48,8 +48,8 @@ SECOND = 1000000
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 EXIT_BAD_INPUT = 2
 NULL = b"null"
-# NEVER lies before every time on the clock that is never set.
-NEVER = float("-inf")
+# A reading is its time on the clock that is never set, and on the wall clock in microseconds. NEVER lies before every one.
+NEVER = (float("-inf"), 0)
 
 
 class Unanswered(Exception):
@@ -222,8 +222,9 @@ def retry_after_seconds(value, now):
 
 
 def read_at(read, sent_at, now):
-    """Returns a time on the clock that is never set as a request of sent_at and now states it."""
-    return sent_at - round((now - read) * SECOND)
+    """Returns a reading as a request of sent_at, made at the reading now, states it, by its greater age of the two: the wall clock can
+    be set, and the other one stands still while the host sleeps."""
+    return sent_at - max(round((now[0] - read[0]) * SECOND), now[1] - read[1])
 
 
 class Times:
@@ -286,7 +287,7 @@ class Vouching:
     """Decides until when mitstack may take every fact it holds of this sender as still true, which covers no value that was not read again."""
 
     def __init__(self):
-        # When the oldest fact of the newest hand-over was read.
+        # When the oldest fact of the newest hand-over was read, or NEVER while a fact of it gives no time it can have been read at.
         self.round = NEVER
         # What mitstack holds since the newest complete list it took, with None where that is unsure, and None itself without such a list.
         self.stated = None
@@ -294,14 +295,15 @@ class Vouching:
         self.held = self.told = NEVER
         # When a complete list must take out a name that is no longer handed over, or None.
         self.list_at = None
-        self.refused = ""
+        # The line that says why mitstack is not told, until it is told again.
+        self.said = ""
 
     def holds(self, whole):
         """Returns the round the next request vouches for, and NEVER when there is nothing new to say."""
         return NEVER if whole or self.held <= self.told else self.held
 
     def handed_over(self, facts, quiet_until):
-        self.round = min((fact["read"] for fact in facts.values()), default=NEVER)
+        self.round = min((NEVER if fact["ahead"] else fact["read"] for fact in facts.values()), default=NEVER)
         # mitstack still holds the round before this one, unless a request says otherwise.
         before = self.held
         self.check(facts, quiet_until)
@@ -332,26 +334,36 @@ class Vouching:
         if self.stated is not None:
             self.stated.update(values)
         if req.list:
-            self.told = req.round
-        if req.holds == NEVER:
-            return
-        if not refused:
+            self.told = max(self.told, req.round)
+        if not refused and req.holds != NEVER:
             self.told = req.holds
-        elif refused != self.refused:
-            log("mitstack refused factsHoldAt (%s)" % refused)
-        self.refused = refused
+
+    def log(self, untold, refused, vouched):
+        """Logs once why mitstack is not told that the facts still hold, and once that it is told again."""
+        line = ""
+        if untold:
+            line = "mitstack is not told that the facts still hold, since " + untold
+        elif refused:
+            line = "mitstack refused factsHoldAt (%s)" % refused
+        if line and line != self.said:
+            self.said = line
+            log(line)
+        elif not line and self.said and vouched:
+            self.said = ""
+            log("mitstack is told again that the facts still hold")
 
 
 class Facts:
     """Decides which facts the next request holds, and states each with the time its reading began."""
 
     def __init__(self):
-        # Each fact has its value as JSON, read as its time on the clock that is never set, the value and the time mitstack may have
-        # stored last, and refused, whether mitstack refused this value: it goes as null until it changes or the next list, since a
-        # reader would go on with the value before it.
+        # Each fact has its value as JSON, its reading, whether its time lay ahead of the clock, so nobody knows how old the reading is,
+        # the value and the time mitstack may have stored last, and refused, whether mitstack refused this value: it goes as null until
+        # it changes or the next list, since a reader would go on with the value before it.
         self.current = {}
         self.pending = set()
         self.refused = {}
+        self.dropped = 0
         self.said = set()
         self.vouched = Vouching()
 
@@ -379,9 +391,13 @@ class Facts:
                 lines.append("the fact %s is stated as null, since %s" % (name, fault))
             if twice:
                 lines.append("the fact %s is listed twice, and its last entry counts" % name)
-            read = now if at is None else now - max(wall - at, 0) / SECOND
             before = self.current.get(name, {"value": None, "sent": (None, 0), "refused": False})
-            kept[name] = {"value": value, "read": read, "sent": before["sent"], "refused": before["refused"] and before["value"] == value}
+            same, read, ahead = before["value"] == value, (now, wall), at is not None and at > wall
+            if ahead and same:
+                read = before["read"]
+            elif at is not None and not ahead:
+                read = (now - (wall - at) / SECOND, at)
+            kept[name] = {"value": value, "read": read, "ahead": ahead, "sent": before["sent"], "refused": before["refused"] and same}
         if left_out:
             lines.insert(0, "facts left out, since mitstack keeps %d names and %d bytes of values of one sender: %d, from %s on"
                          % (LIMITS["maxFactNames"], LIMITS["maxFactsBytes"], len(left_out), left_out[0]))
@@ -400,6 +416,9 @@ class Facts:
     def accepted(self, req, refused, quiet_until):
         """Records the facts of a request mitstack took, as triples of a name, a time and a value."""
         log_refusals([(name, "the fact " + name) for name, _, _ in req.facts], refused.facts, self.refused, "fact")
+        if refused.facts_dropped and not self.dropped:
+            log("mitstack dropped facts of this sender to hold its limits: %d" % refused.facts_dropped)
+        self.dropped = refused.facts_dropped
         values = {name: value for name, _, value in req.facts}
         for index, _ in refused.facts:
             if not 0 <= index < len(req.facts):
@@ -411,6 +430,17 @@ class Facts:
                 self.pending.add(name)
         self.vouched.taken(req, values, refused.facts_hold_at)
         self.vouched.check(self.current, quiet_until)
+        return {name for name, _, _ in req.facts} - values.keys()
+
+    def untold(self, refused, no_list):
+        """Returns what keeps every fact from being vouched for until something other than a sign of life ends it, or ""."""
+        for name, held in sorted(self.current.items()):
+            if held["ahead"]:
+                return "the time of the fact %s lies ahead of the clock" % name
+            if held["refused"] or name in refused:
+                return "it refused the fact %s" % name
+        needs_list = self.current and (self.vouched.stated is None or self.vouched.list_at is not None)
+        return no_list + " and no list is complete" if needs_list and no_list else ""
 
     def fitting(self, sent_at, now, room):
         """Returns the pending facts that fit into room bytes, as triples of a name, its time and its value, and the JSON member that states them."""
@@ -552,12 +582,12 @@ class Sender:
             due = max(due, min(self.next_list(), self.quiet_until))
         return due - self.mono()
 
-    def take(self, given, wall):
-        """Records what one line of the input gave, as heard returns it."""
+    def take(self, given, wall, now):
+        """Records what one line of the input gave, as heard returns it, with the time it arrived on both clocks."""
         if "keySet" in given:
             self.key_set.take(given["keySet"])
         if "facts" in given:
-            self.facts.take(given["facts"], wall, self.mono(), self.quiet_until)
+            self.facts.take(given["facts"], wall, now, self.quiet_until)
         if "states" in given:
             self.take_states(given["states"], wall)
 
@@ -591,9 +621,9 @@ class Sender:
     def request(self):
         """Makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no
         state is left over."""
-        req = Request(self.times.next(self.wall()), self.times.counts)
+        wall, now = self.wall(), self.mono()
+        req = Request(self.times.next(wall), self.times.counts)
         self.times.counts = req.sent_at
-        now = self.mono()
         req.list = whole = self.list_due(now)
         req.round, req.holds = self.facts.vouched.round, self.facts.vouched.holds(whole)
         if whole:
@@ -604,7 +634,7 @@ class Sender:
                 state["at"] = min(state["at"], req.sent_at)
         key_set = self.key_set.member(whole, now)
         req.key_set = bool(key_set)
-        holds = b"" if req.holds == NEVER else b',"factsHoldAt":' + encoded(stamp(read_at(req.holds, req.sent_at, now)))
+        holds = b"" if req.holds == NEVER else b',"factsHoldAt":' + encoded(stamp(read_at(req.holds, req.sent_at, (now, wall))))
         texts, size = self.fitting(len(envelope(req.sent_at, False)) + len(key_set) + len(holds))
         fits = len(texts) == len(self.pending)
         if whole:
@@ -615,7 +645,7 @@ class Sender:
         req.messages, req.left = self.pending[: len(texts)], self.pending[len(texts):]
         facts = b""
         if not req.left:
-            req.facts, facts = self.facts.fitting(req.sent_at, now, LIMITS["maxBodyBytes"] - size)
+            req.facts, facts = self.facts.fitting(req.sent_at, (now, wall), LIMITS["maxBodyBytes"] - size)
         req.complete = whole and fits and not self.left_out
         req.body = envelope(req.sent_at, req.complete)[:-2] + b",".join(texts) + b"]" + facts + key_set + holds + b"}"
         self.pending = []
@@ -669,7 +699,9 @@ class Sender:
         if refused.messages:
             self.again_at = self.quiet_until
         log_refusals([(key_of(state), "%s/%s" % key_of(state)) for state in req.messages], refused.messages, self.refused, "message")
-        self.facts.accepted(req, refused, self.quiet_until)
+        refused_facts = self.facts.accepted(req, refused, self.quiet_until)
+        no_list = "an entry of the states was left out" if self.left_out else "the states do not fit one request" if self.said_no_fit else ""
+        self.facts.vouched.log(self.facts.untold(refused_facts, no_list), refused.facts_hold_at, req.holds != NEVER)
         if req.key_set:
             self.key_set.settle(refused.key_set, self.quiet_until)
 
@@ -762,13 +794,17 @@ def read_error(raw):
 
 
 class Refused:
-    """What mitstack did not take of a request it took: messages and facts as pairs of index and reason, and the reasons for the key set and for factsHoldAt."""
+    """What mitstack did not take of a request it took: messages and facts as pairs of index and reason, the reasons for the key set and
+    for factsHoldAt, and how many facts it dropped."""
 
     def __init__(self, said):
         self.messages = read_pairs(said.get("refused"))
         self.facts = read_pairs(said.get("refusedFacts") or [])
         self.key_set = one_line(said.get("keySetRefused") or "", LIMITS["maxLogChars"])
         self.facts_hold_at = one_line(said.get("factsHoldAtRefused") or "", LIMITS["maxLogChars"])
+        self.facts_dropped = said.get("factsDropped") or 0
+        if type(self.facts_dropped) is not int:
+            raise TypeError("the number of dropped facts is no whole number")
 
 
 def read_refused(raw):
@@ -948,7 +984,8 @@ def read_input(lines, inbox):
                 given = heard(read_exact(line))
             except (ValueError, RecursionError):
                 raise BadInput("a line of the input is no JSON list of states") from None
-            inbox.put((given, time.time_ns() // 1000))
+            # Both clocks are read here, since the sender may take the line only after a slow answer to its request.
+            inbox.put((given, time.time_ns() // 1000, time.monotonic()))
         inbox.put(EOFError())
     except BadInput as e:
         inbox.put(e)
