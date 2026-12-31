@@ -827,6 +827,10 @@ observe.FactReported{
 It asks `Fallback` only about a cluster that never stated the fact, so your
 block works on clusters of both kinds. The code is in `observe/facts.go`.
 
+After a verb it takes only a fact read since then. When the verb changed
+nothing on the cluster, the answer stays `contract.Unknown` until the fact goes
+out again, which can take the hour above.
+
 ### The state member of a report
 
 A node report may carry a `state` member, an object holding every member a
