@@ -76,12 +76,16 @@ func TestTelemetry_RunsTheSharedImageWithTheSharedPartsAndEveryMask(t *testing.T
 	if !strings.Contains(unit.Content, " "+telemetry.Image+" --config=") {
 		t.Errorf("the unit runs\n%s\nwant the shared image %s", unit.Content, telemetry.Image)
 	}
-	shared, err := json.Marshal(telemetry.Processors(telemetrySub, "container.name"))
+	shared, err := telemetry.Processors(telemetrySub, "container.name")
+	if err != nil {
+		t.Fatalf("Processors(): %v", err)
+	}
+	encoded, err := json.Marshal(shared)
 	if err != nil {
 		t.Fatalf("encoding the shared processors: %v", err)
 	}
 	processors := section(config, "processors")
-	for name, want := range decodeJSON(t, shared) {
+	for name, want := range decodeJSON(t, encoded) {
 		if !reflect.DeepEqual(processors[name], want) {
 			t.Errorf("the %s processor is\n%v\nwant the shared one\n%v", name, processors[name], want)
 		}
