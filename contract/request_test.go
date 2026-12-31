@@ -3,6 +3,7 @@ package contract_test
 import (
 	"bytes"
 	"encoding/json"
+	"log"
 	"maps"
 	"os"
 	"reflect"
@@ -107,6 +108,14 @@ func requestFromGolden(m map[string]any) contract.Request {
 		limit, _ := f["limit"].(float64)
 		common := contract.LogsFilters{Since: since, Until: until, Contains: strOf(f, "contains"), Limit: int(limit)}
 		r.LogsFilters, _ = common.WithOwn(declaredFilters(), map[string]string{"namespace": strOf(f, "namespace"), "pod": strOf(f, "pod")})
+	}
+	r.CheckID = strOf(m, "checkId")
+	messages, _ := m["stateMessages"].([]any)
+	for _, v := range messages {
+		o, _ := v.(map[string]any)
+		at, _ := time.Parse(time.RFC3339, strOf(o, "at"))
+		r.StateMessages = append(r.StateMessages, contract.StateMessage{Subscription: strOf(o, "subscription"), Resource: strOf(o, "resource"),
+			State: contract.MessageState(strOf(o, "state")), Reason: strOf(o, "reason"), At: at, JudgedAgainst: strOf(o, "judgedAgainst")})
 	}
 	return r
 }
@@ -233,6 +242,7 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 		{"neverActive a string", func(m map[string]any) { m["neverActive"] = "true" }, []string{`"neverActive"`}},
 		{"settling a string", func(m map[string]any) { m["settling"] = "true" }, []string{`"settling"`}},
 		{"a check id a number", func(m map[string]any) { m["checkId"] = 7 }, []string{`"checkId"`}},
+		{"state messages not a list", func(m map[string]any) { m["stateMessages"] = map[string]any{"resource": "web"} }, []string{`"stateMessages"`}},
 		{"own secrets not strings", func(m map[string]any) { m["ownSecrets"] = map[string]any{"gatewayCaKey": 7} }, []string{`"ownSecrets`}},
 		{"cloudIdentity without provider", without("provider"), []string{"cloudIdentity.provider"}},
 		{"cloudIdentity without roleArn", without("roleArn"), []string{"cloudIdentity.roleArn"}},
@@ -256,6 +266,59 @@ func TestDecodeRequest_RefusesAMalformedFieldNamingIt(t *testing.T) {
 			_, err := contract.DecodeRequest(raw)
 
 			requireErrorNaming(t, "DecodeRequest", err, tc.wants...)
+		})
+	}
+}
+
+func TestDecodeRequest_AStateMessageItCannotReadIsLoggedAndCostsNeitherTheRequestNorTheOtherMessages(t *testing.T) {
+	read := map[string]any{"subscription": "sub_a1b2c3d4e5", "resource": "web", "state": "down", "reason": "exited with code 1", "at": "2026-07-15T21:14:58Z"}
+	for name, unread := range map[string]any{
+		"a time that is no time":    map[string]any{"resource": "database", "state": "down", "at": "yesterday"},
+		"a reason that is a number": map[string]any{"resource": "database", "state": "down", "reason": 7, "at": "2026-07-15T21:14:58Z"},
+		"no object":                 "down",
+		"no subscription":           map[string]any{"resource": "database", "state": "down", "at": "2026-07-15T21:14:58Z"},
+		"no resource":               map[string]any{"subscription": "sub_a1b2c3d4e5", "state": "down", "at": "2026-07-15T21:14:58Z"},
+		"no state":                  map[string]any{"subscription": "sub_a1b2c3d4e5", "resource": "database", "at": "2026-07-15T21:14:58Z"},
+		"no time":                   map[string]any{"subscription": "sub_a1b2c3d4e5", "resource": "database", "state": "down"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+
+			got, err := contract.DecodeRequest(mutateSubscribeGolden(t, func(m map[string]any) { m["stateMessages"] = []any{unread, read} }))
+
+			if err != nil || len(got.StateMessages) != 1 || got.StateMessages[0].Resource != "web" || got.StateMessages[0].Reason != "exited with code 1" {
+				t.Errorf("DecodeRequest = messages %+v, %v; want web's alone", got.StateMessages, err)
+			}
+			if !strings.Contains(logged.String(), "left out 1 of 2 state messages") || strings.Contains(logged.String(), "yesterday") {
+				t.Errorf("logged %q, want how many messages were left out and none of their values", logged.String())
+			}
+		})
+	}
+}
+
+func TestResourceRef_NewerMessageAnswersOnlyAMessageNewerThanTheObserversRead(t *testing.T) {
+	at := time.Date(2026, 7, 15, 21, 0, 0, 0, time.UTC)
+	message := &contract.StateMessage{Resource: "web", State: contract.StateDown, At: at}
+	for _, tc := range []struct {
+		name    string
+		message *contract.StateMessage
+		readAt  time.Time
+		want    bool
+	}{
+		{"a message and no read", message, time.Time{}, true},
+		{"a message newer than the read", message, at.Add(-time.Second), true},
+		{"a message as old as the read", message, at, false},
+		{"a message older than the read", message, at.Add(time.Second), false},
+		{"no message and no read", nil, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := contract.ResourceRef{Name: "web", StateMessage: tc.message}.NewerMessage(tc.readAt)
+
+			if ok != tc.want || ok && got != *tc.message || !ok && got != (contract.StateMessage{}) {
+				t.Errorf("NewerMessage(%v) = %+v, %t; want %t", tc.readAt, got, ok, tc.want)
+			}
 		})
 	}
 }
@@ -606,6 +669,7 @@ func TestRequestMarshal_EncodesEachResourceFieldUnderItsWireNameOnlyWhenSet(t *t
 		{"no own secrets key when the subscription keeps none", contract.Request{}, "ownSecrets", nil},
 		{"a resource's unsubscribing marker", contract.Request{Resource: "firewall", ResourceUnsubscribing: true}, "resourceUnsubscribing", true},
 		{"a check id", contract.Request{Operation: "validate", CheckID: "chk-1"}, "checkId", "chk-1"},
+		{"no state messages key when the platform holds none", contract.Request{Operation: "validate"}, "stateMessages", nil},
 		{"no check id key when unset", contract.Request{Operation: "validate"}, "checkId", nil},
 		{"no unsubscribing marker when unset", contract.Request{}, "resourceUnsubscribing", nil},
 		{"the resources a confirmed replacement names", contract.Request{Operation: "upgrade", Replacing: true, Replace: []string{"node-fsn1"}}, "replace", []any{"node-fsn1"}},
@@ -741,6 +805,17 @@ func TestEnvelopeSchema_DeclaresEachOptionalRequestFieldByItsShape(t *testing.T)
 		{"checkId", func(t *testing.T, prop map[string]any) {
 			if !hasType(prop, "string") {
 				t.Errorf("properties.checkId type = %v, want string", schemaTypes(prop))
+			}
+		}},
+		{"stateMessages", func(t *testing.T, prop map[string]any) {
+			item := schemaAt(t, doc, prop, "items")
+			if !hasType(prop, "array") || !hasType(item, "object") || !reflect.DeepEqual(sortedStrings(item["required"]), []string{"at", "resource", "state", "subscription"}) {
+				t.Errorf("properties.stateMessages = %v, want an array of objects requiring subscription, resource, state and at", prop)
+			}
+			for _, field := range []string{"subscription", "resource", "state", "reason", "at", "judgedAgainst"} {
+				if f := schemaAt(t, doc, item, "properties", field); !hasType(f, "string") || f["enum"] != nil {
+					t.Errorf("a state message's %s = %v, want a string free of any list of values", field, f)
+				}
 			}
 		}},
 		{"leaseId", func(t *testing.T, prop map[string]any) {

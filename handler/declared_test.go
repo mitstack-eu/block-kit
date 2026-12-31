@@ -21,21 +21,66 @@ import (
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
-func TestDeclared_AValidateAnswersTheIdentityItsObserverReadAndItsUnhealthyCauseScrubbed(t *testing.T) {
-	const token, cause = "ghp_unhealthy-leak-5d1e88a0", "the connected AWS role lacks permission for the call"
-	read := map[string]string{"roleName": "a-role-read"}
-	obs := asObservers(blockObservers(standingCloud()))
-	obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &contract.Unhealthy{Cause: cause + token, Detail: "denied for " + token}})
+var noon = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
 
-	_, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate", fields: githubToken(token)})
+func downMessage(resource, reason string, minutes time.Duration) contract.StateMessage {
+	return contract.StateMessage{Subscription: "sub-1", Resource: resource, State: contract.StateDown, Reason: reason, At: noon.Add(minutes * time.Minute), JudgedAgainst: "shop@sha256:new"}
+}
 
-	want := contract.Unhealthy{Cause: cause + "[REDACTED]", Detail: "denied for [REDACTED]"}
-	if got := resp.Resources["a"].Observe; got == nil || !maps.Equal(got.Identity, read) || got.Unhealthy == nil || *got.Unhealthy != want || resp.Pending {
-		t.Errorf("a observe = %+v, pending %t; want the identity its observer read, %v, and settled present with unhealthy %+v", got, resp.Pending, read, want)
+type messageReader struct{}
+
+func (messageReader) ObserveResource(_ context.Context, r contract.ResourceRef) (contract.Observation, error) {
+	o := contract.Observation{State: contract.Present}
+	if m, ok := r.NewerMessage(noon); ok && m.State == contract.StateDown && m.JudgedAgainst == r.Desired.Params["image"] {
+		o.Unhealthy = &contract.Unhealthy{Cause: "the container has stopped", Detail: m.Reason}
+	}
+	return o, nil
+}
+
+func TestDeclared_AStateMessageReachesTheObserverOfTheResourceItNamesAloneAndAnyOtherLeavesTheAnswersBytes(t *testing.T) {
+	ofOldImage, ofAnother := downMessage("a", "a stopped", 1), downMessage("a", "a stopped", 1)
+	ofOldImage.JudgedAgainst, ofAnother.Subscription = "shop@sha256:old", "sub-2"
+	validate, subscribe := map[string]any{"operation": "validate"}, map[string]any{"operation": "subscribe"}
+	type messages []contract.StateMessage
+	for _, tc := range []struct {
+		name    string
+		request map[string]any
+		sent    messages
+		want    map[string]string
+	}{
+		{"for one of two resources", validate, messages{downMessage("a", "a stopped", 1)}, map[string]string{"a": "a stopped"}},
+		{"for each of two resources", validate, messages{downMessage("b", "b stopped", 1), downMessage("a", "a stopped", 1)}, map[string]string{"a": "a stopped", "b": "b stopped"}},
+		{"two for one resource, the newest first", validate, messages{downMessage("a", "newer", 2), downMessage("a", "older", 1)}, map[string]string{"a": "newer"}},
+		{"two for one resource, the newest last", validate, messages{downMessage("a", "older", 1), downMessage("a", "newer", 2)}, map[string]string{"a": "newer"}},
+		{"older than the observer's read", validate, messages{downMessage("a", "a stopped", -1)}, nil},
+		{"about the image an update replaces", validate, messages{ofOldImage}, nil},
+		{"for a resource the block does not declare", validate, messages{downMessage("cache", "cache stopped", 1)}, nil},
+		{"for another subscription's resource of that name", validate, messages{ofAnother}, nil},
+		{"on a subscribe", subscribe, messages{downMessage("a", "a stopped", 1)}, nil},
+		{"on a teardown's probe", map[string]any{"operation": "validate", "resource": "a", "resourceUnsubscribing": true}, messages{downMessage("a", "a stopped", 1)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHarness(t, &blockResource{cloud: newFakeCloud()}, withManifest(blockLevelManifest), func(c *handler.Config) {
+				c.Observers = map[string]handler.Observer{"aws.vpc": messageReader{}, "aws.ec2-instance": messageReader{}, "a": messageReader{}, "b": messageReader{}}
+			})
+			image := map[string]any{"params": map[string]any{"image": "shop@sha256:new"}}
+
+			status, raw := x.post(tc.request, image, map[string]any{"stateMessages": tc.sent})
+
+			got := map[string]string{}
+			for name, r := range decodeResponse(t, raw).Resources {
+				if r.Observe.Unhealthy != nil {
+					got[name] = r.Observe.Unhealthy.Detail
+				}
+			}
+			if _, without := x.post(tc.request, image); status != http.StatusOK || !maps.Equal(got, tc.want) || len(tc.want) == 0 && !bytes.Equal(raw, without) {
+				t.Errorf("answered %d, unhealthy %v, want %v\nwith the messages:    %s\nwithout any message: %s", status, got, tc.want, raw, without)
+			}
+		})
 	}
 }
 
-func TestDeclared_AnUnhealthyCauseReadsWholeOnlyWhenTheResourcesTypeListsItUnderFailures(t *testing.T) {
+func TestDeclared_AValidateAnswersTheIdentityReadAndAnUnhealthyCauseWholeOnlyWhenTheResourcesTypeListsItUnderFailures(t *testing.T) {
 	const token = "ghp_unlisted-cause-leak-41c9"
 	listing := []func(*handler.Config){func(c *handler.Config) {
 		c.Types = contract.TypeSnapshot{Version: 1, Types: []contract.SnapshotType{{ID: "aws.iam-role", Failures: []contract.SnapshotFailure{{Class: "permanent", Cause: "container-not-running"}}}}}
@@ -50,15 +95,16 @@ func TestDeclared_AnUnhealthyCauseReadsWholeOnlyWhenTheResourcesTypeListsItUnder
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs := asObservers(blockObservers(standingCloud()))
-			obs["a"] = fixed(contract.Observation{State: contract.Present, Unhealthy: &contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited"}})
+			read := map[string]string{"roleName": "a-role-read"}
+			obs["a"] = fixed(contract.Observation{State: contract.Present, Identity: read, Unhealthy: &contract.Unhealthy{Cause: tc.cause, Detail: "shop-web's container reads exited"}})
 			fields := githubToken(token)
 			fields["appSecrets"] = map[string]any{"APP_ROLE": "container"}
 
 			_, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate", fields: fields, config: tc.config})
 
 			want := contract.Unhealthy{Cause: tc.want, Detail: "shop-web's [REDACTED] reads exited"}
-			if got := resp.Resources["a"].Observe; got == nil || got.Unhealthy == nil || *got.Unhealthy != want {
-				t.Errorf("a observe = %+v, want unhealthy %+v", got, want)
+			if got := resp.Resources["a"].Observe; got == nil || !maps.Equal(got.Identity, read) || got.Unhealthy == nil || *got.Unhealthy != want || resp.Pending {
+				t.Errorf("a observe = %+v, pending %t; want the identity its observer read, %v, and settled present with unhealthy %+v", got, resp.Pending, read, want)
 			}
 		})
 	}
@@ -239,27 +285,17 @@ func TestDeclared_AValidateAnswersAPlanAndRefusesOnABlockerCarryingEveryFindingS
 	}
 }
 
-func TestDeclared_AValidateWhoseCheckNeedsACreatedAppAnswersTheNeedsAppRefusalNamingWhy(t *testing.T) {
-	const why = "the scaffold commit's build is read by the app's id, and the request names no app"
-	obs := asObservers(blockObservers(standingCloud()))
-	obs["a"] = &observer{err: handler.NeedsApp("%s", why)}
+func TestDeclared_AValidateMissingItsAppOrABoundRequirementAnswersThatRefusalNamingWhy(t *testing.T) {
+	const why = "the request names no app and binds no hetzner.kubernetes-cluster to place the slice on"
+	for class, err := range map[string]error{"needs-app": handler.NeedsApp("%s", why), "unbound-requirement": handler.UnboundRequirement("%s", why)} {
+		obs := asObservers(blockObservers(standingCloud()))
+		obs["a"] = &observer{err: err}
 
-	status, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate"})
+		status, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate"})
 
-	if want := "refused:needs-app: " + why; status != http.StatusBadRequest || resp.StatusDetail != want || handler.RefusedClass(resp.StatusDetail) != handler.ClassNeedsApp {
-		t.Fatalf("validate = %d %q; want 400 %q, the class the platform reads as checked at create", status, resp.StatusDetail, want)
-	}
-}
-
-func TestDeclared_AValidateWhoseRequirementIsUnboundAnswersTheUnboundRequirementRefusalNamingWhy(t *testing.T) {
-	const why = "the request binds no hetzner.kubernetes-cluster to place the slice on"
-	obs := asObservers(blockObservers(standingCloud()))
-	obs["a"] = &observer{err: handler.UnboundRequirement("%s", why)}
-
-	status, resp := serveBlock(t, blockCall{r: &blockResource{}, obs: obs, op: "validate"})
-
-	if want := "refused:unbound-requirement: " + why; status != http.StatusBadRequest || resp.StatusDetail != want || handler.RefusedClass(resp.StatusDetail) != handler.ClassUnboundRequirement {
-		t.Fatalf("validate = %d %q; want 400 %q, the class the platform reads as waiting on a sibling", status, resp.StatusDetail, want)
+		if want := "refused:" + class + ": " + why; status != http.StatusBadRequest || resp.StatusDetail != want || handler.RefusedClass(resp.StatusDetail) != class {
+			t.Errorf("validate = %d %q; want 400 %q, of class %s", status, resp.StatusDetail, want, class)
+		}
 	}
 }
 

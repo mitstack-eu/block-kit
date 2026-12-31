@@ -45,7 +45,7 @@ func TestValidGoldens_PortableOutsideMonorepo(t *testing.T) {
 	got := kittest.ValidGoldens(t)
 
 	want := map[string]string{"subscribe": "subscribe", "subscribe-with-holder": "subscribe", "unsubscribe": "unsubscribe",
-		"upgrade": "upgrade", "validate": "validate", "logs": "logs", "snapshot": "snapshot", "restore": "restore"}
+		"upgrade": "upgrade", "validate": "validate", "validate-with-state-messages": "validate", "logs": "logs", "snapshot": "snapshot", "restore": "restore"}
 	if len(got) != len(want) {
 		t.Fatalf("ValidGoldens() from outside the monorepo returned %d golden(s), want %d: %v",
 			len(got), len(want), got)
