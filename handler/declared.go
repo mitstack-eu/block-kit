@@ -500,6 +500,8 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	if worst != nil {
 		if worst.resp.Pending {
 			worst.resp.SecretOutputs, worst.resp.ResourceSecretOutputs = secretOutputs, r.resourceSecretOutputs
+			// The wait may end only through the subscribe another resource asks for.
+			worst.resp.Redrive = worst.resp.Redrive || finished
 		}
 		return worst.status, worst.resp
 	}

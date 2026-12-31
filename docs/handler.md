@@ -599,6 +599,13 @@ answered neither present nor absent. The handler reads the resources one after
 the other, so an observer that hangs uses up the time of those behind it. Give
 the client that calls your provider a timeout.
 
+A wait does not hold back the work of another resource. When one observer waits
+and another answers `Redrive`, the validate answers `redrive` with the wait's
+detail, and the engine sends the next subscribe. For example, a cluster's
+runners wait for a report that only the cluster's next step can bring. That step
+is then still taken. A failed resource does hold it back, since the answer is
+then an error.
+
 The check before a subscribe is the exception. It stops at the first resource
 it cannot read and answers that at once, because the platform waits only a few
 seconds for it, as [the next section](#the-line-of-a-validate-whose-request-ended)
