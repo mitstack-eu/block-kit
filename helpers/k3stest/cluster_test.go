@@ -42,7 +42,10 @@ func TestK3sCluster_RunsAPodToCompletion(t *testing.T) {
 			cluster := k3stest.Start(t)
 
 			cluster.Kubectl([]byte(pod), "apply", "-f", "-")
-			cluster.Kubectl(nil, "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/greeting", "--timeout=3m")
+			if said, err := cluster.TryKubectl("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/greeting", "--timeout=3m"); err != nil {
+				state, _ := cluster.TryKubectl("describe", "pod/greeting")
+				t.Fatalf("the pod did not finish: %v\n%s\nwhat the cluster says of the pod:\n%s", err, said, state)
+			}
 
 			if said := string(cluster.Kubectl(nil, "logs", "pod/greeting")); said != "hello from a pod\n" {
 				t.Errorf("the pod's log is %q; want %q", said, "hello from a pod\n")
