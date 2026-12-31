@@ -19,9 +19,8 @@ import (
 type Deployment struct {
 	Repository    Repository
 	Notifications Notifications
-	// NodeReports may be nil beside Facts, which are then all the verdict reads of the cluster.
-	NodeReports observe.NodeReportsAPI
-	// Facts, when set, is read in place of NodeReports, which is then asked only about a cluster that never stated the Application's fact.
+	NodeReports   observe.NodeReportsAPI
+	// Facts, when set, is read in place of NodeReports, which may then be nil and is asked only about a cluster that never stated the Application's fact.
 	Facts   observe.FactsAPI
 	Desired contract.Desired
 	// Application is the Argo CD Application that applies the block's files, as an identity's argocdApplication names it.

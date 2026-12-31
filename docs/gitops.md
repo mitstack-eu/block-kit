@@ -39,13 +39,14 @@ the id of a commit in the repository, and returns a `gitops.Outcome`. The `Deplo
 | `Repository` | The GitOps repository | `gitops.NewGitHubRepository` |
 | `Notifications` | Argo CD's notifications, which the platform relays | `gitops.NotificationsFromContext(ctx)` |
 | `NodeReports` | The cluster's node reports | `observe.NodeReportsClient{}` in production, `gitopstest.NewNodeReports()` in a test |
+| `Facts` | The cluster's facts, each one named thing it read. When set, `Check` reads the Application's fact, `applied-objects/<application>`, in place of the reports. It asks `NodeReports` only about a cluster that never stated that fact, so `NodeReports` may then be nil | `observe.FactsClient{}` in production, and the same `gitopstest.NewNodeReports()` in a test. Leave it out to read the reports alone |
 | `Desired` | The request, a `contract.Desired`, and only a report made after its `VerbAt`, the time the request's verb began, counts. The verb is the platform's call to the block, such as a deploy or a removal | The request the kit's handler hands the block |
 | `Application` | The Argo CD Application that applies the block's files | The name the block also records as `argocdApplication` in a resource's identity |
 | `Cluster` | The cluster subscription whose reports to read | The cluster binding's `subscriptionId`, which the block also records as `clusterSubscription` |
 | `Paths` | The files the block owns, whose objects are judged | A block hands `Check` the paths its render writes, and `Deploy` sets them from the files it commits |
 
-`Check` refuses a `Deployment` missing any field but `Desired` with an
-error. A block's observe calls it like this:
+`Check` refuses a `Deployment` missing any field but `Facts` and `Desired` with
+an error. A block's observe calls it like this:
 
 ```go
 notes, err := gitops.NotificationsFromContext(ctx)
@@ -77,7 +78,8 @@ A block's own tests run `Check` against the fakes in
 `capabilities/github/gitops/gitopstest`, so they need no cluster and no
 GitHub. `gitopstest.NewRepository` gives a fake GitOps repository, and a test
 commits the block's files to it with `Commit`. `gitopstest.NewNodeReports`
-gives a fake source of the cluster's node reports.
+gives a fake source of the cluster's node reports, which also answers what the
+newest report shows of an Application as that Application's fact.
 
 A node report's body is a JSON object, and each of its top-level fields is a
 section. The `madeAt` section is the time the node made the report, and the
@@ -242,6 +244,11 @@ describes. For this, `Deployment.NodeReports` must implement
 other one is asked for every report. A type of your own that embeds
 `NodeReportsClient` to leave out some reports must leave them out in both its
 `NewestClusterReports` and its `ClusterReports`, since `Check` calls either.
+
+With `Deployment.Facts` set, `Check` reads the Application from its fact by the
+same rules, and the verdict stays pending while the fact is missing, too old or
+unreadable. [Reading one fact of a cluster or a
+host](observe.md#reading-one-fact-of-a-cluster-or-a-host) describes facts.
 
 ### What each verdict means
 
