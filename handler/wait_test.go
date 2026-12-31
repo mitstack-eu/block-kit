@@ -335,6 +335,50 @@ func TestServe_AVerbStillRunningAtAnswerWithinLessTheMarginIsAnsweredStillWorkin
 	}
 }
 
+func TestServe_AValidateWhoseReadUsesUpTheCallAnswersTheRestAsNotReadAndKeepsAnEarlierFailure(t *testing.T) {
+	present := contract.Observation{State: contract.Present}
+	for _, tc := range []struct {
+		name   string
+		first  *observer
+		status int
+		want   func(contract.Response) bool
+	}{
+		{"after a present resource it answers still working", fixed(present), http.StatusOK, func(r contract.Response) bool {
+			return r.Pending && r.Error == "" && strings.HasPrefix(r.StatusDetail, "still working") && r.Resources["deploy-role"].Observe.State == contract.Present
+		}},
+		{"after a waiting resource it keeps when that wait ends", &observer{err: heldRead}, http.StatusOK, func(r contract.Response) bool {
+			return r.Pending && r.Error == "" && carries(r.LookAgainAt, &heldRead.Until) && r.Resources["deploy-role"].Observe.State == contract.Unknown
+		}},
+		{"after a failed resource it answers the failure", &observer{err: errors.New("github answered 502")}, http.StatusInternalServerError, func(r contract.Response) bool {
+			return !r.Pending && r.Error == "github answered 502" && r.Resources["deploy-role"].Observe.Error == r.Error
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slow, last := cloudBlock(func(ctx context.Context, _ string) error { return untilTheCallEnds(ctx) }), fixed(present)
+			started := time.Now()
+
+			status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"answerWithin": stillWorkingWithin},
+				obs: map[string]handler.Observer{"deploy-role": tc.first, "ecr-push-role": slow, "audit-role": last}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
+
+			if took := time.Since(started); took >= stillWorkingWithin*time.Second {
+				t.Errorf("validate answered after %v, want before answerWithin %ds passes", took, stillWorkingWithin)
+			}
+			if len(resp.Resources) != 3 {
+				t.Fatalf("validate answered resources %+v, want all three", resp.Resources)
+			}
+			if status != tc.status || resp.Absent != nil || !tc.want(resp) {
+				t.Errorf("validate answered %d %+v; want %d, %s", status, resp, tc.status, tc.name)
+			}
+			if o := resp.Resources["ecr-push-role"].Observe; o.State == contract.Present || o.State == contract.Absent {
+				t.Errorf("ecr-push-role observe = %+v, want neither present nor absent, since its read never finished", o)
+			}
+			if o := resp.Resources["audit-role"].Observe; o.State != contract.Unknown || !strings.Contains(o.StatusDetail, `"audit-role" not reached`) || len(last.calls()) != 0 {
+				t.Errorf("audit-role observe = %+v after %d reads, want unknown and not reached after none", o, len(last.calls()))
+			}
+		})
+	}
+}
+
 func TestServe_AVerbThatReturnsOnceItsCallEndsIsAnsweredStillWorkingOnlyAfterItReturns(t *testing.T) {
 	sawEnd, release, answered := make(chan struct{}), make(chan struct{}), make(chan contract.Response, 1)
 	b := cloudBlock(func(ctx context.Context, called string) error {

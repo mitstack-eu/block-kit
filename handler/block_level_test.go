@@ -1569,8 +1569,17 @@ func TestBlockLevel_StopsBeforeTheNextResourceOnceTheContextIsDone(t *testing.T)
 			if want := `resource "` + tc.notReached + `" not reached: the request ended before the verb got to it`; resp.StatusDetail != want {
 				t.Errorf("statusDetail = %q, want %q", resp.StatusDetail, want)
 			}
-			if got := len(resp.Resources); got != 1 || resp.Resources[tc.cancelling].Observe == nil {
-				t.Errorf("resources = %+v, want only %q, the one reached", resp.Resources, tc.cancelling)
+			answered := 1
+			if tc.op == "validate" {
+				answered = len(declaredTypes)
+				for name := range declaredTypes {
+					if o := resp.Resources[name].Observe; name != tc.cancelling && (o == nil || o.State != contract.Unknown || !strings.Contains(o.StatusDetail, `"`+name+`" not reached`)) {
+						t.Errorf("%q observe = %+v, want unknown and not reached", name, o)
+					}
+				}
+			}
+			if got := len(resp.Resources); got != answered || resp.Resources[tc.cancelling].Observe == nil {
+				t.Errorf("resources = %+v, want %d with %q, the one reached", resp.Resources, answered, tc.cancelling)
 			}
 			if calls := fakes[tc.notReached].calls(); len(calls) != 0 {
 				t.Errorf("%q observed %d time(s), want none after the context was done", tc.notReached, len(calls))
