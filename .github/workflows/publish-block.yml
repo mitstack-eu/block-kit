@@ -561,11 +561,13 @@ jobs:
           GHCR_USER: ${{ github.actor }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
 
+      # Without --pull, a runner that keeps images would build on its own copy
+      # of a base image this job may not pull.
       - name: Build the block image
         id: image
         run: |
           set -euo pipefail
-          DOCKER_BUILDKIT=1 docker buildx build --iidfile "$RUNNER_TEMP/block.iid" -t "block:${GITHUB_SHA}" .
+          DOCKER_BUILDKIT=1 docker buildx build --pull --iidfile "$RUNNER_TEMP/block.iid" -t "block:${GITHUB_SHA}" .
           echo "id=$(cat "$RUNNER_TEMP/block.iid")" >> "$GITHUB_OUTPUT"
 
       - name: tofu fmt -check
@@ -697,9 +699,13 @@ jobs:
       runs-on: ${{ inputs.runs-on }}
       credential-runs-on: ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}
 
-  # An OpenTofu block builds no Go, so it takes the template's scans alone.
+  # An OpenTofu block builds no Go, so it takes the template's scans alone. They
+  # hold no credential and wait for the runner gate only so that a failed gate
+  # fails `secrets`, since a main that does not require the gate's own check
+  # would otherwise pass the pull request.
   security:
     name: scans
+    needs: credential-runner
     if: inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')
     permissions:
       contents: read
