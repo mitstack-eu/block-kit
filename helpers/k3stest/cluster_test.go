@@ -11,9 +11,10 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/k3stest"
 )
 
-// pod is no Job, whose controller would retry a pod the cluster refuses.
-const pod = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "greeting"}, "spec": {"restartPolicy": "Never", "containers": [
-  {"name": "greeting", "image": "public.ecr.aws/docker/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec", "command": ["echo", "hello from a pod"]}]}}`
+// pod runs a released tools image, which GitHub serves without the download limit a public registry puts on a shared CI
+// machine. It is no Job, whose controller would retry a pod the cluster refuses.
+const pod = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "age"}, "spec": {"restartPolicy": "Never", "containers": [
+  {"name": "age", "image": "ghcr.io/mitstack-eu/block-kit-tools:v0.140.0@sha256:d47a368b8521b50061f5c39c03fc37f0a039345d66f645fdf9371f8904eeda2b", "command": ["/age/age", "--version"]}]}}`
 
 func useEngineInAUserNamespace(t *testing.T) {
 	docker, err := exec.LookPath("docker")
@@ -42,10 +43,13 @@ func TestK3sCluster_RunsAPodToCompletion(t *testing.T) {
 			cluster := k3stest.Start(t)
 
 			cluster.Kubectl([]byte(pod), "apply", "-f", "-")
-			cluster.Kubectl(nil, "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/greeting", "--timeout=3m")
+			if said, err := cluster.TryKubectl("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/age", "--timeout=3m"); err != nil {
+				state, _ := cluster.TryKubectl("describe", "pod/age")
+				t.Fatalf("the pod did not finish: %v\n%s\nwhat the cluster says of the pod:\n%s", err, said, state)
+			}
 
-			if said := string(cluster.Kubectl(nil, "logs", "pod/greeting")); said != "hello from a pod\n" {
-				t.Errorf("the pod's log is %q; want %q", said, "hello from a pod\n")
+			if said := string(cluster.Kubectl(nil, "logs", "pod/age")); said != "v1.3.2\n" {
+				t.Errorf("the pod's log is %q; want %q", said, "v1.3.2\n")
 			}
 		})
 	}
