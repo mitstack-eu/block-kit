@@ -234,6 +234,33 @@ func TestSender_SendsThreeHundredResourcesAtStartInOneCompleteRequest(t *testing
 	})
 }
 
+func TestSender_WithMoreFactNamesThanMitstackKeepsStatesTheFirstOnesOfItsListAndLogsTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []exchange
+		var log []string
+		m := enrolled(t, origin)
+		sender := m.sender(t, m.taking(t, &got), &log)
+		name := func(i int) string { return fmt.Sprintf("n%04d", 1002-i) }
+		facts := make([]contract.Fact, 1002)
+		for i := range facts {
+			facts[i] = contract.Fact{Name: name(i), Value: json.RawMessage("[]")}
+		}
+
+		go sender.Run(t.Context())
+		sender.ReportFacts(facts)
+		sender.Report(nil)
+		pass(2 * time.Hour)
+
+		for i, want := range map[int]int{0: http.StatusOK, 999: http.StatusOK, 1000: http.StatusNotFound, 1001: http.StatusNotFound} {
+			m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name="+name(i), readerToken, nil, want)
+		}
+		want := []string{"state-sender: facts left out, since mitstack keeps 1000 names of one sender: 2, from n0002 on"}
+		if !slices.Equal(log, want) {
+			t.Errorf("1002 facts logged %q; want %q", log, want)
+		}
+	})
+}
+
 func TestSender_SplitsAListTooLargeForOneRequestAndCallsNoPartComplete(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var got []exchange
