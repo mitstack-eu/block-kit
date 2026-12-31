@@ -28,7 +28,7 @@ func With(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{answers: map[any]*answer{}})
 }
 
-// Snapshot opens a view of its own, in which the rest of a call reads data that changes over time once, apart from any other view, and keeps the view ctx already holds; a poll that waits for a change must not run under it.
+// Snapshot opens a view of its own, in which Viewed reads data that changes over time once for the rest of a call, apart from any other view, and keeps the view ctx already holds; a poll that waits for a change must not run under it.
 func Snapshot(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(snapshotKey{}).(*scope); ok {
 		return ctx

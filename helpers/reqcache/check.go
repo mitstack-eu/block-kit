@@ -8,10 +8,10 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
 
-// keptFor outlasts a check, and frees the lists of a subscription that was removed and so has no next check.
+// keptFor frees the lists of a removed subscription, which has no next check, and a check that takes longer reads again.
 const keptFor = 5 * time.Minute
 
-// Checks holds what the requests of each subscription's newest health check read; its zero value is ready to use, and an operator holds one for as long as it runs.
+// Checks holds what one health check of each subscription read, the one that asked last; its zero value is ready to use, and an operator holds one for as long as it runs.
 type Checks struct {
 	mu     sync.Mutex
 	newest map[string]check
@@ -27,7 +27,7 @@ type checkKey struct {
 	key    any
 }
 
-// PerCheck reads key once for every request of the health check ctx belongs to, remembers a success only and hands each caller the same value, which none may change; in any other request it is Viewed, and ends what the check kept, since that request may write.
+// PerCheck shares one read of key among the requests of ctx's health check for up to keptFor, remembers a success only and hands each caller the same value, which none may change; in any other request it is Viewed, and ends what the subscription's check kept, since that request may write.
 func PerCheck[T any](ctx context.Context, checks *Checks, key any, read func() (T, error)) (T, error) {
 	env, _ := events.EnvelopeFrom(ctx)
 	reads := checks.of(env.SubscriptionID, env.CheckID)

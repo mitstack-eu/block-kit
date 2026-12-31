@@ -308,7 +308,7 @@ context the handler gives your code, and keeps to these rules:
 |---|---|
 | Of the same check | The list the check already read. Requests that arrive together wait for one list |
 | Of the next check | A new list, and the old one is dropped |
-| Of the same check, more than five minutes after its first list | A new list, since a list is dropped after five minutes |
+| Of the same check, more than five minutes after the check first listed | A new list, since the store drops a check's lists after five minutes |
 | Of the same check, after a list that failed | A new list, since a failure is never kept |
 | Of another subscription | A list of its own |
 | Of no check, such as a subscribe | A fresh list on each call, or one list for each pass over the resources, as [Reading each thing once in a request](helpers.md#reading-each-thing-once-in-a-request) describes |
@@ -317,11 +317,11 @@ A request of no check may change what the provider holds, so its call also drops
 what the subscription's check kept. List through `PerCheck` again after a write.
 A check that runs at the same moment then sees what you wrote.
 
-That holds within one instance of your operator, because each instance keeps
-lists of its own. When several instances run, a check that overlaps a write on
-another instance can answer from the list of before that write, until the next
-check lists again. Read a resource outside `PerCheck` when it may not wait that
-long.
+That holds within one instance of your operator, because each instance keeps its
+own lists. Say you run two, and one creates a server while the other answers a
+check. The check can then still answer from the list it read before, and only
+the next check sees the server. Call the provider directly, without `PerCheck`,
+for a resource that cannot wait that long.
 
 Two things are yours to get right:
 
@@ -330,7 +330,8 @@ Two things are yours to get right:
 - Never change a list you got, for example by sorting it in place, because other
   requests hold the same one. Copy it first.
 
-A platform that sends no check id gets the last row of the table.
+A platform may send no check id. Every request then follows the last row of the
+table.
 
 Your code can also read the id itself. `events.EnvelopeFrom` in `helpers/events`
 returns a struct whose `CheckID` holds the check id, `SubscriptionID` the
