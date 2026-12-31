@@ -284,34 +284,59 @@ probes, each a validate naming one resource. Those validates may carry a
 check. Your block can then list its provider's servers once for the whole check
 instead of once for each resource.
 
-Read the id from the context the handler gives your code. `events.EnvelopeFrom`
-in `helpers/events` returns a struct. Its `CheckID` holds the check id, its
-`SubscriptionID` the subscription, and its `Resource` the name your manifest
-gives the one resource the request names. The second result is `false` when the
-context comes from no served request. The id is then empty too, so this example
-ignores that result:
+`helpers/reqcache` keeps such a list for you. Hold one `reqcache.Checks` in your
+block for as long as the operator runs, and list through `reqcache.PerCheck`:
 
 ```go
-env, _ := events.EnvelopeFrom(ctx)
-if env.CheckID == "" {
-	return b.listServers(ctx)
+type block struct {
+	checks reqcache.Checks
 }
-return b.listOnce(ctx, env.SubscriptionID, env.CheckID)
+
+func (b *block) servers(ctx context.Context, cloud Cloud, project string) ([]Server, error) {
+	return reqcache.PerCheck(ctx, &b.checks, "servers of "+project, func() ([]Server, error) {
+		return cloud.ListServers(ctx, project)
+	})
+}
 ```
 
-Both methods are your own code. `listServers` calls the provider. `listOnce`
-stores what `listServers` returned under the subscription and the check id, and
-hands it to the other requests of that check. Three rules keep the store
-correct:
+`Cloud`, `Server` and `ListServers` are your own code. Say a host has five
+resources. The check's first validate lists the servers, and the other four get
+the same list. `PerCheck` reads the subscription and the check id from the
+context the handler gives your code, and keeps to these rules:
 
-- Drop a subscription's old list when a new check id arrives, or the store grows
-  for as long as your operator runs.
-- Store no failed listing, or one failed call fails the whole check.
-- Guard the store with a lock, because validates can arrive at the same time.
+| A request | What it gets |
+|---|---|
+| Of the same check | The list the check already read. Requests that arrive together wait for one list |
+| Of the next check | A new list, and the old one is dropped |
+| Of the same check, more than five minutes after the check first listed | A new list, since the store drops a check's lists after five minutes |
+| Of the same check, after a list that failed | A new list, since a failure is never kept |
+| Of another subscription | A list of its own |
+| Of no check, such as a subscribe | A fresh list on each call, or one list for each pass over the resources, as [Reading each thing once in a request](helpers.md#reading-each-thing-once-in-a-request) describes |
 
-The id is empty on a request that belongs to no health check, such as a
-subscribe, and on every request of a platform that does not send it. Your code
-then works for that one request alone, as the first branch does.
+A request of no check may change what the provider holds, so its call also drops
+what the subscription's check kept. List through `PerCheck` again after a write.
+A check that runs at the same moment then sees what you wrote.
+
+That holds within one instance of your operator, because each instance keeps its
+own lists. Say you run two, and one creates a server while the other answers a
+check. The check can then still answer from the list it read before, and only
+the next check sees the server. Call the provider directly, without `PerCheck`,
+for a resource that cannot wait that long.
+
+Two things are yours to get right:
+
+- Put everything the list depends on in the key, such as the project or the
+  filter. Two lists under one key would answer for each other.
+- Never change a list you got, for example by sorting it in place, because other
+  requests hold the same one. Copy it first.
+
+A platform may send no check id. Every request then follows the last row of the
+table.
+
+Your code can also read the id itself. `events.EnvelopeFrom` in `helpers/events`
+returns a struct whose `CheckID` holds the check id, `SubscriptionID` the
+subscription, and `Resource` the name your manifest gives the one resource the
+request names.
 
 The log names the id too. An HTTP client wrapped by `helpers/calllog` writes one
 line for each call it makes, and that line holds the check id. The kit's own
