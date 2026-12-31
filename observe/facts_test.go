@@ -219,7 +219,7 @@ func TestReadFact_GivesAValueItsReaderCannotUseItsOwnReason(t *testing.T) {
 
 func factsClient(t *testing.T, handle http.HandlerFunc) (observe.FactsClient, context.Context) {
 	reports, ctx := clientOf(t, handle)
-	return observe.FactsClient{HTTPClient: reports.HTTPClient}, ctx
+	return observe.FactsClient(reports), ctx
 }
 
 func TestFactsClient_TellsAFactNotHeldAndAnOlderOneFromAPlatformThatCannotAnswer(t *testing.T) {

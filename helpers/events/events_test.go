@@ -265,6 +265,16 @@ func TestPlatformFrom(t *testing.T) {
 		{"a context with no envelope is an error", "", context.Background()},
 		{"an envelope with no callback is an error", "", events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: "sub-1"})},
 		{"a callback URL without the operator-events path is an error", "", withURL("https://api.mitstack.dev/v1/webhooks/something-else")},
+		{"a platform on a port of its own keeps the port", "https://api.mitstack.dev:8443", withURL("https://api.mitstack.dev:8443/v1/webhooks/operator-events")},
+		{"a platform on this machine needs no https", "http://localhost:8080", withURL("http://localhost:8080/v1/webhooks/operator-events")},
+		{"a platform at this machine's IPv6 address needs no https", "http://[::1]:8080", withURL("http://[::1]:8080/v1/webhooks/operator-events")},
+		{"another machine without https is an error", "", withURL("http://api.mitstack.dev/v1/webhooks/operator-events")},
+		{"a name that only starts as this machine's is an error without https", "", withURL("http://localhost.example/v1/webhooks/operator-events")},
+		{"an address with a user in front of its host is an error", "", withURL("https://api.mitstack.dev@other.example/v1/webhooks/operator-events")},
+		{"an address with a path in front of the operator-events path is an error", "", withURL("https://api.mitstack.dev/other/v1/webhooks/operator-events")},
+		{"an address with the operator-events path in its query is an error", "", withURL("https://other.example?at=/v1/webhooks/operator-events")},
+		{"an address with a line break is an error", "", withURL("https://api.mitstack.dev\n/v1/webhooks/operator-events")},
+		{"an address with no host is an error", "", withURL("/v1/webhooks/operator-events")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
