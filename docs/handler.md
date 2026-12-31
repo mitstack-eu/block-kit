@@ -603,8 +603,11 @@ A wait does not hold back the work of another resource. When one observer waits
 and another answers `Redrive`, the validate answers `redrive` with the wait's
 detail, and the engine sends the next subscribe. For example, a cluster's
 runners wait for a report that only the cluster's next step can bring. That step
-is then still taken. A failed resource does hold it back, since the answer is
-then an error.
+is then still taken. When several resources wait, the answer keeps the first
+wait's detail, asks for `redrive` when any of them does, and then carries the
+latest of their `LookAgainAt` times. The next subscribe therefore meets no
+provider's pause that still runs. A failed resource does hold it back, since the
+answer is then an error.
 
 The check before a subscribe is the exception. It stops at the first resource
 it cannot read and answers that at once, because the platform waits only a few
@@ -856,7 +859,7 @@ depends on the call:
 |---|---|
 | `subscribe` or `upgrade` | The wait `EnsureResources`, or `Ensure`, returns. Without one, the wait of the first observer that returns one, since the handler observes no further resource after it |
 | `unsubscribe` | The wait `Delete` returns. When `Delete` succeeds, the wait of the first observer that returns one |
-| `validate` | The wait `PlanReplacements` or `Converging` returns. Without one, the wait of the first observer that returns one |
+| `validate` | The wait `PlanReplacements` or `Converging` returns. Without one, the wait of the first observer that returns one, or the latest time any observer's wait names when the answer asks for `redrive` |
 | `snapshot` | The wait `Snapshot` returns |
 
 An observer's time therefore reaches the answer of every call but `snapshot`.
