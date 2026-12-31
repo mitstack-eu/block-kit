@@ -72,6 +72,8 @@ type Pending struct {
 	Prepared bool
 	// Booted is whether the server was reset into its rescue system and owes a reset back to its disk.
 	Booted bool
+	// Taken is the caller's finding that the owner took the server back, since an empty name reads as one Release cleared.
+	Taken bool
 }
 
 // StepFailed is a step whose rescue script, or the helper's login, exited non-zero; 255 is the helper's or its login's own failure.
@@ -217,6 +219,32 @@ func (h Helper) Abandon(ctx context.Context, t Target, p Pending) error {
 	return cleanUpFailed(h.cleanUp(ctx, t, p))
 }
 
+func (p Pending) takenFrom(t Target, server Server) bool {
+	renamed := (p.Prepared || p.Booted) && server.Name != "" || strings.HasPrefix(server.Name, NamePrefix)
+	return p.Taken || server.Name != t.Name && renamed
+}
+
+// notAStage keeps a firewall write the clean-up still owes from reading as a stage of Begin to call again.
+func notAStage(err error) error {
+	if errors.As(err, new(*Settling)) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
+// leaveTaken closes what the step opened on a server its owner took back, and never resets what may be in use again.
+func (h Helper) leaveTaken(ctx context.Context, t Target, p Pending, name string) error {
+	if !strings.HasPrefix(name, NamePrefix) {
+		if err := errors.Join(h.Robot.DeactivateRescue(ctx, t.Server), notAStage(h.Robot.closeRescueWindow(ctx, t.Server))); err != nil {
+			return fmt.Errorf("closing what the step opened on server %d, now named %q: %w", t.Server, name, err)
+		}
+	}
+	if !p.Booted {
+		return nil
+	}
+	return handler.Refuse("server-taken", "dedicated server %d, now named %q, was taken back after this subscription booted its rescue system, so it was not reset; if it still runs the rescue system, reset it in Robot to boot its disk", t.Server, name)
+}
+
 func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, error) {
 	ctx, cancel := claim.CleanUp(ctx, handOffCleanupTimeout)
 	defer cancel()
@@ -228,17 +256,14 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 		errs = append(errs, h.Mailboxes.Close(ctx, p.Mailbox))
 	}
 	errs = append(errs, h.Robot.DeleteKeys(ctx, rescueKeyName(t)))
-	if !p.Prepared {
-		// A server another subscription named since this one adopted it is that subscription's to boot.
-		server, err := h.Robot.GetServer(afresh(ctx), t.Server)
-		switch {
-		case ErrorCode(err) == "SERVER_NOT_FOUND":
-			return p, errors.Join(errs...)
-		case err != nil:
-			return p, errors.Join(append(errs, fmt.Errorf("reading dedicated server %d: %w", t.Server, err))...)
-		case server.Name != t.Name && strings.HasPrefix(server.Name, NamePrefix):
-			return p, errors.Join(errs...)
-		}
+	server, err := h.Robot.GetServer(afresh(ctx), t.Server)
+	switch {
+	case ErrorCode(err) == "SERVER_NOT_FOUND":
+		return p, errors.Join(errs...)
+	case err != nil:
+		return p, errors.Join(append(errs, fmt.Errorf("reading dedicated server %d: %w", t.Server, err))...)
+	case p.takenFrom(t, server):
+		return p, errors.Join(append(errs, h.leaveTaken(ctx, t, p, server.Name))...)
 	}
 	if err := h.Robot.DeactivateRescue(ctx, t.Server); err != nil {
 		// A reset now would boot the rescue system again, so the reset stays owed.
@@ -247,11 +272,7 @@ func (h Helper) cleanUp(ctx context.Context, t Target, p Pending) (Pending, erro
 	if p.Prepared {
 		// A write Robot accepted needs no later call, since Robot applies it on its own.
 		_, err := h.Robot.putBackFirewall(ctx, t.Server, t.Firewall)
-		if errors.As(err, new(*Settling)) {
-			// The restore stays owed through Left.Prepared, and must not read as a stage of Begin to call again.
-			err = errors.New(err.Error())
-		}
-		if err != nil {
+		if err = notAStage(err); err != nil {
 			errs = append(errs, fmt.Errorf("restoring the firewall of server %d: %w", t.Server, err))
 		}
 	}

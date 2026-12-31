@@ -20,6 +20,7 @@ const (
 	ephemeralPorts  = "32768-65535"
 	// internalRuleName names the two mail-port output rules Robot keeps ahead of whatever a write sends.
 	internalRuleName = "Block mail ports"
+	rescueRuleName   = "rescue ssh"
 	// firewallSettleTimeout outlasts two firewall changes settling, which took up to 131 seconds each on the trial, so it
 	// bounds one settle wait and a whole restore alike.
 	firewallSettleTimeout = 5 * time.Minute
@@ -250,9 +251,25 @@ func rescueWindow(found Firewall, serverIP string, installer netip.Addr) Firewal
 	window.Output = withoutInternalRules(found.Output)
 	window.WhitelistHOS = true
 	window.Input = append(slices.Clone(found.Input), Rule{
-		Name: "rescue ssh", IPVersion: "ipv4", SrcIP: installer.String() + "/32", DstIP: serverIP + "/32", Protocol: "tcp", DstPort: "22", Action: "accept",
+		Name: rescueRuleName, IPVersion: "ipv4", SrcIP: installer.String() + "/32", DstIP: serverIP + "/32", Protocol: "tcp", DstPort: "22", Action: "accept",
 	})
 	return window
+}
+
+// closeRescueWindow takes the rescue window's rule out of whatever firewall the server has now.
+func (c *Client) closeRescueWindow(ctx context.Context, number int64) error {
+	want, err := c.GetFirewall(afresh(ctx), number)
+	if err != nil {
+		return fmt.Errorf("reading the firewall of server %d: %w", number, err)
+	}
+	current := want
+	want.Input = slices.DeleteFunc(slices.Clone(want.Input), func(r Rule) bool { return r.Name == rescueRuleName })
+	want.Output = nil
+	if current.Status != statusInProcess && len(want.Input) == len(current.Input) {
+		return nil
+	}
+	_, err = c.applyFirewall(ctx, number, current, want)
+	return err
 }
 
 // OpenRescueWindow writes the rescue window and waits until Robot applies it; restore writes back the firewall it found, under the context its caller gives it.

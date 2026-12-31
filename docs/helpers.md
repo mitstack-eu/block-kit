@@ -6522,13 +6522,41 @@ The block records `Left` and calls `Abandon` with it again. `Left` owes no
 reset once the clean-up's own reset landed, so the retry never resets a
 server that already booted its disk, such as one whose new system was just
 written. A clean-up that cannot clear the rescue boot resets nothing, since
-the reset would boot the rescue system again, and `Left` still owes it. A
-step that never adopted its server first reads the server's name straight
-from Robot. When another subscription has named the server in the meantime,
-the clean-up deletes only its own key and leaves that server's boot and
-firewall alone. When the account no longer holds the server, nothing is left
-to clean there. A `Begin` whose clean-up failed returns `Left` as its
-`Pending`, and `Finish` still returns what the step printed.
+the reset would boot the rescue system again, and `Left` still owes it.
+
+Every clean-up reads the server's name straight from Robot before it touches
+the boot or the firewall. What it does next depends on that name:
+
+| The name now | The clean-up |
+|---|---|
+| `target.Name`, or empty as `Release` leaves it | Cleans up in full, as above |
+| Another name, given by the owner to a `Prepared` or `Booted` server | Closes what the step opened, and never resets |
+| Any name but another subscription's, on a `Pending` the block marked `Taken` | Closes what the step opened, and never resets |
+| Another subscription's name, which begins with `mitstack-` | Leaves the server alone |
+
+Closing what the step opened means two writes. The clean-up clears the rescue
+boot, so the owner's next restart boots the disk. That also clears a rescue
+boot the owner armed in the meantime. It then takes the `rescue ssh` rule out
+of the firewall, so the helper's old address no longer reaches port 22, and
+leaves every other setting there as it is. The step also let Hetzner's own
+services through the firewall, and that stays on.
+
+An owner can also take a server back by clearing its name, which looks the same
+as a release. A block that can tell the two apart, for example because the
+server also left its vSwitch, sets `Taken` on the `Pending` it hands to
+`Abandon`.
+
+When a `Booted` server was taken, the clean-up fails with a refusal of the
+class `server-taken`, and `Left` still owes the reset. The server may still
+run the rescue system, and the refusal tells its owner to reset it in Robot. A
+block should stop retrying on that class.
+
+When Robot does not answer the read, nothing is reset and `Left` still owes
+the rest. When the account no longer holds the server, nothing is left to
+clean there. A rename in the moment between the read and the reset is not seen.
+
+A `Begin` whose clean-up failed returns `Left` as its `Pending`, and `Finish`
+still returns what the step printed.
 
 A copy that loses its claim on the job in the middle of a step sends Robot and
 the Cloud nothing more, so that it never disturbs the copy that gets the job
