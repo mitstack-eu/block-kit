@@ -78,8 +78,8 @@ The build and image jobs log in to ghcr.io, GitHub's container registry,
 before any of your code runs, the `setup` command from the inputs below
 included. Each of the two jobs grants its token `packages: read` alone, so a
 test or a `Dockerfile` may pull a private package your repository can read,
-and neither job can push. The login runs docker, so the runners the `runs-on`
-input names must have it, as GitHub's own Ubuntu runners do. Your calling job
+and neither job can push. The login runs docker, so the runners of these two
+jobs must have it, as GitHub's own Ubuntu runners do. Your calling job
 still grants `packages: write`, as the example below shows, because the push
 and sign jobs ask for it.
 
@@ -137,14 +137,15 @@ jobs:
 | `extra-check` | A script in your repository, run once for each image with the local image reference as its first argument; a non-zero exit fails that image | Empty |
 | `coverage-floor` | The lowest statement coverage of all your modules' tests together, in percent | `0` |
 | `race` | Run the tests with Go's race detector | `false` |
-| `test-shards` | The number of runners the build job splits the tests across, a whole number from 1, each one a runner that `runs-on` names. GitHub runs at most 256 copies of one job and fails the run above that. Changing it renames the build job's checks, the results GitHub shows on a pull request for each job, so a branch rule naming them must change too. A branch rule is the repository setting that holds a pull request back until the checks it names pass. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) gives the names and says how to choose the number | `1` |
+| `test-shards` | The number of runners the build job splits the tests across, a whole number from 1, each one a runner that `build-runs-on` names, or `runs-on` when that is empty. GitHub runs at most 256 copies of one job and fails the run above that. Changing it renames the build job's checks, the results GitHub shows on a pull request for each job, so a branch rule naming them must change too. A branch rule is the repository setting that holds a pull request back until the checks it names pass. [Splitting slow tests across runners](#splitting-slow-tests-across-runners) gives the names and says how to choose the number | `1` |
 | `judge-images-against-base` | Judge each image against the same image built from the base commit, as [Judging a finding against the base commit](#judging-a-finding-against-the-base-commit) describes | `false` |
 | `third-party-files` | A shell command, run from the root of the base commit's files, that prints one path per line, relative to that root, for each settings file your repository takes from another project, such as a rendered Helm chart. The same section describes it | Empty |
 | `setup` | A shell command the build job runs from your repository's root after Go is installed, before it builds any frontend your Go code embeds and before the Go build, such as one that generates files your Go code embeds. The build fails at the first line of it that fails | Empty |
 | `refuse-fixable-exceptions` | Refuse an exception for a vulnerability once a fixed version of the package exists | `false` |
 | `repository`, `ref` | The repository to build, as `<owner>/<name>`, and the commit, branch or tag; an empty repository builds your own, and an empty ref builds the run's commit or the named repository's default branch | Empty |
 | `checkout-token-url`, `checkout-token-audience` | The https address of a route you host, which trades the run's identity token for a token that can only read the named repository, and the audience, the name of the intended receiver that GitHub writes into the identity token, so that only a route expecting that name accepts it. Both are required once `repository` is set | Empty |
-| `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code | `["ubuntu-latest"]` |
+| `runs-on` | The runner labels, as a JSON list, of every job that cannot ask GitHub for an identity token, among them every job that runs your code, except a job whose own input in the next row is set | `["ubuntu-latest"]` |
+| `build-runs-on`, `coverage-runs-on`, `govulncheck-runs-on`, `image-runs-on` | The runner labels, as a JSON list, of one job each: the build and test job with every shard of it, the job that joins the coverage, the Go vulnerability scan, and the job that builds and checks the images. Set one to give a heavy job a larger runner than the others; an empty one takes the runner `runs-on` names | Empty |
 | `credential-runs-on` | The runner labels, as a JSON list, of the source, push and sign jobs, the only jobs that can ask for one. A separate list lets a caller keep the runners that hold credentials apart from the runners that run its code | `["ubuntu-latest"]` |
 
 No input names a Go release. The build and govulncheck jobs install the Go
@@ -241,9 +242,9 @@ timeout for the build job's later steps, since writing to the file that
 higher timeout lets the run pass, but it still takes as long on one runner.
 Instead, set `test-shards`
 to the number of runners to split the tests across. Each runner is called a
-shard: a copy of the build job that runs on its own runner, one that `runs-on`
-names, at the same time as the others. GitHub runs at most 256 copies of one
-job, so that is the upper limit. A good first value is the run's current test
+shard: a copy of the build job that runs on a runner of its own at the same
+time as the others. GitHub runs at most 256 copies of one job, so that is the
+upper limit. A good first value is the run's current test
 time divided by the time you want, rounded up. Added to the example above, the
 line below splits the tests across four runners.
 

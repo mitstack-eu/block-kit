@@ -391,10 +391,12 @@ func TestGoTemplate_TakesTheGenericInputsAndHandsEachToTheStepThatUsesIt(t *test
 	notInput := func(k string) bool { return strings.Count(k, ".") != 3 || !strings.Contains(k, ".inputs.") }
 	scan, scanned, secReport := stepWhere(sec, "scan", runs("scripts/scan-source.sh")), stepWhere(sec, "policy", withID("scanned")), stepWhere(sec, "report", runs("securitygate report"))
 	checkFields(t, "ci-go.yml or security.yml", "", []struct{ name, got, want string }{
-		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role checkout-token-audience checkout-token-url coverage-floor credential-runs-on extra-check images judge-images-against-base login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign test-shards third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
+		{"the two workflows take these inputs alone, so a new one, a loosening one included, fails here until it is reviewed and listed", strings.ReplaceAll(fmt.Sprint(slices.DeleteFunc(slices.Sorted(maps.Keys(ci)), notInput), " ", slices.DeleteFunc(slices.Sorted(maps.Keys(sec)), notInput)), "on.workflow_call.inputs.", ""), "[aws-region aws-role build-runs-on checkout-token-audience checkout-token-url coverage-floor coverage-runs-on credential-runs-on extra-check govulncheck-runs-on image-runs-on images judge-images-against-base login private-images push race ref refuse-fixable-exceptions registry repository runs-on setup sign test-shards third-party-files] [ref refuse-fixable-exceptions report runs-on source-artifact third-party-files]"},
 		{"repository, ref, checkout-token-url and checkout-token-audience name the code to build, by default the caller's own, and the route and audience that exchange the run's identity",
 			inputOf(ci, "repository") + " " + inputOf(ci, "ref") + " " + inputOf(ci, "checkout-token-url") + " " + inputOf(ci, "checkout-token-audience"), "string '' string '' string '' string ''"},
 		{"runs-on and credential-runs-on list the runner labels of every job holding no OIDC grant and of every job holding one", inputOf(ci, "runs-on") + " " + inputOf(ci, "credential-runs-on"), `string '["ubuntu-latest"]' string '["ubuntu-latest"]'`},
+		{"build-runs-on, coverage-runs-on, govulncheck-runs-on and image-runs-on are empty by default, so a caller passing none keeps each job on runs-on",
+			inputOf(ci, "build-runs-on") + " " + inputOf(ci, "coverage-runs-on") + " " + inputOf(ci, "govulncheck-runs-on") + " " + inputOf(ci, "image-runs-on"), "string '' string '' string '' string ''"},
 		{"setup is a command run before the build and tests", inputOf(ci, "setup"), "string ''"},
 		{"race runs the tests with the race detector, private-images fails a push whose image reads as public, and refuse-fixable-exceptions refuses an exception for a fixable vulnerability",
 			inputOf(ci, "race") + " " + inputOf(ci, "private-images") + " " + inputOf(ci, "refuse-fixable-exceptions"), "boolean false boolean false boolean false"},
@@ -538,6 +540,9 @@ func TestGoTemplate_RunsEachJobOnTheRunnersItsGrantAllows(t *testing.T) {
 		want := "${{ fromJSON(inputs.runs-on) }}"
 		if slices.Contains([]string{"source", "push", "sign"}, job) {
 			want = "${{ fromJSON(inputs.credential-runs-on) }}"
+		}
+		if slices.Contains([]string{"build", "coverage", "govulncheck", "image"}, job) {
+			want = "${{ fromJSON(inputs." + job + "-runs-on || inputs.runs-on) }}"
 		}
 		if got := fieldOf(all, "jobs."+job+".runs-on"); job != "security" && got != want {
 			t.Errorf("ci-go.yml %s runs-on = %q; want %q", job, got, want)

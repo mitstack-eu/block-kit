@@ -82,9 +82,25 @@ on:
         type: string
         default: ''
       runs-on:
-        description: The runner labels, as a JSON list, of every job holding no OIDC grant
+        description: The runner labels, as a JSON list, of every job holding no OIDC grant and given no runner of its own below
         type: string
         default: '["ubuntu-latest"]'
+      build-runs-on:
+        description: The runner labels, as a JSON list, of the build job; empty takes runs-on
+        type: string
+        default: ''
+      coverage-runs-on:
+        description: The runner labels, as a JSON list, of the coverage job; empty takes runs-on
+        type: string
+        default: ''
+      govulncheck-runs-on:
+        description: The runner labels, as a JSON list, of the govulncheck job; empty takes runs-on
+        type: string
+        default: ''
+      image-runs-on:
+        description: The runner labels, as a JSON list, of the image job; empty takes runs-on
+        type: string
+        default: ''
       credential-runs-on:
         description: The runner labels, as a JSON list, of the source, push and sign jobs, which hold one
         type: string
@@ -202,7 +218,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.source.outputs.shards) }}
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.build-runs-on || inputs.runs-on) }}
     permissions:
       contents: read
       packages: read # a test may build an image on a private package the caller publishes
@@ -294,7 +310,7 @@ jobs:
     name: coverage
     needs: [source, build]
     if: ${{ !cancelled() && needs.source.result == 'success' }}
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.coverage-runs-on || inputs.runs-on) }}
     permissions:
       contents: read
     outputs:
@@ -327,7 +343,7 @@ jobs:
   govulncheck:
     name: govulncheck
     needs: source
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.govulncheck-runs-on || inputs.runs-on) }}
     permissions:
       contents: read
     steps:
@@ -392,7 +408,7 @@ jobs:
   image:
     name: image gates
     needs: source
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.image-runs-on || inputs.runs-on) }}
     permissions:
       contents: read
       packages: read # an image may build on a private package the caller publishes
