@@ -408,7 +408,7 @@ type Unhealthy struct {
 	Detail string `json:"detail"`
 }
 
-// Degraded, read beside State Present alone, names what needs attention on a resource that works: Cause says what is wrong and Detail what was seen, and neither is blank. Beside an Unhealthy, the platform reads the resource down.
+// Degraded, read beside State Present alone, names what needs attention on a resource that works, Cause saying what is wrong and Detail what was seen, neither blank, and beside an Unhealthy the platform reads the resource down.
 type Degraded struct {
 	Cause  string `json:"cause"`
 	Detail string `json:"detail"`

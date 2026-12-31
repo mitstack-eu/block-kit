@@ -415,7 +415,7 @@ func timeRanOut(ctx context.Context) bool {
 	return ctx.Err() != nil || bounded && !time.Now().Before(deadline)
 }
 
-// validateObserved never polls, and answers redrive when any resource observed Unknown reports its work finished; one resource it could not read leaves the others their answers and decides the whole, a failure before a wait, and a wait from the convergence read answers every resource unknown.
+// validateObserved never polls, and answers redrive when any resource observed Unknown reports its work finished; one resource it could not read decides the whole, a failure before a wait, while the others are still read unless the time ran out or no subscribe came before, and a wait from the convergence read answers every resource unknown.
 func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Response) {
 	ctx = reqcache.Snapshot(ctx)
 	if c, ok := r.h.resource.(Converger); ok {
@@ -446,6 +446,7 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 		if err != nil {
 			ended := timeRanOut(ctx)
 			status, resp := r.fail(nr.name, &entry, &entry.Observe, nil, err)
+			// A panic is the block's own failure even once the time ran out.
 			var p panicError
 			if ended && !errors.As(err, &p) {
 				worst = worst.or(status, resp)

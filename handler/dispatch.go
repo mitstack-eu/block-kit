@@ -104,7 +104,6 @@ func (h *Handler) dispatchVerbRecovering(ctx context.Context, req contract.Reque
 	return h.dispatchVerbWithinLimit(ctx, req, secrets)
 }
 
-// panicked logs p, the value a block panicked with, and answers an error that carries nothing from it.
 func panicked(blockID, subscriptionID, operation string, p any, secrets []string) error {
 	log.Printf("handler: block %s subscription %s: %s panicked: %s",
 		safe.LogSafe(blockID, secrets...),
@@ -114,7 +113,6 @@ func panicked(blockID, subscriptionID, operation string, p any, secrets []string
 	return panicError("handler: the block panicked during " + operation)
 }
 
-// panicError tells a block's panic, which no lack of time caused, from an error its call returned.
 type panicError string
 
 func (e panicError) Error() string { return string(e) }
@@ -131,7 +129,7 @@ func answersStillWorking(operation string) bool {
 	return false
 }
 
-// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled.
+// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled or markFailed recorded a failure.
 func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Request, secrets []string) (int, contract.Response) {
 	budget := req.CallLimit() - contract.AnswerMargin
 	// A limit no longer than the margin leaves no time to answer early, so it sets no deadline.
@@ -159,7 +157,7 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 
 type failedKey struct{}
 
-// markFailed records a failure that no lack of time caused, so dispatchVerbWithinLimit answers it and not still working once the time runs out.
+// markFailed records a failure that dispatchVerbWithinLimit answers as it is, and not as still working, even once the time runs out.
 func markFailed(ctx context.Context) {
 	if failed, ok := ctx.Value(failedKey{}).(*bool); ok {
 		*failed = true
