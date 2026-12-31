@@ -3375,8 +3375,8 @@ When its input ends, the script ends too. Its exit status says how that went:
 
 | Exit | Meaning |
 |---|---|
-| 0 | The input ended, and mitstack took every state |
-| 1 | The input ended before mitstack took every state, or the script cannot use the time file |
+| 0 | The input ended, and no state was left to send |
+| 1 | The input ended with states still to send, or the script cannot use the time file |
 | 2 | A line of the input is no list of states, or an argument is wrong |
 
 ### When the sender sends
@@ -3402,8 +3402,8 @@ when you no longer watch it. Report one that should exist and does not as
 
 ### What the sender does with a state mitstack would refuse
 
-mitstack refuses some messages, so the sender corrects them first and logs what
-it changed:
+mitstack refuses some messages, so the sender corrects them first. It logs each
+correction except the two that only tidy a reason:
 
 | What you hand over | What mitstack gets |
 |---|---|

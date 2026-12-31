@@ -58,17 +58,17 @@ type ledger struct {
 	times  times
 
 	known bool
-	// leftOut is whether the states handed over hold an entry mitstack would refuse, so current is not all of them.
+	// leftOut is whether clean left an entry out, so current is not all that was handed over.
 	leftOut  bool
 	current  map[resourceKey]contract.StateMessage
-	pending []contract.StateMessage
+	pending  []contract.StateMessage
 	needList bool
 
 	// notBefore holds back every request, and quietUntil and listAt are when a sign of life and a complete list are due.
 	notBefore, quietUntil, listAt time.Time
 	failures                      int
 
-	// refused holds the resources whose newest message mitstack refused, with the reason that was logged.
+	// refused holds the resources whose newest message mitstack refused, with the reason that was logged, or notLogged.
 	refused      map[resourceKey]string
 	saidOfStates map[string]bool
 	saidNoFit    bool
@@ -118,7 +118,7 @@ func sorted(states []contract.StateMessage) []contract.StateMessage {
 	return states
 }
 
-// clean turns the states into ones mitstack takes, keyed by resource, and says what it changed or left out.
+// clean turns the states into ones mitstack takes, keyed by resource, and returns the log lines that asks for.
 func (l *ledger) clean(states []contract.StateMessage) (map[resourceKey]contract.StateMessage, []string) {
 	kept := map[resourceKey]contract.StateMessage{}
 	var lines []string
@@ -210,7 +210,7 @@ func (l *logLines) all() []string {
 	return append(l.lines, fmt.Sprintf("more lines like these follow later: %d", l.more))
 }
 
-// untaken returns the line a sender ends with while mitstack lacks states it was handed.
+// untaken returns the line a sender ends with while it still has states to send.
 func (l *ledger) untaken() []string {
 	if !l.known || !l.needList && len(l.pending) == 0 {
 		return nil
@@ -241,7 +241,7 @@ func latest(a, b time.Time) time.Time {
 type request struct {
 	body   []byte
 	sentAt time.Time
-	// countedBefore counts again once mitstack turns out to have stored nothing of this request.
+	// countedBefore counts again once mitstack stored nothing of this request, unless it refused it as sent ahead.
 	countedBefore time.Time
 	messages      []contract.StateMessage
 	// left are the messages a later request carries.
@@ -259,7 +259,7 @@ type envelope struct {
 
 const envelopeEnd = "]}"
 
-// request makes the next request, a complete list when one is due and it fits.
+// request makes the next request, marked complete when a list is due, it fits and no entry was left out.
 func (l *ledger) request(wall, now time.Time) (request, error) {
 	sentAt := l.times.next(wall)
 	req := request{sentAt: sentAt, countedBefore: l.times.Counts}
@@ -405,7 +405,7 @@ func (l *ledger) refusals(messages []contract.StateMessage, refused []refusal) [
 	return lines.all()
 }
 
-// retryWait doubles with each failed send in a row, is never shorter than mitstack asked, and is moved by random so that many senders do not return at once.
+// retryWait doubles with each failed send in a row up to the longest retry, is never shorter than the Retry-After honoured, and is moved by random so that many senders do not return at once.
 func (l *ledger) retryWait(asked time.Duration, random float64) time.Duration {
 	wait := callhold.Grow(seconds(l.limits.FirstRetrySeconds), seconds(l.limits.LongestRetrySeconds), l.failures-1)
 	return max(wait-part(wait, random), asked+part(asked, random))

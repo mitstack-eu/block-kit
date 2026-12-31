@@ -16,11 +16,10 @@ type times struct {
 	Accepted time.Time `json:"accepted,omitzero"`
 	// Counts is the newest time mitstack may have stored, so also one it answered with a 5xx or not at all.
 	Counts time.Time `json:"counts,omitzero"`
-	// issued is the newest time given out, sent or not.
+	// issued is the time the next one must lie past, which falls back to Counts once mitstack stored nothing of a request.
 	issued time.Time
 }
 
-// next is the wall clock's time, or the first one after the newest issued when the clock is not past that.
 func (t *times) next(wall time.Time) time.Time {
 	wall = wall.UTC().Truncate(precision)
 	if !wall.After(t.issued) {

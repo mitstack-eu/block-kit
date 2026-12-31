@@ -61,7 +61,7 @@ type Config struct {
 	Token func() (string, error)
 	// Prove signs a request's exact body, as reportproof.Sign does.
 	Prove func(ctx context.Context, body []byte) (string, error)
-	// TimeFile keeps the newest time sent, so a restart on a clock that was set back does not go behind it; empty keeps none.
+	// TimeFile keeps the newest time mitstack may have stored, so a restart on a clock that was set back does not go behind it; empty keeps none.
 	TimeFile string
 	// Client makes the calls, and nil takes one of the sender's own; no redirect is followed.
 	Client *http.Client
@@ -82,7 +82,7 @@ type Sender struct {
 	saidOfTimeFile string
 }
 
-// New returns a sender that goes on from the times in cfg.TimeFile, and fails on a file that holds none.
+// New returns a sender that goes on from the times in cfg.TimeFile, and fails on a file it cannot read as times.
 func New(cfg Config) (*Sender, error) {
 	at, err := url.Parse(cfg.Origin)
 	if err != nil || at.Host == "" || cfg.Origin != "https://"+at.Host {

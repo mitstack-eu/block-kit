@@ -140,7 +140,7 @@ def retry_after_seconds(value, now):
 
 class Times:
     """The times a sender does not go back behind, in microseconds: accepted is the newest of a request mitstack took, counts the
-    newest mitstack may have stored, so also one it answered with a 5xx or not at all, and issued the newest given out."""
+    newest mitstack may have stored, so also one it answered with a 5xx or not at all, and issued the one the next must lie past."""
 
     def __init__(self, path):
         self.path = path
@@ -206,7 +206,7 @@ class Sender:
         self.said_no_fit = False
 
     def run(self, inbox):
-        """Sends until inbox raises EOFError, and returns whether mitstack took every state it was handed."""
+        """Sends until inbox raises EOFError, and returns whether no state was left to send."""
         while True:
             wait = self.wait()
             if wait is not None and wait <= 0:
@@ -253,7 +253,7 @@ class Sender:
         fresh.end()
 
     def request(self):
-        """Makes the next request, a complete list when one is due and it fits."""
+        """Makes the next request, marked complete when a list is due, it fits and no entry was left out."""
         req = Request(self.times.next(self.wall()), self.times.counts)
         self.times.counts = req.sent_at
         now = self.mono()
@@ -343,7 +343,7 @@ class Sender:
             self.times.issued = self.times.counts
         self.times.keep()
         self.pending, self.need_list = [], True
-        # The exponent is bounded, since a wait of a sender that fails for months would overflow.
+        # The exponent is bounded, or a sender that fails for months would compute a number of thousands of digits.
         wait = min(LIMITS["firstRetrySeconds"] * 2 ** min(self.failures - 1, 16), LIMITS["longestRetrySeconds"])
         part = self.random() / RETRY_SPREAD
         wait = max(wait - part * wait, asked + part * asked)
@@ -372,7 +372,7 @@ def envelope(sent_at, complete):
 
 
 def clean(states):
-    """Returns the states as mitstack takes them, keyed by resource, lines that say what was changed or left out, and whether any was left out."""
+    """Returns the states as mitstack takes them, keyed by resource, the log lines that asks for, and whether any was left out."""
     kept, lines, left_out = {}, [], False
     for given in states:
         state = {name: given.get(name) or "" for name in FIELDS}
@@ -488,7 +488,7 @@ class Caller:
 
 
 def read_answer(resp, deadline):
-    """Returns up to one byte past the longest answer, and gives up at the deadline however slowly the rest comes."""
+    """Reads until the answer ends or passes the longest one, and gives up at the deadline however slowly the rest comes."""
     raw = b""
     while len(raw) <= LIMITS["maxAnswerBytes"]:
         chunk = resp.read1(READ_CHUNK)
