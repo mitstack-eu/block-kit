@@ -31,11 +31,15 @@ const (
 	logPrefix = "state-sender: "
 	// sentAtAhead is the code of the one refusal that says the sender's clock ran ahead of mitstack's.
 	sentAtAhead = "sent_at_ahead"
+
+	nextBySeconds = 12 * 60
+	listSeconds   = 60 * 60
 )
 
 var defaultLimits = limits{
 	MaxMessages: 10_000, MaxBodyBytes: 1 << 20, MaxNameChars: 200, MaxTextChars: 256,
-	SignOfLifeSeconds: 5 * 60, NextBySeconds: 12 * 60, ListSeconds: 60 * 60, SendGapSeconds: 2,
+	MaxFacts: 1000, MaxFactBytes: 64 << 10, MaxKeySetBytes: 16 << 10,
+	SignOfLifeSeconds: 5 * 60, NextBySeconds: nextBySeconds, ListSeconds: listSeconds, SendGapSeconds: 2,
 	FirstRetrySeconds: 30, LongestRetrySeconds: 5 * 60, LongestRetryAfterSeconds: 60 * 60,
 	CallTimeoutSeconds: int(CallTimeout / time.Second),
 	MaxAnswerBytes:     8 << 20, MaxLogLines: 20, MaxLogChars: 200,
@@ -61,6 +65,8 @@ type Config struct {
 	Token func() (string, error)
 	// Prove signs a request's exact body, as reportproof.Sign does.
 	Prove func(ctx context.Context, body []byte) (string, error)
+	// ProveKeySet signs a key set ReportKeySet took with the key mitstack holds for this sender until now, as reportproof.SignKeySet does, and is asked until mitstack takes the set; nil or an empty proof states the set without one, which mitstack takes only as the sender's first.
+	ProveKeySet func(ctx context.Context, keySet []byte) (string, error)
 	// TimeFile keeps the newest time mitstack may have stored, so a restart on a clock that was set back does not go behind it; empty keeps none.
 	TimeFile string
 	// Client makes the calls, and nil takes one of the sender's own; no redirect is followed.
@@ -79,7 +85,7 @@ type Sender struct {
 	mu     sync.Mutex
 	ledger ledger
 
-	saidOfTimeFile string
+	saidOfTimeFile, saidOfKeySetProof string
 }
 
 // New returns a sender that goes on from the times in cfg.TimeFile, and fails on a file it cannot read as times.
@@ -108,8 +114,22 @@ func New(cfg Config) (*Sender, error) {
 
 // Report hands over the state of every resource the consumer judges, each time in full; At is the sender's to set, and a resource no longer listed is missing from the next complete list.
 func (s *Sender) Report(states []contract.StateMessage) {
+	s.handOver(func(l *ledger) []string { return l.take(states, s.wall()) })
+}
+
+// ReportFacts hands over every fact the consumer read, each time in full, with At as the time its reading began or zero for now; a fact no longer listed keeps its last value at mitstack until a reader finds it too old, so state a thing that is gone with an empty value.
+func (s *Sender) ReportFacts(facts []contract.Fact) {
+	s.handOver(func(l *ledger) []string { return l.takeFacts(facts, s.wall(), time.Now()) })
+}
+
+// ReportKeySet hands over the public key set mitstack checks this sender's proofs against, which goes out when it changes and with every complete list; one that is no JSON object of at most 16 KiB is logged and left out.
+func (s *Sender) ReportKeySet(keySet json.RawMessage) {
+	s.handOver(func(l *ledger) []string { return l.takeKeySet(keySet) })
+}
+
+func (s *Sender) handOver(take func(*ledger) []string) {
 	s.mu.Lock()
-	lines := s.ledger.take(states, s.wall())
+	lines := take(&s.ledger)
 	s.mu.Unlock()
 	s.log(lines)
 	select {
@@ -118,7 +138,7 @@ func (s *Sender) Report(states []contract.StateMessage) {
 	}
 }
 
-// Run sends until ctx ends, and sends nothing before the first Report; end it when the states can no longer be read, since its signs of life say they still hold.
+// Run sends until ctx ends, and sends nothing before the first Report, not even facts or a key set; end it when the states can no longer be read, since its signs of life say they still hold.
 func (s *Sender) Run(ctx context.Context) {
 	for s.waitUntilDue(ctx) {
 		s.send(ctx)
@@ -153,7 +173,11 @@ func (s *Sender) waitUntilDue(ctx context.Context) bool {
 
 func (s *Sender) send(ctx context.Context) {
 	s.mu.Lock()
-	req, err := s.ledger.request(s.wall(), time.Now())
+	unproven := s.ledger.unprovenKeySet(time.Now())
+	s.mu.Unlock()
+	proven := s.proveKeySet(ctx, unproven)
+	s.mu.Lock()
+	req, err := s.ledger.request(s.wall(), time.Now(), proven)
 	kept := s.ledger.times
 	s.mu.Unlock()
 	s.log(req.lines)
@@ -162,7 +186,7 @@ func (s *Sender) send(ctx context.Context) {
 		got = answer{unsent: true, problem: "the request could not be made (" + s.clean(err) + ")"}
 	} else {
 		s.keepTimes(kept)
-		got = s.post(ctx, req.body)
+		got = s.post(ctx, req)
 	}
 	s.mu.Lock()
 	if ctx.Err() != nil && !got.taken {
@@ -177,6 +201,28 @@ func (s *Sender) send(ctx context.Context) {
 	s.log(lines)
 }
 
+// proveKeySet returns keySet with its proof, and without one when the prover fails, since the states and facts still go out.
+func (s *Sender) proveKeySet(ctx context.Context, keySet json.RawMessage) provenKeySet {
+	if keySet == nil || s.cfg.ProveKeySet == nil {
+		return provenKeySet{keySet: keySet}
+	}
+	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	proof, err := s.cfg.ProveKeySet(ctx, keySet)
+	if err == nil && proof != "" && !fitsHeader(proof) {
+		err = errors.New("the signer gave no proof")
+	}
+	said := ""
+	if err != nil {
+		said, proof = "the key set goes without a proof of its change ("+s.clean(err, proof)+")", ""
+	}
+	if said != "" && said != s.saidOfKeySetProof {
+		s.log([]string{said})
+	}
+	s.saidOfKeySetProof = said
+	return provenKeySet{keySet: keySet, proof: proof}
+}
+
 func (s *Sender) log(lines []string) {
 	for _, line := range lines {
 		s.cfg.Logf("%s", logPrefix+line)
@@ -184,14 +230,20 @@ func (s *Sender) log(lines []string) {
 }
 
 type answer struct {
-	taken   bool
-	refused []refusal
+	taken bool
+	taking
 	// unsent is whether the request never left the sender.
 	unsent     bool
 	status     int
 	ahead      bool
 	retryAfter time.Duration
 	problem    string
+}
+
+// taking is what mitstack did not take of a request it took.
+type taking struct {
+	refused, refusedFacts []refusal
+	keySetRefused         string
 }
 
 type refusal struct {
@@ -204,8 +256,9 @@ func (a answer) storedNothing() bool {
 	return a.unsent || a.status >= http.StatusBadRequest && a.status < http.StatusInternalServerError
 }
 
-// post signs and sends one body, and keeps the token, the proof and the body out of what it returns.
-func (s *Sender) post(ctx context.Context, body []byte) answer {
+// post signs and sends one request, and keeps the token, the proofs and the body out of what it returns.
+func (s *Sender) post(ctx context.Context, sent request) answer {
+	body := sent.body
 	token, err := s.token()
 	if err != nil {
 		return answer{unsent: true, problem: "the report token could not be read (" + s.clean(err, token) + ")"}
@@ -214,7 +267,7 @@ func (s *Sender) post(ctx context.Context, body []byte) answer {
 	if err != nil {
 		return answer{unsent: true, problem: "the request could not be signed (" + s.clean(err, token, proof, string(body)) + ")"}
 	}
-	secrets := []string{token, proof, string(body)}
+	secrets := []string{token, proof, sent.keySet.proof, string(body)}
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Origin+Route, bytes.NewReader(body))
@@ -281,15 +334,20 @@ func (s *Sender) readTaken(raw []byte, err error, secrets []string) answer {
 		return answer{problem: "mitstack answered 200 but its answer could not be read (" + s.clean(err, secrets...) + ")"}
 	}
 	var said struct {
-		Refused *[]refusal `json:"refused"`
+		Refused       *[]refusal `json:"refused"`
+		RefusedFacts  []refusal  `json:"refusedFacts"`
+		KeySetRefused string     `json:"keySetRefused"`
 	}
 	if json.Unmarshal(raw, &said) != nil || said.Refused == nil {
 		return answer{problem: "mitstack answered 200 with a body that is not its own"}
 	}
-	for i, r := range *said.Refused {
-		(*said.Refused)[i].Reason = s.clean(errors.New(r.Reason), secrets...)
+	for _, refused := range [][]refusal{*said.Refused, said.RefusedFacts} {
+		for i := range refused {
+			refused[i].Reason = s.clean(errors.New(refused[i].Reason), secrets...)
+		}
 	}
-	return answer{taken: true, refused: *said.Refused}
+	return answer{taken: true, taking: taking{refused: *said.Refused, refusedFacts: said.RefusedFacts,
+		keySetRefused: s.clean(errors.New(said.KeySetRefused), secrets...)}}
 }
 
 // clean is err as text for a log line, without secrets and without the method and address an HTTP client puts before its error.

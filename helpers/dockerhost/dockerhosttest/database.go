@@ -36,7 +36,7 @@ type Database struct {
 	DB dockerhost.Database
 }
 
-// NewDatabase serves db from a fresh host at a fixed clock, and fails t on a request to the host carrying another token than Token.
+// NewDatabase serves db from a fresh host at a fixed clock, by the host's facts when db names any Facts, and fails t on a request to the host carrying another token than Token.
 func NewDatabase(t testing.TB, db dockerhost.Database) *Database {
 	t.Helper()
 	host := New(t, Repo, Sub, db.Block, db.Engine.Service)
@@ -48,6 +48,9 @@ func NewDatabase(t testing.TB, db dockerhost.Database) *Database {
 		}
 	})
 	db.Reports, db.GitHub, db.Now = host, host.GitHub, func() time.Time { return time.Unix(1793620800, 0) }
+	if db.Facts != nil {
+		db.Facts = host
+	}
 	return &Database{Host: host, DB: db}
 }
 

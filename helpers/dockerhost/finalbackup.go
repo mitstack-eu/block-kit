@@ -68,6 +68,37 @@ func (f FinalBackup) Done(ctx context.Context, api observe.NodeReportsAPI, d con
 	if !f.holdsData(parts) {
 		return true, nil
 	}
+	return f.uploaded(ctx, parts)
+}
+
+// DoneByFacts answers what Done does from the host's fact of its volumes and, when it holds one of this block, the fact of the app's backups; a fact it cannot read is a wait that asks for no backup.
+func (f FinalBackup) DoneByFacts(ctx context.Context, host HostFacts) (bool, error) {
+	var parts finalBackupParts
+	if err := f.readInto(ctx, host, volumesMember, &parts); err != nil {
+		return false, err
+	}
+	if !f.holdsData(parts) {
+		return true, nil
+	}
+	if err := f.readInto(ctx, host, backupsMember(f.App), &parts); err != nil {
+		return false, err
+	}
+	return f.uploaded(ctx, parts)
+}
+
+func (f FinalBackup) readInto(ctx context.Context, host HostFacts, m hostMember, parts *finalBackupParts) error {
+	report, err := host.read(ctx, m)
+	if err == nil {
+		err = report.Decode(parts)
+	}
+	if err != nil {
+		return fmt.Errorf("%s is kept until the host shows its final backup: %w", f.Kept, err)
+	}
+	return nil
+}
+
+// uploaded judges the final backup of a volume the host holds, and asks for one first.
+func (f FinalBackup) uploaded(ctx context.Context, parts finalBackupParts) (bool, error) {
 	if reason := parts.Host.Backups.Error; reason != nil {
 		return false, fmt.Errorf("the host reports %q, so %s cannot be backed up before its removal, and nothing was removed", *reason, f.Kept)
 	}

@@ -23,6 +23,10 @@ type limits struct {
 	MaxNameChars int `json:"maxNameChars"`
 	MaxTextChars int `json:"maxTextChars"`
 
+	MaxFacts       int `json:"maxFacts"`
+	MaxFactBytes   int `json:"maxFactBytes"`
+	MaxKeySetBytes int `json:"maxKeySetBytes"`
+
 	SignOfLifeSeconds        int `json:"signOfLifeSeconds"`
 	NextBySeconds            int `json:"nextBySeconds"`
 	ListSeconds              int `json:"listSeconds"`
@@ -68,16 +72,18 @@ type ledger struct {
 	notBefore, quietUntil, listAt time.Time
 	failures                      int
 
-	// refused holds the resources whose newest message mitstack refused, with the reason that was logged, or notLogged.
-	refused      map[resourceKey]string
-	saidOfStates map[string]bool
+	refused      refusalLog[resourceKey]
+	saidOfStates saidLines
 	saidNoFit    bool
+
+	facts  factLedger
+	keySet keySetLedger
 }
 
 func newLedger(kept times) ledger {
 	kept.issued = kept.Counts
 	return ledger{limits: defaultLimits, times: kept, needList: true, current: map[resourceKey]contract.StateMessage{},
-		saidOfStates: map[string]bool{}, refused: map[resourceKey]string{}}
+		saidOfStates: saidLines{}, refused: newRefusalLog[resourceKey]("message"), facts: newFactLedger(), keySet: keySetLedger{said: saidLines{}}}
 }
 
 // take records the states of now and returns the log lines they ask for.
@@ -101,14 +107,14 @@ func (l *ledger) take(states []contract.StateMessage, wall time.Time) []string {
 		}
 	}
 	l.current, l.known = next, true
-	maps.DeleteFunc(l.refused, func(key resourceKey, _ string) bool {
+	maps.DeleteFunc(l.refused.logged, func(key resourceKey, _ string) bool {
 		_, listed := next[key]
 		return !listed
 	})
 	if !l.needList {
 		l.pending = append(l.pending, sorted(changed)...)
 	}
-	return l.newLines(lines)
+	return l.saidOfStates.fresh(lines, l.limits.MaxLogLines)
 }
 
 func sorted(states []contract.StateMessage) []contract.StateMessage {
@@ -175,16 +181,20 @@ func oneLine(s string, longest int) string {
 	return s
 }
 
-// newLines returns the lines the states before did not give already, so a fault that stays is logged once.
-func (l *ledger) newLines(lines []string) []string {
-	said := map[string]bool{}
-	fresh := logLines{most: l.limits.MaxLogLines}
+// saidLines are the lines the newest list of its kind gave.
+type saidLines map[string]bool
+
+// fresh returns the lines the list before did not give already, so a fault that stays is logged once.
+func (s saidLines) fresh(lines []string, most int) []string {
+	said := saidLines{}
+	fresh := logLines{most: most}
 	for _, line := range lines {
-		if !said[line] && (l.saidOfStates[line] || fresh.add(line)) {
+		if !said[line] && (s[line] || fresh.add(line)) {
 			said[line] = true
 		}
 	}
-	l.saidOfStates = said
+	clear(s)
+	maps.Copy(s, said)
 	return fresh.all()
 }
 
@@ -210,20 +220,27 @@ func (l *logLines) all() []string {
 	return append(l.lines, fmt.Sprintf("more lines like these follow later: %d", l.more))
 }
 
-// untaken returns the line a sender ends with while it still has states to send.
+// untaken returns the line a sender ends with while it still has something to send.
 func (l *ledger) untaken() []string {
-	if !l.known || !l.needList && len(l.pending) == 0 {
-		return nil
+	switch {
+	case l.known && (l.needList || len(l.pending) > 0):
+		return []string{"the sender ends with states mitstack did not take"}
+	case l.pendingBesideStates():
+		return []string{"the sender ends with facts or a key set mitstack did not take"}
 	}
-	return []string{"the sender ends with states mitstack did not take"}
+	return nil
 }
+
+func (l *ledger) pendingBesideStates() bool { return len(l.facts.pending) > 0 || l.keySet.pending }
+
+func (l *ledger) listDue(now time.Time) bool { return l.needList || !now.Before(l.listAt) }
 
 // due is when the next request goes out, and false while no states are known.
 func (l *ledger) due() (time.Time, bool) {
 	switch {
 	case !l.known:
 		return time.Time{}, false
-	case l.needList || len(l.pending) > 0:
+	case l.needList || len(l.pending) > 0 || l.pendingBesideStates():
 		return l.notBefore, true
 	case l.listAt.Before(l.quietUntil):
 		return latest(l.notBefore, l.listAt), true
@@ -247,6 +264,9 @@ type request struct {
 	// left are the messages a later request carries.
 	left  []contract.StateMessage
 	lines []string
+
+	facts  []contract.Fact
+	keySet provenKeySet
 }
 
 // envelope is a request without its messages, which are put between the brackets that end it.
@@ -259,20 +279,25 @@ type envelope struct {
 
 const envelopeEnd = "]}"
 
-// request makes the next request, marked complete when a list is due, it fits and no entry was left out.
-func (l *ledger) request(wall, now time.Time) (request, error) {
+// request makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no state is left over.
+func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, error) {
 	sentAt := l.times.next(wall)
 	req := request{sentAt: sentAt, countedBefore: l.times.Counts}
 	l.times.Counts = sentAt
-	list := l.needList || !now.Before(l.listAt)
+	list := l.listDue(now)
 	switch {
 	case list:
 		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.current)))
-	case len(l.pending) == 0:
-		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.refused)))
+		l.facts.listAll()
+	case len(l.pending) == 0 && !l.pendingBesideStates():
+		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.refused.logged)))
 	}
 	head := envelope{SentAt: sentAt, NextBy: sentAt.Add(seconds(l.limits.NextBySeconds)), Messages: []struct{}{}}
-	texts, size, err := l.fitting(head)
+	keySet, stated, err := l.keySet.state(list, proven)
+	if err != nil {
+		return req, err
+	}
+	texts, size, err := l.fitting(head, len(keySet))
 	if err != nil {
 		return req, err
 	}
@@ -289,12 +314,18 @@ func (l *ledger) request(wall, now time.Time) (request, error) {
 	if err != nil {
 		return req, err
 	}
-	req.messages, req.left = l.pending[:len(texts)], l.pending[len(texts):]
-	req.body = make([]byte, 0, size)
-	req.body = append(req.body, bytes.TrimSuffix(envelopeText, []byte(envelopeEnd))...)
-	req.body = append(req.body, bytes.Join(texts, []byte(","))...)
-	req.body = append(req.body, envelopeEnd...)
+	req.messages, req.left, req.keySet = l.pending[:len(texts)], l.pending[len(texts):], stated
+	var facts []byte
+	if len(req.left) == 0 {
+		if req.facts, facts, err = l.fittingFacts(moment{sentAt: sentAt, now: now}, l.limits.MaxBodyBytes-size); err != nil {
+			return req, err
+		}
+	}
+	req.body = slices.Concat(bytes.TrimSuffix(envelopeText, []byte(envelopeEnd)), bytes.Join(texts, []byte(",")), []byte("]"), facts, keySet, []byte("}"))
 	l.pending = nil
+	for _, name := range factNames(req.facts) {
+		delete(l.facts.pending, name)
+	}
 	return req, nil
 }
 
@@ -315,23 +346,24 @@ func (l *ledger) statesAt(sentAt time.Time, keys []resourceKey) []contract.State
 	return sorted(states)
 }
 
-// fitting returns the pending messages one request holds, as JSON, and that request's size at most.
-func (l *ledger) fitting(head envelope) ([][]byte, int, error) {
+// fitting returns the pending messages one request holds beside taken bytes, as JSON, and that request's size at most.
+func (l *ledger) fitting(head envelope, taken int) ([][]byte, int, error) {
 	text, err := encoded(head)
 	if err != nil {
 		return nil, 0, err
 	}
-	size := len(text)
+	size := len(text) + taken
 	var texts [][]byte
 	for _, message := range l.pending {
 		text, err := encoded(message)
 		if err != nil {
 			return nil, 0, fmt.Errorf("the state of %s: %w", keyOf(message), err)
 		}
-		size += len(text) + len(",")
-		if len(texts) > 0 && (len(texts) == l.limits.MaxMessages || size > l.limits.MaxBodyBytes) {
+		added := len(text) + len(",")
+		if len(texts) > 0 && (len(texts) == l.limits.MaxMessages || size+added > l.limits.MaxBodyBytes) {
 			break
 		}
+		size += added
 		texts = append(texts, text)
 	}
 	return texts, size, nil
@@ -350,6 +382,9 @@ func encoded(v any) ([]byte, error) {
 
 // settle records what became of req and returns the log lines that asks for.
 func (l *ledger) settle(req request, got answer, now time.Time, random float64) []string {
+	if !got.storedNothing() {
+		l.facts.went(req.facts)
+	}
 	if got.taken {
 		return l.accepted(req, got, now)
 	}
@@ -379,29 +414,51 @@ func (l *ledger) accepted(req request, got answer, now time.Time) []string {
 	l.pending = append(req.left, l.pending...)
 	l.notBefore = now.Add(seconds(l.limits.SendGapSeconds))
 	l.quietUntil = now.Add(seconds(l.limits.SignOfLifeSeconds))
-	return append(lines, l.refusals(req.messages, got.refused)...)
+	resources := make([]resourceKey, len(req.messages))
+	for i, message := range req.messages {
+		resources[i] = keyOf(message)
+	}
+	return slices.Concat(lines, l.refused.lines(resources, got.refused, l.limits.MaxLogLines),
+		l.facts.refused.lines(factNames(req.facts), got.refusedFacts, l.limits.MaxLogLines),
+		l.keySet.settle(req.keySet.keySet, got.keySetRefused))
 }
 
-// refusals returns a line for each refused message whose resource was not logged with that reason already.
-func (l *ledger) refusals(messages []contract.StateMessage, refused []refusal) []string {
-	said := map[resourceKey]string{}
-	lines := logLines{most: l.limits.MaxLogLines}
+// refusalLog holds what mitstack refused in its newest form, with the reason that was logged, or notLogged.
+type refusalLog[K interface {
+	comparable
+	fmt.Stringer
+}] struct {
+	what   string
+	logged map[K]string
+}
+
+func newRefusalLog[K interface {
+	comparable
+	fmt.Stringer
+}](what string) refusalLog[K] {
+	return refusalLog[K]{what: what, logged: map[K]string{}}
+}
+
+// lines returns a line for each refused one of sent, a request's in order, that was not logged with that reason already.
+func (l refusalLog[K]) lines(sent []K, refused []refusal, most int) []string {
+	said := map[K]string{}
+	lines := logLines{most: most}
 	for _, r := range refused {
-		if r.Index < 0 || r.Index >= len(messages) {
-			lines.add(fmt.Sprintf("mitstack refused a message %d, which this request does not hold", r.Index))
+		if r.Index < 0 || r.Index >= len(sent) {
+			lines.add(fmt.Sprintf("mitstack refused a %s %d, which this request does not hold", l.what, r.Index))
 			continue
 		}
-		key := keyOf(messages[r.Index])
-		if l.refused[key] == r.Reason || said[key] == r.Reason || lines.add(fmt.Sprintf("mitstack refused %s (%s)", key, r.Reason)) {
+		key := sent[r.Index]
+		if l.logged[key] == r.Reason || said[key] == r.Reason || lines.add(fmt.Sprintf("mitstack refused %s (%s)", key, r.Reason)) {
 			said[key] = r.Reason
 		} else {
 			said[key] = notLogged
 		}
 	}
-	for _, message := range messages {
-		delete(l.refused, keyOf(message))
+	for _, key := range sent {
+		delete(l.logged, key)
 	}
-	maps.Copy(l.refused, said)
+	maps.Copy(l.logged, said)
 	return lines.all()
 }
 

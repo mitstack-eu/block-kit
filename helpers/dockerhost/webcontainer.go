@@ -41,6 +41,8 @@ type WebContainer struct {
 	DataDir   string
 	DiskBytes int64
 	Reports   observe.NodeReportsAPI
+	// Facts, when set, is read in place of Reports, which may then be nil and is asked only about a host that states no facts yet.
+	Facts observe.FactsAPI
 	// GitHub makes the client of the host's repository, nil for one that waits 30 seconds at most.
 	GitHub func(base, token string) *ghapi.Client
 	Now    func() time.Time
@@ -99,7 +101,7 @@ func (w WebContainer) hosted(t target) hosted {
 		now = w.Now()
 	}
 	return hosted{
-		target: t, block: w.Block, container: t.app + "-" + w.Block, what: t.app, kind: w.Kind, reports: w.Reports, now: now,
+		target: t, block: w.Block, container: t.app + "-" + w.Block, what: t.app, kind: w.Kind, reports: w.Reports, facts: w.Facts, now: now,
 		landed:       []string{w.fileCompose(), routeFile, w.Block + backupSuffix, reservationFile(w.Block)},
 		maxBackupAge: webBackupMaxAge,
 	}
@@ -211,7 +213,7 @@ func (w WebContainer) plan(ctx context.Context, d contract.Desired, repo *hostRe
 		return snapshot{}, nil, handler.Refuse("disk-fixed", "the kept folder of %s was made at %s, and the host cannot resize it to %s", h.app, sizeText(disk), sizeText(w.DiskBytes))
 	}
 	size := Reservation{CPUMillis: ask.CPUMillis, MemoryBytes: ask.MemoryBytes, DiskBytes: w.DiskBytes}
-	report, err := h.checkFits(ctx, d, repo, snap, size)
+	report, err := h.checkFits(ctx, d, repo, snap, size, probeMember)
 	if err != nil {
 		return snapshot{}, nil, err
 	}
@@ -440,7 +442,7 @@ func (w WebContainer) Remove(ctx context.Context, d contract.Desired) error {
 // awaitVolume waits while the newest report lists no volume and predates the landed files, since the host may have made
 // the volume after it, and a removal would then drop its data with no backup.
 func (h hosted) awaitVolume(ctx context.Context, d contract.Desired, repo *hostRepo, snap snapshot) error {
-	report, found, err := NewestReport(ctx, h.reports, d, h.hostSub)
+	report, found, err := h.newestReport(ctx, d, agentMember, volumesMember)
 	if err != nil {
 		return err
 	}
@@ -459,6 +461,10 @@ func (h hosted) awaitVolume(ctx context.Context, d contract.Desired, repo *hostR
 	}
 	if waits := h.behind(ctx, repo, report, snap.head); waits != "" {
 		return handler.Wait("%s, so %s is kept until a report shows whether it holds data", waits, h.what)
+	}
+	// The two facts may arrive in two requests, and the host may have made the volume between their readings.
+	if report.readAt[contract.FactVolumes].Before(report.readAt[contract.FactAgent]) {
+		return handler.WaitForSignal("the host last stated its volumes before its agent's newest sync, so %s is kept until it states them again", h.what)
 	}
 	return nil
 }

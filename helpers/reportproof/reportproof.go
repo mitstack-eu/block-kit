@@ -2,6 +2,7 @@
 package reportproof
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -11,10 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const Header = "Mitstack-Report-Proof"
@@ -29,7 +33,7 @@ const lifetime = 10 * time.Minute
 //go:embed scripts/token-request.sh
 var TokenRequestScript string
 
-// SignScript prints, with no Go on the host, what KeySet, Sign and SignStream make for a host's own Ed25519 key.
+// SignScript prints, with no Go on the host, what KeySet, Sign, SignKeySet and SignStream make for a host's own Ed25519 key.
 //
 //go:embed scripts/sign.sh
 var SignScript string
@@ -48,6 +52,108 @@ const StreamAudience = "cluster-signals"
 // SignStream returns the ten-minute token that opens subject's commit stream on platformOrigin, naming StreamAudience.
 func SignStream(key ed25519.PrivateKey, kid, platformOrigin, subject string, now time.Time) string {
 	return signClaims(key, kid, map[string]any{"aud": []string{platformOrigin, StreamAudience}, "sub": subject, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(lifetime).Unix()})
+}
+
+const keySetAudiencePrefix = "jwks-sha256:"
+
+// KeySetAudience is the audience that binds a proof to keySet: the digest of its RFC 8785 form, which the kit writes of ASCII texts and whole numbers of up to 15 digits alone.
+func KeySetAudience(keySet []byte) (string, error) {
+	form, err := keySetForm(keySet)
+	if err != nil {
+		return "", fmt.Errorf("reportproof: %w", err)
+	}
+	return fmt.Sprintf("%s%x", keySetAudiencePrefix, sha256.Sum256(form)), nil
+}
+
+// SignKeySet returns the proof that the holder of key, which the platform already knows under kid, moves to keySet, valid for ten minutes from now.
+func SignKeySet(key ed25519.PrivateKey, kid string, keySet []byte, platformOrigin string, now time.Time) (string, error) {
+	bound, err := KeySetAudience(keySet)
+	if err != nil {
+		return "", err
+	}
+	return signClaims(key, kid, map[string]any{"aud": []string{platformOrigin, bound}, "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(lifetime).Unix()}), nil
+}
+
+func keySetForm(keySet []byte) ([]byte, error) {
+	reader := json.NewDecoder(bytes.NewReader(keySet))
+	reader.UseNumber()
+	var set any
+	if err := reader.Decode(&set); err != nil {
+		return nil, errors.New("the key set is not JSON")
+	}
+	if _, err := reader.Token(); err != io.EOF {
+		return nil, errors.New("the key set is followed by more")
+	}
+	if !hasKnownForm(set) {
+		return nil, errors.New("the key set holds a text beyond ASCII or a number that is not whole and of up to 15 digits")
+	}
+	var form bytes.Buffer
+	writer := json.NewEncoder(&form)
+	writer.SetEscapeHTML(false)
+	if err := writer.Encode(set); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(form.Bytes(), []byte("\n")), nil
+}
+
+var wholeNumber = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,14})$`)
+
+// hasKnownForm is whether Go writes value as RFC 8785 does.
+func hasKnownForm(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return isASCII(value)
+	case json.Number:
+		return wholeNumber.MatchString(value.String())
+	case []any:
+		return !slices.ContainsFunc(value, func(v any) bool { return !hasKnownForm(v) })
+	case map[string]any:
+		for name, member := range value {
+			if !isASCII(name) || !hasKnownForm(member) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
+// VerifyKeySet returns nil when a key of the pinned set signs proof for platformOrigin and the changed keySet at now, or an error with the platform's own text for why not.
+func VerifyKeySet(proof string, keySet, pinned []byte, platformOrigin string, now time.Time) error {
+	if proof == "" {
+		return errors.New("it carries no jwksProof")
+	}
+	bound, err := KeySetAudience(keySet)
+	if err != nil {
+		return errors.New("the reported key set has no RFC 8785 form to bind a jwksProof to")
+	}
+	if _, _, err := publicKeys(pinned); err != nil {
+		return errors.New("the published key set could not be read")
+	}
+	payload, err := verifiedPayload("jwksProof", proof, pinned)
+	if err != nil {
+		return errors.New("its jwksProof is not a token signed by a key in the published set")
+	}
+	var claims struct {
+		Audience  audience `json:"aud"`
+		ExpiresAt *int64   `json:"exp"`
+		NotBefore *int64   `json:"nbf"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return errors.New("its jwksProof's claims could not be read")
+	}
+	switch {
+	case !slices.Contains(claims.Audience, platformOrigin):
+		return errors.New("its jwksProof does not name the platform's audience")
+	case !slices.ContainsFunc(claims.Audience, func(a string) bool { return strings.HasPrefix(a, keySetAudiencePrefix) }):
+		return errors.New("its jwksProof names no jwks-sha256: digest of a key set")
+	case !slices.Contains(claims.Audience, bound):
+		return errors.New("its jwksProof was minted for another key set")
+	}
+	return checkWindow("its jwksProof", claims.ExpiresAt, claims.NotBefore, now)
 }
 
 func signClaims(key ed25519.PrivateKey, kid string, claims map[string]any) string {
@@ -114,15 +220,23 @@ func VerifySubject(token string, keySet []byte, audienceName string, now time.Ti
 }
 
 func checkTimes(what string, expiresAt, notBefore *int64, now time.Time) error {
+	if err := checkWindow("the "+what, expiresAt, notBefore, now); err != nil {
+		return err
+	}
+	if time.Unix(*expiresAt, 0).After(now.Add(lifetime + Leeway)) {
+		return fmt.Errorf("the %s expires more than ten minutes from now", what)
+	}
+	return nil
+}
+
+func checkWindow(what string, expiresAt, notBefore *int64, now time.Time) error {
 	switch {
 	case expiresAt == nil:
-		return fmt.Errorf("the %s carries no expiry", what)
+		return fmt.Errorf("%s carries no expiry", what)
 	case now.After(time.Unix(*expiresAt, 0).Add(Leeway)):
-		return fmt.Errorf("the %s has expired", what)
+		return fmt.Errorf("%s has expired", what)
 	case notBefore != nil && now.Before(time.Unix(*notBefore, 0).Add(-Leeway)):
-		return fmt.Errorf("the %s is not valid yet", what)
-	case time.Unix(*expiresAt, 0).After(now.Add(lifetime + Leeway)):
-		return fmt.Errorf("the %s expires more than ten minutes from now", what)
+		return fmt.Errorf("%s is not valid yet", what)
 	}
 	return nil
 }

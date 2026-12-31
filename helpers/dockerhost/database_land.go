@@ -178,7 +178,7 @@ const countFresh = agentReportInterval + time.Minute
 // heldTables reads how many tables the app's database holds from the newest output of its health check, taking it only
 // from a recent report of the head's database running healthy, since an older count may miss what the app wrote since.
 func (db Database) heldTables(ctx context.Context, d contract.Desired, r request, head string) (int, error) {
-	report, found, err := readHostReport(ctx, db.Reports, d, r.hostSub)
+	report, found, err := decodeHostReport(NewestReport(ctx, db.Reports, d, r.hostSub))
 	if err != nil {
 		return 0, err
 	}

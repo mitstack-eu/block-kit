@@ -34,6 +34,18 @@ type Report struct {
 	body, state json.RawMessage
 	absence     *contract.Absence
 	receivedAt  time.Time
+	// readAt is when each fact of a report HostFacts put together was read, and nil for a node report.
+	readAt map[string]time.Time
+}
+
+// absentHost answers a report holding no volume for a host the platform attests absent.
+func absentHost(d contract.Desired, hostSubscription string) (Report, bool) {
+	absence, ok := d.AttestedAbsent(hostSubscription)
+	if !ok {
+		return Report{}, false
+	}
+	none := json.RawMessage(`{"host":{"volumes":[]}}`)
+	return Report{body: none, state: none, absence: &absence}, true
 }
 
 // NewestReport reads the newest of the host subscription's node reports, found false while the host has sent none, except that a host the platform attests absent answers a report holding no volume without reading any.
@@ -41,9 +53,8 @@ func NewestReport(ctx context.Context, api observe.NodeReportsAPI, d contract.De
 	if hostSubscription == "" {
 		return Report{}, false, handler.Refuse("host-binding", "the host binding carries no subscriptionId, so the host's node reports cannot be read")
 	}
-	if absence, ok := d.AttestedAbsent(hostSubscription); ok {
-		none := json.RawMessage(`{"host":{"volumes":[]}}`)
-		return Report{body: none, state: none, absence: &absence}, true, nil
+	if absent, ok := absentHost(d, hostSubscription); ok {
+		return absent, true, nil
 	}
 	reports, err := newestReports(ctx, api, d, hostSubscription)
 	if err != nil {
@@ -193,6 +204,10 @@ func (r Report) withContainerOutput(apps map[string][]Container) error {
 				output = beside[i]
 			}
 			containers[i].Logs, containers[i].HealthCheck = output.Logs, output.HealthCheck
+			if r.readAt != nil {
+				// Facts hold no output by design, and nil would blame the host's release for it.
+				containers[i].Logs = new(string)
+			}
 		}
 	}
 	return nil
