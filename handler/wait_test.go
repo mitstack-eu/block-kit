@@ -376,14 +376,39 @@ func TestServe_AValidateWhoseReadUsesUpTheCallLeavesOutTheRestAndKeepsAnEarlierF
 	}
 }
 
-func TestServe_AValidateWhoseReadPanicsOnceItsTimeRanOutAnswersThePanicAndNotStillWorking(t *testing.T) {
+func TestServe_AValidateWhoseReadPanicsOnceItsTimeRanOutAnswersThePanicOverAnEarlierWait(t *testing.T) {
 	late := cloudBlock(func(ctx context.Context, _ string) error { panic(untilTheCallEnds(ctx)) })
 
 	status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"answerWithin": stillWorkingWithin, "settling": true},
-		obs: map[string]handler.Observer{"deploy-role": late, "ecr-push-role": late, "audit-role": late}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
+		obs: map[string]handler.Observer{"deploy-role": &observer{err: heldRead}, "ecr-push-role": late, "audit-role": late}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
 
 	if status != http.StatusInternalServerError || resp.Error != "handler: the block panicked during validate" {
 		t.Errorf("validate answered %d %+v; want 500 saying the block panicked", status, resp)
+	}
+}
+
+// lateToReport reports no error once its deadline passes, as a context does until its timer has run.
+type lateToReport struct {
+	context.Context
+	deadline *time.Time
+}
+
+func (c lateToReport) Deadline() (time.Time, bool) { return *c.deadline, true }
+
+func TestServe_AValidateWhoseReadTimesOutJustBeforeItsContextEndsCountsThatReadAsCutOff(t *testing.T) {
+	deadline := time.Now().Add(5 * time.Second)
+	ctx := lateToReport{t.Context(), &deadline}
+	timedOut := cloudBlock(func(context.Context, string) error {
+		deadline = time.Now()
+		return errors.New("creating the server: Client.Timeout exceeded while awaiting headers")
+	})
+	last := fixed(contract.Observation{State: contract.Present})
+
+	status, resp := serveBlock(t, blockCall{ctx: ctx, r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"settling": true},
+		obs: map[string]handler.Observer{"deploy-role": &observer{err: heldRead}, "ecr-push-role": timedOut, "audit-role": last}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
+
+	if status != http.StatusOK || !resp.Pending || len(last.calls()) != 0 {
+		t.Errorf("validate answered %d %+v after %d reads past its deadline; want the earlier wait and no further read", status, resp, len(last.calls()))
 	}
 }
 

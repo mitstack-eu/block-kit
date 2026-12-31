@@ -621,7 +621,7 @@ func TestRun_AResultHasTheJobsSecretsCutFromItsTextAndCarriesItsOutputsAsTheHand
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "secretInputs": map[string]any{"dbPassword": secret}})))
 	answer, _ := json.Marshal(contract.Response{Outputs: map[string]string{"host": "db"}, SecretOutputs: map[string]string{"password": secret},
 		Error: "dialled with " + secret, StatusDetail: "at " + secret, LastError: "was " + secret, Resources: map[string]contract.ResourceOutcome{"r": {Ensure: &contract.CallOutcome{
-			Error: "refused " + secret, StatusDetail: "at " + secret, Findings: []contract.Finding{{Kind: contract.FindingBlocker, Text: "uses " + secret, Fix: "rotate " + secret}}}}}})
+			Error: "refused " + secret, StatusDetail: "at " + secret, Degraded: &contract.Degraded{Cause: "lost " + secret, Detail: "since " + secret}, Findings: []contract.Finding{{Kind: contract.FindingBlocker, Text: "uses " + secret, Fix: "rotate " + secret}}}}}})
 
 	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(answer) }), platform.config("code-1", keyFile(t)))
 	_, body := resultOf(t, platform.nextMessage("result"))
