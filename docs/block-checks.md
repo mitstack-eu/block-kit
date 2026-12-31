@@ -323,8 +323,8 @@ variable `MITSTACK_CI_RUNS_ON` to such a list, as `["self-hosted", "linux"]`,
 to move them onto your own runners.
 
 The jobs that hold a credential never run on `runs-on`. Those jobs are
-`base-image`, `delivery`, `platform-verdict`, `attest`, `publish` and the
-template's `source`, `push` and `sign`. Each one reads a secret, such as the
+`delivery`, `platform-verdict`, `attest`, `publish` and the template's
+`source`, `push` and `sign`. Each one reads a secret, such as the
 platform token or the board token, or is granted a write, such as the identity
 token that signs a release. A runner pool shared with other repositories runs
 their jobs beside yours, so these jobs run where the variable
@@ -568,12 +568,7 @@ organisation or user. The first release creates the package. The version, the
 commit tag, the signature and the provenance record, called the build record
 below, all go to that one package, under the same tags as in ECR.
 
-A Go block needs no AWS role for this. An OpenTofu-only block still needs the
-role in `AWS_BLOCK_VERIFY_ROLE_ARN`, since its `base-image` job reads the
-operator image its `Dockerfile` names from ECR.
-[Checks for an OpenTofu-only block](#checks-for-an-opentofu-only-block)
-describes that role. No block that names `ghcr-repository` needs the role in
-`AWS_BLOCK_PUBLISH_ROLE_ARN`.
+No block that names `ghcr-repository` needs an AWS role.
 
 A block that has released to ECR raises `spec.version` in the pull request
 that moves it. The package on GitHub does not hold the old version, and its
@@ -931,26 +926,16 @@ jobs:
       packages: write
     uses: mitstack-eu/block-kit/.github/workflows/publish-block.yml@<tag>
     with:
-      block-id: opentofu-s3-bucket
-      ecr-repository: mitstack-opentofu-s3-bucket
+      block-id: billing-bucket
+      ghcr-repository: shop/billing-bucket
       kit-ref: <tag>
       runs-on: ${{ vars.MITSTACK_CI_RUNS_ON || '["ubuntu-latest"]' }}
       opentofu-only: true
 ```
 
-The workflow assumes two AWS roles, which two variables on your block's GitHub
-repository name by their ARN, Amazon's identifier for a role. A block that
-names `ghcr-repository` in place of `ecr-repository` needs only the first,
-`AWS_BLOCK_VERIFY_ROLE_ARN`, on its pushes to `main` too. The platform
-repository, mitstack-eu/mitstack, creates both roles in
-`deploy/tofu/block_publish.tf` for each block that file lists in
-`block_base_images`. A mitstack maintainer adds your block there and sets the
-two variables.
-
-| Variable | What its role may do | Which runs may assume it |
-|---|---|---|
-| `AWS_BLOCK_VERIFY_ROLE_ARN` | Pull the operator image, and nothing else | Your pull requests and pushes to `main` |
-| `AWS_BLOCK_PUBLISH_ROLE_ARN` | Push your block's image, and pull the operator image | Pushes to `main` |
+These checks need no AWS role. The operator image is a private package on
+GitHub's registry, `ghcr.io`, which the job reads with the token GitHub gives
+it. A mitstack maintainer first gives your repository Read on that package.
 
 The `opentofu-conformance` job runs in place of the Go `conformance` job and
 reports under the same check name, so `block / conformance` stays the check
@@ -981,17 +966,15 @@ judges](#what-blockverify-judges):
 go run github.com/mitstack-eu/block-kit/verify/blockverify@<tag> --standalone --opentofu-only .
 ```
 
-The operator image is private, and the verify role that pulls it takes
-GitHub's identity token. A job of its own, `base image`, therefore pulls the
-operator image your `Dockerfile` names and hands it to the conformance job as
-a file. That job runs none of your block's code: it reads the `Dockerfile` as
-text through GitHub's API. Write the operator image's name there in full,
-with its tag or digest and no variable inside it, or the job fails naming it.
+The conformance job signs in to `ghcr.io` and nowhere else, then builds your
+block's image once. A `Dockerfile` that names a private image in another
+registry, such as ECR, fails the check at that pull, and the build's output
+names the image.
 
-The conformance job builds your block's image once on the image it was handed
-and runs three checks inside it. It then runs the image gates on that image,
-as [How the image gates judge the image](#how-the-image-gates-judge-the-image)
-describes. The three checks are these:
+The job runs three checks inside the image it built. It then runs the image
+gates on that image, as [How the image gates judge the
+image](#how-the-image-gates-judge-the-image) describes. The three checks are
+these:
 
 | Check | What it runs |
 |---|---|
@@ -1058,20 +1041,10 @@ your mapping names holds `sensitive = true`. The message names the file and
 the output. Delete that line, since the override sets it.
 
 The command needs opentofu-operator 0.5.9 or later. An older one does not
-know it and stops, so the check fails. Your `Dockerfile` already names the
-operator image by digest, and that digest is the one you replace. A push to
-`main` in mitstack-eu/opentofu-operator that raises its version tags the image
-`v` plus that version, such as `v0.5.9`. The last line of its step "Push the
-operator image to ECR" reads
-`pushed: <registry host>/mitstack-opentofu-operator@sha256:<digest>`. Take the
-digest from the run that pushed 0.5.9 or a later version.
-
-The registry host stays the one your `Dockerfile` already names. In a new
-block, write it as `<account>.dkr.ecr.eu-central-1.amazonaws.com`, where
-`<account>` is the 12-digit number in your repository's
-`AWS_BLOCK_VERIFY_ROLE_ARN` variable. The operator image is published in that
-region alone, so leave the `aws-region` input of `publish-block.yml` at its
-default, which is the same region.
+know it and stops, so the check fails. The section "How to build the block
+image" of `docs/inject-a-module.md`, linked above, shows the image's address on
+`ghcr.io` and how to read the digest of a version. Your `Dockerfile` names the
+image by that digest.
 
 block-verify judges an OpenTofu-only block's module as blockverify's Go
 operator suites judge a Go block's code. It comes from the operator image,
