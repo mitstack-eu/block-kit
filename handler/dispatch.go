@@ -98,15 +98,20 @@ func (h *Handler) dispatchVerbRecovering(ctx context.Context, req contract.Reque
 		if p == nil {
 			return
 		}
-		log.Printf("handler: block %s subscription %s: %s panicked: %s",
-			safe.LogSafe(req.BlockID, secrets...),
-			safe.LogSafe(req.SubscriptionID, secrets...),
-			req.Operation,
-			panicValueForLog(p, secrets))
 		status = http.StatusInternalServerError
-		resp = contract.Response{Error: "handler: the block panicked during " + req.Operation}
+		resp = contract.Response{Error: panicked(req.BlockID, req.SubscriptionID, req.Operation, p, secrets).Error()}
 	}()
 	return h.dispatchVerbWithinLimit(ctx, req, secrets)
+}
+
+// panicked logs p, the value a block panicked with, and answers an error that carries nothing from it.
+func panicked(blockID, subscriptionID, operation string, p any, secrets []string) error {
+	log.Printf("handler: block %s subscription %s: %s panicked: %s",
+		safe.LogSafe(blockID, secrets...),
+		safe.LogSafe(subscriptionID, secrets...),
+		operation,
+		panicValueForLog(p, secrets))
+	return errors.New("handler: the block panicked during " + operation)
 }
 
 // stillWorkingDetail opens the detail of an answer given because the verb's time ran out before the call's limit.
@@ -129,7 +134,7 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 		return h.dispatchVerb(ctx, req, secrets)
 	}
 	var failed bool
-	verbCtx, cancel := context.WithTimeout(context.WithValue(ctx, failedInTimeKey{}, &failed), budget)
+	verbCtx, cancel := context.WithTimeout(context.WithValue(ctx, failedKey{}, &failed), budget)
 	defer cancel()
 
 	status, resp := h.dispatchVerb(verbCtx, req, secrets)
@@ -147,11 +152,11 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 	return http.StatusOK, stillWorking(req.Operation, status, resp)
 }
 
-type failedInTimeKey struct{}
+type failedKey struct{}
 
-// markFailedInTime records that a read failed before the verb's time ran out, so dispatchVerbWithinLimit answers that failure and not still working when a later read uses up the time.
-func markFailedInTime(ctx context.Context) {
-	if failed, ok := ctx.Value(failedInTimeKey{}).(*bool); ok {
+// markFailed records a failure that no lack of time caused, so dispatchVerbWithinLimit answers it and not still working once the time runs out.
+func markFailed(ctx context.Context) {
+	if failed, ok := ctx.Value(failedKey{}).(*bool); ok {
 		*failed = true
 	}
 }
