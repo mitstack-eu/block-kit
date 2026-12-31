@@ -17,7 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
-// FactAsk names one fact of the subscription Source, and refuses one read before NotBefore, where the zero time takes one of any age.
+// FactAsk names one fact of the subscription Source, and refuses one last read before NotBefore, where the zero time takes one of any age.
 type FactAsk struct {
 	Source    string
 	Name      string

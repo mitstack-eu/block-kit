@@ -784,6 +784,13 @@ minutes until when it still holds, and the platform answers that as `holdsAt`.
 The time you get is the later of `at` and `holdsAt`, and `NotBefore` is judged
 against it too. A platform that does not answer `holdsAt` leaves you `at` alone.
 
+The sender gives that later time in `factsHoldAt`. The guide to the kit's
+helpers says [when it leaves the time
+out](helpers.md#how-a-reader-knows-that-an-unchanged-fact-still-holds), and
+[how many facts one machine can
+state](helpers.md#how-many-facts-one-machine-can-state) and how large they may
+be.
+
 This reads what each node of a cluster can give its pods, such as
 `{"cpu": "3950m", "memory": "7712Mi"}`. It takes no value older than 72
 minutes, the longest a running sender leaves a fact unsent:
