@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Prints the key set, the Mitstack-Report-Proof or the commit stream token of a host that holds its own Ed25519 key,
-# byte for byte what KeySet, Sign and SignStream make for that key, so a host with openssl and no Go signs as a Go
-# node does.
+# Prints the key set, the Mitstack-Report-Proof, the proof of a new key set or the commit stream token of a host that
+# holds its own Ed25519 key, byte for byte what KeySet, Sign, SignKeySet and SignStream make for that key, so a host with
+# openssl and no Go signs as a Go node does.
 # Usage: sign.sh keyset KEY_FILE KID
 #        sign.sh proof KEY_FILE KID PLATFORM_ORIGIN BODY_FILE NOW
+#        sign.sh keyset-proof OLD_KEY_FILE OLD_KID PLATFORM_ORIGIN KEY_SET_FILE NOW
 #        sign.sh stream KEY_FILE KID PLATFORM_ORIGIN SUBJECT NOW
-# KEY_FILE is a PEM key from openssl genpkey -algorithm ed25519, and NOW is the Unix time the token is minted at.
+# KEY_FILE is a PEM key from openssl genpkey -algorithm ed25519, NOW is the Unix time the token is minted at, and
+# KEY_SET_FILE holds the new set byte for byte as keyset prints it, since the proof names the digest of that form.
 set -euo pipefail
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -39,12 +41,14 @@ keyset)
   x=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | b64url)
   printf '{"keys":[{"alg":"EdDSA","crv":"Ed25519","kid":"%s","kty":"OKP","use":"sig","x":"%s"}]}' "$kid" "$x"
   ;;
-proof)
-  [[ $# -eq 6 ]] || { echo "sign: proof takes KEY_FILE KID PLATFORM_ORIGIN BODY_FILE NOW" >&2; exit 2; }
-  origin=$4 body=$5 now=$6
+proof | keyset-proof)
+  [[ $# -eq 6 ]] || { echo "sign: $mode takes KEY_FILE KID PLATFORM_ORIGIN FILE NOW" >&2; exit 2; }
+  origin=$4 file=$5 now=$6
   check_origin_and_time "$origin" "$now"
-  digest=$(sha256sum "$body" | cut -d' ' -f1)
-  signed "$(printf '{"aud":["%s","report-sha256:%s"],"exp":%d,"iat":%d,"nbf":%d}' "$origin" "$digest" $((now + 600)) "$now" "$now")"
+  bound=report-sha256
+  [[ $mode == proof ]] || bound=jwks-sha256
+  digest=$(sha256sum "$file" | cut -d' ' -f1)
+  signed "$(printf '{"aud":["%s","%s:%s"],"exp":%d,"iat":%d,"nbf":%d}' "$origin" "$bound" "$digest" $((now + 600)) "$now" "$now")"
   ;;
 stream)
   [[ $# -eq 6 ]] || { echo "sign: stream takes KEY_FILE KID PLATFORM_ORIGIN SUBJECT NOW" >&2; exit 2; }
@@ -54,7 +58,7 @@ stream)
   signed "$(printf '{"aud":["%s","cluster-signals"],"exp":%d,"iat":%d,"nbf":%d,"sub":"%s"}' "$origin" $((now + 600)) "$now" "$now" "$subject")"
   ;;
 *)
-  echo "sign: mode $mode is neither keyset, proof nor stream" >&2
+  echo "sign: mode $mode is neither keyset, proof, keyset-proof nor stream" >&2
   exit 2
   ;;
 esac
