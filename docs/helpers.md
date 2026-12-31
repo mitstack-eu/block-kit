@@ -3501,12 +3501,13 @@ earlier line gave it:
 ```
 
 `contract/facts.go` holds the names readers look for, so take a name from
-there. Six rules keep a reader from a wrong answer:
+there. Seven rules keep a reader from a wrong answer:
 
 | Rule | Why |
 |---|---|
 | Hand over every fact on every round, even when nothing changed | The sender sends a changed fact at once and every fact with each complete list. A fact you hand over again carries its new time, so readers see it is fresh |
-| State a thing that is gone with an empty value, such as `[]` | mitstack keeps the last value of a name you leave out, so a reader would still see the old one until it is too old |
+| State a thing that is gone with an empty value, such as `[]`, unless its list has an index | mitstack keeps the last value of a name you leave out, so a reader would still see the old one until it is too old |
+| Hand over an index with the facts of its things, from one reading and with one time, and name in it every thing that still has an entry | A reader takes a thing that a newer index leaves out for gone, and may then remove what belongs to it. [Stating a list thing by thing](#stating-a-list-thing-by-thing) shows how |
 | State `{}` for a thing the machine never had, such as the `release/<app>` of an app without a release command or the `probe` of a host without one | A fact that was never stated makes its reader wait |
 | State `null` for a thing you could not read | Its readers then wait. An empty value would tell them the thing is gone, and without the entry they go on with the last value |
 | Hand over facts of one moment in one call with one time, such as a Docker host's `agent`, `containers/<app>` and `volumes` | A reader may compare them. A removal takes a volume for missing only when `volumes` was read no earlier than `agent` |
@@ -3522,22 +3523,47 @@ Facts go after the states, so those that do not fit the 1 MiB of a request go
 in the next one. Nothing goes out before your program has handed over its first
 list of states, which may be empty.
 
+#### Stating a list thing by thing
+
+A cluster states its labelled objects per subscription, its applied objects per
+Argo CD Application, and its pods, storage claims and databases per namespace.
+Beside those facts it states an index, a `contract.FactIndex` that names each
+thing with an entry:
+
+```go
+sender.ReportFacts([]contract.Fact{
+	{Name: contract.FactDatabases, Value: json.RawMessage(`{"names":["app-alpha","app-beta"],"complete":true}`), At: readAt},
+	{Name: contract.DatabasesFact("app-alpha"), Value: alpha, At: readAt},
+	{Name: contract.DatabasesFact("app-beta"), Value: beta, At: readAt},
+})
+```
+
+| What happened | What you hand over |
+|---|---|
+| A thing lost its last entry | The index without its name, and no fact of its own any more. Its name comes free for another thing |
+| You read every entry of the list | `"complete": true` |
+| You read only some object kinds whole | `"complete": false`, and those kinds in `kinds` |
+| You could not read the list | `null` for the index and for each of its things you stated before |
+| The list holds nothing | `"names": []`. An index without `names` counts as unreadable |
+
+Put the index ahead of its things. The two may arrive in different requests, and
+a reader then waits for the thing's own fact.
+
 #### How many facts one machine can state
 
-mitstack keeps 1,000 names of each sender. A cluster states most things one by
-one, so that no value outgrows its 64 KiB:
+mitstack keeps 1,000 names of each sender. A cluster takes:
 
 | Names on a cluster | How many |
 |---|---|
 | `subscription-objects/<subscription>` | One per subscription |
 | `applied-objects/<application>` | One per Argo CD Application |
-| `pods`, `ingresses`, `storage-claims`, `databases` and `backup-windows`, each followed by `/<namespace>` | Five per namespace |
-| `nodes`, `ingress-answers`, `gateways`, `runners` and `etcd-members` | Five in all |
+| `pods`, `storage-claims`, `databases` and `backup-windows`, each followed by `/<namespace>` | Four per namespace |
+| The five indexes | Five in all |
+| `nodes`, `ingresses`, `ingress-answers`, `gateways`, `runners` and `etcd-members` | Six in all |
 
-So the subscriptions, the Applications and five times the namespaces may add up
-to 995. An app with one namespace, one Application and two subscriptions, its
-own and its database's, takes eight names, so 124 such apps fit. Things that
-are gone count too while you state them as empty.
+So the subscriptions, the Applications and four times the namespaces may add up
+to 989. An app with one namespace, one Application and two subscriptions, its
+own and its database's, takes seven names, so 141 such apps fit.
 
 Of a longer list the sender states the first 1,000 names and leaves out the
 rest. It logs how many and the first of them, once for as long as that stays the
@@ -3547,9 +3573,10 @@ same:
 state-sender: facts left out, since mitstack keeps 1000 names of one sender: 12, from pods/shop on
 ```
 
-Put what a reader needs most first and the things that are gone last, in the
-same order each round. The reader of a name left out waits, since the fact was
-never stated or is too old. It never takes the thing for gone.
+Put the indexes and what a reader needs most first, in the same order each
+round. The reader of a name left out waits, since the fact was never stated or
+is too old. It never takes the thing for gone, because the index still names
+it.
 
 ### Stating the key set
 
