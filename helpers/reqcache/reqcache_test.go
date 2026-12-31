@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
@@ -163,6 +165,20 @@ func TestPerCheck_RequestsAtTheSameMomentWaitForOneListWhichASubscribeMeanwhileE
 		list("1")
 		if together != 1 || lists.Load() != 3 || served.Load() != 1+1+1+1+2+3 {
 			t.Errorf("four requests of one check made %d lists, and with a subscribe meanwhile and the check's next request %d, whose numbers add up to %d; want 1, 3 and 9, since the open list may miss what the subscribe made", together, lists.Load(), served.Load())
+		}
+	})
+}
+
+func TestPerCheck_LetsGoOfAListFiveMinutesAfterItsOwnCheckBegan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		checks, calls, got := new(reqcache.Checks), new(atomic.Int64), []int{}
+		for _, check := range []string{"1", "2", "2", "2"} {
+			list, _ := reqcache.PerCheck(request("a", check), checks, "servers", counted(calls))
+			got = append(got, list)
+			time.Sleep(3 * time.Minute)
+		}
+		if !slices.Equal(got, []int{1, 2, 2, 3}) {
+			t.Errorf("a check, then the next one asked three times three minutes apart got lists %v, want 1, 2, 2 and 3", got)
 		}
 	})
 }
