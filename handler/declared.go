@@ -450,6 +450,7 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	r.healthCheck = true
 	states := make([]string, 0, len(r.resources))
 	var worst *unsettled
+	var pause *time.Time
 	for _, nr := range r.resources {
 		r.reached = nr.name
 		if timeRanOut(ctx) {
@@ -461,6 +462,10 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 		if err != nil {
 			ended := timeRanOut(ctx)
 			status, resp := r.fail(nr.name, &entry, &entry.Observe, nil, err)
+			finished = finished || resp.Redrive
+			if at := resp.LookAgainAt; at != nil && (pause == nil || pause.Before(*at)) {
+				pause = at
+			}
 			// A panic is the block's own failure even once the time ran out.
 			var p panicError
 			if ended && !errors.As(err, &p) {
@@ -500,6 +505,10 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	if worst != nil {
 		if worst.resp.Pending {
 			worst.resp.SecretOutputs, worst.resp.ResourceSecretOutputs = secretOutputs, r.resourceSecretOutputs
+			if finished {
+				// The wait may end only through the subscribe another resource asks for, which would meet every pause that still runs.
+				worst.resp.Redrive, worst.resp.LookAgainAt = true, pause
+			}
 		}
 		return worst.status, worst.resp
 	}
