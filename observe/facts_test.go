@@ -63,7 +63,10 @@ func bothForms(t *testing.T) (observe.NodeReported, observe.FactReported) {
 	if err := json.Unmarshal([]byte(recordedCluster), &body); err != nil {
 		t.Fatal(err)
 	}
-	facts := stated{contract.SubscriptionObjectsFact("sub-1"): {Name: contract.SubscriptionObjectsFact("sub-1"), Value: json.RawMessage(recordedCluster), At: body.MadeAt}}
+	facts := stated{
+		contract.FactSubscriptionObjects:          {Value: json.RawMessage(`{"names":["sub-1"],"complete":false,"kinds":["Namespace"]}`), At: body.MadeAt},
+		contract.SubscriptionObjectsFact("sub-1"): {Value: json.RawMessage(recordedCluster), At: body.MadeAt},
+	}
 	for i, name := range []string{"alpha", "beta"} {
 		facts[contract.AppliedObjectsFact(name)] = contract.Fact{Name: contract.AppliedObjectsFact(name), Value: body.ArgoCD.Applications[i], At: body.MadeAt}
 	}
@@ -116,34 +119,82 @@ func TestFactReported_AnswersWhatNodeReportedAnswersForTheSameCluster(t *testing
 }
 
 func TestFactReported_AFactThatIsMissingTooOldOrUnreadableIsUnknownAndNeverAbsent(t *testing.T) {
+	const (
+		listed   = `{"names":["sub-1","sub-2"],"complete":true}`
+		unlisted = `{"names":["sub-2"],"complete":true}`
+		holding  = `{"subscriptionResources":[{"kind":"Namespace","name":"app-gone","subscription":"sub-1"}],"subscriptionResourcesComplete":true}`
+		empty    = `{"subscriptionResources":[],"subscriptionResourcesComplete":true}`
+		failed   = `{"exitStatus":1,"stderr":"Unauthorized"}`
+	)
 	gone := map[string]string{"kind": "Namespace", "name": "app-gone"}
 	report := &fakeReports{reports: []observe.NodeReport{{ReceivedAt: verbAt.Add(time.Minute), Body: json.RawMessage(recordedCluster)}}}
-	statedFor := func(subscription string, after time.Duration, value string) stated {
-		return stated{contract.SubscriptionObjectsFact(subscription): {Value: json.RawMessage(value), At: verbAt.Add(after)}}
+	reported, nobody := observe.NodeReported{API: report}, observe.NodeReported{}
+	never := contract.Fact{}
+	at := func(seconds int, value string) contract.Fact {
+		return contract.Fact{Value: json.RawMessage(value), At: verbAt.Add(time.Duration(seconds) * time.Second)}
 	}
-	statedAt := func(after time.Duration, value string) stated { return statedFor("sub-1", after, value) }
 	for name, tc := range map[string]struct {
-		facts    stated
-		fallback observe.NodeReported
-		want     contract.State
-		detail   string
+		index, own contract.Fact
+		fallback   observe.NodeReported
+		want       contract.State
+		detail     string
 	}{
-		"never stated":                       {stated{}, observe.NodeReported{}, contract.Unknown, "never stated"},
-		"read before the verb":               {statedAt(-time.Second, recordedCluster), observe.NodeReported{API: report}, contract.Unknown, "older than"},
-		"read at the very verb":              {statedAt(0, recordedCluster), observe.NodeReported{API: report}, contract.Unknown, "older than"},
-		"a reading that failed":              {statedAt(time.Minute, `{"exitStatus":1,"stderr":"Unauthorized"}`), observe.NodeReported{API: report}, contract.Unknown, "cannot be read"},
-		"no list of objects":                 {statedAt(time.Minute, `{"subscriptionResources":{"exitStatus":1},"subscriptionResourcesComplete":true}`), observe.NodeReported{API: report}, contract.Unknown, "could not list"},
-		"never stated, but in a node report": {stated{}, observe.NodeReported{API: report}, contract.Absent, ""},
-		"stated for another subscription":    {statedFor("sub-2", time.Minute, recordedCluster), observe.NodeReported{}, contract.Unknown, "never stated"},
-		"stated as an empty list":            {statedAt(time.Minute, `{"subscriptionResources":[],"subscriptionResourcesComplete":true}`), observe.NodeReported{}, contract.Absent, ""},
+		"no index and no fact":                          {never, never, nobody, contract.Unknown, "never stated"},
+		"no index and no fact, but a node report":       {never, never, reported, contract.Absent, ""},
+		"listed, with the object":                       {at(60, listed), at(60, holding), nobody, contract.Present, ""},
+		"listed, with an empty list":                    {at(60, listed), at(60, empty), nobody, contract.Absent, ""},
+		"listed by a newer index, with the object":      {at(90, listed), at(60, holding), nobody, contract.Present, ""},
+		"listed by a newer index, with an empty list":   {at(90, listed), at(60, empty), nobody, contract.Absent, ""},
+		"listed, its own fact still to come":            {at(60, listed), never, reported, contract.Unknown, "not stated yet"},
+		"listed, its own fact from before the verb":     {at(60, listed), at(-1, holding), reported, contract.Unknown, "older than"},
+		"listed, its own fact from the very verb":       {at(60, listed), at(0, holding), reported, contract.Unknown, "older than"},
+		"listed, its own fact a failed reading":         {at(60, listed), at(60, failed), reported, contract.Unknown, "cannot be read"},
+		"listed, its own fact without a list":           {at(60, listed), at(60, `{"subscriptionResources":{"exitStatus":1},"subscriptionResourcesComplete":true}`), reported, contract.Unknown, "could not list"},
+		"not listed":                                    {at(60, unlisted), never, nobody, contract.Absent, ""},
+		"not listed since its own fact was read":        {at(90, unlisted), at(60, holding), nobody, contract.Absent, ""},
+		"not listed before its own fact was read":       {at(60, unlisted), at(90, holding), nobody, contract.Present, ""},
+		"not listed in the very round of its own fact":  {at(60, unlisted), at(60, holding), nobody, contract.Present, ""},
+		"not listed before a failed reading of its own": {at(60, unlisted), at(90, failed), nobody, contract.Unknown, "cannot be read"},
+		"not listed, its kind read whole":               {at(60, `{"names":[],"kinds":["Namespace"]}`), never, nobody, contract.Absent, ""},
+		"not listed, its kind not read whole":           {at(60, `{"names":[],"kinds":["Secret"]}`), never, reported, contract.Unknown, `"Namespace"`},
+		"an index from before the verb":                 {at(-1, unlisted), never, reported, contract.Unknown, "older than"},
+		"an index from the very verb":                   {at(0, unlisted), never, reported, contract.Unknown, "older than"},
+		"an old index, its own fact read since":         {at(-1, listed), at(60, empty), nobody, contract.Absent, ""},
+		"an index of null":                              {at(60, `null`), never, reported, contract.Unknown, "cannot be read"},
+		"an index without names":                        {at(60, `{"complete":true}`), never, reported, contract.Unknown, "cannot be read"},
+		"an index whose reading failed":                 {at(60, failed), never, reported, contract.Unknown, "cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := observe.FactReported{API: tc.facts, Fallback: tc.fallback}.ObserveResource(t.Context(), clusterRef(gone))
+			facts := stated{}
+			for fact, held := range map[string]contract.Fact{contract.FactSubscriptionObjects: tc.index, contract.SubscriptionObjectsFact("sub-1"): tc.own} {
+				if held.Value != nil {
+					facts[fact] = held
+				}
+			}
+
+			got, err := observe.FactReported{API: facts, Fallback: tc.fallback}.ObserveResource(t.Context(), clusterRef(gone))
 
 			if got.State != tc.want || !strings.Contains(got.StatusDetail, tc.detail) || err != nil {
-				t.Errorf("an object whose fact is %s observes as %+v, %v; want %s saying %q", name, got, err, tc.want, tc.detail)
+				t.Errorf("an object with %s observes as %+v, %v; want %s saying %q", name, got, err, tc.want, tc.detail)
 			}
 		})
+	}
+}
+
+func TestReadIndexed_GivesTheValueOfAThingItsIndexNamesAndTellsOfOneThatIsGone(t *testing.T) {
+	facts := stated{
+		contract.FactDatabases:              {Value: json.RawMessage(`{"names":["app-alpha"],"complete":true}`), At: verbAt},
+		contract.DatabasesFact("app-alpha"): {Value: json.RawMessage(`["orders"]`), At: verbAt},
+	}
+	for namespace, want := range map[string]observe.IndexedFact[[]string]{
+		"app-alpha": {Value: []string{"orders"}, At: verbAt},
+		"app-gone":  {Gone: true, At: verbAt},
+	} {
+		got, err := observe.ReadIndexed[[]string](t.Context(), facts, observe.IndexedAsk{Source: factCluster, Index: contract.FactDatabases, Name: namespace, NotBefore: verbAt})
+
+		if !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("the databases of %s read as %+v, %v; want %+v", namespace, got, err, want)
+		}
 	}
 }
 
