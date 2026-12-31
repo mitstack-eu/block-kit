@@ -64,6 +64,10 @@ class BadInput(Exception):
     """The input holds no states the sender can read."""
 
 
+class BadTime(Exception):
+    """A fact names no time its reading can have begun at."""
+
+
 class Number:
     """A number of the input with the digits it was written with, which a Python number would not keep."""
 
@@ -180,6 +184,24 @@ def parse_stamp(text):
     return (at - EPOCH) // datetime.timedelta(microseconds=1) + int((found.group(2) or "").ljust(6, "0"))
 
 
+def read_time(given):
+    """Returns the microseconds since 1970 of an RFC 3339 time with any zone and any number of decimals, and raises BadTime for anything else."""
+    found = isinstance(given, str) and re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))", given)
+    if not found:
+        raise BadTime
+    local, decimals, sign, hours, minutes = found.groups()
+    try:
+        at = datetime.datetime(*map(int, re.split("[-T:]", local)), tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise BadTime from None
+    ahead = int((sign or "+") + "1") * (int(hours or 0) * 60 + int(minutes or 0)) * 60 * SECOND
+    micros = (at - EPOCH) // datetime.timedelta(microseconds=1) + int((decimals or "")[:6].ljust(6, "0")) - ahead
+    if micros < 0:
+        raise BadTime
+    return micros
+
+
 def retry_after_seconds(value, now):
     """Returns the wait a Retry-After of seconds or of an HTTP date asks for, at most the longest one honoured, and 0 for one that asks for none."""
     value, longest = (value or "").strip(), LIMITS["longestRetryAfterSeconds"]
@@ -260,17 +282,17 @@ class Facts:
 
     def take(self, facts, wall, now):
         kept, lines = {}, []
-        for name, value, at in facts:
+        for name, value, at, fault in facts:
             if not name or not is_text(name, LIMITS["maxNameChars"]):
                 lines.append("the fact %s is left out, since its name is no text of 1 to %d characters"
                              % (encoded(one_line(name, LIMITS["maxLogChars"])).decode(), LIMITS["maxNameChars"]))
                 continue
-            if value is None:
-                lines.append("the fact %s is left out, since its value is no JSON" % name)
-                continue
-            if len(value) > LIMITS["maxFactBytes"]:
-                lines.append("the fact %s is left out, since its value is over %d bytes" % (name, LIMITS["maxFactBytes"]))
-                continue
+            if not fault and len(value) > LIMITS["maxFactBytes"]:
+                fault = "its value is over %d bytes" % LIMITS["maxFactBytes"]
+            if fault:
+                # A reader waits on null, and would go on with the last value of a fact left out.
+                value = b"null"
+                lines.append("the fact %s is stated as null, since %s" % (name, fault))
             if name in kept:
                 lines.append("the fact %s is listed twice, and its last entry counts" % name)
             read = now if at is None else now - max(wall - at, 0) / SECOND
@@ -323,6 +345,8 @@ class KeySet:
         self.current = self.taken = None
         self.pending = False
         self.refused = self.said_of_proof = ""
+        # When a refused set goes again.
+        self.again_at = float("-inf")
         self.said = set()
 
     def take(self, key_set):
@@ -333,9 +357,9 @@ class KeySet:
             self.current, self.pending, self.refused = key_set, True, ""
         self.said = log_fresh(lines, self.said)
 
-    def member(self, whole):
-        """Returns the key set's members for a request with a complete list or a changed set."""
-        if self.current is None or not (whole or self.pending):
+    def member(self, whole, now):
+        """Returns the key set's members for a request with a complete list, a changed set or a refused one whose time has come."""
+        if self.current is None or not (whole or self.pending or self.refused and now >= self.again_at):
             return b""
         self.pending = False
         proof = "" if self.current == self.taken else self.proof()
@@ -353,13 +377,18 @@ class KeySet:
         self.said_of_proof = said
         return proof
 
-    def settle(self, refused):
-        """Records what mitstack answered to the key set of a request it took."""
+    def settle(self, refused, again_at):
+        """Records what mitstack answered to the key set of a request it took, and when a refused one goes again."""
         if not refused:
             self.taken = self.current
         elif refused != self.refused:
             log("mitstack refused the key set (%s)" % refused)
-        self.refused = refused
+        self.refused, self.again_at = refused, again_at
+
+    def unsure(self):
+        """Records that mitstack may hold the set of a request without an answer, so the set it took before needs a proof again."""
+        if self.current != self.taken:
+            self.taken = None
 
 
 class Sender:
@@ -379,6 +408,8 @@ class Sender:
         self.said_of_states = set()
         # The resources whose newest message mitstack refused, with the reason that was logged, or None.
         self.refused = {}
+        # When they go again although facts or a key set leave no quiet for a sign of life.
+        self.again_at = float("-inf")
         self.said_no_fit = False
 
     def run(self, inbox):
@@ -450,11 +481,11 @@ class Sender:
         whole = self.need_list or now >= self.list_at
         if whole:
             self.facts.list_all()
-        if whole or not self.pending and not self.pending_beside_states():
+        if whole or not self.pending and (now >= self.again_at or not self.pending_beside_states()):
             self.pending = in_order(self.current[key] for key in (self.current if whole else self.refused) if key in self.current)
             for state in self.pending:
                 state["at"] = min(state["at"], req.sent_at)
-        key_set = self.key_set.member(whole)
+        key_set = self.key_set.member(whole, now)
         req.key_set = bool(key_set)
         texts, size = self.fitting(len(envelope(req.sent_at, False)) + len(key_set))
         fits = len(texts) == len(self.pending)
@@ -514,17 +545,22 @@ class Sender:
         self.times.accepted = req.sent_at
         self.times.keep()
         self.pending = req.left + self.pending
-        self.not_before = self.mono() + LIMITS["sendGapSeconds"]
-        self.quiet_until = self.mono() + LIMITS["signOfLifeSeconds"]
+        now = self.mono()
+        self.not_before = now + LIMITS["sendGapSeconds"]
+        self.quiet_until = now + LIMITS["signOfLifeSeconds"]
+        if refused.messages:
+            self.again_at = self.quiet_until
         log_refusals([(key_of(state), "%s/%s" % key_of(state)) for state in req.messages], refused.messages, self.refused, "message")
         log_refusals([(name, "the fact " + name) for name, _ in req.facts], refused.facts, self.facts.refused, "fact")
         if req.key_set:
-            self.key_set.settle(refused.key_set)
+            self.key_set.settle(refused.key_set, self.quiet_until)
 
     def failed(self, req, problem, asked, ahead, stored_nothing):
         self.failures += 1
         if not stored_nothing:
             self.facts.went(req.facts)
+            if req.key_set:
+                self.key_set.unsure()
         if ahead:
             self.times.counts = self.times.accepted
         elif stored_nothing:
@@ -771,12 +807,16 @@ def heard(line):
 
 
 def heard_fact(fact):
-    """Returns a fact's name, its value as JSON or None when it has none, and its time in microseconds or None for now."""
+    """Returns a fact's name, its value as JSON, its time in microseconds or None for now, and why it cannot be stated as it is, or ""."""
     if not isinstance(fact, dict) or not isinstance(fact.get("name", ""), str):
         raise ValueError("a fact is no object with a name")
-    if "at" in fact and not isinstance(fact["at"], str):
-        raise ValueError("a fact's time is no text")
-    return (fact.get("name", ""), canonical(fact["value"]) if "value" in fact else None, parse_stamp(fact["at"]) if "at" in fact else None)
+    name, at = fact.get("name", ""), fact.get("at")
+    if "value" not in fact:
+        return name, None, None, "its value is no JSON"
+    try:
+        return name, canonical(fact["value"]), None if at is None else read_time(at), ""
+    except BadTime:
+        return name, None, None, "its time is no RFC 3339 time from 1970 on"
 
 
 def read_input(lines, inbox):

@@ -72,7 +72,10 @@ type ledger struct {
 	notBefore, quietUntil, listAt time.Time
 	failures                      int
 
-	refused      refusalLog[resourceKey]
+	refused refusalLog[resourceKey]
+	// refusedAgainAt is when the refused states go again although facts or a key set leave no quiet for a sign of life.
+	refusedAgainAt time.Time
+
 	saidOfStates saidLines
 	saidNoFit    bool
 
@@ -289,11 +292,11 @@ func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, err
 	case list:
 		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.current)))
 		l.facts.listAll()
-	case len(l.pending) == 0 && !l.pendingBesideStates():
+	case len(l.pending) == 0 && (!now.Before(l.refusedAgainAt) || !l.pendingBesideStates()):
 		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.refused.logged)))
 	}
 	head := envelope{SentAt: sentAt, NextBy: sentAt.Add(seconds(l.limits.NextBySeconds)), Messages: []struct{}{}}
-	keySet, stated, err := l.keySet.state(list, proven)
+	keySet, stated, err := l.keySet.state(l.keySet.due(now, list), proven)
 	if err != nil {
 		return req, err
 	}
@@ -388,6 +391,9 @@ func (l *ledger) settle(req request, got answer, now time.Time, random float64) 
 	if got.taken {
 		return l.accepted(req, got, now)
 	}
+	if !got.storedNothing() {
+		l.keySet.unsure(req.keySet.keySet)
+	}
 	l.failures++
 	switch {
 	case got.ahead:
@@ -414,13 +420,16 @@ func (l *ledger) accepted(req request, got answer, now time.Time) []string {
 	l.pending = append(req.left, l.pending...)
 	l.notBefore = now.Add(seconds(l.limits.SendGapSeconds))
 	l.quietUntil = now.Add(seconds(l.limits.SignOfLifeSeconds))
+	if len(got.refused) > 0 {
+		l.refusedAgainAt = l.quietUntil
+	}
 	resources := make([]resourceKey, len(req.messages))
 	for i, message := range req.messages {
 		resources[i] = keyOf(message)
 	}
 	return slices.Concat(lines, l.refused.lines(resources, got.refused, l.limits.MaxLogLines),
 		l.facts.refused.lines(factNames(req.facts), got.refusedFacts, l.limits.MaxLogLines),
-		l.keySet.settle(req.keySet.keySet, got.keySetRefused))
+		l.keySet.settle(req.keySet.keySet, got.keySetRefused, l.quietUntil))
 }
 
 // refusalLog holds what mitstack refused in its newest form, with the reason that was logged, or notLogged.

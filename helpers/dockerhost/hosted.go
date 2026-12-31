@@ -25,7 +25,7 @@ type hosted struct {
 	// landed are the files whose presence at main decides its state.
 	landed  []string
 	reports observe.NodeReportsAPI
-	// facts, when set, is read in place of reports, which are then the fallback for a host that states none yet.
+	// facts, when set, is read in place of reports, which then give a container's output and are the fallback for a host that states none yet.
 	facts observe.FactsAPI
 	now   time.Time
 	// maxBackupAge is the MaxAge of its FinalBackup.
@@ -190,6 +190,9 @@ func (h hosted) observe(ctx context.Context, d contract.Desired, repo *hostRepo,
 	if !ok {
 		return unknown("the host synced main's head %s, and its newest node report shows no %s", snap.head, h.container), nil
 	}
+	if report.readAt != nil && h.reports != nil && c.Read() != ContainerHealthy {
+		c = h.withOutput(ctx, d, c)
+	}
 	unhealthy, waits := c.health("the "+h.kind, causes, d.NeverActive, trouble, report.Host.Apps[h.app])
 	if waits != "" {
 		return unknown("the host synced main's head %s, and %s", snap.head, waits), nil
@@ -203,6 +206,20 @@ func (h hosted) observe(ctx context.Context, d contract.Desired, repo *hostRepo,
 		StatusDetail: fmt.Sprintf("the host synced %s as main's head %s holds it, and %s", h.what, snap.head, runs),
 		Unhealthy:    unhealthy,
 	}, nil
+}
+
+// withOutput is c with its log lines and its health check's words, which no fact holds, from the host's newest node report.
+// It answers c as it is when that report cannot be read, since they only add to why c is not healthy.
+func (h hosted) withOutput(ctx context.Context, d contract.Desired, c Container) Container {
+	report, _, err := decodeHostReport(NewestReport(ctx, h.reports, d, h.hostSub))
+	if err != nil {
+		log.Printf("%s: subscription %s: the output of %s cannot be read: %v", h.block, h.subID, c.Name, err)
+		return c
+	}
+	if reported, ok := report.container(c.Name, h.app); ok {
+		c.Logs, c.HealthCheck = reported.Logs, reported.HealthCheck
+	}
+	return c
 }
 
 func hostedIdentity(repo *hostRepo, t target) map[string]string {

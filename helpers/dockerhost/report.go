@@ -206,7 +206,7 @@ func (r Report) withContainerOutput(apps map[string][]Container) error {
 			containers[i].Logs, containers[i].HealthCheck = output.Logs, output.HealthCheck
 			if r.readAt != nil {
 				// Facts hold no output by design, and nil would blame the host's release for it.
-				containers[i].Logs = new(string)
+				containers[i].Logs, containers[i].HealthCheck = new(string), HealthCheck{}
 			}
 		}
 	}
