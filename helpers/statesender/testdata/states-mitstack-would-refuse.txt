@@ -1,0 +1,30 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "limits": {"maxNameChars": 10, "maxTextChars": 20}, "end": 60,
+ "steps": [
+  {"at": 0, "states": [
+   {"subscription": "sub_a", "resource": "a", "state": "down", "reason": "xxxxxxxxxxxxxxxxxxxxx"},
+   {"subscription": "sub_a", "resource": "b", "state": "down", "reason": "yyyyyyyyyyyyyyyyyyyy"},
+   {"subscription": "sub_a", "resource": "c", "state": "changing"},
+   {"subscription": "sub_a", "resource": "d", "state": "degraded", "reason": " \t\n"},
+   {"subscription": "sub_a", "resource": "e", "state": "down", "reason": "line 1\nline 2\u0085\n"},
+   {"subscription": "sub_a", "resource": "f", "state": "degraded", "reason": "<a>&\"b\"\\ é 漢 😀 \u2028.", "judgedAgainst": "漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢"},
+   {"subscription": "sub_a", "resource": "g", "state": "ok", "judgedAgainst": "zzzzzzzzzzzzzzzzzzzzz"},
+   {"subscription": "sub_a", "resource": "h", "state": "ok", "judgedAgainst": "a\tb"},
+   {"subscription": "sub_a", "resource": "i", "state": "unknown", "reason": "who knows"},
+   {"subscription": "", "resource": "j", "state": "ok"},
+   {"subscription": "sub_a", "resource": "kkkkkkkkkkk", "state": "ok"},
+   {"subscription": "sub_a", "resource": "l\n", "state": "ok"},
+   {"subscription": "sub_a", "resource": "éééééééééé", "state": "ok"},
+   {"subscription": "sub_a", "resource": "m", "state": "ok"},
+   {"subscription": "sub_a", "resource": "m", "state": "down", "reason": "It does not run"}]},
+  {"at": 10, "states": [
+   {"subscription": "sub_a", "resource": "c", "state": "changing"},
+   {"subscription": "sub_a", "resource": "i", "state": "unknown", "reason": "who knows"}]}]}
+---
++0s LOG state-sender: sub_a/c is changing without a reason, so mitstack gets "no reason was given"
++0s LOG state-sender: sub_a/d is degraded without a reason, so mitstack gets "no reason was given"
++0s LOG state-sender: sub_a/g is sent without what it was judged against, since that is over 20 characters or holds a control character
++0s LOG state-sender: sub_a/h is sent without what it was judged against, since that is over 20 characters or holds a control character
++0s LOG state-sender: sub_a/i is left out, since its state is none of ok, degraded, down and changing
++0s LOG state-sender: an entry is left out, since its subscription or its resource is no name of 1 to 10 characters
++0s LOG state-sender: sub_a/m is listed twice, and its last entry counts
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"a","state":"down","reason":"xxxxxxxxxxxxxxxxxxx…","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"b","state":"down","reason":"yyyyyyyyyyyyyyyyyyyy","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"c","state":"changing","reason":"no reason was given","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"d","state":"degraded","reason":"no reason was given","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"e","state":"down","reason":"line 1 line 2","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"f","state":"degraded","reason":"<a>&\"b\"\\ é 漢 😀 \u2028.","at":"2027-01-10T09:00:00Z","judgedAgainst":"漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢"},{"subscription":"sub_a","resource":"g","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"h","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"m","state":"down","reason":"It does not run","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"éééééééééé","state":"ok","at":"2027-01-10T09:00:00Z"}]}

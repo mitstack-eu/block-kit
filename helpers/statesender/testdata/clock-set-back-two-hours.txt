@@ -1,0 +1,10 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 200,
+ "steps": [
+  {"at": 0, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}]},
+  {"at": 60, "clockOff": -7200, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}]},
+  {"at": 120, "states": [{"subscription": "sub_a", "resource": "web", "state": "down", "reason": "It does not run"}]},
+  {"at": 130, "restart": true, "states": [{"subscription": "sub_a", "resource": "web", "state": "down", "reason": "It does not run"}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++120s POST {"sentAt":"2027-01-10T09:00:00.000003Z","nextBy":"2027-01-10T09:12:00.000003Z","complete":false,"messages":[{"subscription":"sub_a","resource":"web","state":"down","reason":"It does not run","at":"2027-01-10T09:00:00.000002Z"}]}
++130s POST {"sentAt":"2027-01-10T09:00:00.000005Z","nextBy":"2027-01-10T09:12:00.000005Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"down","reason":"It does not run","at":"2027-01-10T09:00:00.000004Z"}]}

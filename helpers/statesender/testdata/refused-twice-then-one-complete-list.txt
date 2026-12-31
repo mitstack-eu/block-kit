@@ -1,0 +1,17 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 200,
+ "answers": [{},
+  {"status": 500, "body": {"error": "states not stored"}},
+  {"status": 503, "text": "<html>no"}],
+ "steps": [
+  {"at": 0, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}, {"subscription": "sub_a", "resource": "db", "state": "ok"}]},
+  {"at": 60, "states": [{"subscription": "sub_a", "resource": "web", "state": "degraded", "reason": "It restarted 3 times in an hour"}, {"subscription": "sub_a", "resource": "db", "state": "ok"}]},
+  {"at": 70, "states": [{"subscription": "sub_a", "resource": "web", "state": "down", "reason": "It does not run"}, {"subscription": "sub_a", "resource": "db", "state": "ok"}]},
+  {"at": 80, "states": [{"subscription": "sub_a", "resource": "web", "state": "degraded", "reason": "It restarted 3 times in an hour"}, {"subscription": "sub_a", "resource": "db", "state": "ok"}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"db","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++60s POST {"sentAt":"2027-01-10T09:01:00.000001Z","nextBy":"2027-01-10T09:13:00.000001Z","complete":false,"messages":[{"subscription":"sub_a","resource":"web","state":"degraded","reason":"It restarted 3 times in an hour","at":"2027-01-10T09:01:00Z"}]}
++60s LOG state-sender: mitstack answered 500 (states not stored), so all states go again in 27 seconds
++87s POST {"sentAt":"2027-01-10T09:01:27Z","nextBy":"2027-01-10T09:13:27Z","complete":true,"messages":[{"subscription":"sub_a","resource":"db","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"web","state":"degraded","reason":"It restarted 3 times in an hour","at":"2027-01-10T09:01:20Z"}]}
++87s LOG state-sender: mitstack answered 503, so all states go again in 54 seconds
++141s POST {"sentAt":"2027-01-10T09:02:21Z","nextBy":"2027-01-10T09:14:21Z","complete":true,"messages":[{"subscription":"sub_a","resource":"db","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"web","state":"degraded","reason":"It restarted 3 times in an hour","at":"2027-01-10T09:01:20Z"}]}
++141s LOG state-sender: mitstack takes the states again, failed sends before this one: 2

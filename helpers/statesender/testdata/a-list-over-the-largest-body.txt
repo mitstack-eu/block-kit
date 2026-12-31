@@ -1,0 +1,13 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "limits": {"maxBodyBytes": 360}, "end": 60,
+ "answers": [{},
+  {"status": 500}],
+ "steps": [
+  {"at": 0, "states": [{"subscription": "sub_a", "resource": "r1", "state": "ok"}, {"subscription": "sub_a", "resource": "r2", "state": "ok"}, {"subscription": "sub_a", "resource": "r3", "state": "ok"}, {"subscription": "sub_a", "resource": "r4", "state": "ok"}, {"subscription": "sub_a", "resource": "r5", "state": "ok"}]}]}
+---
++0s LOG state-sender: the states of all resources do not fit one request, so they go in several and mitstack gets no complete list
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":false,"messages":[{"subscription":"sub_a","resource":"r1","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r2","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r3","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++2s POST {"sentAt":"2027-01-10T09:00:02Z","nextBy":"2027-01-10T09:12:02Z","complete":false,"messages":[{"subscription":"sub_a","resource":"r4","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r5","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++2s LOG state-sender: mitstack answered 500, so all states go again in 27 seconds
++29s POST {"sentAt":"2027-01-10T09:00:29Z","nextBy":"2027-01-10T09:12:29Z","complete":false,"messages":[{"subscription":"sub_a","resource":"r1","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r2","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r3","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++29s LOG state-sender: mitstack takes the states again, failed sends before this one: 1
++31s POST {"sentAt":"2027-01-10T09:00:31Z","nextBy":"2027-01-10T09:12:31Z","complete":false,"messages":[{"subscription":"sub_a","resource":"r4","state":"ok","at":"2027-01-10T09:00:00Z"},{"subscription":"sub_a","resource":"r5","state":"ok","at":"2027-01-10T09:00:00Z"}]}
