@@ -3371,9 +3371,13 @@ Each line holds every resource, with the same fields as the Go type and no
 [{"subscription":"sub_app","resource":"web","state":"ok","judgedAgainst":"sha256:4f1c"},{"subscription":"sub_app","resource":"db","state":"down","reason":"The database container does not run"}]
 ```
 
-The script ends with exit 0 when its input ends. It ends with exit 2 on a line
-it cannot read, so your watcher notices, and with exit 1 on a time file it
-cannot use.
+When its input ends, the script ends too. Its exit status says how that went:
+
+| Exit | Meaning |
+|---|---|
+| 0 | The input ended, and mitstack took every state |
+| 1 | The input ended before mitstack took every state, or the script cannot use the time file |
+| 2 | A line of the input is no list of states, or an argument is wrong |
 
 ### When the sender sends
 
@@ -3381,7 +3385,7 @@ cannot use.
 |---|---|
 | The first list after a start | One complete list, which tells mitstack these are all the resources you watch |
 | A state, its reason or its `JudgedAgainst` changes | The change at once, together with every other change still waiting, at most one request every two seconds |
-| Five minutes without a request | An empty request, the sign of life. Each request promises the next within 12 minutes |
+| Five minutes without a request | The sign of life, an empty request. Only a state mitstack refused before goes along again. Each request promises the next within 12 minutes |
 | An hour since the last complete list | A complete list |
 | mitstack did not take a request | A complete list of the states of that moment, after a wait |
 
@@ -3410,9 +3414,13 @@ it changed:
 | An unknown state, or a name that is empty, over 200 characters or holds a control character | Nothing for that entry |
 | The same resource twice | The last of the two |
 
+While the sender leaves an entry out, it marks no list complete, so mitstack
+does not take that resource for one you no longer watch.
+
 mitstack can still refuse one message, for example of a subscription that is not
-bound to the sender. The sender logs that message with mitstack's reason, and
-the others count as usual.
+bound to the sender yet. The others count as usual. The sender logs the refused
+one with mitstack's reason and sends it again with each sign of life, until
+mitstack takes it.
 
 One request holds at most 1 MiB and 10,000 messages. A complete list that does
 not fit goes out in several requests, none of them marked complete, because
@@ -3430,8 +3438,15 @@ state-sender: mitstack answered 403, so all states go again in 27 seconds
 ```
 
 A firewall before mitstack that refuses the machine's address gives this line
-too, and the sender keeps trying at its normal waits. A fault that stays the
-same between two lists is logged once.
+too, and the sender keeps trying at its normal waits. A fault in one state that
+stays the same is logged once. At most 20 such lines come at one time, then one
+that counts the rest, and the next list or answer logs 20 of those.
+
+A sender that ends too early for its last states says so:
+
+```text
+state-sender: the sender ends with states mitstack did not take
+```
 
 ### How the sender keeps its times in order
 

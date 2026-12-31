@@ -54,8 +54,18 @@ func writeTimes(path string, kept times) error {
 		return err
 	}
 	next := path + ".tmp"
-	if err := os.WriteFile(next, raw, 0o600); err != nil {
+	if err := writeSynced(next, raw); err != nil {
 		return err
 	}
 	return os.Rename(next, path)
+}
+
+// writeSynced writes through to the disk, since a power loss after the rename would otherwise leave an empty file.
+func writeSynced(path string, raw []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(raw)
+	return errors.Join(err, f.Sync(), f.Close())
 }

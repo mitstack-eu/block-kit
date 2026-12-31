@@ -42,6 +42,8 @@ const (
 	cut      = "…"
 	// retrySpread is the share of a wait that random moves.
 	retrySpread = 5
+	// notLogged is no reason mitstack can give, since a line break is taken out of those.
+	notLogged = "\n"
 )
 
 type resourceKey struct{ subscription, resource string }
@@ -55,24 +57,27 @@ type ledger struct {
 	limits limits
 	times  times
 
-	known    bool
+	known bool
+	// leftOut is whether the states handed over hold an entry mitstack would refuse, so current is not all of them.
+	leftOut  bool
 	current  map[resourceKey]contract.StateMessage
-	pending  []contract.StateMessage
+	pending []contract.StateMessage
 	needList bool
 
 	// notBefore holds back every request, and quietUntil and listAt are when a sign of life and a complete list are due.
 	notBefore, quietUntil, listAt time.Time
 	failures                      int
 
+	// refused holds the resources whose newest message mitstack refused, with the reason that was logged.
+	refused      map[resourceKey]string
 	saidOfStates map[string]bool
-	saidRefused  map[resourceKey]string
 	saidNoFit    bool
 }
 
 func newLedger(kept times) ledger {
 	kept.issued = kept.Counts
 	return ledger{limits: defaultLimits, times: kept, needList: true, current: map[resourceKey]contract.StateMessage{},
-		saidOfStates: map[string]bool{}, saidRefused: map[resourceKey]string{}}
+		saidOfStates: map[string]bool{}, refused: map[resourceKey]string{}}
 }
 
 // take records the states of now and returns the log lines they ask for.
@@ -96,7 +101,7 @@ func (l *ledger) take(states []contract.StateMessage, wall time.Time) []string {
 		}
 	}
 	l.current, l.known = next, true
-	maps.DeleteFunc(l.saidRefused, func(key resourceKey, _ string) bool {
+	maps.DeleteFunc(l.refused, func(key resourceKey, _ string) bool {
 		_, listed := next[key]
 		return !listed
 	})
@@ -117,16 +122,20 @@ func sorted(states []contract.StateMessage) []contract.StateMessage {
 func (l *ledger) clean(states []contract.StateMessage) (map[resourceKey]contract.StateMessage, []string) {
 	kept := map[resourceKey]contract.StateMessage{}
 	var lines []string
+	l.leftOut = false
 	for _, state := range states {
 		key := keyOf(state)
 		if !l.isName(state.Subscription) || !l.isName(state.Resource) {
-			lines = append(lines, fmt.Sprintf("an entry is left out, since its subscription or its resource is no name of 1 to %d characters", l.limits.MaxNameChars))
+			lines = append(lines, fmt.Sprintf("the entry %q is left out, since its subscription or its resource is no name of 1 to %d characters",
+				oneLine(key.String(), l.limits.MaxLogChars), l.limits.MaxNameChars))
+			l.leftOut = true
 			continue
 		}
 		switch state.State {
 		case contract.StateOK, contract.StateDegraded, contract.StateDown, contract.StateChanging:
 		default:
 			lines = append(lines, fmt.Sprintf("%s is left out, since its state is none of ok, degraded, down and changing", key))
+			l.leftOut = true
 			continue
 		}
 		state.Reason = oneLine(state.Reason, l.limits.MaxTextChars)
@@ -169,23 +178,44 @@ func oneLine(s string, longest int) string {
 // newLines returns the lines the states before did not give already, so a fault that stays is logged once.
 func (l *ledger) newLines(lines []string) []string {
 	said := map[string]bool{}
-	var fresh []string
+	fresh := logLines{most: l.limits.MaxLogLines}
 	for _, line := range lines {
-		if !said[line] && !l.saidOfStates[line] {
-			fresh = append(fresh, line)
+		if !said[line] && (l.saidOfStates[line] || fresh.add(line)) {
+			said[line] = true
 		}
-		said[line] = true
 	}
 	l.saidOfStates = said
-	return l.atMost(fresh)
+	return fresh.all()
 }
 
-func (l *ledger) atMost(lines []string) []string {
-	most := l.limits.MaxLogLines
-	if len(lines) <= most {
-		return lines
+// logLines holds the lines of one moment, and counts those past the most, which their caller gives again another time.
+type logLines struct {
+	lines      []string
+	most, more int
+}
+
+func (l *logLines) add(line string) bool {
+	if len(l.lines) == l.most {
+		l.more++
+		return false
 	}
-	return append(lines[:most:most], fmt.Sprintf("%d more lines like these are left out", len(lines)-most))
+	l.lines = append(l.lines, line)
+	return true
+}
+
+func (l *logLines) all() []string {
+	if l.more == 0 {
+		return l.lines
+	}
+	return append(l.lines, fmt.Sprintf("more lines like these follow later: %d", l.more))
+}
+
+// untaken returns the line a sender ends with while mitstack lacks states it was handed.
+func (l *ledger) untaken() []string {
+	if !l.known || !l.needList && len(l.pending) == 0 {
+		return nil
+	}
+	return []string{"the sender ends with states mitstack did not take"}
 }
 
 // due is when the next request goes out, and false while no states are known.
@@ -235,22 +265,24 @@ func (l *ledger) request(wall, now time.Time) (request, error) {
 	req := request{sentAt: sentAt, countedBefore: l.times.Counts}
 	l.times.Counts = sentAt
 	list := l.needList || !now.Before(l.listAt)
-	if list {
-		l.pending = l.everyState(sentAt)
+	switch {
+	case list:
+		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.current)))
+	case len(l.pending) == 0:
+		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.refused)))
 	}
-	head := envelope{SentAt: sentAt, NextBy: sentAt.Add(seconds(l.limits.NextBySeconds)), Complete: list, Messages: []struct{}{}}
+	head := envelope{SentAt: sentAt, NextBy: sentAt.Add(seconds(l.limits.NextBySeconds)), Messages: []struct{}{}}
 	texts, size, err := l.fitting(head)
 	if err != nil {
 		return req, err
 	}
-	if len(texts) < len(l.pending) {
-		head.Complete = false
-		if list && !l.saidNoFit {
+	if list {
+		fits := len(texts) == len(l.pending)
+		if !fits && !l.saidNoFit {
 			req.lines = []string{"the states of all resources do not fit one request, so they go in several and mitstack gets no complete list"}
 		}
-	}
-	if list {
-		l.saidNoFit = !head.Complete
+		head.Complete = fits && !l.leftOut
+		l.saidNoFit = !fits
 		l.needList, l.listAt = false, now.Add(seconds(l.limits.ListSeconds))
 	}
 	envelopeText, err := encoded(head)
@@ -266,22 +298,25 @@ func (l *ledger) request(wall, now time.Time) (request, error) {
 	return req, nil
 }
 
-// everyState lists the current states, none stamped after sentAt, which a clock set right again could leave behind.
-func (l *ledger) everyState(sentAt time.Time) []contract.StateMessage {
-	all := make([]contract.StateMessage, 0, len(l.current))
-	for key, state := range l.current {
+// statesAt lists the current states of keys, none stamped after sentAt, which a clock set right again could leave behind.
+func (l *ledger) statesAt(sentAt time.Time, keys []resourceKey) []contract.StateMessage {
+	states := make([]contract.StateMessage, 0, len(keys))
+	for _, key := range keys {
+		state, listed := l.current[key]
+		if !listed {
+			continue
+		}
 		if state.At.After(sentAt) {
 			state.At = sentAt
 			l.current[key] = state
 		}
-		all = append(all, state)
+		states = append(states, state)
 	}
-	return sorted(all)
+	return sorted(states)
 }
 
 // fitting returns the pending messages one request holds, as JSON, and that request's size at most.
 func (l *ledger) fitting(head envelope) ([][]byte, int, error) {
-	head.Complete = false
 	text, err := encoded(head)
 	if err != nil {
 		return nil, 0, err
@@ -344,33 +379,30 @@ func (l *ledger) accepted(req request, got answer, now time.Time) []string {
 	l.pending = append(req.left, l.pending...)
 	l.notBefore = now.Add(seconds(l.limits.SendGapSeconds))
 	l.quietUntil = now.Add(seconds(l.limits.SignOfLifeSeconds))
-	return append(lines, l.atMost(l.refusals(req.messages, got.refused))...)
+	return append(lines, l.refusals(req.messages, got.refused)...)
 }
 
-// refusals returns a line for each refused message whose resource was not refused for that reason already.
+// refusals returns a line for each refused message whose resource was not logged with that reason already.
 func (l *ledger) refusals(messages []contract.StateMessage, refused []refusal) []string {
-	reasons := map[resourceKey]string{}
-	var lines []string
+	said := map[resourceKey]string{}
+	lines := logLines{most: l.limits.MaxLogLines}
 	for _, r := range refused {
 		if r.Index < 0 || r.Index >= len(messages) {
-			lines = append(lines, fmt.Sprintf("mitstack refused a message %d, which this request does not hold", r.Index))
+			lines.add(fmt.Sprintf("mitstack refused a message %d, which this request does not hold", r.Index))
 			continue
 		}
 		key := keyOf(messages[r.Index])
-		reasons[key] = r.Reason
-		if l.saidRefused[key] != r.Reason {
-			lines = append(lines, fmt.Sprintf("mitstack refused %s (%s)", key, r.Reason))
+		if l.refused[key] == r.Reason || said[key] == r.Reason || lines.add(fmt.Sprintf("mitstack refused %s (%s)", key, r.Reason)) {
+			said[key] = r.Reason
+		} else {
+			said[key] = notLogged
 		}
 	}
 	for _, message := range messages {
-		key := keyOf(message)
-		if reason, still := reasons[key]; still {
-			l.saidRefused[key] = reason
-		} else {
-			delete(l.saidRefused, key)
-		}
+		delete(l.refused, keyOf(message))
 	}
-	return lines
+	maps.Copy(l.refused, said)
+	return lines.all()
 }
 
 // retryWait doubles with each failed send in a row, is never shorter than mitstack asked, and is moved by random so that many senders do not return at once.

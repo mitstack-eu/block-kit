@@ -83,11 +83,23 @@ def scrub(text, secrets):
     return one_line(without(text, secrets), LIMITS["maxLogChars"])
 
 
-def at_most(lines):
-    most = LIMITS["maxLogLines"]
-    if len(lines) <= most:
-        return lines
-    return lines[:most] + ["%d more lines like these are left out" % (len(lines) - most)]
+class LogLines:
+    """Logs the lines of one moment, and counts those past the most, which their caller gives again another time."""
+
+    def __init__(self):
+        self.logged = self.more = 0
+
+    def add(self, line):
+        if self.logged == LIMITS["maxLogLines"]:
+            self.more += 1
+            return False
+        self.logged += 1
+        log(line)
+        return True
+
+    def end(self):
+        if self.more:
+            log("more lines like these follow later: %d" % self.more)
 
 
 def encoded(value):
@@ -156,6 +168,9 @@ class Times:
             fd = os.open(self.path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(encoded(kept))
+                f.flush()
+                # A power loss after the rename would otherwise leave an empty file.
+                os.fsync(f.fileno())
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
             said = "the newest time sent could not be kept (%s)" % one_line(str(e), LIMITS["maxLogChars"])
@@ -179,26 +194,34 @@ class Sender:
     def __init__(self, call, time_file, wall, mono, random):
         self.call, self.wall, self.mono, self.random = call, wall, mono, random
         self.times = Times(time_file)
-        self.known = False
+        self.known = self.left_out = False
         self.current = {}
         self.pending = []
         self.need_list = True
         self.not_before = self.quiet_until = self.list_at = float("-inf")
         self.failures = 0
         self.said_of_states = set()
-        self.said_refused = {}
+        # The resources whose newest message mitstack refused, with the reason that was logged, or None.
+        self.refused = {}
         self.said_no_fit = False
 
     def run(self, inbox):
-        """Sends until inbox raises, which it does once no states come any more."""
+        """Sends until inbox raises EOFError, and returns whether mitstack took every state it was handed."""
         while True:
             wait = self.wait()
             if wait is not None and wait <= 0:
                 self.send()
                 wait = 0
-            got = inbox(wait)
+            try:
+                got = inbox(wait)
+            except EOFError:
+                break
             if got is not None:
                 self.take(*got)
+        took_all = not self.known or not self.need_list and not self.pending
+        if not took_all:
+            log("the sender ends with states mitstack did not take")
+        return took_all
 
     def wait(self):
         if not self.known:
@@ -209,7 +232,7 @@ class Sender:
         return due - self.mono()
 
     def take(self, states, wall):
-        kept, lines = clean(states)
+        kept, lines, self.left_out = clean(states)
         changed = []
         for key, state in kept.items():
             before = self.current.get(key)
@@ -222,13 +245,12 @@ class Sender:
             for state in changed:
                 state["at"] = at
         self.current, self.known = kept, True
-        self.said_refused = {key: reason for key, reason in self.said_refused.items() if key in kept}
+        self.refused = {key: reason for key, reason in self.refused.items() if key in kept}
         if not self.need_list:
             self.pending += in_order(changed)
-        fresh = [line for line in dict.fromkeys(lines) if line not in self.said_of_states]
-        self.said_of_states = set(lines)
-        for line in at_most(fresh):
-            log(line)
+        fresh = LogLines()
+        self.said_of_states = {line for line in dict.fromkeys(lines) if line in self.said_of_states or fresh.add(line)}
+        fresh.end()
 
     def request(self):
         """Makes the next request, a complete list when one is due and it fits."""
@@ -236,10 +258,10 @@ class Sender:
         self.times.counts = req.sent_at
         now = self.mono()
         whole = self.need_list or now >= self.list_at
-        if whole:
-            for state in self.current.values():
+        if whole or not self.pending:
+            self.pending = in_order(self.current[key] for key in (self.current if whole else self.refused) if key in self.current)
+            for state in self.pending:
                 state["at"] = min(state["at"], req.sent_at)
-            self.pending = in_order(self.current.values())
         texts = self.fitting(envelope(req.sent_at, False))
         fits = len(texts) == len(self.pending)
         if whole:
@@ -248,7 +270,7 @@ class Sender:
             self.said_no_fit = not fits
             self.need_list, self.list_at = False, now + LIMITS["listSeconds"]
         req.messages, req.left = self.pending[: len(texts)], self.pending[len(texts):]
-        req.body = envelope(req.sent_at, whole and fits)[:-2] + b",".join(texts) + b"]}"
+        req.body = envelope(req.sent_at, whole and fits and not self.left_out)[:-2] + b",".join(texts) + b"]}"
         self.pending = []
         return req
 
@@ -294,24 +316,22 @@ class Sender:
         self.pending = req.left + self.pending
         self.not_before = self.mono() + LIMITS["sendGapSeconds"]
         self.quiet_until = self.mono() + LIMITS["signOfLifeSeconds"]
-        for line in at_most(self.refusals(req.messages, refused)):
-            log(line)
+        self.log_refusals(req.messages, refused)
 
-    def refusals(self, messages, refused):
-        """Returns a line for each refused message whose resource was not refused for that reason already."""
-        reasons, lines = {}, []
+    def log_refusals(self, messages, refused):
+        """Logs each refused message whose resource was not logged with that reason already."""
+        said, lines = {}, LogLines()
         for index, reason in refused:
             if not 0 <= index < len(messages):
-                lines.append("mitstack refused a message %d, which this request does not hold" % index)
+                lines.add("mitstack refused a message %d, which this request does not hold" % index)
                 continue
             key = key_of(messages[index])
-            reasons[key] = reason
-            if self.said_refused.get(key) != reason:
-                lines.append("mitstack refused %s/%s (%s)" % (key + (reason,)))
+            known = reason in (self.refused.get(key, ""), said.get(key, ""))
+            said[key] = reason if known or lines.add("mitstack refused %s/%s (%s)" % (key + (reason,))) else None
         for state in messages:
-            self.said_refused.pop(key_of(state), None)
-        self.said_refused.update(reasons)
-        return lines
+            self.refused.pop(key_of(state), None)
+        self.refused.update(said)
+        lines.end()
 
     def failed(self, req, problem, asked, ahead, stored_nothing):
         self.failures += 1
@@ -352,16 +372,19 @@ def envelope(sent_at, complete):
 
 
 def clean(states):
-    """Returns the states as mitstack takes them, keyed by resource, and lines that say what was changed or left out."""
-    kept, lines = {}, []
+    """Returns the states as mitstack takes them, keyed by resource, lines that say what was changed or left out, and whether any was left out."""
+    kept, lines, left_out = {}, [], False
     for given in states:
         state = {name: given.get(name) or "" for name in FIELDS}
         key = key_of(state)
         if not all(name and is_text(name, LIMITS["maxNameChars"]) for name in key):
-            lines.append("an entry is left out, since its subscription or its resource is no name of 1 to %d characters" % LIMITS["maxNameChars"])
+            lines.append("the entry %s is left out, since its subscription or its resource is no name of 1 to %d characters"
+                         % (encoded(one_line("%s/%s" % key, LIMITS["maxLogChars"])).decode(), LIMITS["maxNameChars"]))
+            left_out = True
             continue
         if state["state"] not in STATES:
             lines.append("%s/%s is left out, since its state is none of ok, degraded, down and changing" % key)
+            left_out = True
             continue
         state["reason"] = one_line(state["reason"], LIMITS["maxTextChars"])
         if not state["reason"] and state["state"] != "ok":
@@ -374,7 +397,7 @@ def clean(states):
         if key in kept:
             lines.append("%s/%s is listed twice, and its last entry counts" % key)
         kept[key] = state
-    return kept, lines
+    return kept, lines, left_out
 
 
 def read_json(raw):
@@ -470,6 +493,9 @@ def read_answer(resp, deadline):
     while len(raw) <= LIMITS["maxAnswerBytes"]:
         chunk = resp.read1(READ_CHUNK)
         if not chunk:
+            # read1 ends a cut-off answer like a whole one, and leaves the bytes it still expects here.
+            if resp.length:
+                raise ConnectionError("the answer broke off")
             break
         raw += chunk
         if time.monotonic() > deadline:
@@ -556,9 +582,7 @@ def main(argv):
     inbox = queue.Queue()
     threading.Thread(target=read_input, args=(sys.stdin.buffer, inbox), daemon=True).start()
     try:
-        sender.run(next_input(inbox))
-    except EOFError:
-        return 0
+        return 0 if sender.run(next_input(inbox)) else 1
     except BadInput as e:
         log("%s, so the sender stops" % e)
         return EXIT_BAD_INPUT

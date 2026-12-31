@@ -123,6 +123,10 @@ func (s *Sender) Run(ctx context.Context) {
 	for s.waitUntilDue(ctx) {
 		s.send(ctx)
 	}
+	s.mu.Lock()
+	lines := s.ledger.untaken()
+	s.mu.Unlock()
+	s.log(lines)
 }
 
 func (s *Sender) waitUntilDue(ctx context.Context) bool {
@@ -160,10 +164,12 @@ func (s *Sender) send(ctx context.Context) {
 		s.keepTimes(kept)
 		got = s.post(ctx, req.body)
 	}
+	s.mu.Lock()
 	if ctx.Err() != nil && !got.taken {
+		s.ledger.needList = true
+		s.mu.Unlock()
 		return
 	}
-	s.mu.Lock()
 	lines := s.ledger.settle(req, got, time.Now(), s.random())
 	kept = s.ledger.times
 	s.mu.Unlock()
@@ -200,10 +206,7 @@ func (a answer) storedNothing() bool {
 
 // post signs and sends one body, and keeps the token, the proof and the body out of what it returns.
 func (s *Sender) post(ctx context.Context, body []byte) answer {
-	token, err := s.cfg.Token()
-	if err == nil && token == "" {
-		err = errors.New("it is empty")
-	}
+	token, err := s.token()
 	if err != nil {
 		return answer{unsent: true, problem: "the report token could not be read (" + s.clean(err, token) + ")"}
 	}
@@ -229,11 +232,24 @@ func (s *Sender) post(ctx context.Context, body []byte) answer {
 	return s.read(resp, secrets)
 }
 
+func (s *Sender) token() (string, error) {
+	token, err := s.cfg.Token()
+	token = strings.TrimSpace(token)
+	if err == nil && !fitsHeader(token) {
+		err = errors.New("it is no token")
+	}
+	return token, err
+}
+
+func fitsHeader(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
+}
+
 func (s *Sender) prove(ctx context.Context, body []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
 	proof, err := s.cfg.Prove(ctx, body)
-	if err == nil && proof == "" {
+	if err == nil && !fitsHeader(proof) {
 		err = errors.New("the signer gave no proof")
 	}
 	return proof, err

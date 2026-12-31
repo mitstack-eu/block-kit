@@ -37,14 +37,16 @@ func NextStateRequestPath(subscriptionID string) string {
 	return "/stand-in/v1/subscriptions/" + subscriptionID + "/next-state-request"
 }
 
-// ReceivedStateRequest is a request of state messages the stand-in took: Sequence counts the subscription's from 1, and Body is the JSON it held.
+// ReceivedStateRequest is a request of state messages the stand-in took: Sequence counts the subscription's from 1, Body is the JSON it held, and Refused are the messages in it that do not count.
 type ReceivedStateRequest struct {
 	Sequence   int64           `json:"sequence"`
 	ReceivedAt time.Time       `json:"receivedAt"`
 	Body       json.RawMessage `json:"body"`
+	Refused    []StateRefusal  `json:"refused"`
 }
 
-type stateRefusal struct {
+// StateRefusal is one message of a request, by its place from 0, with the platform's reason to refuse it.
+type StateRefusal struct {
 	Index        int    `json:"index"`
 	Subscription string `json:"subscription"`
 	Resource     string `json:"resource"`
@@ -101,7 +103,7 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sub := p.subs[subID]
-	stored, refusals := 0, []stateRefusal{}
+	stored, refusals := 0, []StateRefusal{}
 	for i, raw := range messages {
 		message, reason := readStateMessage(raw, now)
 		if reason == "" && message.Subscription != subID && !sub.states.bound[message.Subscription] {
@@ -109,12 +111,12 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case reason != "":
-			refusals = append(refusals, stateRefusal{Index: i, Subscription: message.Subscription, Resource: message.Resource, Reason: reason})
+			refusals = append(refusals, StateRefusal{Index: i, Subscription: message.Subscription, Resource: message.Resource, Reason: reason})
 		case sub.states.store(message, sentAt):
 			stored++
 		}
 	}
-	sub.states.keep(ReceivedStateRequest{ReceivedAt: now, Body: body})
+	sub.states.keep(ReceivedStateRequest{ReceivedAt: now, Body: body, Refused: refusals})
 	close(p.arrived)
 	p.arrived = make(chan struct{})
 	answer(w, http.StatusOK, map[string]any{"stored": stored, "unchanged": len(messages) - stored - len(refusals), "refused": refusals})
