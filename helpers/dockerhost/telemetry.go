@@ -4,16 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/mitstack-eu/block-kit/helpers/telemetry"
 )
 
 const (
-	// TelemetryImage is the OpenTelemetry Collector the host runs, the build talos-cluster-kit's clusters run.
-	TelemetryImage = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806"
 	// TelemetryMetrics serves the Collector's own metrics, its failed exports among them, to the host alone.
 	TelemetryMetrics = "http://127.0.0.1:8888/metrics"
 	// TelemetryOTLPLogs is where a program on the host posts its own OTLP/HTTP log records, an address no other machine reaches.
@@ -31,50 +30,12 @@ const (
 	collectorHostRoot = "/hostfs"
 )
 
-type TelemetryExport struct {
-	MetricsEndpoint string
-	LogsEndpoint    string
-	// TracesEndpoint is empty for a backend that takes no traces, and the Collector then runs no traces pipeline.
-	TracesEndpoint string
-	TokenHeader    string
-}
-
-func OTLPBackend(outputs map[string]string) TelemetryExport {
-	return TelemetryExport{
-		MetricsEndpoint: outputs["otlpMetricsEndpoint"],
-		LogsEndpoint:    outputs["otlpLogsEndpoint"],
-		TracesEndpoint:  outputs["otlpTracesEndpoint"],
-		TokenHeader:     outputs["otlpTokenHeader"],
-	}
-}
-
 // Telemetry ships a host's journal, its metrics and the logs of the edge and of each container Containers names.
 type Telemetry struct {
 	Containers []string
 }
 
-var (
-	headerFieldName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-	containerName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
-)
-
-// telemetryMasks are talos-cluster-kit's masks for a secret or a person's data, applied before a record leaves a host.
-var telemetryMasks = []string{
-	`(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["']?\s*[:=]\s*["']?[^\s"',}]+`,
-	`(?i)bearer\s+[A-Za-z0-9._~+/-]+=*`,
-	`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`,
-	`-----BEGIN [A-Z ]*PRIVATE KEY-----`,
-	`^[A-Za-z0-9+/]{64}$`,
-	`(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+`,
-	`github_pat_[A-Za-z0-9_]+`,
-	`(AKIA|ASIA)[A-Z0-9]{12,}`,
-	`://[^/\s:@]+:[^/\s@]+@`,
-	"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+",
-	`(?:[0-9]{1,3}\.){3}[0-9]{1,3}`,
-	`(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}`,
-	`4[0-9]{12}(?:[0-9]{3})?`,
-	`5[1-5][0-9]{14}`,
-}
+var containerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func (t Telemetry) containers() ([]string, error) {
 	names := []string{edgeContainer}
@@ -87,30 +48,13 @@ func (t Telemetry) containers() ([]string, error) {
 	return names, nil
 }
 
-func (e TelemetryExport) validate() error {
-	var errs []error
-	endpoints := map[string]string{"metrics": e.MetricsEndpoint, "logs": e.LogsEndpoint}
-	if e.TracesEndpoint != "" {
-		endpoints["traces"] = e.TracesEndpoint
-	}
-	for signal, address := range endpoints {
-		if u, err := url.Parse(address); err != nil || u.Scheme != "https" || u.Hostname() == "" {
-			errs = append(errs, fmt.Errorf("the telemetry export's %s endpoint %q is no https address", signal, address))
-		}
-	}
-	if !headerFieldName.MatchString(e.TokenHeader) {
-		errs = append(errs, fmt.Errorf("the telemetry export's push token header %q is no header name", e.TokenHeader))
-	}
-	return errors.Join(errs...)
-}
-
 // Config is the Collector's YAML config written as JSON; with no tls key, its exporter verifies the backend's certificate.
-func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) {
+func (t Telemetry) Config(e telemetry.Export, subscription string) (File, error) {
 	names, err := t.containers()
 	if err != nil {
 		return File{}, err
 	}
-	if err := e.validate(); err != nil {
+	if err := e.Validate(); err != nil {
 		return File{}, err
 	}
 	if subscription == "" {
@@ -150,35 +94,25 @@ func (t Telemetry) Config(e TelemetryExport, subscription string) (File, error) 
 		exporter["traces_endpoint"] = e.TracesEndpoint
 		pipelines["traces/apps"] = appPipeline()
 	}
+	processors := telemetry.Processors(subscription, "container.name")
+	// The login an app pushed with names its app and subscription, over whatever its records claim.
+	processors["resource/app"] = map[string]any{"attributes": []any{
+		map[string]any{"key": loginAttribute, "from_context": "auth.username", "action": "upsert"}}}
+	processors["transform/app"] = map[string]any{
+		"log_statements":    []any{tagFromLogin, dropClaims("scope"), dropClaims("log")},
+		"metric_statements": []any{tagFromLogin, dropClaims("scope"), dropClaims("datapoint")},
+		"trace_statements": []any{tagFromLogin, dropClaims("scope"), dropClaims("span"), dropClaims("spanevent"),
+			map[string]any{"context": "span", "statements": []string{telemetry.DropUnmaskable}}},
+	}
+	processors["transform/datapoints"] = map[string]any{"metric_statements": []string{telemetry.TagDatapoint}}
 	config := map[string]any{
 		"extensions": map[string]any{
-			"bearertokenauth": map[string]any{"header": e.TokenHeader, "scheme": "", "filename": TelemetryDir + "/token"},
+			"bearertokenauth": e.TokenAuth(TelemetryDir + "/token"),
 			"basicauth/apps":  map[string]any{"htpasswd": map[string]any{"file": TelemetryAppLogins}},
 		},
-		"receivers": receivers,
-		"processors": map[string]any{
-			"memory_limiter": map[string]any{"check_interval": "1s", "limit_percentage": 80, "spike_limit_percentage": 20},
-			"redaction": map[string]any{
-				"allow_all_keys": true, "redact_all_types": true, "summary": "info",
-				"ignored_keys":         []string{"mitstack.subscription.id", "container.name"},
-				"blocked_key_patterns": []string{"(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)"},
-				"blocked_values":       telemetryMasks,
-			},
-			"resource/subscription": map[string]any{"attributes": []any{
-				map[string]any{"key": "mitstack.subscription.id", "value": subscription, "action": "upsert"}}},
-			// The login an app pushed with names its app and subscription, over whatever its records claim.
-			"resource/app": map[string]any{"attributes": []any{
-				map[string]any{"key": loginAttribute, "from_context": "auth.username", "action": "upsert"}}},
-			"transform/app": map[string]any{
-				"log_statements":    []any{tagFromLogin, dropClaims("scope"), dropClaims("log")},
-				"metric_statements": []any{tagFromLogin, dropClaims("scope"), dropClaims("datapoint")},
-				"trace_statements":  []any{tagFromLogin, dropClaims("scope"), dropClaims("span"), dropClaims("spanevent")},
-			},
-			"transform/datapoints": map[string]any{"metric_statements": []string{
-				`set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])`}},
-			"batch": map[string]any{},
-		},
-		"exporters": map[string]any{"otlp_http": exporter},
+		"receivers":  receivers,
+		"processors": processors,
+		"exporters":  map[string]any{"otlp_http": exporter},
 		"service": map[string]any{
 			"extensions": []string{"bearertokenauth", "basicauth/apps"},
 			"telemetry": map[string]any{"metrics": map[string]any{"readers": []any{map[string]any{"pull": map[string]any{
@@ -207,14 +141,14 @@ const (
 
 var tagFromLogin = map[string]any{"context": "resource", "statements": []string{
 	`set(resource.attributes["service.namespace"], Split(resource.attributes["` + loginAttribute + `"], ".")[0])`,
-	`set(resource.attributes["mitstack.subscription.id"], Split(resource.attributes["` + loginAttribute + `"], ".")[1])`,
+	`set(resource.attributes["` + telemetry.SubscriptionKey + `"], Split(resource.attributes["` + loginAttribute + `"], ".")[1])`,
 	`delete_key(resource.attributes, "` + loginAttribute + `")`,
 }}
 
 func dropClaims(context string) map[string]any {
 	return map[string]any{"context": context, "statements": []string{
 		`delete_key(` + context + `.attributes, "service.namespace")`,
-		`delete_key(` + context + `.attributes, "mitstack.subscription.id")`,
+		`delete_key(` + context + `.attributes, "` + telemetry.SubscriptionKey + `")`,
 	}}
 }
 
@@ -238,7 +172,7 @@ func (t Telemetry) Unit() (File, error) {
 		resolve = append(resolve, readOrStop("log"+strconv.Itoa(i), `docker inspect -f "{{.LogPath}}" `+name, "no log path for "+name))
 		run = append(run, fmt.Sprintf("-e MITSTACK_LOG_%d=%s$$log%d", i, collectorHostRoot, i))
 	}
-	run = append(run, TelemetryImage, "--config="+TelemetryDir+"/config.yaml")
+	run = append(run, telemetry.Image, "--config="+TelemetryDir+"/config.yaml")
 	content := "[Unit]\nDescription=mitstack telemetry Collector\nRequires=docker.service\nAfter=docker.service\n\n" +
 		"[Service]\nExecStartPre=-/usr/bin/docker rm -f " + telemetryName + "\n" +
 		"ExecStart=/bin/sh -c '" + strings.Join(append(resolve, strings.Join(run, " ")), " && ") + "'\n" +
