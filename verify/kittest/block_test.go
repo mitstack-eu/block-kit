@@ -1854,6 +1854,14 @@ func TestCheckBlock(t *testing.T) {
 			o.Degraded = &contract.Degraded{Cause: cause, Detail: "3% is free"}
 		}, false)
 	}
+	withListedCause := func(cause string) mutation {
+		return func(b *fakeBlock, in *kittest.Block) {
+			in.Config.Types.Types = slices.Clone(in.Config.Types.Types)
+			i := slices.IndexFunc(in.Config.Types.Types, func(st contract.SnapshotType) bool { return st.ID == "aws.ebs-volume" })
+			in.Config.Types.Types[i].Failures = []contract.SnapshotFailure{{Class: "terminal", Cause: cause}}
+			unhealthyAndDegraded(cause)(b, in)
+		}
+	}
 	namingAppSecret := func(b *fakeBlock, in *kittest.Block) {
 		const marker = "marker-value-6d20"
 		in.Desired.AppSecrets, in.Upgrade.AppSecrets = map[string]string{"VOLUME_KEY": marker}, map[string]string{"VOLUME_KEY": marker}
@@ -1947,6 +1955,7 @@ func TestCheckBlock(t *testing.T) {
 		{"a present resource answered unhealthy and degraded with a cause its type does not list passes", host(unhealthyAndDegraded("the resource stopped answering")), nil, true},
 		{"a cause of 256 two-byte characters passes", host(unhealthyAndDegraded(strings.Repeat("é", 256))), nil, true},
 		{"a cause of 257 characters fails, naming the resource and the limit", host(unhealthyAndDegraded(strings.Repeat("é", 257))), eachReading("257 characters", "at most 256"), true},
+		{"a cause of 257 characters that its type lists passes", host(withListedCause(strings.Repeat("é", 257))), nil, true},
 		{"an empty cause fails, naming the resource", host(unhealthyAndDegraded("")), eachReading("blank cause"), true},
 		{"a cause that breaks over two lines fails, naming the resource", host(unhealthyAndDegraded("the mount failed\nexit status 32")), eachReading(`"the mount failed\nexit status 32"`, "one sentence"), true},
 		{"a cause holding a secret the request carries fails, showing it masked", host(namingAppSecret), eachReading(`"the provider refused the key [REDACTED]"`, "secret"), true},
