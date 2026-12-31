@@ -1,4 +1,4 @@
-// Package reqcache, an optional helper, remembers what one request reads from a source that cannot change under it, so a block's passes over the same data cost one read each.
+// Package reqcache, an optional helper, remembers what one request, or the requests of one health check, read from a source, so a block's passes over the same data cost one read each.
 package reqcache
 
 import (
@@ -78,6 +78,10 @@ func remember[T any](ctx context.Context, key any, changing bool, read func() (T
 	if !ok {
 		return read()
 	}
+	return share(ctx, s, key, read)
+}
+
+func share[T any](ctx context.Context, s *scope, key any, read func() (T, error)) (T, error) {
 	for {
 		s.mu.Lock()
 		a, asked := s.answers[key]

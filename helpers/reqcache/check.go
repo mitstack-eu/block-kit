@@ -1,0 +1,52 @@
+package reqcache
+
+import (
+	"context"
+	"sync"
+
+	"github.com/mitstack-eu/block-kit/helpers/events"
+)
+
+// Checks holds what the requests of each subscription's newest health check read; its zero value is ready to use, and an operator holds one for as long as it runs.
+type Checks struct {
+	mu     sync.Mutex
+	newest map[string]check
+}
+
+type check struct {
+	id    string
+	reads *scope
+}
+
+type checkKey struct {
+	checks *Checks
+	key    any
+}
+
+// PerCheck reads key once for every request of the health check ctx belongs to, remembers a success only and hands each caller the same value, which none may change; in any other request it is Viewed, and ends what the check kept, since that request may write.
+func PerCheck[T any](ctx context.Context, checks *Checks, key any, read func() (T, error)) (T, error) {
+	env, _ := events.EnvelopeFrom(ctx)
+	reads := checks.of(env.SubscriptionID, env.CheckID)
+	if reads == nil {
+		return Viewed(ctx, checkKey{checks, key}, read)
+	}
+	return share(ctx, reads, key, read)
+}
+
+func (c *Checks) of(subscription, id string) *scope {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if subscription == "" || id == "" {
+		delete(c.newest, subscription)
+		return nil
+	}
+	if kept, ok := c.newest[subscription]; ok && kept.id == id {
+		return kept.reads
+	}
+	if c.newest == nil {
+		c.newest = map[string]check{}
+	}
+	reads := &scope{answers: map[any]*answer{}}
+	c.newest[subscription] = check{id: id, reads: reads}
+	return reads
+}

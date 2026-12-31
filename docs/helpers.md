@@ -16,7 +16,7 @@ package has [a page of its own](gitops.md).
 | `helpers/guardedhttp` | Is a capability operator that calls its vendor with an org's credential |
 | `helpers/events` | Reports progress during long work, or reads a platform route |
 | `helpers/claim` | Runs a clean-up that goes on after its call ended, as [Cleaning up after a call ended](#cleaning-up-after-a-call-ended) describes |
-| `helpers/reqcache` | Wants a read repeated within one request to cost one call, for a source of its own that cannot change under the request |
+| `helpers/reqcache` | Wants a read repeated within one request to cost one call, for a source of its own that cannot change under the request, or lists its provider once for all the requests of one health check, as [The requests of one health check](handler.md#the-requests-of-one-health-check) describes |
 | `helpers/credrefresh` | Holds a short-lived credential across calls |
 | `helpers/lease` | Runs a program on its node that needs a short-lived credential of a resource the block requires or provides, such as a snapshot's upload link |
 | `helpers/hostexec` | Runs a shell script on a server over AWS Systems Manager or SSH |
@@ -886,8 +886,11 @@ inside its `Ensure`, polling with `gitops.Wait`, still sees a report or
 notification that arrives during the call. An observer must not wait for a
 change: within its pass, every repeat read gets the snapshot's first answer, so
 the change would never show. A read that failed is
-not remembered, so the next ask tries again. Nothing is shared between two
-requests, so one organisation's request never gets what another's token read.
+not remembered, so the next ask tries again. Nothing in the table is shared
+between two requests, so one organisation's request never gets what another's
+token read. Only `reqcache.PerCheck` shares a read between requests, and only
+between those of [one health
+check](handler.md#the-requests-of-one-health-check) of one subscription.
 
 A block with a source of its own calls `reqcache.Immutable(ctx, key, read)` for
 data that cannot change, and `reqcache.Viewed` for data that changes but may
