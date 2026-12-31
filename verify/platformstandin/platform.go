@@ -1,4 +1,4 @@
-// Package platformstandin is a stand-in for the platform's cluster enrolment, report and node-reports routes, judged with the same proof check, which a block's scratch test starts on a scratch Hetzner server in place of the platform.
+// Package platformstandin is a stand-in for the platform's cluster enrolment, report, node-reports and state-messages routes, judged with the same proof check, which a block's scratch test starts on a scratch Hetzner server in place of the platform.
 package platformstandin
 
 import (
@@ -63,7 +63,7 @@ type Platform struct {
 	mu           sync.Mutex
 	subs         map[string]*subscription
 	reportTokens map[string]string
-	// arrived closes when a report lands, waking every held read, and is replaced by a fresh channel.
+	// arrived closes when a report or a request of state messages lands, waking every held read, and is replaced by a fresh channel.
 	arrived chan struct{}
 }
 
@@ -75,6 +75,7 @@ type subscription struct {
 	signed     bool
 	reports    []nodeReport
 	received   int64
+	states     senderStates
 }
 
 type nodeReport struct {
@@ -117,9 +118,12 @@ func New(origin, token string) *Platform {
 		arrived: make(chan struct{})}
 	p.mux.HandleFunc("POST /v1/cluster-enrolments", p.enrol)
 	p.mux.HandleFunc("POST /v1/cluster-reports", p.report)
+	p.mux.HandleFunc("POST /v1/state-messages", p.stateMessages)
 	p.mux.HandleFunc("GET /v1/subscriptions/{id}/node-reports", p.nodeReports)
 	p.mux.HandleFunc("PUT "+PublishPath("{id}"), p.publish)
 	p.mux.HandleFunc("GET "+NextReportPath("{id}"), p.nextReport)
+	p.mux.HandleFunc("PUT "+BindPath("{id}", "{bound}"), p.bind)
+	p.mux.HandleFunc("GET "+NextStateRequestPath("{id}"), p.nextStateRequest)
 	return p
 }
 
@@ -160,7 +164,7 @@ func (p *Platform) publish(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	sub := p.subs[r.PathValue("id")]
 	if sub == nil {
-		sub = &subscription{spent: map[string]bool{}}
+		sub = &subscription{spent: map[string]bool{}, states: newSenderStates()}
 		p.subs[r.PathValue("id")] = sub
 	}
 	sub.digest = in.Digest
