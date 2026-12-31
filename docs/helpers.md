@@ -293,6 +293,11 @@ without its `/v1/webhooks/operator-events` path, and the callback's token. A
 block calls another platform route with that base URL and token, acting for
 the call it serves, as `observe.NodeReportsClient` does to read node reports.
 
+Because the token goes to that address, `PlatformFrom` answers an error for one
+that is not an https origin such as `https://api.example.com`. A port may
+follow the host, and nothing else. A platform on the same machine, at
+`localhost`, `127.0.0.1` or `[::1]`, may use http.
+
 `events.ReportCommit(ctx, repository, commit)` tells the platform that a commit
 landed on a repository a cluster or a Docker host reads. The platform passes
 the report down that cluster's or host's commit stream, so the cluster's Argo
