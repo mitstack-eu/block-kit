@@ -45,7 +45,7 @@
     "memory_limiter": {"check_interval": "1s", "limit_percentage": 80, "spike_limit_percentage": 20},
     "redaction": {
       "allow_all_keys": true,
-      "blocked_key_patterns": ["(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)"],
+      "blocked_key_patterns": ["(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey|authorization|cookie)"],
       "blocked_values": [
         "(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*[\"']?\\s*[:=]\\s*[\"']?[^\\s\"',}]+",
         "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*",
@@ -120,6 +120,9 @@
         {"context": "spanevent", "statements": [
           "delete_key(spanevent.attributes, \"service.namespace\")",
           "delete_key(spanevent.attributes, \"mitstack.subscription.id\")"
+        ]},
+        {"context": "span", "statements": [
+          "delete_matching_keys(span.attributes, \"^(http[.]request[.]body|http[.](request|response)[.]header[.](authorization|proxy-authorization|cookie|set-cookie)|url[.]query)$\")"
         ]}
       ]
     },
