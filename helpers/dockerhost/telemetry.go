@@ -151,8 +151,7 @@ func dropClaims(context string) map[string]any {
 	}}
 }
 
-// Unit runs the Collector with only SYS_CHROOT, the capability journalctl's chroot needs, and resolves each container's
-// log path once as it starts, so a recreated container needs a restart of the unit.
+// Unit keeps only SYS_CHROOT, for journalctl's chroot, and reads log paths at start, so a recreated container needs a restart.
 func (t Telemetry) Unit() (File, error) {
 	names, err := t.containers()
 	if err != nil {

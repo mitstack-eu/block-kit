@@ -2428,9 +2428,9 @@ Collector refuses to start without it.
 The Collector stamps each app's record with the app and subscription its login
 names, as `service.namespace` and `mitstack.subscription.id`, over any the
 record claims itself. The app's records go through the same masking as the
-host's. An app's span, one timed step of a trace, also loses its request body,
-its URL query and its credential headers, because no mask finds every secret
-in those.
+host's. An app's span, one timed step of a trace, also loses the attributes
+`http.request.body` and `url.query` and those of its credential headers,
+because no mask finds every secret in them.
 
 Traces leave the host only when the backend names a traces endpoint.
 `telemetry.OTLPBackend` reads it from the bound resource's
@@ -2579,10 +2579,10 @@ from here and keep no copy in your block.
 | Name | What it is |
 |---|---|
 | `telemetry.Image` | The Collector's image, pinned by tag and digest. `ImageName`, `ImageTag` and `ImageDigest` hold its parts, for a chart that takes them apart |
-| `telemetry.Processors(subscription, ignoredKeys...)` | The processors every Collector runs, keyed by the names below. The masks leave the value of each key in `ignoredKeys` alone, such as `container.name` |
+| `telemetry.Processors(subscription, ignoredKeys...)` | The processors every Collector runs, keyed by the names below, or an error for an empty subscription. The masks leave the value of each key in `ignoredKeys` alone, such as `container.name` |
 | `telemetry.SubscriptionKey` | The attribute that names a record's subscription, `mitstack.subscription.id` |
 | `telemetry.TagDatapoint` | A `transform` statement that copies the subscription onto each datapoint of a metric |
-| `telemetry.DropUnmaskable` | A `transform` statement that removes a span's request body, URL query and credential headers |
+| `telemetry.DropUnmaskable` | A `transform` statement that removes the attributes `http.request.body`, `url.query` and those of the credential headers from a span |
 | `telemetry.Export` | Where the Collector pushes: its metrics, logs and optional traces endpoints and the header the push token goes in |
 | `telemetry.OTLPBackend(outputs)` | The `Export` the outputs of a bound `otlp-backend` resource give |
 | `export.Validate()` | An error for an endpoint that is not HTTPS, a missing metrics or logs endpoint, and a header that is no HTTP field name |
@@ -2607,7 +2607,10 @@ export := telemetry.OTLPBackend(d.Bindings["scaleway.cockpit"])
 if err := export.Validate(); err != nil {
 	return err
 }
-processors := telemetry.Processors(d.SubscriptionID, "container.name")
+processors, err := telemetry.Processors(d.SubscriptionID, "container.name")
+if err != nil {
+	return err
+}
 processors["transform/spans"] = map[string]any{
 	"trace_statements": []string{telemetry.DropUnmaskable},
 }
