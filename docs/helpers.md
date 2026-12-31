@@ -1971,6 +1971,20 @@ The compose file's volume, `<Service>-data`, carries the label
 volume with that label as a file of that size, so the database can never
 fill more of the host's disk.
 
+The container carries these labels, so a host that sees it stop can say what
+stopped:
+
+| Label | What it names |
+|---|---|
+| `mitstack.dev/subscription` | The block's subscription |
+| `mitstack.dev/resource` | The resource your manifest declares, which is `database` here |
+| `mitstack.dev/app` | The app |
+| `mitstack.dev/engine-version` | The engine's version, only when the block offers a choice of versions |
+
+A container written by an older kit release has no `mitstack.dev/resource`. It
+gets the label at your block's next deploy, and the host then recreates it once,
+on the same volume.
+
 Once a subscription asks for a group or a login, the four files change in
 three places:
 
@@ -2290,6 +2304,11 @@ Say your block is called `org-wiki`, and someone subscribes with the `appName`
 | `notes/route.caddy` | The edge's route from the hostname to the container |
 | `notes/org-wiki.backup` | The volume the host backs up every 24 hours |
 | `notes/reservations/org-wiki.json` | The CPU, memory and disk the container reserves |
+
+The container carries the first three labels of
+[a database's container](#what-a-subscribe-writes). Its `mitstack.dev/resource`
+is the `Resource` you set below. A container from a release that wrote no such
+label is recreated once at the next deploy, as a database's is.
 
 ```go
 wiki := dockerhost.WebContainer{

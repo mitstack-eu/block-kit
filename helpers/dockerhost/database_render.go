@@ -18,6 +18,7 @@ const (
 	sizeLabel     = "eu.mitstack.size"
 	agentEnvDir   = "/var/lib/mitstack-agent/env"
 	labelSub      = "mitstack.dev/subscription"
+	labelResource = "mitstack.dev/resource"
 	labelApp      = "mitstack.dev/app"
 	labelVersion  = "mitstack.dev/engine-version"
 	restartPolicy = "unless-stopped"
@@ -117,7 +118,7 @@ func (db Database) renderCompose(r request) (string, error) {
 			LoginsVariable: entriesText(r.roles.logins),
 		})
 	}
-	labels := map[string]string{labelSub: r.subID, labelApp: r.app}
+	labels := map[string]string{labelSub: r.subID, labelResource: DatabaseResource, labelApp: r.app}
 	if r.version != "" {
 		labels[labelVersion] = r.version
 	}

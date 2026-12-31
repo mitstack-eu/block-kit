@@ -50,8 +50,8 @@ func landsEachApp(t *testing.T, d *Database) {
 		if got := c.Volumes[volume].Labels["eu.mitstack.size"]; got != disk || !slices.Equal(s.Volumes, []string{volume + ":" + e.DataDir}) {
 			t.Errorf("%s's data volume is %v sized %q; want %s at %s sized %s", app, s.Volumes, got, volume, e.DataDir, disk)
 		}
-		if s.Image != e.Image || s.ContainerName != app+"-"+e.Service || s.Labels["mitstack.dev/subscription"] != "sub_db_"+app {
-			t.Errorf("%s's database runs %q as %q labelled %v; want %s as %s-%s labelled with its subscription", app, s.Image, s.ContainerName, s.Labels, e.Image, app, e.Service)
+		if s.Image != e.Image || s.ContainerName != app+"-"+e.Service || s.Labels["mitstack.dev/subscription"] != "sub_db_"+app || s.Labels["mitstack.dev/resource"] != dockerhost.DatabaseResource {
+			t.Errorf("%s's database runs %q as %q labelled %v; want %s as %s-%s labelled with its subscription and its resource", app, s.Image, s.ContainerName, s.Labels, e.Image, app, e.Service)
 		}
 	}
 	var held dockerhost.Reservation
