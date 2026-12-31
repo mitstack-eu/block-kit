@@ -3,9 +3,13 @@ package reqcache
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/events"
 )
+
+// keptFor outlasts a check, and frees the lists of a subscription that was removed and so has no next check.
+const keptFor = 5 * time.Minute
 
 // Checks holds what the requests of each subscription's newest health check read; its zero value is ready to use, and an operator holds one for as long as it runs.
 type Checks struct {
@@ -48,5 +52,14 @@ func (c *Checks) of(subscription, id string) *scope {
 	}
 	reads := &scope{answers: map[any]*answer{}}
 	c.newest[subscription] = check{id: id, reads: reads}
+	time.AfterFunc(keptFor, func() { c.end(subscription, reads) })
 	return reads
+}
+
+func (c *Checks) end(subscription string, reads *scope) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.newest[subscription].reads == reads {
+		delete(c.newest, subscription)
+	}
 }
