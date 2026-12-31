@@ -1,13 +1,17 @@
 package reqcache_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
+	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 )
 
@@ -101,6 +105,77 @@ func TestImmutable_CallersAtTheSameMomentShareOneReadAndNoneGetsAnothersFailure(
 				t.Errorf("when the first read %s, four callers made %d reads and %d got the answer, want %d and %d; one whose context had ended meanwhile got %v, want its own read's error", name, reads.Load(), served.Load(), tc.reads, tc.served, own)
 			}
 		})
+	}
+}
+
+func request(token, check string) context.Context {
+	return events.WithEnvelope(reqcache.With(context.Background()), events.Envelope{SubscriptionID: token, CheckID: check})
+}
+
+func TestPerCheck_TheRequestsOfOneCheckShareOneListAndEveryOtherRequestListsAfresh(t *testing.T) {
+	for name, tc := range map[string]struct{ requests, want string }{
+		"five requests of one check":                     {"a/check1 a/check1 a/check1 a/check1 a/check1", "a1 a1 a1 a1 a1"},
+		"the next check":                                 {"a/check1 a/check1 a/check2 a/check2", "a1 a1 a2 a2"},
+		"requests outside a check":                       {"a/ a/", "a1 a2"},
+		"a subscribe during a check":                     {"a/check1 a/ a/check1 a/check1", "a1 a2 a3 a3"},
+		"a refused list":                                 {"a/check1 a/check1 a/check1", "refused a2 a2"},
+		"two tokens whose checks interleave":             {"a/check1 b/check1 a/check1 b/check1", "a1 b2 a1 b2"},
+		"requests that name a check and no subscription": {"/check1 /check1", "1 2"},
+	} {
+		checks, lists, got := new(reqcache.Checks), 0, []string{}
+		for asked := range strings.FieldsSeq(tc.requests) {
+			token, check, _ := strings.Cut(asked, "/")
+			list, err := reqcache.PerCheck(request(token, check), checks, "servers", func() (string, error) {
+				if lists++; lists == 1 && strings.HasPrefix(tc.want, "refused") {
+					return "", errors.New("refused")
+				}
+				return fmt.Sprint(token, lists), nil
+			})
+			got = append(got, cmp.Or(list, fmt.Sprint(err)))
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: the requests got lists %v after %d calls, want %s", name, got, lists, tc.want)
+		}
+	}
+}
+
+func TestPerCheck_RequestsAtTheSameMomentWaitForOneListWhichASubscribeMeanwhileEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var lists, served atomic.Int64
+		checks, answered := new(reqcache.Checks), make(chan struct{})
+		list := func(check string) {
+			got, _ := reqcache.PerCheck(request("a", check), checks, "servers", func() (int64, error) {
+				n := lists.Add(1)
+				<-answered
+				return n, nil
+			})
+			served.Add(got)
+		}
+		for range 4 {
+			go list("1")
+		}
+		synctest.Wait()
+		together := lists.Load()
+		go list("")
+		synctest.Wait()
+		close(answered)
+		synctest.Wait()
+		list("1")
+		if together != 1 || lists.Load() != 3 || served.Load() != 1+1+1+1+2+3 {
+			t.Errorf("four requests of one check made %d lists, and with a subscribe meanwhile and the check's next request %d, whose numbers add up to %d; want 1, 3 and 9, since the open list may miss what the subscribe made", together, lists.Load(), served.Load())
+		}
+	})
+}
+
+func TestPerCheck_OutsideACheckOnePassListsOnce(t *testing.T) {
+	checks, calls := new(reqcache.Checks), new(atomic.Int64)
+	pass := reqcache.Snapshot(request("a", ""))
+	_, _ = reqcache.Viewed(pass, "servers", func() (string, error) { return "the block's own", nil })
+	for range 5 {
+		_, _ = reqcache.PerCheck(pass, checks, "servers", counted(calls))
+	}
+	if calls.Load() != 1 {
+		t.Errorf("five resources of one pass made %d lists, want 1", calls.Load())
 	}
 }
 
