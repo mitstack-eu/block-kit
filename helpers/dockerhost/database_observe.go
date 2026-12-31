@@ -8,7 +8,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 )
 
-// The causes a database answers once it has read active, which its catalogue type lists word for word.
+// The causes a database answers once it has read active.
 const (
 	DatabaseUnhealthy  = "the database's container reads unhealthy on the host"
 	DatabaseNotRunning = "the database's container is not running on the host"

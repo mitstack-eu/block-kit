@@ -15,11 +15,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing/landingtest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/safe"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/block-kit/verify/internal/kitbinding"
 	"github.com/mitstack-eu/block-kit/webhook"
@@ -529,10 +532,8 @@ type blockCheck struct {
 	problems []string
 	notes    []string
 	kept     map[string][]contract.Kept
-	// failedCauses holds each resource and unhealthy cause already failed, so a cause every answer repeats fails once.
+	// failedCauses holds each resource and problem with its cause already reported, so a cause every answer repeats fails once.
 	failedCauses map[[2]string]bool
-	// failedDegraded holds each resource whose degraded answer already failed, for the same reason.
-	failedDegraded map[string]bool
 	// failedRemovals holds each resource whose removing answer already failed, so an answer every observe repeats fails once.
 	failedRemovals map[string]bool
 	// failedWaits holds each resource whose waitingOnPerson answer already failed, for the same reason.
@@ -1121,8 +1122,7 @@ func (c *blockCheck) answeredOK(operation string, status int, resp contract.Resp
 		return status, resp, false
 	}
 	if status == http.StatusOK {
-		c.unhealthyCauses(resp)
-		c.degradedCauses(resp)
+		c.readableCauses(resp)
 		c.removingWaits(resp)
 		c.waitsOnPersonNameAction(resp)
 		c.catchingUpBounds(resp)
@@ -1143,54 +1143,58 @@ func (c *blockCheck) answeredOK(operation string, status int, resp contract.Resp
 	return status, resp, false
 }
 
-// unhealthyCauses fails an observe answering a resource unhealthy beside a state other than present, which the engine never reads, or with a cause its type does not list under failures, since the platform shows a failure by its type's entry.
-func (c *blockCheck) unhealthyCauses(resp contract.Response) {
+// readableCauses fails an observe answering a resource unhealthy or degraded with a cause its owner cannot read, or degraded with a blank detail, since the platform shows both as the block wrote them.
+func (c *blockCheck) readableCauses(resp contract.Response) {
 	for _, name := range sortedKeys(resp.Resources) {
 		o := resp.Resources[name].Observe
-		if o == nil || o.Unhealthy == nil {
+		if o == nil {
 			continue
 		}
-		t, _ := c.in.Config.Types.Lookup(o.Type)
-		cause := o.Unhealthy.Cause
-		listed := slices.ContainsFunc(t.Failures, func(f contract.SnapshotFailure) bool { return f.Cause == cause })
-		key := [2]string{name, cause}
-		if c.failedCauses[key] || (listed && o.State == contract.Present) {
-			continue
+		if u := o.Unhealthy; u != nil {
+			c.failCause(name, c.causeProblem(o, "unhealthy", u.Cause))
 		}
-		if c.failedCauses == nil {
-			c.failedCauses = map[[2]string]bool{}
-		}
-		c.failedCauses[key] = true
-		if o.State != contract.Present {
-			c.resourceProblem(name, "observed %s with the unhealthy cause %q, but only a present resource is unhealthy", o.State, cause)
-		} else {
-			c.resourceProblem(name, "observed unhealthy with the cause %q, which its type %s does not list under failures", cause, o.Type)
+		if g := o.Degraded; g != nil {
+			problem := c.causeProblem(o, "degraded", g.Cause)
+			if problem == "" && strings.TrimSpace(g.Detail) == "" {
+				problem = "observed degraded with a blank detail, which must say what the block saw"
+			}
+			c.failCause(name, problem)
 		}
 	}
 }
 
-// degradedCauses fails an observe answering a resource degraded beside a state other than present, which the engine never reads, or with a blank cause or detail, since the platform shows both to the owner.
-func (c *blockCheck) degradedCauses(resp contract.Response) {
-	for _, name := range sortedKeys(resp.Resources) {
-		o := resp.Resources[name].Observe
-		if o == nil || o.Degraded == nil || c.failedDegraded[name] {
-			continue
-		}
-		switch {
-		case o.State != contract.Present:
-			c.resourceProblem(name, "observed %s with degraded, but only a present resource is degraded", o.State)
-		case strings.TrimSpace(o.Degraded.Cause) == "":
-			c.resourceProblem(name, "observed degraded with a blank cause, which must say what needs attention")
-		case strings.TrimSpace(o.Degraded.Detail) == "":
-			c.resourceProblem(name, "observed degraded with a blank detail, which must say what the block saw")
-		default:
-			continue
-		}
-		if c.failedDegraded == nil {
-			c.failedDegraded = map[string]bool{}
-		}
-		c.failedDegraded[name] = true
+func (c *blockCheck) failCause(name, problem string) {
+	key := [2]string{name, problem}
+	if problem == "" || c.failedCauses[key] {
+		return
 	}
+	if c.failedCauses == nil {
+		c.failedCauses = map[[2]string]bool{}
+	}
+	c.failedCauses[key] = true
+	c.resourceProblem(name, "%s", problem)
+}
+
+const maxCauseLength = 256
+
+// causeProblem is what is wrong with cause, which o answers for a resource it calls reading, or empty; a cause the resource's type lists passes in any form, since the catalogue's own review judged it.
+func (c *blockCheck) causeProblem(o *contract.CallOutcome, reading, cause string) string {
+	t, _ := c.in.Config.Types.Lookup(o.Type)
+	switch length := utf8.RuneCountInString(cause); {
+	case o.State != contract.Present:
+		return fmt.Sprintf("observed %s with the %s cause %q, but only a present resource is %s", o.State, reading, cause, reading)
+	case slices.ContainsFunc(t.Failures, func(f contract.SnapshotFailure) bool { return f.Cause == cause }):
+		return ""
+	case strings.TrimSpace(cause) == "":
+		return fmt.Sprintf("observed %s with a blank cause, which must say what is wrong", reading)
+	case strings.Contains(cause, safe.RedactionMarker):
+		return fmt.Sprintf("observed %s with the cause %q, in which the handler masked a secret the request carries; write the cause in fixed words", reading, cause)
+	case strings.ContainsFunc(cause, unicode.IsControl):
+		return fmt.Sprintf("observed %s with the cause %q, which holds a line break or another control character; write it as one sentence", reading, cause)
+	case length > maxCauseLength:
+		return fmt.Sprintf("observed %s with a cause of %d characters, which may hold at most %d; put what the block saw in the detail", reading, length, maxCauseLength)
+	}
+	return ""
 }
 
 // removingWaits fails an observe answering a removal under way beside a state other than present, which the engine never reads, or naming nothing it waits on, since the platform shows what the removal waits on.

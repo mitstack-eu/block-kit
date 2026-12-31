@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-const redactionMarker = "[REDACTED]"
+// RedactionMarker stands in a scrubbed text where a secret stood.
+const RedactionMarker = "[REDACTED]"
 
 // ShortestSecretScrubbed is the length of the shortest secret Scrub replaces, since a shorter one cannot be told from ordinary text.
 const ShortestSecretScrubbed = 4
@@ -89,7 +90,7 @@ func LogValue(s string) string {
 	return controlCharPattern.ReplaceAllString(s, "")
 }
 
-// Scrub replaces every stretch of s that secrets cover with a redaction marker, whatever order they arrive in, and does not remove newlines; compose it with LogValue rather than substituting one for the other.
+// Scrub replaces every stretch of s that secrets cover with RedactionMarker, whatever order they arrive in, and does not remove newlines; compose it with LogValue rather than substituting one for the other.
 func Scrub(s string, secrets ...string) string {
 	covered := coveredSpans(s, secrets)
 	if len(covered) == 0 {
@@ -99,7 +100,7 @@ func Scrub(s string, secrets ...string) string {
 	kept := 0
 	for _, stretch := range covered {
 		scrubbed.WriteString(s[kept:stretch.start])
-		scrubbed.WriteString(redactionMarker)
+		scrubbed.WriteString(RedactionMarker)
 		kept = stretch.end
 	}
 	scrubbed.WriteString(s[kept:])
