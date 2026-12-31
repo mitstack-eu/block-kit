@@ -3510,7 +3510,7 @@ there. Seven rules keep a reader from a wrong answer:
 
 | Rule | Why |
 |---|---|
-| Hand over every fact on every round, even when nothing changed | The sender sends a changed fact at once and every fact with each complete list. A fact you hand over again carries its new time, so readers see it is fresh |
+| Hand over every fact on every round, even when nothing changed, and only after you read it again | The sender sends a changed fact at once. For the others its next sign of life says that they still hold, up to the time of your newest round. Skip the call when a reading hangs or fails to start, or readers trust a value nobody read |
 | State a thing that is gone with an empty value, such as `[]`, unless its list has an index | mitstack keeps the last value of a name you leave out, so a reader would still see the old one until it is too old |
 | Hand over an index with the facts of its things, from one reading and with one time, and name in it every thing that still has an entry | A reader takes a thing that a newer index leaves out for gone, and may then remove what belongs to it. [Stating a list thing by thing](#stating-a-list-thing-by-thing) shows how |
 | State `{}` for a thing the machine never had, such as the `release/<app>` of an app without a release command or the `probe` of a host without one | A fact that was never stated makes its reader wait |
@@ -3518,11 +3518,15 @@ there. Seven rules keep a reader from a wrong answer:
 | Hand over facts of one moment in one call with one time, such as a Docker host's `agent`, `containers/<app>` and `volumes` | A reader may compare them. A removal takes a volume for missing only when `volumes` was read no earlier than `agent` |
 | Put no log, command output or usage figure in a fact | It would change on every round, and it may hold a secret |
 
-A fact's value holds at most 64 KiB, and its name at most 200 characters. The
+A fact's value holds at most 256 KiB, and its name at most 200 characters. The
 sender logs a fact it cannot send. When the name is at fault, it leaves the
 fact out. When the value is no JSON or too large, it states `null`, so readers
 wait and do not go on with the last value. The script does the same with a time
 it cannot read.
+
+A value that mitstack itself refuses goes the same way. The sender logs the
+reason, states `null` at once, and tries the value again when it changes and
+with each complete list. So a refusal that stays is logged about once an hour.
 
 Facts go after the states, so those that do not fit the 1 MiB of a request go
 in the next one. Nothing goes out before your program has handed over its first
@@ -3556,32 +3560,44 @@ a reader then waits for the thing's own fact.
 
 #### How many facts one machine can state
 
-mitstack keeps 1,000 names of each sender. A cluster takes:
+mitstack keeps this much of each sender:
 
-| Names on a cluster | How many |
+| Limit | How much |
 |---|---|
-| `subscription-objects/<subscription>` | One per subscription |
-| `applied-objects/<application>` | One per Argo CD Application |
-| `pods`, `storage-claims`, `databases` and `backup-windows`, each followed by `/<namespace>` | Four per namespace |
-| The five indexes | Five in all |
-| `nodes`, `ingresses`, `ingress-answers`, `gateways`, `runners` and `etcd-members` | Six in all |
+| Names | 10,000. An app on a cluster with a namespace, an Argo CD Application and a database takes about seven |
+| All values together | 64 MiB |
 
-So the subscriptions, the Applications and four times the namespaces may add up
-to 989. An app with one namespace, one Application and two subscriptions, its
-own and its database's, takes seven names, so 141 such apps fit.
-
-Of a longer list the sender states the first 1,000 names and leaves out the
-rest. It logs how many and the first of them, once for as long as that stays the
-same:
+The sender counts along your list. It leaves out each fact that would pass a
+limit, and logs how many and the first of them, once for as long as that stays
+the same:
 
 ```text
-state-sender: facts left out, since mitstack keeps 1000 names of one sender: 12, from pods/shop on
+state-sender: facts left out, since mitstack keeps 10000 names and 67108864 bytes of values of one sender: 12, from pods/shop on
 ```
 
 Put the indexes and what a reader needs most first, in the same order each
 round. The reader of a name left out waits, since the fact was never stated or
 is too old. It never takes the thing for gone, because the index still names
 it.
+
+#### How a reader knows that an unchanged fact still holds
+
+A sign of life says it in `factsHoldAt`, the time of the newest round that
+mitstack holds in full. The time is that of the oldest reading in the round. A
+reader then gets the same value with this later time, in `holdsAt`.
+
+The sender leaves `factsHoldAt` out whenever a value may not have been read
+again, or mitstack may hold another one:
+
+| What happened | When the sender says it again |
+|---|---|
+| Your program handed over no new round, as when a reading hangs | After the next round |
+| mitstack refused a fact | Once mitstack has taken that fact's newest value |
+| A request got no answer, or an error | Once mitstack has taken a complete list with every fact |
+| You left out a name you stated before | After the next complete list, which goes out within five minutes for this |
+
+When mitstack refuses the time itself, the sender logs why once and states the
+newest time again on the next request.
 
 ### Stating the key set
 
@@ -3611,7 +3627,8 @@ mitstack takes it. When there is no proof, the states and facts still go out.
 | The first list after a start | One complete list, which tells mitstack these are all the resources you watch. Every fact and the key set go along |
 | A state, its reason or its `JudgedAgainst` changes | The change at once, together with every other change still waiting, at most one request every two seconds |
 | The value of a fact or the key set changes | The same |
-| Five minutes without a request | The sign of life, an empty request. Only a state or a key set mitstack refused before goes along again. Each request promises the next within 12 minutes |
+| Five minutes without a request | The sign of life, a request without states or facts, which says until when the facts hold. Only a state or a key set mitstack refused before goes along again. Each request promises the next within 12 minutes |
+| A fact name you stated before is missing from the newest round | A complete list with every fact, in place of the next sign of life |
 | An hour since the last complete list | A complete list, with every fact and the key set |
 | mitstack did not take a request | A complete list of the states of that moment, with every fact and the key set, after a wait |
 

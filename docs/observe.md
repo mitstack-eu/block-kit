@@ -779,7 +779,12 @@ holds everything. `contract/facts.go` lists the names, such as
 `contract.FactNodes` and `contract.PodsFact("app-alpha")`.
 
 `observe.ReadFact` decodes a fact into your own type and returns the time it
-was read at. This reads what each node of a cluster can give its pods, such as
+was last read at. While a value stays the same, the sender says about every five
+minutes until when it still holds, and the platform answers that as `holdsAt`.
+The time you get is the later of `at` and `holdsAt`, and `NotBefore` is judged
+against it too. A platform that does not answer `holdsAt` leaves you `at` alone.
+
+This reads what each node of a cluster can give its pods, such as
 `{"cpu": "3950m", "memory": "7712Mi"}`. It takes no value older than 72
 minutes, the longest a running sender leaves a fact unsent:
 
@@ -801,7 +806,7 @@ its `Reason` says why:
 |---|---|
 | `observe.FactNeverStated` | The cluster never stated a fact of this name, as before its first one or on a release that sends node reports alone |
 | `observe.FactAwaited` | Only from `observe.ReadIndexed`: the index names the thing, and its own fact has not arrived yet |
-| `observe.FactTooOld` | Its newest value was read before `NotBefore`. `At` holds that time |
+| `observe.FactTooOld` | Its newest value was last read before `NotBefore`. `At` holds that time |
 | `observe.FactUnreadable` | The value is `null`, the output of a command that failed on the machine, or of another shape than your type |
 
 None of them says that the thing is gone. An observer answers
@@ -811,8 +816,10 @@ is empty, says there is nothing. Any other error, such as a platform that does
 not answer, comes back as a plain error.
 
 To prove that a change arrived, ask with the call's `VerbAt` as `NotBefore`.
-A fact whose value stays the same goes out once an hour, so such a read can
-wait that long. Ask that way only for a value the change itself moves.
+A changed value arrives at once. One that stays the same counts from the next
+sign of life, at most five minutes after the machine read it again. It takes up
+to an hour when the machine cannot say that its values hold, as after a fact
+mitstack refused.
 
 #### Reading a thing that may be gone
 
@@ -892,8 +899,8 @@ that states no fact is `contract.Unknown`, whatever the index says, as in a node
 report that does not list it.
 
 After a verb it takes only facts read since then. When the verb changed
-nothing on the cluster, the answer stays `contract.Unknown` until the facts go
-out again, which can take the hour above.
+nothing on the cluster, the answer stays `contract.Unknown` until the cluster
+says that its facts still hold, at most five minutes after it read them again.
 
 ### The state member of a report
 
