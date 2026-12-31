@@ -77,7 +77,7 @@ func (h *Handler) dispatchDeclared(ctx context.Context, req contract.Request, se
 
 	run := &declaredRun{h: h, d: d, operation: operation, secrets: secrets, connectionSecrets: d.SecretValues().Connections,
 		resources: resources, outcomes: map[string]contract.ResourceOutcome{}, started: h.now(),
-		beforeSubscribe: beforeSubscribe(req)}
+		beforeSubscribe: beforeSubscribe(req), messages: newestMessages(req)}
 	status, resp := run.serveBlock(ctx, operation)
 	if operation == "validate" && ctx.Err() != nil {
 		run.logEnded(req.CheckID)
@@ -88,6 +88,20 @@ func (h *Handler) dispatchDeclared(ctx context.Context, req contract.Request, se
 // beforeSubscribe is true of a whole-block validate that settles nothing and carries neither settlesAt nor a record, as only one sent before a first subscribe does.
 func beforeSubscribe(req contract.Request) bool {
 	return req.ReadOnly() && req.Resource == "" && req.SettlesAt == nil && len(req.RecordedResources) == 0
+}
+
+// newestMessages answers only a validate that probes no teardown, since every other observer reads what a verb just changed.
+func newestMessages(req contract.Request) map[string]contract.StateMessage {
+	if req.Operation != "validate" || req.ResourceUnsubscribing {
+		return nil
+	}
+	newest := map[string]contract.StateMessage{}
+	for _, m := range req.StateMessages {
+		if held, ok := newest[m.Resource]; m.Subscription == req.SubscriptionID && (!ok || m.At.After(held.At)) {
+			newest[m.Resource] = m
+		}
+	}
+	return newest
 }
 
 func (h *Handler) typeObserved(operation string, d contract.Desired) (namedResource, bool) {
@@ -144,6 +158,7 @@ type declaredRun struct {
 	resources     []namedResource
 	outcomes      map[string]contract.ResourceOutcome
 	refs          map[string]contract.ResourceRef
+	messages      map[string]contract.StateMessage
 	provided      map[string]bool
 	deleteOutputs map[string]string
 	deleteKept    map[string][]contract.Kept

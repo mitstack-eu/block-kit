@@ -32,7 +32,9 @@ behind the block's back. It returns a `contract.Observation`:
 The `contract.ResourceRef` an observer receives carries the resource's name,
 its type, its identity and the call's `contract.Desired`. Its `Unsubscribing`
 field is true only when the handler observes the resource to prove it absent
-after an unsubscribe's delete. A resource's identity
+after an unsubscribe's delete. Its `StateMessage` field holds what a program on
+a user's machine last reported about the resource, as [A resource with a state
+message](#a-resource-with-a-state-message) explains. A resource's identity
 is the set of values that address it at the provider, such as
 `{"instanceId": "i-0abc"}`, which `EnsureResources` reported when it created
 the resource. Every shared observer answers `Unknown` without calling the
@@ -121,6 +123,60 @@ observation sets both, the handler passes both on and the platform shows red.
 The handler scrubs both values as it does those of `Unhealthy`.
 `kittest.AssertBlock` fails a `Degraded` beside any state but present, and one
 whose `Cause` or `Detail` is blank.
+
+## A resource with a state message
+
+A program on a user's machine can tell mitstack how a resource is doing the
+moment that changes, such as "the container `web` exited with code 1". mitstack
+keeps the newest of these state messages for each resource, and its next check,
+a validate, can carry it to your operator. Your observer finds it in the
+`StateMessage` field of its `contract.ResourceRef`. The field is nil when the
+check carries no message for that resource.
+
+A message is a hint about what to look at, and your observer still decides the
+answer. The message can be older than what your observer read, and it can be
+about an image that an Update has since replaced. So read it with
+`NewerMessage`, and compare the order it was judged against:
+
+```go
+func (b *block) ObserveResource(ctx context.Context, r contract.ResourceRef) (contract.Observation, error) {
+	obs, readAt := b.lastRead(r.Identity["container"])
+	m, ok := r.NewerMessage(readAt)
+	if ok && obs.State == contract.Present && m.State == contract.StateDown && m.JudgedAgainst == r.Desired.Params["image"] {
+		obs.Unhealthy = &contract.Unhealthy{Cause: "the container has stopped", Detail: m.Reason}
+	}
+	return obs, nil
+}
+```
+
+Here `lastRead` is your own code. It answers what your operator last read of
+the container, which is `Unknown` before its first read, and when it read that.
+Say it read the container at 12:00 and the message is from 12:05.
+`NewerMessage` then answers the message, and the resource reads unhealthy with
+the message's reason. For a message from 11:55 it answers false, because your
+operator's own read is newer.
+
+A check that settles a subscribe or an upgrade can carry a message from before
+that call. `r.Desired.ReadOnly` is false on such a check. Then pass
+`NewerMessage` the later of your read's time and `r.Desired.VerbAt`, the time
+the call began, so what the program saw before the call never counts against
+its result.
+
+A `contract.StateMessage` has these fields:
+
+| Field | What it holds |
+|---|---|
+| `Subscription`, `Resource` | The subscription's id and the resource's name in your manifest, or `<name>/<key>` for one member of an entry marked `many` |
+| `State` | `StateOK`, `StateDegraded`, `StateDown` or `StateChanging`. Treat any other word as no message |
+| `Reason` | What the program saw, in one short sentence. It can be empty when the state is `StateOK` |
+| `At` | When the program saw it, by the clock of its own machine |
+| `JudgedAgainst` | The order the program compared the resource with, such as an image digest, in the form your operator gave the program. When the program names none it is empty, and only the time tells you whether the message still counts |
+
+The handler gives an observer only a message that names its own resource and
+its own subscription. It leaves out a message it cannot read, and the check
+runs as if that message was never sent. An observer that runs after a
+subscribe, an upgrade or an unsubscribe never gets a message, and neither does
+one that is asked whether a removed resource is gone.
 
 ## A resource being removed
 

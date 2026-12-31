@@ -120,6 +120,23 @@
       "type": "string",
       "description": "The id every request of one health check of a subscription carries, new on the next check, so a block can share one listing between them and a log reader can group their calls. Omitted on a request outside a health check and by an engine that does not name its checks."
     },
+    "stateMessages": {
+      "type": "array",
+      "description": "The state messages the platform holds for the resources of the subscription a validate checks. block-kit's handler gives each resource's observer the newest message about it, as a hint the observer weighs against its own read, and leaves out a message it cannot read. The platform holds at most one message for a resource, the newest. Omitted when the platform holds none, by a platform that keeps none, and on every verb but validate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["subscription", "resource", "state", "at"],
+        "properties": {
+          "subscription": {"type": "string", "description": "The id of the subscription the resource belongs to. A block ignores a message of another subscription."},
+          "resource": {"type": "string", "description": "The name the block's manifest gives the resource, or <name>/<key> for a member of an entry marked many. A block ignores a name it does not declare."},
+          "state": {"type": "string", "description": "What the sender saw: ok, degraded, down or changing. A block accepts a word it does not know."},
+          "reason": {"type": "string", "description": "What the sender saw, in one short sentence. Omitted only when the state is ok."},
+          "at": {"type": "string", "format": "date-time", "description": "When the sender saw it, by the sender's clock, which the platform accepts up to one minute ahead of its own. A read of the resource made at or after this time overrules the message."},
+          "judgedAgainst": {"type": "string", "description": "The order the sender compared the resource with, such as an image digest, in the form the block gave the sender, so the block can tell a message about an earlier order from one about the present. Omitted when the sender names none."}
+        }
+      }
+    },
     "resourceIdentity": {
       "type": "object",
       "description": "The identity the ensure of the resource named under resource stored, the values that address it where it lives, keyed by name. Present only with a non-empty resource.",

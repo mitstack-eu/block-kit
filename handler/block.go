@@ -316,7 +316,11 @@ func (r *declaredRun) refFor(nr namedResource, typ string, identity map[string]s
 	if identity == nil {
 		identity = rec.Identity
 	}
-	return contract.ResourceRef{Name: nr.name, Type: typ, Identity: identity, Desired: r.d}
+	ref := contract.ResourceRef{Name: nr.name, Type: typ, Identity: identity, Desired: r.d}
+	if m, ok := r.messages[nr.name]; ok {
+		ref.StateMessage = &m
+	}
+	return ref
 }
 
 func typeNotListed(nr namedResource, typ string) error {
