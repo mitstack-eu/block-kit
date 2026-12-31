@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -33,8 +34,10 @@ type FactReason string
 
 const (
 	FactNeverStated FactReason = "never stated"
-	FactTooOld      FactReason = "too old"
-	FactUnreadable  FactReason = "unreadable"
+	// FactAwaited is a fact never stated of a thing that its index names, so it is on its way.
+	FactAwaited    FactReason = "awaited"
+	FactTooOld     FactReason = "too old"
+	FactUnreadable FactReason = "unreadable"
 )
 
 // FactNotReadError is a fact that is missing, too old or unreadable, so its reader does not know the state of the thing and must never take it for gone.
@@ -52,6 +55,8 @@ func (e *FactNotReadError) Error() string {
 	switch e.Reason {
 	case FactNeverStated:
 		return fmt.Sprintf("%s has never stated the fact %q", e.Source, e.Name)
+	case FactAwaited:
+		return fmt.Sprintf("the fact %q of %s is named by its index but not stated yet", e.Name, e.Source)
 	case FactTooOld:
 		return fmt.Sprintf("the newest fact %q of %s is from %s, which is older than the one asked for", e.Name, e.Source, e.At.UTC().Format(time.RFC3339))
 	}
@@ -96,6 +101,67 @@ func failedReading(value json.RawMessage) error {
 		return nil
 	}
 	return errors.New("the command that reads it failed on the machine")
+}
+
+// IndexedAsk names one thing of a list that Source states thing by thing under an index, and refuses a reading before NotBefore as FactAsk does.
+type IndexedAsk struct {
+	Source string
+	// Index is the name of the index, such as contract.FactDatabases, and Name the thing asked about, such as a namespace.
+	Index string
+	Name  string
+	// Kind is the object kind asked about, for which an index that read only some kinds whole can still prove the thing gone.
+	Kind      string
+	NotBefore time.Time
+}
+
+// IndexedFact is a thing's value, or Gone when a newer index no longer names it, with the time of the reading that says so.
+type IndexedFact[T any] struct {
+	Value T
+	Gone  bool
+	At    time.Time
+}
+
+// ReadIndexed reads one thing from its own fact and from the index, of which the newer reading decides, and answers a *FactNotReadError whenever neither tells.
+func ReadIndexed[T any](ctx context.Context, api FactsAPI, ask IndexedAsk) (IndexedFact[T], error) {
+	index, indexAt, indexErr := ReadFact[contract.FactIndex](ctx, api, FactAsk{Source: ask.Source, Name: ask.Index, NotBefore: ask.NotBefore})
+	value, at, err := ReadFact[T](ctx, api, FactAsk{Source: ask.Source, Name: ask.Index + "/" + ask.Name, NotBefore: ask.NotBefore})
+	var noIndex, notRead *FactNotReadError
+	if indexErr != nil && !errors.As(indexErr, &noIndex) {
+		return IndexedFact[T]{}, indexErr
+	}
+	if err != nil && !errors.As(err, &notRead) {
+		return IndexedFact[T]{}, err
+	}
+	if notRead != nil {
+		at = notRead.At
+	}
+	unproven := unprovenGone(index, ask)
+	switch {
+	case noIndex == nil && unproven == nil && indexAt.After(at):
+		return IndexedFact[T]{Gone: true, At: indexAt}, nil
+	case notRead == nil:
+		return IndexedFact[T]{Value: value, At: at}, nil
+	case notRead.Reason != FactNeverStated:
+		return IndexedFact[T]{}, notRead
+	case noIndex != nil:
+		return IndexedFact[T]{}, noIndex
+	case slices.Contains(index.Names, ask.Name):
+		return IndexedFact[T]{}, &FactNotReadError{Source: ask.Source, Name: notRead.Name, Reason: FactAwaited}
+	}
+	return IndexedFact[T]{}, &FactNotReadError{Source: ask.Source, Name: ask.Index, Reason: FactUnreadable, At: indexAt, Err: unproven}
+}
+
+// unprovenGone is why index does not prove that the thing asked about has no entry in the list, nil when it does.
+func unprovenGone(index contract.FactIndex, ask IndexedAsk) error {
+	switch {
+	case index.Names == nil:
+		return errors.New("it carries no names")
+	case slices.Contains(index.Names, ask.Name):
+		return fmt.Errorf("it names %q", ask.Name)
+	case index.Complete || ask.Kind != "" && slices.Contains(index.Kinds, ask.Kind):
+		return nil
+	}
+	return fmt.Errorf("it does not name %q, but neither is it complete nor was the kind %q read whole", ask.Name, ask.Kind)
 }
 
 const (
@@ -173,10 +239,10 @@ func answeredFact(status int, raw []byte, ask FactAsk) (contract.Fact, error) {
 	return said.Fact, nil
 }
 
-// FactReported answers what NodeReported answers, from the facts subscription-objects/<the asking subscription> and applied-objects/<application> of the identity's cluster, each read after the verb; an object whose fact is missing, too old or unreadable is unknown and never absent.
+// FactReported answers what NodeReported answers, from the facts subscription-objects/<the asking subscription> with its index and applied-objects/<application> of the identity's cluster, each read after the verb; an object whose facts are missing, too old or unreadable is unknown and never absent.
 type FactReported struct {
 	API FactsAPI
-	// Fallback is asked instead about a cluster that never stated the fact, as one that still sends node reports alone, and its zero value asks nobody.
+	// Fallback is asked instead about a cluster that never stated the facts, as one that still sends node reports alone, and its zero value asks nobody.
 	Fallback NodeReported
 }
 
@@ -195,7 +261,7 @@ func (o FactReported) ObserveHealth(ctx context.Context, r contract.ResourceRef)
 	var body reportBody
 	var err error
 	if app == "" {
-		body, err = o.subscriptionObjects(ctx, r.Desired, cluster)
+		body, err = o.subscriptionObjects(ctx, r.Desired, cluster, ids[0])
 	} else {
 		body, err = o.appliedObjects(ctx, r.Desired, cluster, app)
 	}
@@ -237,10 +303,15 @@ func (o FactReported) fallsBack(err error) bool {
 	return o.Fallback.API != nil && errors.As(err, &notRead) && notRead.Reason == FactNeverStated
 }
 
-func (o FactReported) subscriptionObjects(ctx context.Context, d contract.Desired, cluster string) (reportBody, error) {
-	name := contract.SubscriptionObjectsFact(d.SubscriptionID)
-	body, at, err := readSinceVerb[reportBody](ctx, o.API, d, cluster, name)
-	body.MadeAt, body.source = &at, factSource(name)
+func (o FactReported) subscriptionObjects(ctx context.Context, d contract.Desired, cluster, kind string) (reportBody, error) {
+	read, err := ReadIndexed[reportBody](ctx, o.API, IndexedAsk{
+		Source: cluster, Index: contract.FactSubscriptionObjects, Name: d.SubscriptionID, Kind: kind, NotBefore: afterVerb(d),
+	})
+	if read.Gone {
+		return reportBody{MadeAt: &read.At, SubscriptionResources: json.RawMessage(`[]`), SubscriptionResourcesComplete: true}, nil
+	}
+	body := read.Value
+	body.MadeAt, body.source = &read.At, factSource(contract.SubscriptionObjectsFact(d.SubscriptionID))
 	if failedReading(body.SubscriptionResources) != nil {
 		// A null list would otherwise read as an empty one, and every object as gone.
 		body.SubscriptionResources = nil
@@ -250,18 +321,17 @@ func (o FactReported) subscriptionObjects(ctx context.Context, d contract.Desire
 
 func (o FactReported) appliedObjects(ctx context.Context, d contract.Desired, cluster, app string) (reportBody, error) {
 	name := contract.AppliedObjectsFact(app)
-	applied, at, err := readSinceVerb[json.RawMessage](ctx, o.API, d, cluster, name)
+	applied, at, err := ReadFact[json.RawMessage](ctx, o.API, FactAsk{Source: cluster, Name: name, NotBefore: afterVerb(d)})
 	list := append(append([]byte(`{"applications":[`), applied...), "]}"...)
 	return reportBody{MadeAt: &at, ArgoCD: list, source: factSource(name)}, err
 }
 
 func factSource(name string) string { return fmt.Sprintf("the cluster's fact %q", name) }
 
-func readSinceVerb[T any](ctx context.Context, api FactsAPI, d contract.Desired, cluster, name string) (T, time.Time, error) {
-	value, at, err := ReadFact[T](ctx, api, FactAsk{Source: cluster, Name: name, NotBefore: d.VerbAt})
-	if err == nil && !at.After(d.VerbAt) {
-		var none T
-		return none, at, &FactNotReadError{Source: cluster, Name: name, Reason: FactTooOld, At: at}
+// afterVerb is the first moment after d's verb that a fact's time can name, since mitstack keeps those times to the microsecond.
+func afterVerb(d contract.Desired) time.Time {
+	if d.VerbAt.IsZero() {
+		return time.Time{}
 	}
-	return value, at, err
+	return d.VerbAt.Truncate(time.Microsecond).Add(time.Microsecond)
 }
