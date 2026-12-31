@@ -3580,6 +3580,14 @@ round. The reader of a name left out waits, since the fact was never stated or
 is too old. It never takes the thing for gone, because the index still names
 it.
 
+mitstack can still drop a fact, such as one left from a list you stated before.
+Its answer says how many, and the sender logs that once until an answer drops
+none:
+
+```text
+state-sender: mitstack dropped facts of this sender to hold its limits: 3
+```
+
 #### How a reader knows that an unchanged fact still holds
 
 A sign of life says it in `factsHoldAt`, the time of the newest round that
@@ -3595,9 +3603,27 @@ again, or mitstack may hold another one:
 | mitstack refused a fact | Once mitstack has taken that fact's newest value |
 | A request got no answer, or an error | Once mitstack has taken a complete list with every fact |
 | You left out a name you stated before | After the next complete list, which goes out within five minutes for this |
+| A fact's time lies ahead of the machine's clock, as after the clock was set back | After a round whose times the clock has reached |
+| The states were never taken as one complete list, since they do not fit one request or an entry was left out | After the next complete list |
+
+One such fact holds the time back for all of them. For the last two rows and a
+refused fact the sender logs why, once, and once more when mitstack is told
+again:
+
+```text
+state-sender: mitstack is not told that the facts still hold, since it refused the fact pods/shop
+state-sender: mitstack is told again that the facts still hold
+```
+
+The age of a reading is the greater one of the machine's two clocks. So a pause
+of the machine makes its readings older, and a wall clock that is set back does
+not make them younger.
 
 When mitstack refuses the time itself, the sender logs why once and states the
-newest time again on the next request.
+newest time again on the next request. mitstack refuses it when the time would
+count for no fact, for example while it holds no complete list of this sender.
+A clock that was set back can be the reason too. mitstack then goes on with the
+time it took last, and takes a newer one once the clock has passed that point.
 
 ### Stating the key set
 
