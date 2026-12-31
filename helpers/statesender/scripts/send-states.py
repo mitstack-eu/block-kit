@@ -39,7 +39,7 @@ SENT_AT_AHEAD = "sent_at_ahead"
 NO_REASON = "no reason was given"
 STATES = ("ok", "degraded", "down", "changing")
 FIELDS = ("subscription", "resource", "state", "reason", "judgedAgainst")
-# RETRY_SPREAD is the share of a wait that random moves.
+# random moves a wait by at most one part in RETRY_SPREAD.
 RETRY_SPREAD = 5
 SHORTEST_SECRET = 4
 REDACTED = "[REDACTED]"
@@ -189,7 +189,7 @@ def parse_stamp(text):
 
 
 def read_time(given):
-    """Returns the microseconds since 1970 of an RFC 3339 time with any zone and any number of decimals, and raises BadTime for anything else."""
+    """Returns the microseconds since 1970 of an RFC 3339 time from 1970 on, with any zone and any number of decimals, and raises BadTime for anything else."""
     found = isinstance(given, str) and re.fullmatch(
         r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))", given)
     if not found:

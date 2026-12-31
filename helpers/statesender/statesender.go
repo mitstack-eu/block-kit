@@ -119,7 +119,7 @@ func (s *Sender) Report(states []contract.StateMessage) {
 	s.handOver(func(l *ledger) []string { return l.take(states, s.wall()) })
 }
 
-// ReportFacts hands over every fact the consumer read, each time in full, with At as the time its reading began or zero for now; call it after every reading, also of values that did not change, since only that lets the sender say that they still hold. A fact no longer listed keeps its last value at mitstack until a reader finds it too old, so state a thing that is gone with an empty value. The first 10,000 names and 64 MiB of values of the list count, and the rest are logged and left out.
+// ReportFacts hands over every fact the consumer read, with At as the time its reading began or zero for now; call it in full after every reading, also of values that did not change, since only that lets the sender say that they still hold, and state a thing that is gone with an empty value, since one left out keeps its last value at mitstack.
 func (s *Sender) ReportFacts(facts []contract.Fact) {
 	s.handOver(func(l *ledger) []string { return l.takeFacts(facts, s.wall(), time.Now()) })
 }
