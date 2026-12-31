@@ -8,10 +8,8 @@ import (
 func TestBySize_GivesALabelForEachSizeTheRunnerPublishesAndNoneForTheOthers(t *testing.T) {
 	for name, c := range map[string][2]map[string]string{
 		"a runner of three sizes gives three labels":        {{"runsOn": `["s"]`, "runsOnMedium": `["m"]`, "runsOnLarge": `["l"]`, "isolatesJobs": "true"}, {"small": `["s"]`, "medium": `["m"]`, "large": `["l"]`}},
-		"a runner with one label gives the small size only": {{"runsOn": `["s"]`}, {"small": `["s"]`}},
 		"an empty output is a size the runner lacks":        {{"runsOn": `["s"]`, "runsOnMedium": "", "runsOnLarge": `["l"]`}, {"small": `["s"]`, "large": `["l"]`}},
-		"a runner with no outputs gives no size":            {nil, {}},
-	} {
+		"a runner with one label gives the small size only": {{"runsOn": `["s"]`}, {"small": `["s"]`}}, "a runner with no outputs gives no size": {nil, {}}} {
 		if got := BySize(c[0]); !maps.Equal(got, c[1]) {
 			t.Errorf("%s: BySize(%v) = %v; want %v", name, c[0], got, c[1])
 		}
