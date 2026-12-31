@@ -30,6 +30,7 @@ package has [a page of its own](gitops.md).
 | `helpers/egressnames` | Sets up a copy, its cluster or its guard, and needs the labels, settings and block-id check the three share |
 | `helpers/reportproof` | Has its nodes sign the reports they post to mitstack |
 | `helpers/reportsender` | Builds a server with cloud-init and no Kubernetes that must enrol, its one first call that trades a one-use token for a report token, and then send its own signed report, as [Sending a server's own report](#sending-a-servers-own-report) describes |
+| `helpers/statesender` | Has a program on the user's own machines that tells mitstack how its resources are doing as soon as that changes, as [Sending the state of your resources](#sending-the-state-of-your-resources) describes |
 | `helpers/redundancy` | Removes or replaces one member of a redundant set, such as a gateway or an etcd member |
 | `helpers/tools` | Copies a tool onto a machine or a runner while it runs, such as age onto a Docker host or k3s onto a node |
 | `helpers/k3stest` | Has a test that needs a real Kubernetes cluster, as [Running a Kubernetes cluster in a test](testing.md#running-a-kubernetes-cluster-in-a-test) describes |
@@ -3294,6 +3295,172 @@ host. Each line it logs goes to the journal, prefixed
 - The same holds when the server cannot write the report token after a 200,
   such as on a full disk. The run ends with exit 1 and a Python traceback in
   the journal, keeps no report token, and the next run gets 409.
+
+## Sending the state of your resources
+
+This section is for the author of a block with a program on the user's own
+machines, such as a server or a cluster. `helpers/statesender` lets that
+program tell mitstack how each resource is doing as soon as it changes. The
+program only says how the resources are. The sender decides when to send, and
+sends again what mitstack did not take.
+
+It comes in two forms that send the same bytes:
+
+| Form | Use it when |
+|---|---|
+| The Go package `helpers/statesender` | Your program is written in Go |
+| `statesender.Script()`, the program `send-states.py` as a Go string | The machine runs no Go. It needs `/usr/bin/python3` 3.9 or newer, `bash` and `openssl` |
+
+Both sign as a sender that already enrolled, as [Sending a server's own
+report](#sending-a-servers-own-report) describes. mitstack checks each request
+against the key set of the sender's first node report, so it answers 503 until
+that report arrives. A sender may speak for the resources of its own
+subscription and of the subscriptions bound to it, such as the apps on a host.
+
+### Sending from a Go program
+
+Give the sender the state of every resource it watches, each time in full. The
+type is `contract.StateMessage`, and you leave its `At` empty, since the sender
+sets it:
+
+```go
+sender, err := statesender.New(statesender.Config{
+	Origin: "https://api.example.com",
+	Token:  func() (string, error) { return readReportToken() },
+	Prove: func(_ context.Context, body []byte) (string, error) {
+		return reportproof.Sign(key, kid, body, "https://api.example.com", time.Now()), nil
+	},
+	TimeFile: "/var/lib/your-agent/newest-time",
+})
+if err != nil {
+	return err
+}
+go sender.Run(ctx)
+
+sender.Report([]contract.StateMessage{
+	{Subscription: "sub_app", Resource: "web", State: contract.StateOK, JudgedAgainst: "sha256:4f1c"},
+	{Subscription: "sub_app", Resource: "db", State: contract.StateDown, Reason: "The database container does not run"},
+})
+```
+
+Call `Report` whenever you have read the states again, however often that is.
+A list that says the same as the one before sends nothing.
+
+`JudgedAgainst` is the order you compared the resource with, such as an image
+digest. It lets mitstack tell a fault from an update that is still under way.
+
+### Sending from a host without Go
+
+Write `statesender.Script()` and `reportproof.SignScript` to the host, the
+second one executable. Then start the script and write one JSON list per line
+to its standard input:
+
+```bash
+your-watcher | /usr/bin/python3 -I send-states.py \
+  --origin https://api.example.com \
+  --token-file /etc/your-agent/report-token \
+  --key-file /etc/your-agent/key.pem --kid your-host \
+  --sign /etc/your-agent/sign.sh \
+  --time-file /var/lib/your-agent/newest-time
+```
+
+Each line holds every resource, with the same fields as the Go type and no
+`at`:
+
+```json
+[{"subscription":"sub_app","resource":"web","state":"ok","judgedAgainst":"sha256:4f1c"},{"subscription":"sub_app","resource":"db","state":"down","reason":"The database container does not run"}]
+```
+
+When its input ends, the script ends too. Its exit status says how that went:
+
+| Exit | Meaning |
+|---|---|
+| 0 | The input ended, and no state was left to send |
+| 1 | The input ended with states still to send, or the script cannot use the time file |
+| 2 | A line of the input is no list of states, or an argument is wrong |
+
+### When the sender sends
+
+| Moment | What goes out |
+|---|---|
+| The first list after a start | One complete list, which tells mitstack these are all the resources you watch |
+| A state, its reason or its `JudgedAgainst` changes | The change at once, together with every other change still waiting, at most one request every two seconds |
+| Five minutes without a request | The sign of life, an empty request. Only a state mitstack refused before goes along again. Each request promises the next within 12 minutes |
+| An hour since the last complete list | A complete list |
+| mitstack did not take a request | A complete list of the states of that moment, after a wait |
+
+The wait starts at 30 seconds and doubles to at most five minutes. A random
+part takes up to a fifth off, so many senders do not come back at once. When
+mitstack asks for a longer wait with `Retry-After`, the sender waits that long,
+up to an hour, plus a random part of up to a fifth.
+
+Stop the sender when your program can no longer read the states, by ending its
+context or closing the script's input. Otherwise its signs of life keep telling
+mitstack that the last states still hold. Leave a resource out of the list only
+when you no longer watch it. Report one that should exist and does not as
+`down`.
+
+### What the sender does with a state mitstack would refuse
+
+mitstack refuses some messages, so the sender corrects them first. It logs each
+correction except the two that only tidy a reason:
+
+| What you hand over | What mitstack gets |
+|---|---|
+| A reason over 256 characters | Its first 255 characters and `…` |
+| A line break or another control character in a reason | A space |
+| `degraded`, `down` or `changing` without a reason | The reason `no reason was given` |
+| A `JudgedAgainst` over 256 characters or with a control character | The state without it |
+| An unknown state, or a name that is empty, over 200 characters or holds a control character | Nothing for that entry |
+| The same resource twice | The last of the two |
+
+While the sender leaves an entry out, it marks no list complete, so mitstack
+does not take that resource for one you no longer watch.
+
+mitstack can still refuse one message, for example of a subscription that is not
+bound to the sender yet. The others count as usual. The sender logs the refused
+one with mitstack's reason and sends it again with each sign of life, until
+mitstack takes it.
+
+One request holds at most 1 MiB and 10,000 messages. A complete list that does
+not fit goes out in several requests, none of them marked complete, because
+mitstack takes a complete list as everything you watch. So mitstack never drops
+a resource that was only in the next part. The sender logs this once.
+
+### What the sender logs
+
+Every line starts with `state-sender: `. No line holds the report token, a
+signature or the body of a request. A request mitstack does not take gives one
+line with the status and the next wait:
+
+```text
+state-sender: mitstack answered 403, so all states go again in 27 seconds
+```
+
+A firewall before mitstack that refuses the machine's address gives this line
+too, and the sender keeps trying at its normal waits. A fault in one state that
+stays the same is logged once. At most 20 such lines come at one time, then one
+that counts the rest, and the next list or answer logs 20 of those.
+
+A sender that ends too early for its last states says so:
+
+```text
+state-sender: the sender ends with states mitstack did not take
+```
+
+### How the sender keeps its times in order
+
+mitstack keeps the message with the newest time, so a sender's times only go
+forward. When the machine's clock is set back, the sender counts on from its
+newest time in steps of one microsecond until the clock has caught up. The time
+file keeps that newest time over a restart, so give each sender a file of its
+own on a disk that stays.
+
+A request mitstack refused with a 4xx stored nothing, so its time does not
+count. That matters when a clock ran far ahead and was then corrected: the
+sender goes back to the newest time mitstack accepted. mitstack takes no request
+from a clock that is more than a minute off, so keep the machine's clock
+synchronised.
 
 ## Copying a tool out of an image by digest
 

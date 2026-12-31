@@ -1182,10 +1182,13 @@ that comes sooner still applies. The error says what `Close` could not delete.
 
 ### What the stand-in answers
 
-Three routes, the enrolment digest `PUT` and the two node report `GET` routes,
-answer only under the stand-in's token, which is `standIn.Token`. `Start`
-makes it fresh for each run, and your test sends it as the bearer token, in
-the `Authorization: Bearer` header.
+The routes your test calls answer only under the stand-in's token, which is
+`standIn.Token`. `Start` makes it fresh for each run, and your test sends it as
+the bearer token, in the `Authorization: Bearer` header.
+
+`POST /v1/state-messages` is called by a program that uses the kit's
+`helpers/statesender`, as [Sending the state of your
+resources](helpers.md#sending-the-state-of-your-resources) describes.
 
 The other two routes are called by the sender, the program `send-report.py`
 that the kit's `helpers/reportsender` puts on your block's server. Its timer
@@ -1205,6 +1208,9 @@ describes and the example below shows.
 | `POST /v1/cluster-reports` | The sender on your block's server, on its timer | 204 for a report under an issued report token, judged and kept. An unknown token gets 401 `report token not recognised`, and a report whose sender address the stand-in cannot read gets 500 and is not kept |
 | `GET /v1/subscriptions/{id}/node-reports` | Your test | The newest reports first, up to `?limit`, each with `verdict.reportSignature`, under `standIn.Token`. This route answers 404 `subscription not found` for a subscription with no published digest |
 | `GET /stand-in/v1/subscriptions/{id}/next-node-report` | Your test, through `standIn.AwaitNodeReport` | The first report after the sequence `?after` names, a whole number of 0 or more, from the IP address `?from` names when given, written as dotted IPv4 or as IPv6, held until it lands or the request ends, under `standIn.Token`. A request that ends first gets 503, a malformed `after` or `from` gets 400, and this route too answers 404 `subscription not found` for a subscription with no published digest |
+| `POST /v1/state-messages` | The state sender of your block's program | 200 with how many messages were `stored` and `unchanged` and a list of those `refused`, each with the platform's reason. The request needs an issued report token and a proof signed by the pinned key. Before the first node report pins one, it gets 503 with a `Retry-After` of 30 seconds |
+| `PUT /stand-in/v1/subscriptions/{id}/bound/{bound}` | Your test, at `platformstandin.BindPath` | 204, and from then on the sender of `{id}` may also send states of `{bound}`, as if an app were bound to it, under `standIn.Token` |
+| `GET /stand-in/v1/subscriptions/{id}/next-state-request` | Your test, at `platformstandin.NextStateRequestPath` | The first request of state messages after the sequence `?after` names that the stand-in answered with 200, held until it lands or the read ends, under `standIn.Token`. The answer is a `platformstandin.ReceivedStateRequest`, whose `Refused` lists the messages that do not count, so check that it is empty |
 
 The report judgement follows the platform, which
 [Signing a node report](helpers.md#signing-a-node-report) describes. The first
@@ -1216,7 +1222,7 @@ is listed `refused` with the reason `reportproof.Verify` gives. A report with
 no proof is `unsigned` until the server first signs one, and `refused` after
 that.
 
-The stand-in differs from the platform in five ways:
+The stand-in differs from the platform in seven ways:
 
 1. It keeps a pinned key set against any other set. A report carrying a
    different set is still kept, but its new set is ignored and its proof is
@@ -1228,13 +1234,18 @@ The stand-in differs from the platform in five ways:
    `enrolment refused` for a subscription with no published digest, where
    the platform answers 503. That route checks the sender's token against
    the subscription's digest, and with no digest there is nothing to match,
-   so it refuses the token as it would a wrong one. The two `GET` routes your
+   so it refuses the token as it would a wrong one. The `GET` routes your
    test calls already hold the stand-in's token, so they answer 404
    `subscription not found` for that subscription rather than 401.
 3. Its verdict holds `reportSignature` alone.
 4. `Close` returns once Hetzner accepts the deletes, not once the server is
    gone, so the server may still be listed as `deleting` for a short while.
 5. It keeps a report whose JSON holds `\u0000`, where the platform answers 400.
+6. It takes a state message of any resource name, where the platform refuses one
+   the subscription does not have. It also limits no sender's rate, so it never
+   answers 429.
+7. It counts every change of one resource within one request as stored, where
+   the platform stores only the newest of them.
 
 ### Starting the stand-in from a test
 

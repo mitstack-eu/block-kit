@@ -1,0 +1,18 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 3950,
+ "steps": [
+  {"at": 0, "states": [{"subscription": "sub_a", "resource": "web", "state": "ok"}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00.000001Z","nextBy":"2027-01-10T09:12:00.000001Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++300s POST {"sentAt":"2027-01-10T09:05:00Z","nextBy":"2027-01-10T09:17:00Z","complete":false,"messages":[]}
++600s POST {"sentAt":"2027-01-10T09:10:00Z","nextBy":"2027-01-10T09:22:00Z","complete":false,"messages":[]}
++900s POST {"sentAt":"2027-01-10T09:15:00Z","nextBy":"2027-01-10T09:27:00Z","complete":false,"messages":[]}
++1200s POST {"sentAt":"2027-01-10T09:20:00Z","nextBy":"2027-01-10T09:32:00Z","complete":false,"messages":[]}
++1500s POST {"sentAt":"2027-01-10T09:25:00Z","nextBy":"2027-01-10T09:37:00Z","complete":false,"messages":[]}
++1800s POST {"sentAt":"2027-01-10T09:30:00Z","nextBy":"2027-01-10T09:42:00Z","complete":false,"messages":[]}
++2100s POST {"sentAt":"2027-01-10T09:35:00Z","nextBy":"2027-01-10T09:47:00Z","complete":false,"messages":[]}
++2400s POST {"sentAt":"2027-01-10T09:40:00Z","nextBy":"2027-01-10T09:52:00Z","complete":false,"messages":[]}
++2700s POST {"sentAt":"2027-01-10T09:45:00Z","nextBy":"2027-01-10T09:57:00Z","complete":false,"messages":[]}
++3000s POST {"sentAt":"2027-01-10T09:50:00Z","nextBy":"2027-01-10T10:02:00Z","complete":false,"messages":[]}
++3300s POST {"sentAt":"2027-01-10T09:55:00Z","nextBy":"2027-01-10T10:07:00Z","complete":false,"messages":[]}
++3600s POST {"sentAt":"2027-01-10T10:00:00Z","nextBy":"2027-01-10T10:12:00Z","complete":true,"messages":[{"subscription":"sub_a","resource":"web","state":"ok","at":"2027-01-10T09:00:00Z"}]}
++3900s POST {"sentAt":"2027-01-10T10:05:00Z","nextBy":"2027-01-10T10:17:00Z","complete":false,"messages":[]}
