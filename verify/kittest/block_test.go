@@ -1867,6 +1867,14 @@ func TestCheckBlock(t *testing.T) {
 		in.Desired.AppSecrets, in.Upgrade.AppSecrets = map[string]string{"VOLUME_KEY": marker}, map[string]string{"VOLUME_KEY": marker}
 		unhealthyAndDegraded("the provider refused the key "+marker)(b, in)
 	}
+	namingAnsweredSecret := func(answer func(*contract.Observation, map[string]string)) mutation {
+		const marker = "marker-value-9f41"
+		return amended(func(o *contract.Observation) {
+			answer(o, map[string]string{"volumeKey": marker})
+			o.Unhealthy = &contract.Unhealthy{Cause: "the volume refused the key " + marker, Detail: "the mount failed"}
+			o.Degraded = (*contract.Degraded)(o.Unhealthy)
+		}, false)
+	}
 	eachReading := func(said ...string) [][]string {
 		return [][]string{append([]string{`resource "aws.ebs-volume"`, "unhealthy"}, said...), append([]string{`resource "aws.ebs-volume"`, "degraded"}, said...)}
 	}
@@ -1957,8 +1965,13 @@ func TestCheckBlock(t *testing.T) {
 		{"a cause of 257 characters fails, naming the resource and the limit", host(unhealthyAndDegraded(strings.Repeat("é", 257))), eachReading("257 characters", "at most 256"), true},
 		{"a cause of 257 characters that its type lists passes", host(withListedCause(strings.Repeat("é", 257))), nil, true},
 		{"an empty cause fails, naming the resource", host(unhealthyAndDegraded("")), eachReading("blank cause"), true},
+		{"a cause of spaces alone fails, naming the resource", host(unhealthyAndDegraded(" ")), eachReading("blank cause"), true},
 		{"a cause that breaks over two lines fails, naming the resource", host(unhealthyAndDegraded("the mount failed\nexit status 32")), eachReading(`"the mount failed\nexit status 32"`, "one sentence"), true},
 		{"a cause holding a secret the request carries fails, showing it masked", host(namingAppSecret), eachReading(`"the provider refused the key [REDACTED]"`, "secret"), true},
+		{"a cause holding a secret output of the same answer fails, showing it masked", host(namingAnsweredSecret(func(o *contract.Observation, s map[string]string) { o.SecretOutputs = s })),
+			eachReading(`"the volume refused the key [REDACTED]"`, "secret"), true},
+		{"a cause holding an own secret of the same answer fails, showing it masked", host(namingAnsweredSecret(func(o *contract.Observation, s map[string]string) { o.OwnSecrets = s })),
+			eachReading(`"the volume refused the key [REDACTED]"`, "secret"), true},
 		{"a resource answered unhealthy while absent fails, since only a present resource is unhealthy", host(unhealthy("the volume is still creating, attaching or detaching", true)),
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"a present resource answered degraded passes", host(degraded("the volume is nearly full", "3% is free", false)), nil, true},
