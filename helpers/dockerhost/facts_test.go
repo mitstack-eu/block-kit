@@ -220,6 +220,44 @@ func TestDatabase_OfAHostThatStatesFactsHoldsEveryDatabaseScenario(t *testing.T)
 	dockerhosttest.AssertDatabase(t, db)
 }
 
+func TestDatabase_OfAHostThatStatesFactsTakesAFailingContainersOutputFromTheNodeReportWhenItCanBeRead(t *testing.T) {
+	crashed := map[string]any{"state": "exited", "logs": "LOG: ready\nFATAL: password authentication failed\n"}
+	unwell := map[string]any{"health": "unhealthy", "healthCheck": map[string]any{"output": "no answer on port 7000"}}
+	for name, tc := range map[string]struct {
+		container   map[string]any
+		neverActive bool
+		reports     error
+		state       contract.State
+		says        string
+	}{
+		"a container that never read active and exited": {container: crashed, neverActive: true, state: contract.Unknown, says: "shop-store reads exited: FATAL: password authentication failed"},
+		"a container whose health check fails":          {container: unwell, state: contract.Present, says: `shop-store reads unhealthy, and its health check said "no answer on port 7000"`},
+		"a container whose reports cannot be read":      {container: unwell, reports: errors.New("the platform answered 503"), state: contract.Present, says: "shop-store reads unhealthy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := storeDB()
+			db.Facts = dockerhosttest.Facts{}
+			e := dockerhosttest.NewDatabase(t, db)
+			d := e.Desired("shop", nil)
+			e.Land(t, d)
+			e.Containers["shop"], d.NeverActive = tc.container, tc.neverActive
+			if tc.reports != nil {
+				e.DB.Reports = &hostReports{err: tc.reports}
+			}
+
+			obs := e.Observe(t, d)
+
+			detail := obs.StatusDetail
+			if obs.Unhealthy != nil {
+				detail = obs.Unhealthy.Detail
+			}
+			if obs.State != tc.state || !strings.HasSuffix(detail, tc.says) {
+				t.Errorf("ObserveResource = %+v; want %s ending in %q", obs, tc.state, tc.says)
+			}
+		})
+	}
+}
+
 // volumesReadEarlier states the host's volumes as read before its agent's newest sync.
 type volumesReadEarlier struct{ *dockerhosttest.Host }
 

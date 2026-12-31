@@ -654,6 +654,38 @@ func TestBothForms_MoveTheSenderToANewKeyThatStatesFactsOnceTheOldOneProvesIt(t 
 	}
 }
 
+func TestScript_StatesAFactWithoutATimeItCanReadAsNullAndKeepsSending(t *testing.T) {
+	for name, at := range map[string]string{
+		"a word":              `"today"`,
+		"a number":            `1799571600`,
+		"a day no month has":  `"2027-02-30T09:00:00Z"`,
+		"a time of no zone":   `"2027-01-10T09:00:00"`,
+		"a zone no clock has": `"2027-01-10T09:00:00+24:00"`,
+		"a time before 1970":  `"1969-12-31T23:59:59Z"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var m mitstack
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.ServeHTTP(w, r) }))
+			t.Cleanup(server.Close)
+			m = enrolled(t, server.URL)
+			run := startScript(t, server, m.key, map[string]string{"token": m.token})
+
+			run.say(t, `{"states":[{"subscription":"sub_app","resource":"web","state":"ok"}],"facts":[{"name":"agent","value":{"exitCode":0},"at":`+at+`}]}`)
+			first := m.next(t, 0)
+			log, err := run.end(t)
+
+			read := m.call(t, http.MethodGet, "/v1/subscriptions/"+subscription+"/source-facts?name=agent", readerToken, nil, http.StatusOK)
+			if len(first.Messages) != 1 || !strings.Contains(string(read), `"value":null`) {
+				t.Errorf("the script sent %d states and the fact reads as %s; want the one state and null", len(first.Messages), read)
+			}
+			want := []string{"state-sender: the fact agent is stated as null, since its time is no RFC 3339 time from 1970 on"}
+			if err != nil || !slices.Equal(log, want) {
+				t.Errorf("the script ended with %v and logged %q; want exit 0 and %q", err, log, want)
+			}
+		})
+	}
+}
+
 // untaken is how the script ends when its input does while it still has states to send.
 const untaken = "state-sender: the sender ends with states mitstack did not take"
 
@@ -739,7 +771,6 @@ func TestScript_EndsWithoutRepeatingAnInputLineThatIsNoList(t *testing.T) {
 		"an entry that is text":    `["password-sentinel"]`,
 		"a state that is a number": `[{"subscription":"sub_app","resource":"password-sentinel","state":1}]`,
 		"a fact that is text":      `{"facts":["password-sentinel"]}`,
-		"a time that is no time":   `{"facts":[{"name":"password-sentinel","value":1,"at":"today"}]}`,
 		"a value Go cannot read":   `{"facts":[{"name":"password-sentinel","value":NaN}]}`,
 		"a key set that is text":   `{"keySet":"password-sentinel"}`,
 	} {
