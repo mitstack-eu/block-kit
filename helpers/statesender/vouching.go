@@ -20,7 +20,6 @@ func (r reading) after(other reading) bool { return r.mono.After(other.mono) }
 
 // vouching decides until when mitstack may take every fact it holds of this sender as still true, which covers no value that was not read again.
 type vouching struct {
-	// round is when the oldest fact of the newest hand-over was read, or zero while a fact of it gives no time it can have been read at.
 	round reading
 	// stated is what mitstack holds since the newest complete list it took, with no value where that is unsure, and nil without such a list.
 	stated map[factName]json.RawMessage
@@ -39,17 +38,22 @@ func (v *vouching) holds(list bool) reading {
 	return v.held
 }
 
-func (v *vouching) handedOver(facts map[factName]heldFact, quietUntil time.Time) {
-	v.round = reading{}
+// oldestReading is zero while a fact gives no time it can have been read at.
+func oldestReading(facts map[factName]heldFact) reading {
+	var oldest reading
 	for _, held := range facts {
 		if held.ahead {
-			v.round = reading{}
-			break
+			return reading{}
 		}
-		if v.round.isZero() || v.round.after(held.read) {
-			v.round = held.read
+		if oldest.isZero() || oldest.after(held.read) {
+			oldest = held.read
 		}
 	}
+	return oldest
+}
+
+func (v *vouching) handedOver(facts map[factName]heldFact, quietUntil time.Time) {
+	v.round = oldestReading(facts)
 	// mitstack still holds the round before this one, unless a request says otherwise.
 	before := v.held
 	if v.check(facts, quietUntil); v.held.isZero() {
@@ -106,7 +110,6 @@ func (v *vouching) taken(req request, refusedFacts map[factName]bool, refused st
 	}
 }
 
-// vouchingLines says once why mitstack is not told that the facts still hold, and once that it is told again.
 func (l *ledger) vouchingLines(req request, got taking) []string {
 	v := &l.facts.vouched
 	line := ""
