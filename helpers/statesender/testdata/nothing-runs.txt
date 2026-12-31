@@ -1,0 +1,5 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 100,
+ "steps": [
+  {"at": 5, "states": []}]}
+---
++5s POST {"sentAt":"2027-01-10T09:00:05Z","nextBy":"2027-01-10T09:12:05Z","complete":true,"messages":[]}

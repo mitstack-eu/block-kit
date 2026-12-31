@@ -386,7 +386,10 @@ remembered. Its `contract.ResourceRef` carries the resource's name, the type it
 was created as, the identity that addresses it, such as
 `{"firewallId": "38"}`, and the call's `Desired`. Its `Unsubscribing` field is
 true only in the observe that follows an unsubscribe's `Delete`, so an observer
-whose answer depends on the verb can tell that pass apart.
+whose answer depends on the verb can tell that pass apart. Its `StateMessage`
+field holds what a program on a user's machine last reported about the
+resource, when a validate carries that, as [A resource with a state
+message](observe.md#a-resource-with-a-state-message) explains.
 
 When `EnsureResources` fails after it made some resources, return those
 resources beside the error. The failed answer carries each one's type and

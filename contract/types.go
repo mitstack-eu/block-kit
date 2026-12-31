@@ -75,7 +75,8 @@ type Request struct {
 	ResourceUnsubscribing bool `json:"resourceUnsubscribing,omitempty"`
 	AppDeleting           bool `json:"appDeleting,omitempty"`
 	// CheckID is the same on every request of one health check and new on the next, and empty outside a check or from an older engine.
-	CheckID string `json:"checkId,omitempty"`
+	CheckID       string        `json:"checkId,omitempty"`
+	StateMessages StateMessages `json:"stateMessages,omitempty"`
 
 	ResourceType      string                      `json:"resourceType,omitempty"`
 	RecordedResources map[string]RecordedResource `json:"recordedResources,omitempty"`
@@ -225,6 +226,7 @@ type ResourceRef struct {
 	Identity      map[string]string
 	Desired       Desired
 	Unsubscribing bool
+	StateMessage  *StateMessage
 }
 
 type CreatedResource struct {

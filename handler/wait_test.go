@@ -252,6 +252,9 @@ func TestHandler_HeldStepNamesLookAgainAt(t *testing.T) {
 		t.Run(op+" whose ensure or delete is held", func(t *testing.T) { heldOn(t, op, "block") })
 		t.Run(op+" whose observation is held", func(t *testing.T) { heldOn(t, op, "observe") })
 	}
+	for _, step := range []string{"observe", "plan", "converge"} {
+		t.Run("a validate whose "+step+" call is held answers the resource unknown", func(t *testing.T) { heldOn(t, "validate", step) })
+	}
 	for _, tc := range []lookAgainCase{
 		{"a subscribe whose block waits until a time it names in another zone", "subscribe", &kittest.FakeResource{EnsureErr: &handler.Waiting{Detail: waitDetail, LookAgainAt: heldRead.Until.In(time.FixedZone("CEST", 2*60*60))}}, true, &heldRead.Until},
 		{"an unsubscribe whose block waits on a removal until a time it names", "unsubscribe", &kittest.FakeResource{DeleteErr: &handler.Waiting{Detail: waitDetail, Removal: true, LookAgainAt: heldRead.Until}}, true, &heldRead.Until},
@@ -259,12 +262,6 @@ func TestHandler_HeldStepNamesLookAgainAt(t *testing.T) {
 		{"a subscribe whose block joins two waits names the earlier end when it comes second", "subscribe", &kittest.FakeResource{EnsureErr: errors.Join(timedWait(time.Hour), timedWait(0))}, true, &heldRead.Until},
 	} {
 		t.Run(tc.name, tc.check)
-	}
-}
-
-func TestHandler_HeldValidateNamesLookAgainAt(t *testing.T) {
-	for _, step := range []string{"observe", "plan", "converge"} {
-		t.Run("a validate whose "+step+" call is held answers the resource unknown", func(t *testing.T) { heldOn(t, "validate", step) })
 	}
 }
 

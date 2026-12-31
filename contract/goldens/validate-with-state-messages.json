@@ -1,0 +1,32 @@
+{
+  "operation": "validate",
+  "subscriptionId": "sub_a1b2c3d4e5",
+  "idempotencyKey": "sub_a1b2c3d4e5:validate:n4c5d6e7",
+  "blockId": "blk_sample_web_app",
+  "blockVersion": "1.0.0",
+  "orgId": "org_acme",
+  "appId": "app_webapp01",
+  "params": {
+    "appName": "myapp"
+  },
+  "obo": "eyJvcmdfaWQiOiJvcmdfYWNtZSJ9.c2lnbmF0dXJlLXBsYWNlaG9sZGVy",
+  "createdAt": "2026-07-15T21:15:06Z",
+  "nonce": "n0nce-validate-0008",
+  "checkId": "chk_0001",
+  "stateMessages": [
+    {
+      "subscription": "sub_a1b2c3d4e5",
+      "resource": "web",
+      "state": "down",
+      "reason": "exited with code 1",
+      "at": "2026-07-15T21:14:58Z",
+      "judgedAgainst": "sha256:4e1f"
+    },
+    {
+      "subscription": "sub_a1b2c3d4e5",
+      "resource": "database",
+      "state": "ok",
+      "at": "2026-07-15T21:12:00Z"
+    }
+  ]
+}
