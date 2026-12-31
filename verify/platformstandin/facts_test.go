@@ -48,6 +48,32 @@ func TestSourceFacts_ABlocksObserverReadsAClustersFreeRoomWithTheTimeItWasReadAt
 	}
 }
 
+func TestSourceFacts_AnObjectWhoseIndexArrivesARequestBeforeItsListIsUnknownUntilTheListIsThere(t *testing.T) {
+	s := newSender(t)
+	served := httptest.NewTLSServer(s.standIn)
+	t.Cleanup(served.Close)
+	ctx := events.WithEnvelope(t.Context(), events.Envelope{Callback: &events.Callback{URL: served.URL + "/v1/webhooks/operator-events", Token: readerToken}})
+	observer := observe.FactReported{API: observe.FactsClient{HTTPClient: served.Client()}}
+	ref := contract.ResourceRef{
+		Desired:  contract.Desired{Identity: contract.Identity{SubscriptionID: boundApp}, VerbAt: time.Now().Add(-time.Minute)},
+		Name:     "web",
+		Identity: map[string]string{"clusterSubscription": subscription, "kind": "Namespace", "name": "app-shop"},
+	}
+	readAt := at(30 * time.Second)
+
+	s.say(t, factRequest("", fact(contract.FactSubscriptionObjects, `{"names":["`+boundApp+`"],"complete":true}`, readAt)))
+	between, betweenErr := observer.ObserveResource(ctx, ref)
+	s.say(t, factRequest("", fact(contract.SubscriptionObjectsFact(boundApp), `{"subscriptionResources":[{"kind":"Namespace","name":"app-shop","subscription":"`+boundApp+`"}],"subscriptionResourcesComplete":true}`, readAt)))
+	after, afterErr := observer.ObserveResource(ctx, ref)
+
+	if between.State != contract.Unknown || betweenErr != nil {
+		t.Errorf("with the index alone the object observes as %+v, %v; want it unknown", between, betweenErr)
+	}
+	if after.State != contract.Present || afterErr != nil {
+		t.Errorf("with its list there too the object observes as %+v, %v; want it present", after, afterErr)
+	}
+}
+
 func TestSourceFacts_AnswersTheNewestFactAndEachReadItRefusesWithThePlatformsCode(t *testing.T) {
 	s := newSender(t)
 	newest := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
