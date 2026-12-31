@@ -50,6 +50,7 @@ func TestDecodeResponse_CarriesEveryGoldenFieldOntoTheResponse(t *testing.T) {
 				}
 				want.LookAgainAt = &at
 			}
+			want.Resources = observedResources(m["resources"])
 
 			got := decodeResponse(t, raw)
 
@@ -58,11 +59,35 @@ func TestDecodeResponse_CarriesEveryGoldenFieldOntoTheResponse(t *testing.T) {
 	}
 }
 
+// observedResources builds each observe outcome from the golden's raw keys by hand, so a field that fails to reach the typed outcome shows as a difference.
+func observedResources(v any) map[string]contract.ResourceOutcome {
+	resources, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]contract.ResourceOutcome, len(resources))
+	for name, r := range resources {
+		calls, _ := r.(map[string]any)
+		observe, _ := calls["observe"].(map[string]any)
+		degraded := strMap(observe["degraded"])
+		out[name] = contract.ResourceOutcome{Observe: &contract.CallOutcome{
+			State:    contract.State(strOf(observe, "state")),
+			Type:     strOf(observe, "type"),
+			Degraded: &contract.Degraded{Cause: degraded["cause"], Detail: degraded["detail"]},
+		}}
+	}
+	return out
+}
+
 func TestDecodeResponse_EveryResponseGoldenDecodesAsBefore(t *testing.T) {
 	f, tr := false, true
 	holdEnds := time.Date(2026, time.November, 19, 20, 1, 0, 0, time.UTC)
 	want := map[string]contract.Response{
-		"absent":     {Absent: &tr},
+		"absent": {Absent: &tr},
+		"degraded": {Resources: map[string]contract.ResourceOutcome{
+			"files": {Observe: &contract.CallOutcome{State: contract.Present, Type: "github.repository", Degraded: &contract.Degraded{
+				Cause: "the newest change to the files did not merge", Detail: "the check of pull request 4 refused the token [REDACTED]"}}},
+		}},
 		"error":      {Error: "subscription quota exceeded for this org"},
 		"last-error": {LastError: "timed out waiting for the load balancer to become healthy"},
 		"look-again-at": {Pending: true, LookAgainAt: &holdEnds,
@@ -285,6 +310,10 @@ func TestWire_EncodesEachValueExactly(t *testing.T) {
 			"data": {Observe: &contract.CallOutcome{State: contract.Present, Unhealthy: &contract.Unhealthy{
 				Cause: "the volume is still creating, attaching or detaching", Detail: "the volume has been attaching for two hours"}}}}},
 			`{"outputs":null,"resources":{"data":{"observe":{"state":"present","unhealthy":{"cause":"the volume is still creating, attaching or detaching","detail":"the volume has been attaching for two hours"}}}}}`, true},
+		{"an observe naming what needs attention encodes it beside the failure it also names", contract.Response{Resources: map[string]contract.ResourceOutcome{
+			"data": {Observe: &contract.CallOutcome{State: contract.Present, Unhealthy: &contract.Unhealthy{Cause: "the volume is detached", Detail: "no host holds it"},
+				Degraded: &contract.Degraded{Cause: "the volume is nearly full", Detail: "3% is free"}}}}},
+			`{"outputs":null,"resources":{"data":{"observe":{"state":"present","unhealthy":{"cause":"the volume is detached","detail":"no host holds it"},"degraded":{"cause":"the volume is nearly full","detail":"3% is free"}}}}}`, true},
 		{"an observe naming no failure encodes byte for byte as the release before", contract.Response{Resources: map[string]contract.ResourceOutcome{
 			"data": {Observe: &contract.CallOutcome{State: contract.Present, StatusDetail: "in-use", Type: "aws.ebs-volume"}}}},
 			`{"outputs":null,"resources":{"data":{"observe":{"state":"present","statusDetail":"in-use","type":"aws.ebs-volume"}}}}`, true},
@@ -549,6 +578,22 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 				if !hasType(removing, "object") || !slices.Contains(sortedStrings(removing["required"]), "waitsOn") || !hasType(schemaAt(t, doc, removing, "properties", "waitsOn"), "string") {
 					t.Errorf("resource outcome %q removing = %v, want an object requiring the string waitsOn", verb, removing)
 				}
+			}
+		}},
+		{"degraded is an object requiring the strings cause and detail under each call, from version 1.21.0", func(t *testing.T) {
+			for _, verb := range []string{"ensure", "observe", "delete"} {
+				degraded := schemaAt(t, doc, calls, verb, "properties", "degraded")
+				if !hasType(degraded, "object") || !slices.Equal(sortedStrings(degraded["required"]), []string{"cause", "detail"}) {
+					t.Errorf("resource outcome %q degraded = %v, want an object requiring cause and detail", verb, degraded)
+				}
+				for _, field := range []string{"cause", "detail"} {
+					if f := schemaAt(t, doc, degraded, "properties", field); !hasType(f, "string") {
+						t.Errorf("resource outcome %q degraded.%s = %v, want a string", verb, field, f)
+					}
+				}
+			}
+			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 21, 0) {
+				t.Errorf("response.schema.json version = %q, want at least 1.21.0, the version that adds degraded", version)
 			}
 		}},
 		{"catchingUp is an object requiring the date-times since and by under each call, from version 1.15.0", func(t *testing.T) {
