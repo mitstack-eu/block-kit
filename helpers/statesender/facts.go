@@ -40,14 +40,19 @@ func newFactLedger() factLedger {
 // takeFacts records the facts of now and returns the log lines they ask for.
 func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string {
 	next := map[factName]heldFact{}
-	var lines []string
+	var lines, leftOut []string
 	for _, fact := range facts {
 		value, valid := canonical(fact.Value)
 		name := factName(fact.Name)
+		_, twice := next[name]
 		switch {
 		case !l.isName(fact.Name):
 			lines = append(lines, fmt.Sprintf("the fact %q is left out, since its name is no text of 1 to %d characters",
 				oneLine(fact.Name, l.limits.MaxLogChars), l.limits.MaxNameChars))
+			continue
+		// mitstack would drop another name for this one, and the two would take turns.
+		case !twice && len(next) == l.limits.MaxFactNames:
+			leftOut = append(leftOut, fact.Name)
 			continue
 		// A reader waits on null, and would go on with the last value of a fact left out.
 		case !valid:
@@ -57,7 +62,7 @@ func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string 
 			value = json.RawMessage("null")
 			lines = append(lines, fmt.Sprintf("%s is stated as null, since its value is over %d bytes", name, l.limits.MaxFactBytes))
 		}
-		if _, twice := next[name]; twice {
+		if twice {
 			lines = append(lines, fmt.Sprintf("%s is listed twice, and its last entry counts", name))
 		}
 		read := now
@@ -65,6 +70,9 @@ func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string 
 			read = now.Add(-max(wall.Sub(fact.At), 0))
 		}
 		next[name] = heldFact{value: value, read: read, sent: l.facts.current[name].sent}
+	}
+	if len(leftOut) > 0 {
+		lines = slices.Insert(lines, 0, fmt.Sprintf("facts left out, since mitstack keeps %d names of one sender: %d, from %s on", l.limits.MaxFactNames, len(leftOut), leftOut[0]))
 	}
 	l.facts.replace(next)
 	return l.facts.said.fresh(lines, l.limits.MaxLogLines)

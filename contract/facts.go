@@ -30,15 +30,13 @@ const (
 	FactFirstBoot = "first-boot"
 )
 
-// The names of the facts a cluster states about itself, beside those it states for each Application and each namespace.
+// The names of the facts a cluster states about itself, beside those it states for each subscription, each Application and each namespace.
 const (
-	FactNodes               = "nodes"
-	FactSubscriptionObjects = "subscription-objects"
-	FactIngresses           = "ingresses"
-	FactIngressAnswers      = "ingress-answers"
-	FactGateways            = "gateways"
-	FactRunners             = "runners"
-	FactEtcdMembers         = "etcd-members"
+	FactNodes          = "nodes"
+	FactIngressAnswers = "ingress-answers"
+	FactGateways       = "gateways"
+	FactRunners        = "runners"
+	FactEtcdMembers    = "etcd-members"
 )
 
 func ContainersFact(app string) string { return "containers/" + app }
@@ -49,9 +47,15 @@ func BackupsFact(app string) string { return FactBackups + "/" + app }
 
 func HostnamesFact(app string) string { return "hostnames/" + app }
 
+func SubscriptionObjectsFact(subscription string) string {
+	return "subscription-objects/" + subscription
+}
+
 func AppliedObjectsFact(application string) string { return "applied-objects/" + application }
 
 func PodsFact(namespace string) string { return "pods/" + namespace }
+
+func IngressesFact(namespace string) string { return "ingresses/" + namespace }
 
 func StorageClaimsFact(namespace string) string { return "storage-claims/" + namespace }
 

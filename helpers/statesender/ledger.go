@@ -23,7 +23,9 @@ type limits struct {
 	MaxNameChars int `json:"maxNameChars"`
 	MaxTextChars int `json:"maxTextChars"`
 
+	// MaxFacts is the most facts of one request, and MaxFactNames the most names mitstack keeps of one sender.
 	MaxFacts       int `json:"maxFacts"`
+	MaxFactNames   int `json:"maxFactNames"`
 	MaxFactBytes   int `json:"maxFactBytes"`
 	MaxKeySetBytes int `json:"maxKeySetBytes"`
 

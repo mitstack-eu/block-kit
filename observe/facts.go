@@ -173,7 +173,7 @@ func answeredFact(status int, raw []byte, ask FactAsk) (contract.Fact, error) {
 	return said.Fact, nil
 }
 
-// FactReported answers what NodeReported answers, from the facts subscription-objects and applied-objects/<application> of the identity's cluster, each read after the verb; an object whose fact is missing, too old or unreadable is unknown and never absent.
+// FactReported answers what NodeReported answers, from the facts subscription-objects/<the asking subscription> and applied-objects/<application> of the identity's cluster, each read after the verb; an object whose fact is missing, too old or unreadable is unknown and never absent.
 type FactReported struct {
 	API FactsAPI
 	// Fallback is asked instead about a cluster that never stated the fact, as one that still sends node reports alone, and its zero value asks nobody.
@@ -238,8 +238,9 @@ func (o FactReported) fallsBack(err error) bool {
 }
 
 func (o FactReported) subscriptionObjects(ctx context.Context, d contract.Desired, cluster string) (reportBody, error) {
-	body, at, err := readSinceVerb[reportBody](ctx, o.API, d, cluster, contract.FactSubscriptionObjects)
-	body.MadeAt, body.source = &at, factSource(contract.FactSubscriptionObjects)
+	name := contract.SubscriptionObjectsFact(d.SubscriptionID)
+	body, at, err := readSinceVerb[reportBody](ctx, o.API, d, cluster, name)
+	body.MadeAt, body.source = &at, factSource(name)
 	if failedReading(body.SubscriptionResources) != nil {
 		// A null list would otherwise read as an empty one, and every object as gone.
 		body.SubscriptionResources = nil
