@@ -174,6 +174,33 @@ func TestDeclared_AValidateAnswersForEveryResourceWhenSomeFailOrWaitAndTakesTheW
 	}
 }
 
+func TestDeclared_AValidateAsksForTheNextSubscribeOfOneResourceWhileAnotherWaitsAndNeverBesideAFailure(t *testing.T) {
+	next := fixed(contract.Observation{State: contract.Unknown, StatusDetail: "the new gateway is attached and starts next", Redrive: true})
+	working := fixed(contract.Observation{State: contract.Unknown, StatusDetail: "the new gateway starts"})
+	present := fixed(contract.Observation{State: contract.Present})
+	for _, tc := range []struct {
+		name                string
+		deploy, push, audit handler.Observer
+		status              int
+		redrive             bool
+	}{
+		{"the finished work is read before the wait", next, &observer{err: heldRead}, present, http.StatusOK, true},
+		{"the finished work is read after the wait", &observer{err: heldRead}, present, next, http.StatusOK, true},
+		{"the work beside the wait still runs", working, &observer{err: heldRead}, present, http.StatusOK, false},
+		{"a third resource fails", next, &observer{err: heldRead}, &observer{err: errors.New("github answered 502")}, http.StatusInternalServerError, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := map[string]handler.Observer{"deploy-role": tc.deploy, "ecr-push-role": tc.push, "audit-role": tc.audit}
+
+			status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, obs: obs, op: "validate", fields: map[string]any{"settling": true}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
+
+			if status != tc.status || resp.Pending != (tc.status == http.StatusOK) || resp.Redrive != tc.redrive {
+				t.Errorf("validate answered %d, pending %t, redrive %t; want %d with redrive %t: a wait says nothing about work another resource finished", status, resp.Pending, resp.Redrive, tc.status, tc.redrive)
+			}
+		})
+	}
+}
+
 func TestDeclared_AValidateBeforeASubscribeAnswersTheFirstResourceItCannotReadAtOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
