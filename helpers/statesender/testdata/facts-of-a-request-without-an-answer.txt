@@ -1,0 +1,17 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 360, "limits": {"maxFacts": 1},
+ "answers": [{}, {}, {"none": "no route to host"}],
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "agent", "value": 1}, {"name": "probe", "value": {}}]},
+  {"at": 10, "facts": [{"name": "agent", "value": 1}, {"name": "probe", "value": {}}]},
+  {"at": 20, "facts": [{"name": "agent", "value": 2}, {"name": "probe", "value": {}}]},
+  {"at": 30, "facts": [{"name": "agent", "value": 2}, {"name": "probe", "value": {}}]},
+  {"at": 60, "facts": [{"name": "agent", "value": 2}, {"name": "probe", "value": {}}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:00:00Z"}]}
++2s POST {"sentAt":"2027-01-10T09:00:02Z","nextBy":"2027-01-10T09:12:02Z","complete":false,"messages":[],"facts":[{"name":"probe","value":{},"at":"2027-01-10T09:00:00Z"}]}
++20s POST {"sentAt":"2027-01-10T09:00:20Z","nextBy":"2027-01-10T09:12:20Z","complete":false,"messages":[],"facts":[{"name":"agent","value":2,"at":"2027-01-10T09:00:20Z"}],"factsHoldAt":"2027-01-10T09:00:10Z"}
++20s LOG state-sender: mitstack gave no answer (no route to host), so all states go again in 27 seconds
++47s POST {"sentAt":"2027-01-10T09:00:47Z","nextBy":"2027-01-10T09:12:47Z","complete":true,"messages":[],"facts":[{"name":"agent","value":2,"at":"2027-01-10T09:00:30Z"}]}
++47s LOG state-sender: mitstack takes the states again, failed sends before this one: 1
++49s POST {"sentAt":"2027-01-10T09:00:49Z","nextBy":"2027-01-10T09:12:49Z","complete":false,"messages":[],"facts":[{"name":"probe","value":{},"at":"2027-01-10T09:00:30Z"}]}
++349s POST {"sentAt":"2027-01-10T09:05:49Z","nextBy":"2027-01-10T09:17:49Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:01:00Z"}

@@ -1,0 +1,10 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 390, "limits": {"listSeconds": 100},
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "agent", "value": 1}]},
+  {"at": 50, "clockOff": -10},
+  {"at": 110, "facts": [{"name": "agent", "value": 1}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:00:00Z"}]}
++100s POST {"sentAt":"2027-01-10T09:01:30Z","nextBy":"2027-01-10T09:13:30Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:00:00Z"}]}
++200s POST {"sentAt":"2027-01-10T09:03:10Z","nextBy":"2027-01-10T09:15:10Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:01:40Z"}]}
++300s POST {"sentAt":"2027-01-10T09:04:50Z","nextBy":"2027-01-10T09:16:50Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:01:40Z"}]}
