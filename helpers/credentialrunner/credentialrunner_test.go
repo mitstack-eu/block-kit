@@ -1,6 +1,25 @@
 package credentialrunner
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
+
+func TestBySize_GivesALabelForEachSizeTheRunnerPublishesAndNoneForTheOthers(t *testing.T) {
+	const small, medium, large = `["pool-small"]`, `["pool-medium"]`, `["pool-large"]`
+	for name, c := range map[string]struct{ runner, want map[string]string }{
+		"a runner of three sizes gives three labels": {
+			map[string]string{"runsOn": small, "runsOnMedium": medium, "runsOnLarge": large, "isolatesJobs": "true"},
+			map[string]string{"small": small, "medium": medium, "large": large}},
+		"a runner with one label gives the small size only": {map[string]string{"runsOn": small}, map[string]string{"small": small}},
+		"an empty output is a size the runner lacks":        {map[string]string{"runsOn": small, "runsOnMedium": "", "runsOnLarge": large}, map[string]string{"small": small, "large": large}},
+		"a runner with no outputs gives no size":            {nil, map[string]string{}},
+	} {
+		if got := BySize(c.runner); !maps.Equal(got, c.want) {
+			t.Errorf("%s: BySize(%v) = %v; want %v", name, c.runner, got, c.want)
+		}
+	}
+}
 
 func TestFor_GivesTheBoundRunnerOnlyWhenItsIsolatesJobsReadsExactlyTrueAndOtherwiseGitHubsHostedOne(t *testing.T) {
 	const own, hosted = `["pool-small"]`, `["ubuntu-latest"]`
