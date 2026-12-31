@@ -86,6 +86,44 @@ func TestSetVariable(t *testing.T) {
 	runAPICases(t, cases)
 }
 
+func TestDeleteVariables(t *testing.T) {
+	const first, second, held = widget + "/actions/variables/FIRST", widget + "/actions/variables/SECOND", widget + "/actions/variables?per_page=1"
+	removed, both := reply{status: http.StatusNoContent}, []string{del(first), del(second)}
+	remove := func(names ...string) func(c *ghapi.Client) (any, error) {
+		return func(c *ghapi.Client) (any, error) {
+			return nil, ghapi.DeleteVariables(context.Background(), c, "acme/widget", names...)
+		}
+	}
+	runAPICases(t, []apiCase{
+		{name: "two held variables are each removed", routes: map[string][]reply{del(first): {removed}, del(second): {removed}},
+			call: remove("FIRST", "SECOND"), requests: both},
+		{name: "variables already gone are no error once one read finds the repository's variables, so a teardown can repeat",
+			routes: map[string][]reply{get(held): {{body: `{"total_count":0,"variables":[]}`}}},
+			call:   remove("FIRST", "SECOND"), requests: []string{both[0], get(held), both[1]}},
+		{name: "a repository whose variables answer 404 fails as not found, though the token reads the repository itself",
+			routes: map[string][]reply{get(widget): {{body: `{"full_name":"acme/widget","default_branch":"main"}`}}},
+			call:   remove("FIRST", "SECOND"), err: ghapi.ErrRepoNotFound, requests: []string{both[0], get(held)}},
+		{name: "a remove a redirect turned into a read is never read as removed",
+			routes:  map[string][]reply{del(first): {{status: http.StatusMovedPermanently}}, get("/moved"): {{body: `{"name":"FIRST"}`}}},
+			headers: map[string]http.Header{del(first): {"Location": {"/moved"}}},
+			call:    remove("FIRST"), err: errAny, retryable: true, errHas: "returned 200", requests: []string{both[0], get("/moved")}},
+		{name: "a refused remove is surfaced naming the variable, never read as removed",
+			routes: map[string][]reply{del(first): {{http.StatusForbidden, `{"message":"Resource not accessible by integration {auth}"}`}}},
+			call:   remove("FIRST", "SECOND"), err: errAny, refused: true, errHas: "FIRST", requests: both[:1]},
+		{name: "a remove that fails part way names the variables removed before it",
+			routes: map[string][]reply{del(first): {removed}, del(second): {{http.StatusBadGateway, `{"message":"Bad Gateway"}`}}},
+			call:   remove("FIRST", "SECOND"), err: errAny, retryable: true, errHas: "removed before it: FIRST", requests: both},
+		{name: "no name sends nothing", call: remove()},
+		{name: "a malformed name beside a valid one is refused before any request",
+			call: remove("FIRST", "../x"), err: errAny, errHas: "invalid variable name"},
+		{name: "a malformed repository is refused before any request",
+			call: func(c *ghapi.Client) (any, error) {
+				return nil, ghapi.DeleteVariables(context.Background(), c, "acme/../widget", "FIRST")
+			},
+			err: errAny, errHas: "invalid repo"},
+	})
+}
+
 const fastForwardRefusal = `{"message":"Update is not a fast forward"}`
 
 // lostAtOnce is GitHub's answer to a push that loses main to another at the same moment.
@@ -242,8 +280,9 @@ func TestClient_RefusesEachWriteForAContextMarkedReadOnlyAndStillReads(t *testin
 	ctx := contract.WithReadOnly(context.Background())
 
 	for write, err := range map[string]error{
-		"DeleteRepo":  c.DeleteRepo(ctx, "acme", "widget"),
-		"SetVariable": c.SetVariable(ctx, "acme/widget", "NAME", "value"),
+		"DeleteRepo":      c.DeleteRepo(ctx, "acme", "widget"),
+		"SetVariable":     c.SetVariable(ctx, "acme/widget", "NAME", "value"),
+		"DeleteVariables": ghapi.DeleteVariables(ctx, c, "acme/widget", "NAME"),
 	} {
 		if !errors.Is(err, contract.ErrReadOnly) {
 			t.Errorf("%s for a read-only context = %v, want an error wrapping contract.ErrReadOnly", write, err)

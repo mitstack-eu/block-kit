@@ -114,9 +114,10 @@ func TestRateLimit_AHeldCallToCreateDeleteOrSetAVariableNamesTheHoldAndNeverRead
 	}
 
 	for call, err := range map[string]error{
-		"EnsureRepo":  func() error { _, err := c.EnsureRepo(context.Background(), "acme", "widget", "12345"); return err }(),
-		"DeleteRepo":  c.DeleteRepo(context.Background(), "acme", "widget"),
-		"SetVariable": c.SetVariable(context.Background(), "acme/widget", "PORT", "8080"),
+		"EnsureRepo":      func() error { _, err := c.EnsureRepo(context.Background(), "acme", "widget", "12345"); return err }(),
+		"DeleteRepo":      c.DeleteRepo(context.Background(), "acme", "widget"),
+		"SetVariable":     c.SetVariable(context.Background(), "acme/widget", "PORT", "8080"),
+		"DeleteVariables": ghapi.DeleteVariables(context.Background(), c, "acme/widget", "PORT"),
 	} {
 		if !errors.Is(err, ghapi.ErrRateLimited) || strings.Contains(err.Error(), "unreachable") || strings.Contains(err.Error(), "call failed") {
 			t.Errorf("%s on the held token = %v; want the rate-limit hold named, never GitHub unreachable or a failed call", call, err)
