@@ -475,14 +475,15 @@ func TestBlockLevel_RefusesAReportThatNamesNoMemberOfAnEntryMarkedManyOrRepeatsA
 func TestBlockLevel_AValidateNamingAMemberAsksItsEntrysObserverAboutThatMemberAlone(t *testing.T) {
 	members := map[string]any{"cloud-worker/1": map[string]any{"type": "hetzner.server", "identity": map[string]any{"id": "server-101"}},
 		"cloud-worker/2": map[string]any{"type": "hetzner.server", "identity": map[string]any{"id": "server-102"}}}
-	fields := map[string]any{"resource": "cloud-worker/2", "resourceType": "hetzner.server", "resourceIdentity": map[string]any{"id": "server-102"}, "recordedResources": members}
+	itsMessage := downMessage("cloud-worker/2", "worker 2 left", 1)
+	fields := map[string]any{"resource": "cloud-worker/2", "resourceType": "hetzner.server", "resourceIdentity": map[string]any{"id": "server-102"}, "recordedResources": members, "stateMessages": []contract.StateMessage{itsMessage, downMessage("cloud-worker/1", "worker 1 left", 2)}}
 
 	status, resp, obs := servePool(t, "validate", fields)
 
 	wantOK(t, status, resp)
 	refs := obs["cloud-worker"].calls()
-	if len(refs) != 1 || refs[0].Name != "cloud-worker/2" || refs[0].Identity["id"] != "server-102" || len(obs["gateway"].calls()) != 0 {
-		t.Errorf("cloud-worker observer handed %+v and gateway's %d refs, want cloud-worker/2 as server-102 alone", refs, len(obs["gateway"].calls()))
+	if len(refs) != 1 || refs[0].Name != "cloud-worker/2" || refs[0].Identity["id"] != "server-102" || !reflect.DeepEqual(refs[0].StateMessage, &itsMessage) || len(obs["gateway"].calls()) != 0 {
+		t.Errorf("cloud-worker observer handed %+v and gateway's %d refs, want cloud-worker/2 as server-102 alone, with its message", refs, len(obs["gateway"].calls()))
 	}
 	if o := resp.Resources["cloud-worker/2"].Observe; len(resp.Resources) != 1 || o == nil || o.State != contract.Present {
 		t.Errorf("resources = %+v, want cloud-worker/2 alone, present", resp.Resources)
