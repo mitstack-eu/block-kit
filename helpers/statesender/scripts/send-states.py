@@ -438,6 +438,12 @@ class Facts:
         for name, at, value in facts:
             self.current[name]["sent"] = (value, at)
 
+    def ran_ahead(self, accepted):
+        """Takes back each time past accepted, the newest request mitstack took, since mitstack refuses a fact from ahead of its clock."""
+        for held in self.current.values():
+            value, at = held["sent"]
+            held["sent"] = (value, min(at, accepted))
+
 
 class KeySet:
     """Decides when a request states the key set, and proves it until mitstack takes it."""
@@ -543,7 +549,7 @@ class Sender:
             return None
         due = self.not_before
         if not self.need_list and not self.pending and not self.pending_beside_states():
-            due = max(due, min(self.list_at, self.quiet_until))
+            due = max(due, min(self.next_list(), self.quiet_until))
         return due - self.mono()
 
     def take(self, given, wall):
@@ -575,10 +581,12 @@ class Sender:
         self.said_of_states = log_fresh(lines, self.said_of_states)
 
     def list_due(self, now):
-        take_out_at = self.facts.vouched.list_at
-        # Only a complete list takes a name out, so one that cannot be complete does not go early for it.
-        early = take_out_at is not None and now >= take_out_at and not self.left_out and not self.said_no_fit
-        return self.need_list or now >= self.list_at or early
+        return self.need_list or now >= self.next_list()
+
+    def next_list(self):
+        """Returns when the next list goes: each hour, and early to take a fact's name out, which only a list that can be complete does."""
+        early = self.facts.vouched.list_at
+        return self.list_at if early is None or self.left_out or self.said_no_fit else min(early, self.list_at)
 
     def request(self):
         """Makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no
@@ -674,6 +682,7 @@ class Sender:
                 self.key_set.unsure()
         if ahead:
             self.times.counts = self.times.accepted
+            self.facts.ran_ahead(self.times.accepted)
         elif stored_nothing:
             self.times.counts = req.counted_before
         if stored_nothing:

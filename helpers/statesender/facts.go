@@ -204,6 +204,16 @@ func (f *factLedger) went(facts []contract.Fact) {
 	}
 }
 
+// ranAhead takes back each time past accepted, the newest request mitstack took, since mitstack refuses a fact from ahead of its clock.
+func (f *factLedger) ranAhead(accepted time.Time) {
+	for name, held := range f.current {
+		if held.sent.At.After(accepted) {
+			held.sent.At = accepted
+			f.current[name] = held
+		}
+	}
+}
+
 func factNames(facts []contract.Fact) []factName {
 	names := make([]factName, len(facts))
 	for i, fact := range facts {
