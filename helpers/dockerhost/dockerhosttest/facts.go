@@ -19,8 +19,8 @@ func (f Facts) Fact(_ context.Context, ask observe.FactAsk) (contract.Fact, erro
 	if !stated {
 		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactNeverStated}
 	}
-	if held.At.Before(ask.NotBefore) {
-		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactTooOld, At: held.At}
+	if held.LastReadAt().Before(ask.NotBefore) {
+		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactTooOld, At: held.LastReadAt()}
 	}
 	return held, nil
 }

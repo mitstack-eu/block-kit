@@ -66,6 +66,7 @@ type senderStates struct {
 	bound    map[string]bool
 	held     map[stateKey]heldState
 	facts    map[string]heldFact
+	vouched  vouched
 	requests []ReceivedStateRequest
 	taken    int64
 }
@@ -96,7 +97,7 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	sentAt, messages, facts, problem := readStateRequest(body, now)
+	req, problem := readStateRequest(body, now)
 	if problem != nil {
 		answer(w, http.StatusBadRequest, problem)
 		return
@@ -108,7 +109,7 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 		sub.keySet = change.keySet
 	}
 	stored, refusals := 0, []StateRefusal{}
-	for i, raw := range messages {
+	for i, raw := range req.messages {
 		message, reason := readStateMessage(raw, now)
 		if reason == "" && message.Subscription != subID && !sub.states.bound[message.Subscription] {
 			reason = "the subscription is neither the sender's own nor bound to it"
@@ -116,23 +117,25 @@ func (p *Platform) stateMessages(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case reason != "":
 			refusals = append(refusals, StateRefusal{Index: i, Subscription: message.Subscription, Resource: message.Resource, Reason: reason})
-		case sub.states.store(message, sentAt):
+		case sub.states.store(message, req.sentAt):
 			stored++
 		}
 	}
 	sub.states.keep(ReceivedStateRequest{ReceivedAt: now, Body: body, Refused: refusals})
 	close(p.arrived)
 	p.arrived = make(chan struct{})
-	answer(w, http.StatusOK, stateAnswer{Stored: stored, Unchanged: len(messages) - stored - len(refusals), Refused: refusals,
-		RefusedFacts: sub.states.storeFacts(facts, sentAt, now), KeySetRefused: change.refusal})
+	refusedFacts := sub.states.storeFacts(req.facts, req.sentAt, now)
+	answer(w, http.StatusOK, stateAnswer{Stored: stored, Unchanged: len(req.messages) - stored - len(refusals), Refused: refusals,
+		RefusedFacts: refusedFacts, FactsHoldAtRefused: sub.states.vouch(req, now), KeySetRefused: change.refusal})
 }
 
 type stateAnswer struct {
-	Stored        int            `json:"stored"`
-	Unchanged     int            `json:"unchanged"`
-	Refused       []StateRefusal `json:"refused"`
-	RefusedFacts  []FactRefusal  `json:"refusedFacts,omitempty"`
-	KeySetRefused string         `json:"keySetRefused,omitempty"`
+	Stored             int            `json:"stored"`
+	Unchanged          int            `json:"unchanged"`
+	Refused            []StateRefusal `json:"refused"`
+	RefusedFacts       []FactRefusal  `json:"refusedFacts,omitempty"`
+	FactsHoldAtRefused string         `json:"factsHoldAtRefused,omitempty"`
+	KeySetRefused      string         `json:"keySetRefused,omitempty"`
 }
 
 // provenStates returns the sender's subscription, the body its key signed and the key set the body states, or answers the refusal itself in the order the platform checks.
@@ -180,33 +183,42 @@ func (p *Platform) provenStates(w http.ResponseWriter, r *http.Request) (string,
 	return subID, body, change, true
 }
 
-// readStateRequest returns the request's time and its messages and facts still unread, or the body that refuses it whole.
-func readStateRequest(body []byte, now time.Time) (time.Time, []json.RawMessage, []json.RawMessage, map[string]string) {
+// stateRequest is a request the stand-in takes, with its messages, its facts and its factsHoldAt still unread.
+type stateRequest struct {
+	sentAt          time.Time
+	complete        bool
+	messages, facts []json.RawMessage
+	factsHoldAt     json.RawMessage
+}
+
+// readStateRequest returns the request, or the body that refuses it whole.
+func readStateRequest(body []byte, now time.Time) (stateRequest, map[string]string) {
 	var in struct {
-		SentAt   string            `json:"sentAt"`
-		NextBy   string            `json:"nextBy"`
-		Complete bool              `json:"complete"`
-		Messages []json.RawMessage `json:"messages"`
-		Facts    []json.RawMessage `json:"facts"`
+		SentAt      string            `json:"sentAt"`
+		NextBy      string            `json:"nextBy"`
+		Complete    bool              `json:"complete"`
+		Messages    []json.RawMessage `json:"messages"`
+		Facts       []json.RawMessage `json:"facts"`
+		FactsHoldAt json.RawMessage   `json:"factsHoldAt"`
 	}
 	if json.Unmarshal(body, &in) != nil || in.Messages == nil {
-		return time.Time{}, nil, nil, map[string]string{"error": `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false and "facts" an array if they are there`}
+		return stateRequest{}, map[string]string{"error": `the body must be a JSON object with "sentAt", "nextBy" and an array "messages", and "complete" true or false and "facts" an array if they are there`}
 	}
 	sentAt, sentErr := time.Parse(time.RFC3339, in.SentAt)
 	nextBy, nextErr := time.Parse(time.RFC3339, in.NextBy)
 	switch {
 	case len(in.Messages) > stateMessagesMax:
-		return sentAt, nil, nil, map[string]string{"error": "one request holds at most 10000 messages"}
-	case len(in.Facts) > factsKept:
-		return sentAt, nil, nil, map[string]string{"error": "one request holds at most 1000 facts"}
+		return stateRequest{}, map[string]string{"error": "one request holds at most 10000 messages"}
+	case len(in.Facts) > factsMax:
+		return stateRequest{}, map[string]string{"error": "one request holds at most 1000 facts"}
 	case sentErr != nil || nextErr != nil:
-		return sentAt, nil, nil, map[string]string{"error": "sentAt and nextBy must be times in RFC 3339 form"}
+		return stateRequest{}, map[string]string{"error": "sentAt and nextBy must be times in RFC 3339 form"}
 	case !nextBy.After(sentAt):
-		return sentAt, nil, nil, map[string]string{"error": "nextBy must lie after sentAt"}
+		return stateRequest{}, map[string]string{"error": "nextBy must lie after sentAt"}
 	case sentAt.After(now.Add(reportproof.Leeway)):
-		return sentAt, nil, nil, map[string]string{"error": "sentAt lies ahead of mitstack's clock", "code": sentAtAhead}
+		return stateRequest{}, map[string]string{"error": "sentAt lies ahead of mitstack's clock", "code": sentAtAhead}
 	}
-	return sentAt, in.Messages, in.Facts, nil
+	return stateRequest{sentAt: sentAt, complete: in.Complete, messages: in.Messages, facts: in.Facts, factsHoldAt: in.FactsHoldAt}, nil
 }
 
 // readStateMessage returns the message and why the platform refuses it, or "", and leaves either name empty when it is no name.

@@ -44,7 +44,7 @@ type FactNotReadError struct {
 	Source string
 	Name   string
 	Reason FactReason
-	// At is when the fact that does not fit was read, the zero time for one never stated.
+	// At is when the fact that does not fit was last read, the zero time for one never stated.
 	At  time.Time
 	Err error
 }
@@ -63,7 +63,7 @@ func (e *FactNotReadError) Error() string {
 
 func (e *FactNotReadError) Unwrap() error { return e.Err }
 
-// ReadFact reads a fact's value as T with the time it was read at, and answers a *FactNotReadError for one that is missing, too old, null, the output of a failed command or in another shape.
+// ReadFact reads a fact's value as T with the time it was last read at, and answers a *FactNotReadError for one that is missing, too old, null, the output of a failed command or in another shape.
 func ReadFact[T any](ctx context.Context, api FactsAPI, ask FactAsk) (T, time.Time, error) {
 	var value, none T
 	fact, err := api.Fact(ctx, ask)
@@ -75,9 +75,9 @@ func ReadFact[T any](ctx context.Context, api FactsAPI, ask FactAsk) (T, time.Ti
 		err = json.Unmarshal(fact.Value, &value)
 	}
 	if err != nil {
-		return none, time.Time{}, &FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: FactUnreadable, At: fact.At, Err: err}
+		return none, time.Time{}, &FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: FactUnreadable, At: fact.LastReadAt(), Err: err}
 	}
-	return value, fact.At, nil
+	return value, fact.LastReadAt(), nil
 }
 
 // failedReading is why value says nothing, since a sender that could not read a thing states null or what its command gave: an exitStatus and its output alone.
@@ -165,8 +165,8 @@ func unprovenGone(index contract.FactIndex, ask IndexedAsk) error {
 const (
 	factNotFound = "fact_not_found"
 	factTooOld   = "fact_too_old"
-	// maxFactBody fits an answer of one value of up to 64 KiB with the room its escapes take.
-	maxFactBody = 1 << 20
+	// maxFactBody fits an answer of one value of 256 KiB, which its escapes can make six times as long.
+	maxFactBody = 2 << 20
 )
 
 // FactsClient reads a subscription's facts from the platform the request's events callback names, with the callback's token; a nil HTTPClient waits ten seconds at most, and within one reqcache.Snapshot a Value is shared between callers, so do not modify it.
@@ -226,7 +226,7 @@ func answeredFact(status int, raw []byte, ask FactAsk) (contract.Fact, error) {
 	case status == http.StatusNotFound && said.Code == factNotFound:
 		return contract.Fact{}, &FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: FactNeverStated}
 	case status == http.StatusConflict && said.Code == factTooOld:
-		return contract.Fact{}, &FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: FactTooOld, At: said.At}
+		return contract.Fact{}, &FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: FactTooOld, At: said.LastReadAt()}
 	case status != http.StatusOK:
 		return contract.Fact{}, fmt.Errorf("observe: the platform answered %d for the fact %q of %s", status, ask.Name, ask.Source)
 	case err != nil:
