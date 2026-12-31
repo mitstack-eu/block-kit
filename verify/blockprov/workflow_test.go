@@ -271,12 +271,10 @@ func TestWorkflow_Structure(t *testing.T) {
 	cases := []struct{ name, got, want string }{
 		{"it is a reusable workflow whose caller names the runner, since runs-on is required and has no default", field("on.workflow_call.inputs.runs-on.required") + " " + field("on.workflow_call.inputs.runs-on.default"), "true <absent>"},
 		{"publish needs both conformance jobs, both checks, the Go template's call and the credential runner gate, so a red check never starts it", field("jobs.publish.needs"), "[credential-runner, conformance, opentofu-conformance, secrets, scripts, go]"},
-		{"the OpenTofu conformance job runs for an OpenTofu-only block alone, and after a failed base image job too, so its check reads failed and never skipped", ifOf(field("jobs.opentofu-conformance.if")), "!cancelled() && inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')"},
-		{"the OpenTofu conformance job waits for the base image", field("jobs.opentofu-conformance.needs"), "base-image"},
-		{"the base image job runs for an OpenTofu-only block alone", ifOf(field("jobs.base-image.if")), "inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')"},
+		{"the OpenTofu conformance job runs for an OpenTofu-only block alone", ifOf(field("jobs.opentofu-conformance.if")), "inputs.opentofu-only && !startsWith(github.ref, 'refs/heads/test-run/')"},
+		{"the OpenTofu conformance job waits for no job, so its required check is never skipped, which would read as passed", field("jobs.opentofu-conformance.needs"), "<absent>"},
 		{"whichever conformance job runs reports as conformance", field("jobs.conformance.name") + " | " + field("jobs.opentofu-conformance.name"),
 			"${{ inputs.opentofu-only && 'go conformance' || 'conformance' }} | ${{ inputs.opentofu-only && 'conformance' || 'opentofu conformance' }}"},
-		{"the base image job assumes the verify role the caller names", field(stepPath(all, "base-image", "Configure AWS credentials for the verify role") + ".with.role-to-assume"), "${{ vars.AWS_BLOCK_VERIFY_ROLE_ARN }}"},
 		{"the Go template's call builds and tests the block, and scans it through the security workflow it calls", field("jobs.go.uses"), "$/.github/workflows/ci-go.yml"},
 		{"no job carries a silencing-file refusal of its own beside the template's", strconv.FormatBool(strings.Contains(string(readWorkflow(t)), "Refuse a committed Trivy ignore or config file")), "false"},
 		{"the base manifest is fetched at the pull request's base sha", of(conformance, "Write the base commit's manifest and the changed files", "env.BASE_SHA"), "${{ github.event.pull_request.base.sha }}"},
@@ -303,7 +301,6 @@ func TestWorkflow_EachJobRunsItsCommands(t *testing.T) {
 		{"OpenTofu conformance runs the module's tests inside the block's image once the operator has marked the outputs the block's types call secret sensitive", "opentofu-conformance", "tofu test", []string{"'opentofu-operator mark-secret-outputs && tofu -chdir=/module init ", "tofu -chdir=/module test"}},
 		{"OpenTofu conformance runs the operator's block-verify inside the block's image", "opentofu-conformance", "block-verify", []string{`--entrypoint block-verify "$IMAGE_ID" -test.v`}},
 		{"OpenTofu conformance keeps block-verify's output, which the record signs", "opentofu-conformance", "block-verify", []string{"set -euo pipefail", `-test.v | tee "$RUNNER_TEMP/block-verify.txt"`}},
-		{"the base image job pulls through the kit's script", "base-image", "Pull the images the block's Dockerfile names in that registry", []string{`bash block-kit/scripts/base-images.sh pull "$REGISTRY" "$RUNNER_TEMP/base-images"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -743,12 +740,9 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 			"Remove the kit checkout from the block tree", "Refuse an import of the core module or of another block's module", "Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "Fail a pull request that adds a fixed sleep or a polling interval", "Judge the comments this pull request adds",
 			"blockverify (standalone contract check)", "Upload blockverify report", "Collect what the release signs", "Hand the release to the publish job",
 		}},
-		{"base-image", "write", []string{
-			"Checkout block-kit", "Configure AWS credentials for the verify role", "Log in to the operator image's registry", "Pull the images the block's Dockerfile names in that registry", "Hand the base images to the conformance job",
-		}},
 		{"opentofu-conformance", "<absent>", []string{
 			"actions/checkout", "Checkout block-kit", "actions/setup-go", "Build blockverify", "Build checkpolls", "Check out the template at this release", "Remove the kit checkout from the block tree", "Move the template out of the block tree",
-			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Stop where the base image job did not succeed", "Fetch the base images", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify",
+			"Run the block's alert rule tests with promtool", "Write the base commit's manifest and the changed files", "blockverify (standalone contract check)", "Upload blockverify report", "Fail a pull request that adds a fixed sleep or a polling interval", "Log in to ghcr.io with the job's token", "Build the block image", "tofu fmt -check", "tofu test", "block-verify",
 			"Run the template's image gates on the block image", "Keep the image gates' findings and SBOM", "Collect what the release signs", "Hand the release to the publish job",
 		}},
 		{"scripts", "<absent>", []string{"actions/checkout", "Checkout block-kit", "Lint every tracked shell script with shellcheck", "Fail a shipped file that fetches a tool from a GitHub release page", "Read the version the release waits its turn by"}},
@@ -779,7 +773,7 @@ func TestWorkflow_JobsFetchThePublicKitWithNoCredential(t *testing.T) {
 				t.Errorf("%s kit checkout passes token %q, want none, so the public kit is read with the run's default token", tc.job, token)
 			}
 			if idToken != tc.idToken {
-				t.Errorf("%s id-token permission = %q, want %q, since among these jobs only publish and base-image assume an AWS role, and only publish mints the record's OIDC token", tc.job, idToken, tc.idToken)
+				t.Errorf("%s id-token permission = %q, want %q, since among these jobs only publish assumes an AWS role and mints the record's OIDC token", tc.job, idToken, tc.idToken)
 			}
 			if i := indexOf(steps, "Build the block image"); i >= 0 && strings.Contains(steps[i]["run"], "--secret") {
 				t.Errorf("%s image build run =\n%s\nwant no --secret, so the image fetches the public kit with no credential", tc.job, steps[i]["run"])
@@ -1014,8 +1008,8 @@ func TestWorkflow_NoJobThatRunsTheBlocksCodeCanAskForAnIdentityToken(t *testing.
 	if want := []string{"attest", "conformance", "delivery", "opentofu-conformance", "platform-verdict", "scripts", "test-run"}; !slices.Equal(runBlockCode, want) {
 		t.Errorf("the jobs that check out the block's tree or run its image are %q, want %q, so the rule is read against every one of them", runBlockCode, want)
 	}
-	if want := []string{"base-image", "go", "publish"}; !slices.Equal(holdAToken, want) {
-		t.Errorf("the jobs holding an identity token are %q, want %q: the one that pulls the base image, the Go template's call, whose jobs that run the block's code hold none, and the one that signs", holdAToken, want)
+	if want := []string{"go", "publish"}; !slices.Equal(holdAToken, want) {
+		t.Errorf("the jobs holding an identity token are %q, want %q: the Go template's call, whose jobs that run the block's code hold none, and the one that signs", holdAToken, want)
 	}
 	if called := slices.DeleteFunc(jobNames(all), func(job string) bool { return slices.Contains(stepJobs(all), job) }); !slices.Equal(called, []string{"go", "security"}) {
 		t.Errorf("the jobs calling another workflow are %q, want [go security], each read by the template's own guard", called)

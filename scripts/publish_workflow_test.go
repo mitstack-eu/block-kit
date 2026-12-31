@@ -91,6 +91,8 @@ func TestPublishBlockWorkflow_ScansEveryEventBeforePublish(t *testing.T) {
 		{"the scripts job takes its lint from kit-ref", step("scripts", "with.ref", "${{ inputs.kit-ref }}"), "true"},
 		{"the scripts job lints the block with the kit's script", step("scripts", "run", "bash block-kit/scripts/lint-scripts.sh block"), "true"},
 		{"the scripts job fails a block whose shipped files fetch a tool from a release page", step("scripts", "run", "bash block-kit/scripts/check-runtime-downloads.sh block"), "true"},
+		{"an OpenTofu block's scans wait for the runner gate, so where it failed they are skipped and the secrets check, which every block's main requires, fails",
+			fieldOf(all, "jobs.security.needs"), "credential-runner"},
 		{"an OpenTofu block alone, since the Go template scans a Go block, runs the template's security workflow at this release, refusing an exception for a vulnerability a fixed version clears",
 			fieldOf(all, "jobs.security.uses") + " " + fieldOf(all, "jobs.security.if") + " " + fieldOf(all, "jobs.security.with.refuse-fixable-exceptions"), "$/.github/workflows/security.yml inputs.opentofu-only && " + offTestRuns + " true"},
 	}
@@ -110,6 +112,7 @@ func TestPublishBlockWorkflow_TheScansCheckPassesOnlyWhereTheTemplatesScansPasse
 		{"a Go block whose template call was skipped fails naming the result", "false", "skipped", "skipped", "ci-go.yml ended skipped"},
 		{"an OpenTofu block whose scans passed passes", "true", "skipped", "success", ""},
 		{"an OpenTofu block whose scans failed fails naming the result", "true", "skipped", "failure", "security.yml ended failure"},
+		{"an OpenTofu block whose scans were skipped fails naming the result", "true", "skipped", "skipped", "security.yml ended skipped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, exit := runNamed(t, "secrets", name, t.TempDir(), "", "OPENTOFU_ONLY="+c.opentofu, "GO="+c.goResult, "SECURITY="+c.security)
@@ -184,7 +187,7 @@ func TestPublishBlockWorkflow_TheInputsJobNamesTheImagesAndTheRegistry(t *testin
 	}
 }
 
-// An OpenTofu block's image is built on the base images the operator's registry holds, so the job judges that very image with the template's image gates at this release, on every event, and pushes nothing.
+// A release pushes the image the OpenTofu job built, so the job judges that very image with the template's image gates at this release, on every event, and pushes nothing.
 func TestPublishBlockWorkflow_TheOpenTofuJobRunsTheTemplatesImageGatesOnTheImageItBuilt(t *testing.T) {
 	const job, gates = "opentofu-conformance", "Run the template's image gates on the block image"
 	all := templateFields(t, "publish-block.yml")
@@ -523,7 +526,7 @@ func TestPublishBlockWorkflow_TheGoConformanceJobRunsTheImportCheckOnEveryEvent(
 	checkFields(t, "publish-block.yml", job+": ", cases)
 }
 
-// The image copies the block's whole tree, so the OpenTofu job keeps blockverify and its report in RUNNER_TEMP, and it assumes no role, since the base image job pulls the operator image for it.
+// The image copies the block's whole tree, so the OpenTofu job keeps blockverify and its report in RUNNER_TEMP, and it pulls the operator image with the job's own token, so a block needs no cloud account to be checked.
 func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(t *testing.T) {
 	all := templateFields(t, "publish-block.yml")
 	const job = "opentofu-conformance"
@@ -533,10 +536,8 @@ func TestPublishBlockWorkflow_TheOpenTofuJobBuildsBlockverifyFromItsKitCheckout(
 	cases := []struct{ name, got, want string }{
 		{"blockverify builds from the kit checkout before it leaves the tree", strconv.FormatBool(kit >= 0 && kit < built && built < moved), "true"},
 		{"the build runs in the kit checkout", all["jobs."+job+".steps."+strconv.Itoa(built)+".working-directory"], "block-kit"},
-		{"the job fetches the base images the base image job uploads, into the directory its build reads", all[stepOf(all, job, "name", "Fetch the base images")+"with.name"] + " " + all[stepOf(all, job, "name", "Fetch the base images")+"with.path"], "base-images ${{ runner.temp }}/base-images"},
-		{"the base image job uploads that directory under that name", all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.name"] + " " + all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.path"], "base-images ${{ runner.temp }}/base-images"},
-		{"a rerun of the base image job replaces the images an earlier attempt handed over", all[stepOf(all, "base-image", "name", "Hand the base images to the conformance job")+"with.overwrite"], "true"},
-		{"the job assumes no AWS role", strconv.FormatBool(stepWith(all, job, "with.role-to-assume", "${{ vars.AWS_BLOCK_VERIFY_ROLE_ARN }}")), "false"},
+		{"the job reads packages with its own token", all["jobs."+job+".permissions.packages"] + " " + all[stepOf(all, job, "name", "Log in to ghcr.io with the job's token")+"env.GHCR_TOKEN"], "read ${{ github.token }}"},
+		{"the workflow reads no role to pull a base image with", strconv.FormatBool(strings.Contains(strings.Join(slices.Collect(maps.Values(all)), "\n"), "AWS_BLOCK_VERIFY_ROLE_ARN")), "false"},
 		{"the report uploads whatever the verdict", all[report+"if"], "always()"},
 		{"the report uploads from RUNNER_TEMP", all[report+"with.path"], "${{ runner.temp }}/blockverify-report.json"},
 	}
@@ -673,7 +674,7 @@ func TestPublishBlockWorkflow_TagsAReleaseOnlyFromTheCommitThatBuiltItsImage(t *
 	}
 	checkFields(t, "publish-block.yml", "", cases)
 
-	for _, job := range []string{"conformance", "base-image", "opentofu-conformance", "scripts", "platform-verdict", "attest", "go", "security"} {
+	for _, job := range []string{"conformance", "opentofu-conformance", "scripts", "platform-verdict", "attest", "go", "security"} {
 		if got := all["jobs."+job+".permissions.contents"]; got != "read" {
 			t.Errorf("publish-block.yml jobs.%s.permissions.contents = %q, want read, since only publish pushes a tag", job, got)
 		}
@@ -1034,7 +1035,7 @@ func TestPublishBlockWorkflow_OnlyTheJobsThatBuildOrReleaseTheImageAreGrantedPac
 func TestPublishBlockWorkflow_RunsTheJobsHoldingACredentialOnTheCredentialRunnerTheGateAccepted(t *testing.T) {
 	const gate = "credential-runner"
 	all := templateFields(t, "publish-block.yml")
-	holders := []string{"attest", "base-image", "delivery", "go", "platform-verdict", "publish"}
+	holders := []string{"attest", "delivery", "go", "platform-verdict", "publish"}
 	says := map[bool]string{false: "reads no secret and is granted no write, so it runs on runs-on for every caller", true: "reads a secret or is granted a write, so it runs on credential-runs-on or else the CREDENTIAL_RUNS_ON variable, never on runs-on"}
 	runsOn := map[bool]string{false: "${{ fromJSON(inputs.runs-on) }}", true: "${{ fromJSON(inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON) }}"}
 	calledOn := map[bool]string{false: "${{ inputs.runs-on }} <absent>", true: "${{ inputs.runs-on }} ${{ inputs.credential-runs-on || vars.CREDENTIAL_RUNS_ON }}"}
@@ -1102,55 +1103,28 @@ func TestBlockChecksDoc_EveryCallerExampleGrantsPackagesWrite(t *testing.T) {
 	}
 }
 
-// A rerun whose base image job fails could otherwise build on the images an earlier attempt handed over.
-func TestPublishBlockWorkflow_TheOpenTofuJobStopsWhereTheBaseImageJobDidNotSucceed(t *testing.T) {
-	all := templateFields(t, "publish-block.yml")
-	const job, name = "opentofu-conformance", "Stop where the base image job did not succeed"
-	stop := stepOf(all, job, "name", name)
-	cases := []struct{ name, got, want string }{
-		{"the stop runs for every result but success", all[stop+"if"], "needs.base-image.result != 'success'"},
-		{"the stop learns how the base image job ended", all[stop+"env.RESULT"], "${{ needs.base-image.result }}"},
-	}
-	checkFields(t, "publish-block.yml", "", cases)
-
-	out, exit := runNamed(t, job, name, t.TempDir(), "", "RESULT=failure")
-
-	wantVerdict(t, name, out, exit, "::error::the base image job ended failure")
-}
-
-func TestPublishBlockWorkflow_TheOpenTofuJobBuildsOnTheBaseImagesItWasHanded(t *testing.T) {
-	const load, build, handed = "docker load --input TEMP/base-images/images.tar", " --iidfile TEMP/block.iid -t block:c0ffee .", "id=sha256:feed\n"
-	list := []string{operatorImage + " base-image:0\n"}
+// A Dockerfile may name a base image the job's one login does not open, such as one in ECR, and Docker then fails the build at that pull.
+func TestPublishBlockWorkflow_TheOpenTofuJobPullsTheBaseImagesInItsOwnBuildAndFailsWithIt(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		references []string
-		fail       string
+		name, fail string
 		wantExit   bool
-		wantOut    string
-		wantDocker string
 		wantOutput string
 	}{
-		{"the build reads each handed-over image as the context for its reference", list, "", true, "", load + "\ndocker buildx build --build-context " + operatorImage + "=docker-image://base-image:0" + build, handed},
-		{"an empty list loads nothing and builds with no context", []string{}, "", true, "", "docker buildx build" + build, handed},
-		{"a directory holding no list fails before any build, since the base image job handed nothing over", nil, "", false, "holds no references file", "", ""},
-		{"images that cannot be loaded fail the step before any build", list, "load", false, "", load, ""},
+		{"the build pulls what the Dockerfile names, also where the runner holds a copy, and hands on the image it built", "", true, "id=sha256:feed\n"},
+		{"a base image Docker cannot pull fails the step and hands on no image", "buildx", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, log := stubbedDocker(t)
 			temp, output := t.TempDir(), filepath.Join(t.TempDir(), "github-output")
-			writeFile(t, filepath.Join(temp, "block-kit", "scripts", "base-images.sh"), readFile(t, "base-images.sh"))
-			if tc.references != nil {
-				writeFile(t, filepath.Join(temp, "base-images", "references"), strings.Join(tc.references, ""))
-			}
 			writeFile(t, output, "")
 
 			out, exit := runNamed(t, "opentofu-conformance", "Build the block image", t.TempDir(), "", append(env, "STUB_FAIL="+tc.fail, "RUNNER_TEMP="+temp, "GITHUB_SHA=c0ffee", "GITHUB_OUTPUT="+output)...)
 
-			if (exit == 0) != tc.wantExit || !strings.Contains(out, tc.wantOut) {
-				t.Fatalf("exit %d, output:\n%s\nwant success %v and output naming %q", exit, out, tc.wantExit, tc.wantOut)
+			if (exit == 0) != tc.wantExit {
+				t.Errorf("exit %d, output:\n%s\nwant success %v", exit, out, tc.wantExit)
 			}
-			if got := strings.ReplaceAll(dockerCalls(t, log), temp, "TEMP"); got != tc.wantDocker {
-				t.Errorf("docker calls =\n%s\nwant\n%s", got, tc.wantDocker)
+			if got, want := strings.ReplaceAll(dockerCalls(t, log), temp, "TEMP"), "docker buildx build --pull --iidfile TEMP/block.iid -t block:c0ffee ."; got != want {
+				t.Errorf("docker calls =\n%s\nwant\n%s", got, want)
 			}
 			if got, _ := os.ReadFile(output); string(got) != tc.wantOutput {
 				t.Errorf("$GITHUB_OUTPUT = %q, want %q", got, tc.wantOutput)
