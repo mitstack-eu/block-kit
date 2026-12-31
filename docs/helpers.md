@@ -3501,7 +3501,7 @@ earlier line gave it:
 ```
 
 `contract/facts.go` holds the names readers look for, so take a name from
-there. Five rules keep a reader from a wrong answer:
+there. Six rules keep a reader from a wrong answer:
 
 | Rule | Why |
 |---|---|
@@ -3518,10 +3518,38 @@ fact out. When the value is no JSON or too large, it states `null`, so readers
 wait and do not go on with the last value. The script does the same with a time
 it cannot read.
 
-mitstack keeps the 1,000 newest names of each sender. Facts go after the
-states, so those that do not fit the 1 MiB of a request go in the next one.
-Nothing goes out before your program has handed over its first list of states,
-which may be empty.
+Facts go after the states, so those that do not fit the 1 MiB of a request go
+in the next one. Nothing goes out before your program has handed over its first
+list of states, which may be empty.
+
+#### How many facts one machine can state
+
+mitstack keeps 1,000 names of each sender. A cluster states most things one by
+one, so that no value outgrows its 64 KiB:
+
+| Names on a cluster | How many |
+|---|---|
+| `subscription-objects/<subscription>` | One per subscription |
+| `applied-objects/<application>` | One per Argo CD Application |
+| `pods`, `ingresses`, `storage-claims`, `databases` and `backup-windows`, each followed by `/<namespace>` | Five per namespace |
+| `nodes`, `ingress-answers`, `gateways`, `runners` and `etcd-members` | Five in all |
+
+So the subscriptions, the Applications and five times the namespaces may add up
+to 995. An app with one namespace, one Application and two subscriptions, its
+own and its database's, takes eight names, so 124 such apps fit. Things that
+are gone count too while you state them as empty.
+
+Of a longer list the sender states the first 1,000 names and leaves out the
+rest. It logs how many and the first of them, once for as long as that stays the
+same:
+
+```text
+state-sender: facts left out, since mitstack keeps 1000 names of one sender: 12, from pods/shop on
+```
+
+Put what a reader needs most first and the things that are gone last, in the
+same order each round. The reader of a name left out waits, since the fact was
+never stated or is too old. It never takes the thing for gone.
 
 ### Stating the key set
 
