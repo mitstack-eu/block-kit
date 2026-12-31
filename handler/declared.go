@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -76,7 +77,7 @@ func (h *Handler) dispatchDeclared(ctx context.Context, req contract.Request, se
 
 	run := &declaredRun{h: h, d: d, operation: operation, secrets: secrets, connectionSecrets: d.SecretValues().Connections,
 		resources: resources, outcomes: map[string]contract.ResourceOutcome{}, started: h.now(),
-		asksTeardownReport: asksTeardownReport(req)}
+		beforeSubscribe: beforeSubscribe(req)}
 	status, resp := run.serveBlock(ctx, operation)
 	if operation == "validate" && ctx.Err() != nil {
 		run.logEnded(req.CheckID)
@@ -84,9 +85,9 @@ func (h *Handler) dispatchDeclared(ctx context.Context, req contract.Request, se
 	return status, resp
 }
 
-// asksTeardownReport is false only on a whole-block validate that settles nothing and carries neither settlesAt nor a record, as one sent before a first subscribe does, since nothing was created under its subscription to be left alone.
-func asksTeardownReport(req contract.Request) bool {
-	return !req.ReadOnly() || req.Resource != "" || req.SettlesAt != nil || len(req.RecordedResources) > 0
+// beforeSubscribe is true of a whole-block validate that settles nothing and carries neither settlesAt nor a record, as only one sent before a first subscribe does.
+func beforeSubscribe(req contract.Request) bool {
+	return req.ReadOnly() && req.Resource == "" && req.SettlesAt == nil && len(req.RecordedResources) == 0
 }
 
 func (h *Handler) typeObserved(operation string, d contract.Desired) (namedResource, bool) {
@@ -147,8 +148,9 @@ type declaredRun struct {
 	deleteOutputs map[string]string
 	deleteKept    map[string][]contract.Kept
 	// healthCheck is set on a validate, the only verb whose kit observation may be a full read and whose observations answer findings.
-	healthCheck        bool
-	asksTeardownReport bool
+	healthCheck bool
+	// beforeSubscribe marks a check of a subscription that made nothing yet, whose caller waits a few seconds only.
+	beforeSubscribe bool
 
 	// connectionSecrets are the values an output or an identity is refused for, since an app secret such as APP_URL may rightly equal an output.
 	connectionSecrets []string
@@ -304,7 +306,7 @@ func (r *declaredRun) removalAnswer(ctx context.Context, removal *Waiting) (int,
 // absentAnswer answers absent:true once every resource is proven absent, carrying a TeardownReporter's detail when the run asks for it.
 func (r *declaredRun) absentAnswer(ctx context.Context, outputs map[string]string) (int, contract.Response) {
 	var detail string
-	if reporter, ok := r.h.resource.(TeardownReporter); ok && r.asksTeardownReport {
+	if reporter, ok := r.h.resource.(TeardownReporter); ok && !r.beforeSubscribe {
 		var err error
 		if detail, err = reporter.TeardownDetail(ctx, r.d); err != nil {
 			status, resp := r.h.errorResponse(err, r.secrets)
@@ -375,7 +377,45 @@ func (r *declaredRun) nextRead(name string) *time.Time {
 	return &at
 }
 
-// validateObserved never polls, answers redrive when any resource observed Unknown reports its work finished, and stops the probe at an Observe error, which a wait answers unknown and anything else classifies; a wait from the convergence read answers every resource unknown.
+// unsettled is the answer a validate gives because of one resource it could not read.
+type unsettled struct {
+	status int
+	resp   contract.Response
+}
+
+// or keeps u when it holds an answer, since a read the ended request cut off says nothing worse of the block.
+func (u *unsettled) or(status int, resp contract.Response) *unsettled {
+	if u != nil {
+		return u
+	}
+	return &unsettled{status: status, resp: resp}
+}
+
+// orWorse keeps the first of two waits or of two failures, and a failure over any wait.
+func (u *unsettled) orWorse(status int, resp contract.Response) *unsettled {
+	if u != nil && succeeded(u.status) && !succeeded(status) {
+		return &unsettled{status: status, resp: resp}
+	}
+	return u.or(status, resp)
+}
+
+// observeRecovering answers a panic of nr's observer as that resource's error, so it hides no other resource's answer.
+func (r *declaredRun) observeRecovering(ctx context.Context, nr namedResource, entry *contract.ResourceOutcome) (obs contract.Observation, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = panicked(r.d.BlockID, r.d.SubscriptionID, r.operation, p, r.secrets)
+		}
+	}()
+	return r.observeOnce(ctx, nr, entry)
+}
+
+// timeRanOut also reads the deadline, since a client's own timeout can end its call just before ctx reports an error.
+func timeRanOut(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return ctx.Err() != nil || bounded && !time.Now().Before(deadline)
+}
+
+// validateObserved never polls, and answers redrive when any resource observed Unknown reports its work finished; one resource it could not read decides the whole, a failure before a wait, while the others are still read unless the time ran out or no subscribe came before, and a wait from the convergence read answers every resource unknown.
 func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Response) {
 	ctx = reqcache.Snapshot(ctx)
 	if c, ok := r.h.resource.(Converger); ok {
@@ -394,15 +434,32 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 	present, absent, finished := 0, 0, false
 	r.healthCheck = true
 	states := make([]string, 0, len(r.resources))
+	var worst *unsettled
 	for _, nr := range r.resources {
 		r.reached = nr.name
-		if ctx.Err() != nil {
-			return http.StatusOK, contract.Response{Pending: true, StatusDetail: r.notReached(nr.name), Resources: r.outcomes, SecretOutputs: secretOutputs, ResourceSecretOutputs: r.resourceSecretOutputs}
+		if timeRanOut(ctx) {
+			worst = worst.or(http.StatusOK, contract.Response{Pending: true, StatusDetail: r.notReached(nr.name), Resources: r.outcomes})
+			break
 		}
 		var entry contract.ResourceOutcome
-		obs, err := r.observeOnce(ctx, nr, &entry)
+		obs, err := r.observeRecovering(ctx, nr, &entry)
 		if err != nil {
-			return r.fail(nr.name, &entry, &entry.Observe, secretOutputs, err)
+			ended := timeRanOut(ctx)
+			status, resp := r.fail(nr.name, &entry, &entry.Observe, nil, err)
+			// A panic is the block's own failure even once the time ran out.
+			var p panicError
+			if ended && !errors.As(err, &p) {
+				worst = worst.or(status, resp)
+				break
+			}
+			if !succeeded(status) {
+				markFailed(ctx)
+			}
+			worst = worst.orWorse(status, resp)
+			if ended || r.beforeSubscribe {
+				break
+			}
+			continue
 		}
 		if obs.State == contract.Present {
 			entry.NextReadAt = r.nextRead(nr.name)
@@ -423,6 +480,13 @@ func (r *declaredRun) validateObserved(ctx context.Context) (int, contract.Respo
 			finished = finished || obs.Redrive
 		}
 		states = append(states, fmt.Sprintf("%q %s", nr.name, obs.State))
+	}
+
+	if worst != nil {
+		if worst.resp.Pending {
+			worst.resp.SecretOutputs, worst.resp.ResourceSecretOutputs = secretOutputs, r.resourceSecretOutputs
+		}
+		return worst.status, worst.resp
 	}
 
 	var resp contract.Response
@@ -565,6 +629,10 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	if u := obs.Unhealthy; u != nil {
 		unhealthy = &contract.Unhealthy{Cause: r.answeredCause(ref.Type, u.Cause), Detail: safe.Scrub(u.Detail, r.secrets...)}
 	}
+	var degraded *contract.Degraded
+	if g := obs.Degraded; g != nil {
+		degraded = &contract.Degraded{Cause: r.answeredCause(ref.Type, g.Cause), Detail: safe.Scrub(g.Detail, r.secrets...)}
+	}
 	var removing *contract.Removing
 	if m := obs.Removing; m != nil {
 		removing = &contract.Removing{WaitsOn: safe.Scrub(m.WaitsOn, r.secrets...)}
@@ -600,6 +668,7 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 		Identity:        identity,
 		Type:            ref.Type,
 		Unhealthy:       unhealthy,
+		Degraded:        degraded,
 		Removing:        removing,
 		WaitingOnPerson: waiting,
 		CatchingUp:      catchingUp,

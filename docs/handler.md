@@ -555,6 +555,27 @@ context is done, the call stops before that resource, names it in
 `statusDetail`, and answers `pending:true`, or `absent:false` on an
 unsubscribe.
 
+### A validate that cannot read one resource
+
+A validate of the whole block reads each of its resources, also when it cannot
+read one of them:
+
+| What happens to one resource | Its own entry in `resources` | The answer as a whole |
+|---|---|---|
+| Its observer returns an error, or panics | The error | The status and error of the first failure, once every other resource is read |
+| Its observer returns a wait, such as `handler.Wait` | State unknown, with the wait's detail | `pending:true` with the first wait's detail, unless another resource failed |
+| The time runs out before the handler reaches it | None, which the platform records as not reached | `pending:true`, unless a resource read before that failed |
+
+So one failed read hides no other answer, and a resource nobody read is
+answered neither present nor absent. The handler reads the resources one after
+the other, so an observer that hangs uses up the time of those behind it. Give
+the client that calls your provider a timeout.
+
+The check before a subscribe is the exception. It stops at the first resource
+it cannot read and answers that at once, because the platform waits only a few
+seconds for it, as [the next section](#the-line-of-a-validate-whose-request-ended)
+says.
+
 ### The line of a validate whose request ended
 
 A request ends when the platform stops waiting for the answer. The platform's

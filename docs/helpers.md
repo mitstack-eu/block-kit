@@ -734,14 +734,14 @@ values cannot be read, so the sender runs `CutWhole` instead.
 The sender runs `CutSecrets` with the same values over the text of the result
 too. At its top level that is `error`, `statusDetail`, `lastError` and
 `replacesUnknown`. Under each resource's `ensure`, `observe` and `delete`
-outcome it is `error`, `statusDetail`, each finding's `text` and `fix`,
-`unhealthy`'s `cause` and `detail`, `waitingOnPerson`'s `action`, `removing`'s
-`waitsOn` and `kept`'s `reason`. The result's `outputs`, `secretOutputs`,
-`resourceSecretOutputs`, `ownSecrets`, `credential` and `lease` go as your
-handler wrote them, since the platform seals the secret ones. A body that is
-not a JSON object goes uncut, which only a handler of your own that answers in
-plain text would send. A handler's panic is logged through `CutSecrets` with the
-same values. A renewal carries no text.
+outcome it is `error`, `statusDetail`, each finding's `text` and `fix`, the
+`cause` and `detail` of `unhealthy` and of `degraded`, `waitingOnPerson`'s
+`action`, `removing`'s `waitsOn` and `kept`'s `reason`. The result's `outputs`,
+`secretOutputs`, `resourceSecretOutputs`, `ownSecrets`, `credential` and `lease`
+go as your handler wrote them, since the platform seals the secret ones. A body
+that is not a JSON object goes uncut, which only a handler of your own that
+answers in plain text would send. A handler's panic is logged through
+`CutSecrets` with the same values. A renewal carries no text.
 
 A progress message looks like this:
 

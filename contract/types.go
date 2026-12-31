@@ -280,6 +280,7 @@ type CallOutcome struct {
 	Type            string            `json:"type,omitempty"`
 	Kept            []Kept            `json:"kept,omitempty"`
 	Unhealthy       *Unhealthy        `json:"unhealthy,omitempty"`
+	Degraded        *Degraded         `json:"degraded,omitempty"`
 	Removing        *Removing         `json:"removing,omitempty"`
 	WaitingOnPerson *WaitingOnPerson  `json:"waitingOnPerson,omitempty"`
 	CatchingUp      *CatchingUp       `json:"catchingUp,omitempty"`
@@ -391,6 +392,7 @@ type Observation struct {
 	// Redrive, read beside State Unknown alone, asks the engine to re-drive subscribe from what the provider holds, never a clock: the work the last Ensure left in flight has finished, or, on a type the catalogue marks followsUpstream, a newer version waits, which StatusDetail names.
 	Redrive         bool
 	Unhealthy       *Unhealthy
+	Degraded        *Degraded
 	Removing        *Removing
 	WaitingOnPerson *WaitingOnPerson
 	CatchingUp      *CatchingUp
@@ -402,6 +404,12 @@ type Observation struct {
 
 // Unhealthy, read beside State Present alone, names one failure a resource meets while the engine still reads it present: Cause is a cause its catalogue type lists under failures, word for word, and Detail says what was seen.
 type Unhealthy struct {
+	Cause  string `json:"cause"`
+	Detail string `json:"detail"`
+}
+
+// Degraded, read beside State Present alone, names what needs attention on a resource that works, Cause saying what is wrong and Detail what was seen, neither blank, and beside an Unhealthy the platform reads the resource down.
+type Degraded struct {
 	Cause  string `json:"cause"`
 	Detail string `json:"detail"`
 }

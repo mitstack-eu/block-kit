@@ -11,7 +11,7 @@ import (
 type textFields map[string]textFields
 
 var outcomeText = textFields{"error": nil, "statusDetail": nil, "findings": {"text": nil, "fix": nil},
-	"unhealthy": {"cause": nil, "detail": nil}, "waitingOnPerson": {"action": nil}, "removing": {"waitsOn": nil}, "kept": {"reason": nil}}
+	"unhealthy": {"cause": nil, "detail": nil}, "degraded": {"cause": nil, "detail": nil}, "waitingOnPerson": {"action": nil}, "removing": {"waitsOn": nil}, "kept": {"reason": nil}}
 
 // resultText leaves out every output, secret output, credential, own secret and lease, since the platform takes those as the handler wrote them and seals the secret ones.
 var resultText = textFields{"error": nil, "statusDetail": nil, "lastError": nil, "replacesUnknown": nil,

@@ -98,16 +98,24 @@ func (h *Handler) dispatchVerbRecovering(ctx context.Context, req contract.Reque
 		if p == nil {
 			return
 		}
-		log.Printf("handler: block %s subscription %s: %s panicked: %s",
-			safe.LogSafe(req.BlockID, secrets...),
-			safe.LogSafe(req.SubscriptionID, secrets...),
-			req.Operation,
-			panicValueForLog(p, secrets))
 		status = http.StatusInternalServerError
-		resp = contract.Response{Error: "handler: the block panicked during " + req.Operation}
+		resp = contract.Response{Error: panicked(req.BlockID, req.SubscriptionID, req.Operation, p, secrets).Error()}
 	}()
 	return h.dispatchVerbWithinLimit(ctx, req, secrets)
 }
+
+func panicked(blockID, subscriptionID, operation string, p any, secrets []string) error {
+	log.Printf("handler: block %s subscription %s: %s panicked: %s",
+		safe.LogSafe(blockID, secrets...),
+		safe.LogSafe(subscriptionID, secrets...),
+		operation,
+		panicValueForLog(p, secrets))
+	return panicError("handler: the block panicked during " + operation)
+}
+
+type panicError string
+
+func (e panicError) Error() string { return string(e) }
 
 // stillWorkingDetail opens the detail of an answer given because the verb's time ran out before the call's limit.
 const stillWorkingDetail = "still working: the call's time ran out before the verb finished, so the next call carries on"
@@ -121,20 +129,21 @@ func answersStillWorking(operation string) bool {
 	return false
 }
 
-// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled.
+// dispatchVerbWithinLimit gives a lifecycle verb until AnswerMargin before the call's limit and answers it still working, after it returns so no next call overlaps it, when that time ran out before it settled or markFailed recorded a failure.
 func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Request, secrets []string) (int, contract.Response) {
 	budget := req.CallLimit() - contract.AnswerMargin
 	// A limit no longer than the margin leaves no time to answer early, so it sets no deadline.
 	if !answersStillWorking(req.Operation) || budget <= 0 {
 		return h.dispatchVerb(ctx, req, secrets)
 	}
-	verbCtx, cancel := context.WithTimeout(ctx, budget)
+	var failed bool
+	verbCtx, cancel := context.WithTimeout(context.WithValue(ctx, failedKey{}, &failed), budget)
 	defer cancel()
 
 	status, resp := h.dispatchVerb(verbCtx, req, secrets)
 
 	ranOut := errors.Is(verbCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-	if !ranOut || succeeded(status) && answerSettled(req.Operation, resp) {
+	if !ranOut || failed || succeeded(status) && answerSettled(req.Operation, resp) {
 		return status, resp
 	}
 	if !succeeded(status) {
@@ -144,6 +153,15 @@ func (h *Handler) dispatchVerbWithinLimit(ctx context.Context, req contract.Requ
 			req.Operation, status, safe.LogSafe(resp.Error, secrets...))
 	}
 	return http.StatusOK, stillWorking(req.Operation, status, resp)
+}
+
+type failedKey struct{}
+
+// markFailed records a failure that dispatchVerbWithinLimit answers as it is, and not as still working, even once the time runs out.
+func markFailed(ctx context.Context) {
+	if failed, ok := ctx.Value(failedKey{}).(*bool); ok {
+		*failed = true
+	}
 }
 
 func succeeded(status int) bool { return status >= 200 && status < 300 }

@@ -117,8 +117,11 @@ unhealthy. Its cause must be one the resource's type lists under `failures`
 in `Config.Types`, and a problem names the resource, the cause and the type.
 A cause beside a state other than present fails too, because the engine
 reads one only beside present. In the same way, the check fails an observe
-that sends `Removing` beside any state but present, or with a blank
-`WaitsOn`, and names the resource, as
+that sends `Degraded` beside any state but present, or with a blank `Cause`
+or `Detail`, as
+[A resource that works but needs attention](observe.md#a-resource-that-works-but-needs-attention)
+explains. It fails an observe that sends `Removing` beside any state but
+present, or with a blank `WaitsOn`, and names the resource, as
 [A resource being removed](observe.md#a-resource-being-removed) explains. It
 also fails an observe that sends `WaitingOnPerson` beside any state but
 unknown, or with a blank `Action`, as

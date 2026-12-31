@@ -1,0 +1,14 @@
+{
+  "resources": {
+    "files": {
+      "observe": {
+        "state": "present",
+        "type": "github.repository",
+        "degraded": {
+          "cause": "the newest change to the files did not merge",
+          "detail": "the check of pull request 4 refused the token [REDACTED]"
+        }
+      }
+    }
+  }
+}

@@ -531,6 +531,8 @@ type blockCheck struct {
 	kept     map[string][]contract.Kept
 	// failedCauses holds each resource and unhealthy cause already failed, so a cause every answer repeats fails once.
 	failedCauses map[[2]string]bool
+	// failedDegraded holds each resource whose degraded answer already failed, for the same reason.
+	failedDegraded map[string]bool
 	// failedRemovals holds each resource whose removing answer already failed, so an answer every observe repeats fails once.
 	failedRemovals map[string]bool
 	// failedWaits holds each resource whose waitingOnPerson answer already failed, for the same reason.
@@ -1120,6 +1122,7 @@ func (c *blockCheck) answeredOK(operation string, status int, resp contract.Resp
 	}
 	if status == http.StatusOK {
 		c.unhealthyCauses(resp)
+		c.degradedCauses(resp)
 		c.removingWaits(resp)
 		c.waitsOnPersonNameAction(resp)
 		c.catchingUpBounds(resp)
@@ -1163,6 +1166,30 @@ func (c *blockCheck) unhealthyCauses(resp contract.Response) {
 		} else {
 			c.resourceProblem(name, "observed unhealthy with the cause %q, which its type %s does not list under failures", cause, o.Type)
 		}
+	}
+}
+
+// degradedCauses fails an observe answering a resource degraded beside a state other than present, which the engine never reads, or with a blank cause or detail, since the platform shows both to the owner.
+func (c *blockCheck) degradedCauses(resp contract.Response) {
+	for _, name := range sortedKeys(resp.Resources) {
+		o := resp.Resources[name].Observe
+		if o == nil || o.Degraded == nil || c.failedDegraded[name] {
+			continue
+		}
+		switch {
+		case o.State != contract.Present:
+			c.resourceProblem(name, "observed %s with degraded, but only a present resource is degraded", o.State)
+		case strings.TrimSpace(o.Degraded.Cause) == "":
+			c.resourceProblem(name, "observed degraded with a blank cause, which must say what needs attention")
+		case strings.TrimSpace(o.Degraded.Detail) == "":
+			c.resourceProblem(name, "observed degraded with a blank detail, which must say what the block saw")
+		default:
+			continue
+		}
+		if c.failedDegraded == nil {
+			c.failedDegraded = map[string]bool{}
+		}
+		c.failedDegraded[name] = true
 	}
 }
 

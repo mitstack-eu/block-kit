@@ -1845,6 +1845,9 @@ func TestCheckBlock(t *testing.T) {
 			o.Unhealthy = &contract.Unhealthy{Cause: cause, Detail: "the volume has been attaching for two hours"}
 		}, anyState)
 	}
+	degraded := func(cause, detail string, anyState bool) mutation {
+		return amended(func(o *contract.Observation) { o.Degraded = &contract.Degraded{Cause: cause, Detail: detail} }, anyState)
+	}
 	removing := func(waitsOn string, anyState bool) mutation {
 		return amended(func(o *contract.Observation) { o.Removing = &contract.Removing{WaitsOn: waitsOn} }, anyState)
 	}
@@ -1931,6 +1934,13 @@ func TestCheckBlock(t *testing.T) {
 			[][]string{{`resource "aws.ebs-volume"`, `"the resource stopped answering"`, "aws.ebs-volume"}}, true},
 		{"a resource answered unhealthy while absent fails, since only a present resource is unhealthy", host(unhealthy("the volume is still creating, attaching or detaching", true)),
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
+		{"a present resource answered degraded passes", host(degraded("the volume is nearly full", "3% is free", false)), nil, true},
+		{"a resource answered degraded while absent fails, since only a present resource is degraded", host(degraded("the volume is nearly full", "3% is free", true)),
+			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
+		{"a resource answered degraded with a blank cause fails, naming the resource", host(degraded(" ", "3% is free", false)),
+			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank cause"}}, true},
+		{"a resource answered degraded with a blank detail fails, naming the resource", host(degraded("the volume is nearly full", "", false)),
+			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank detail"}}, true},
 		{"an unknown resource answered waiting on a person, naming the action, passes", host(waitingOnce), nil, true},
 		{"a present resource answered waiting on a person fails, since only an unknown resource waits on one", host(waitingOnPerson("approve the pull request")),
 			[][]string{{`resource "aws.ebs-volume"`, "observed present", "only an unknown resource"}}, true},
