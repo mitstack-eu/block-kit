@@ -945,7 +945,8 @@ repository the lister also reports:
   `Secrets` or `Variables` fields, so another block's secret on the same
   repository is not counted.
 - Each path written by a commit whose message closes with the trailer
-  `observe.GitHubSubscriptionTrailer` gives, as a `github.workflow-file`.
+  `observe.GitHubSubscriptionTrailer` gives, as the type in the lister's
+  `WorkflowFileType`, or as a `github.workflow-file` when that is empty.
 
 A block may also write to a repository it did not create, the one its
 `github.repository` or `github.gitops-repository` requirement binds. On that

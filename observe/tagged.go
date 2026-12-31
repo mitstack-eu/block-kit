@@ -249,8 +249,10 @@ type GitHubTagged struct {
 	// Secrets and Variables are the fixed names the block writes, so another block's secret on the same repository is not counted.
 	Secrets   []string
 	Variables []string
-	// CommitType, when set, counts a repository's trailer commits once as that type while the branch holds a path they wrote; otherwise each path they wrote counts as a github.workflow-file.
+	// CommitType, when set, counts a repository's trailer commits once as that type while the branch holds a path they wrote; otherwise each path they wrote counts as a WorkflowFileType.
 	CommitType string
+	// WorkflowFileType defaults to github.workflow-file.
+	WorkflowFileType string
 	// withoutContributions leaves recorded contributions out, for an observer that reads repositories alone.
 	withoutContributions bool
 }
@@ -459,7 +461,7 @@ func (l GitHubTagged) committed(repo string, commits []GitHubCommitPaths, traile
 	slices.Sort(paths)
 	var out []Tagged
 	for _, p := range slices.Compact(paths) {
-		out = append(out, Tagged{Type: "github.workflow-file", ID: repo + "/" + p})
+		out = append(out, Tagged{Type: cmp.Or(l.WorkflowFileType, "github.workflow-file"), ID: repo + "/" + p})
 	}
 	return out
 }
