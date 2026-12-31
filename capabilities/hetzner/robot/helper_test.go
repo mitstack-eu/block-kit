@@ -511,49 +511,45 @@ func TestHelper_AFinishWhoseResetLandedBeforeItsCleanUpFailedIsNotResetAgain(t *
 	assertNothingLeft(t, h, true)
 }
 
-func TestHelper_AFinishWhoseResetFailsLeavesTheResetOwed(t *testing.T) {
-	h := newHelper(t, "FSN1-DC14")
-	ctx, pending := h.ctx, deposited(t, h, "read", "exit 0\n"+hardwareRead)
-	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
-		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/reset/")
-	})
+func TestHelper_AFinishWhoseCleanUpRobotRefusesLeavesTheResetOwed(t *testing.T) {
+	// The stand-in resets the server before it answers the refusal, as Robot may.
+	for call, resets := range map[string]int{"POST /reset/": 2, "DELETE /boot/": 1, "GET /server/": 1} {
+		t.Run(call, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			pending := deposited(t, h, "read", "exit 0\n"+hardwareRead)
+			direct := h.helper.Robot
+			refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
+				return strings.HasPrefix(r.Method+" "+r.URL.Path, call)
+			})
 
-	_, _, err := h.helper.Finish(ctx, h.target, pending)
+			_, _, err := h.helper.Finish(h.ctx, h.target, pending)
 
-	var cleanUp *robot.CleanUpFailed
-	if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted {
-		t.Fatalf("Finish answered %v with the reset refused %v, want a clean-up that leaves the reset owed", err, refused.Load())
+			var cleanUp *robot.CleanUpFailed
+			if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted || !cleanUp.Left.Prepared {
+				t.Fatalf("Finish answered %v with %s refused %v, want a clean-up that leaves the reset owed", err, call, refused.Load())
+			}
+			if got := len(h.robot.FirewallsAtReset(number)); got != resets {
+				t.Errorf("the server was reset %d times, want %d", got, resets)
+			}
+			h.robot.Settle()
+			h.helper.Robot = direct
+			if err := h.helper.Abandon(h.ctx, h.target, cleanUp.Left); err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+			assertNothingLeft(t, h, true)
+		})
 	}
-	h.robot.Settle()
-	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
-		t.Fatalf("Abandon: %v", err)
-	}
-	assertNothingLeft(t, h, true)
 }
 
-func TestHelper_ACleanUpThatCannotClearTheRescueBootLeavesTheResetOwed(t *testing.T) {
-	h := newHelper(t, "FSN1-DC14")
-	ctx := context.Background()
-	pending, _ := beginAndRender(t, h, "read")
-	direct := h.helper.Robot
-	refused := refuseOnceAs(t, h, "CONFLICT", func(r *http.Request) bool {
-		return r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/boot/")
-	})
-
-	err := h.helper.Abandon(ctx, h.target, pending)
-
-	var cleanUp *robot.CleanUpFailed
-	if !refused.Load() || !errors.As(err, &cleanUp) || !cleanUp.Left.Booted {
-		t.Fatalf("Abandon answered %v with the rescue clear refused %v, want a clean-up that leaves the reset owed", err, refused.Load())
+// serverWrites are the writes to the server itself, leaving out those to the account's keys.
+func serverWrites(writes []robottest.Request) []string {
+	var out []string
+	for _, w := range writes {
+		if !strings.HasPrefix(w.Path, "/key") {
+			out = append(out, w.Method+" "+w.Path)
+		}
 	}
-	if resets := len(h.robot.FirewallsAtReset(number)); resets != 1 {
-		t.Errorf("the server was reset %d times, want only Begin's, since a reset with the rescue boot still armed boots the rescue system again", resets)
-	}
-	h.helper.Robot = direct
-	if err := h.helper.Abandon(ctx, h.target, cleanUp.Left); err != nil {
-		t.Fatalf("Abandon: %v", err)
-	}
-	assertNothingLeft(t, h, true)
+	return out
 }
 
 func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFirewallAlone(t *testing.T) {
@@ -573,35 +569,59 @@ func TestHelper_ABeginThatLosesTheServerToAnotherSubscriptionLeavesItsBootAndFir
 	if got := refusedClass(err); got != "server-taken" {
 		t.Fatalf("Begin refused with class %q (%v), want server-taken", got, err)
 	}
-	for _, w := range h.robot.Writes()[renamed:] {
-		if !strings.HasPrefix(w.Path, "/key") {
-			t.Errorf("Begin wrote %s %s to the server another subscription named, want only its own key deleted", w.Method, w.Path)
-		}
+	if wrote := serverWrites(h.robot.Writes()[renamed:]); wrote != nil {
+		t.Errorf("Begin wrote %v to the server another subscription named, want only its own key deleted", wrote)
 	}
 	if keys := h.robot.Keys(); len(keys) != 0 {
 		t.Errorf("Robot still holds the keys %v, want the one-time rescue key deleted", keys)
 	}
 }
 
-func TestHelper_AbandonOfAStepThatNeverAdoptedReadsTheServersNameAfresh(t *testing.T) {
-	h := newHelper(t, "FSN1-DC14")
-	h.helper.Robot.ReadWindow = robot.ReadWindow
-	ctx := context.Background()
-	if _, err := h.helper.Robot.GetServer(ctx, number); err != nil {
-		t.Fatal(err)
-	}
-	h.robot.EditServer(number, func(_ *robottest.Server, st *robottest.State) { st.Name = "mitstack-sub_other" })
-	before := len(h.robot.Writes())
+func TestHelper_AbandonOfAServerRenamedWhileItRunsClosesWhatTheStepOpenedAndResetsNothing(t *testing.T) {
+	for server, tc := range map[string]struct {
+		pending robot.Pending
+		renamed string
+		writes  []string
+		refused string
+	}{
+		"in rescue, renamed by its owner":              {robot.Pending{Helper: 1, Prepared: true, Booted: true}, "the-owners-name", []string{"DELETE /boot/1234567/rescue", "POST /firewall/1234567"}, "server-taken"},
+		"in rescue, its firewall not to be restored":   {robot.Pending{Helper: 1, Booted: true}, "the-owners-name", []string{"DELETE /boot/1234567/rescue", "POST /firewall/1234567"}, "server-taken"},
+		"in rescue, named by another subscription":     {robot.Pending{Helper: 1, Prepared: true, Booted: true}, "mitstack-sub_other", nil, "server-taken"},
+		"owing no reset, renamed by its owner":         {robot.Pending{Helper: 1, Prepared: true}, "the-owners-name", []string{"DELETE /boot/1234567/rescue", "POST /firewall/1234567"}, ""},
+		"never adopted, named by another subscription": {robot.Pending{Helper: 1}, "mitstack-sub_other", nil, ""},
+		"in rescue, its name cleared by its owner":     {robot.Pending{Helper: 1, Prepared: true, Booted: true, Taken: true}, "", []string{"DELETE /boot/1234567/rescue", "POST /firewall/1234567"}, "server-taken"},
+		"in rescue, its name cleared by a release":     {robot.Pending{Helper: 1, Prepared: true, Booted: true}, "", []string{"DELETE /boot/1234567/rescue", "POST /firewall/1234567", "POST /reset/1234567"}, ""},
+	} {
+		t.Run(server, func(t *testing.T) {
+			h := newHelper(t, "FSN1-DC14")
+			rename := func(to string) {
+				h.robot.EditServer(number, func(_ *robottest.Server, st *robottest.State) { st.Name = to })
+			}
+			rename(h.target.Name)
+			opened := robot.Firewall{Status: "active", WhitelistHOS: true, Input: append(slices.Clone(h.target.Firewall.Input),
+				robot.Rule{Name: "rescue ssh", IPVersion: "ipv4", SrcIP: "192.0.2.7/32", Protocol: "tcp", DstPort: "22", Action: "accept"})}
+			h.robot.SetFirewall(number, opened)
+			h.helper.Robot.ReadWindow = robot.ReadWindow
+			if _, err := h.helper.Robot.GetServer(h.ctx, number); err != nil {
+				t.Fatal(err)
+			}
+			h.cloud.onDelete = func() { rename(tc.renamed) }
 
-	err := h.helper.Abandon(ctx, h.target, robot.Pending{})
+			err := h.helper.Abandon(h.ctx, h.target, tc.pending)
 
-	if err != nil {
-		t.Fatalf("Abandon: %v", err)
-	}
-	for _, w := range h.robot.Writes()[before:] {
-		if !strings.HasPrefix(w.Path, "/key") {
-			t.Errorf("Abandon wrote %s %s to a server another process's subscription named within the read window, want only its own key deleted", w.Method, w.Path)
-		}
+			var cleanUp *robot.CleanUpFailed
+			if got := refusedClass(err); got != tc.refused || errors.As(err, &cleanUp) && !cleanUp.Left.Booted {
+				t.Errorf("Abandon answered %v, want class %q with the reset still recorded as owed", err, tc.refused)
+			}
+			if got := serverWrites(h.robot.Writes()); !slices.Equal(got, tc.writes) {
+				t.Errorf("the step wrote %v, want %v", got, tc.writes)
+			}
+			if slices.Contains(tc.writes, "POST /firewall/1234567") {
+				if got, want := ruleNames(h.robot.Firewall(number).Input), ruleNames(h.target.Firewall.Input); !slices.Equal(got, want) {
+					t.Errorf("the firewall holds %v, want %v without the rescue SSH rule", got, want)
+				}
+			}
+		})
 	}
 }
 
