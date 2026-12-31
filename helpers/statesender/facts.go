@@ -37,7 +37,6 @@ func newFactLedger() factLedger {
 	return factLedger{current: map[factName]heldFact{}, pending: map[factName]bool{}, refused: newRefusalLog[factName]("fact"), said: saidLines{}}
 }
 
-// takeFacts records the facts of now and returns the log lines they ask for.
 func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string {
 	next := map[factName]heldFact{}
 	var lines, leftOut []string
@@ -132,7 +131,6 @@ func (h heldFact) at(name factName, m moment) contract.Fact {
 	return contract.Fact{Name: string(name), Value: h.value, At: read}
 }
 
-// went records facts that left in a request, which mitstack may have stored.
 func (f *factLedger) went(facts []contract.Fact) {
 	for _, fact := range facts {
 		if held, listed := f.current[factName(fact.Name)]; listed {
@@ -154,10 +152,8 @@ type keySetLedger struct {
 	current json.RawMessage
 	pending bool
 	// taken is the set mitstack surely pinned, which needs no proof to be stated again.
-	taken json.RawMessage
-	// refused is the reason mitstack last gave against the current set.
+	taken   json.RawMessage
 	refused string
-	// againAt is when a refused set goes again.
 	againAt time.Time
 	said    saidLines
 }
@@ -180,7 +176,6 @@ func (l *ledger) takeKeySet(keySet json.RawMessage) []string {
 	return l.keySet.said.fresh(lines, l.limits.MaxLogLines)
 }
 
-// unprovenKeySet returns the key set the next request at now states and mitstack may not know yet, or nil.
 func (l *ledger) unprovenKeySet(now time.Time) json.RawMessage {
 	if !l.keySet.due(now, l.listDue(now)) || bytes.Equal(l.keySet.current, l.keySet.taken) {
 		return nil

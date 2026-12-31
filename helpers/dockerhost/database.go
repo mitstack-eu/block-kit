@@ -40,13 +40,11 @@ const (
 // Database runs one app's database on its org's Docker host, lands it only with room, removes it only after a backup.
 type Database struct {
 	// Block is the block's id, which names its files and labels its volume and backups on the host.
-	Block  string
-	Type   string
-	Engine Engine
-	// Reports is needed beside Facts too, for the container's output and its count of tables, which no fact holds.
+	Block   string
+	Type    string
+	Engine  Engine
 	Reports observe.NodeReportsAPI
-	// Facts, when set, is read in place of Reports for everything else, except for a host that states no facts yet.
-	Facts observe.FactsAPI
+	Facts   observe.FactsAPI
 	// PasswordSecret names, from a subscription's request, the host secret holding its password; nil or "" keeps "password".
 	PasswordSecret func(d contract.Desired) string
 	// GitHub makes the client of the host's repository, nil for one that waits 30 seconds at most.

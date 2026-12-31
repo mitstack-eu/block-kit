@@ -19,8 +19,7 @@ type HostFacts struct {
 	API observe.FactsAPI
 	// Desired is the request, whose attestation of an absent Host is taken without reading a fact.
 	Desired contract.Desired
-	// Host is the host's subscription.
-	Host string
+	Host    string
 	// Now is the time a fact's age is counted from, and its zero value the present.
 	Now time.Time
 	// Fallback, when set, is read for a host that never stated its agent, as one whose release still sends node reports alone.
@@ -175,7 +174,6 @@ func (h HostFacts) CheckRoom(ctx context.Context, ask Ask, others Reservation) e
 	return fitRoom(allocatable, ask, others)
 }
 
-// SyncedCommit is the commit the host's agent last synced, as Report.SyncedCommit reads it.
 func (h HostFacts) SyncedCommit(ctx context.Context) (string, error) {
 	report, err := h.read(ctx, agentMember)
 	if err != nil {
@@ -184,7 +182,6 @@ func (h HostFacts) SyncedCommit(ctx context.Context) (string, error) {
 	return report.SyncedCommit()
 }
 
-// ProbeDir is the directory of the host's health probe, as Report.ProbeDir reads it.
 func (h HostFacts) ProbeDir(ctx context.Context) (string, error) {
 	report, err := h.read(ctx, probeMember)
 	if err != nil {
@@ -202,7 +199,6 @@ func (h HostFacts) AppContainers(ctx context.Context, app string) ([]Container, 
 	return report.AppContainers(app)
 }
 
-// AppHealth judges app's containers labelled sub, as Report.AppHealth does.
 func (h HostFacts) AppHealth(ctx context.Context, app, sub string, causes ContainerCauses) (*contract.Unhealthy, string, error) {
 	report, err := h.read(ctx, containersMember(app))
 	if err != nil {
@@ -211,7 +207,6 @@ func (h HostFacts) AppHealth(ctx context.Context, app, sub string, causes Contai
 	return report.AppHealth(app, sub, causes)
 }
 
-// AppRelease reads app's newest release command and the digest it serves, as Report.AppRelease does.
 func (h HostFacts) AppRelease(ctx context.Context, app, sub string) (AppRelease, error) {
 	report, err := h.read(ctx, releaseMember(app), containersMember(app))
 	if err != nil {
@@ -220,7 +215,6 @@ func (h HostFacts) AppRelease(ctx context.Context, app, sub string) (AppRelease,
 	return report.AppRelease(app, sub)
 }
 
-// ReleaseAgainst judges app's newest release command against the image asked for, as Report.ReleaseAgainst does.
 func (h HostFacts) ReleaseAgainst(ctx context.Context, app, sub, asked string) (AskedRelease, error) {
 	report, err := h.read(ctx, releaseMember(app), containersMember(app))
 	if err != nil {

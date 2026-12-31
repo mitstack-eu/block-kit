@@ -29,7 +29,6 @@ type FactsAPI interface {
 	Fact(ctx context.Context, ask FactAsk) (contract.Fact, error)
 }
 
-// FactReason is why a fact says nothing about the thing it is named for.
 type FactReason string
 
 const (
@@ -46,8 +45,7 @@ type FactNotReadError struct {
 	Name   string
 	Reason FactReason
 	// At is when the fact that does not fit was read, the zero time for one never stated.
-	At time.Time
-	// Err is why the value cannot be read.
+	At  time.Time
 	Err error
 }
 

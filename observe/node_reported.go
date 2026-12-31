@@ -372,7 +372,6 @@ func (o NodeReported) ArgoCDApplication(ctx context.Context, d contract.Desired,
 	return read, why, nil
 }
 
-// application is the Argo CD Application named app, or why the body gives none.
 func (b reportBody) application(app string) (Application, string) {
 	apps, ok := b.applications()
 	if !ok {
