@@ -173,10 +173,11 @@ A `contract.StateMessage` has these fields:
 | `JudgedAgainst` | The order the program compared the resource with, such as an image digest, in the form your operator gave the program. When the program names none it is empty, and only the time tells you whether the message still counts |
 
 The handler gives an observer only a message that names its own resource and
-its own subscription. It leaves out a message it cannot read, and the check
-runs as if that message was never sent. An observer that runs after a
-subscribe, an upgrade or an unsubscribe never gets a message, and neither does
-one that is asked whether a removed resource is gone.
+its own subscription. It leaves out a message that it cannot read, or that
+names no subscription, resource, state or time. Your operator's log then says
+how many were left out, and the check runs as if they were never sent. An
+observer that runs after a subscribe, an upgrade or an unsubscribe never gets a
+message, and neither does one that is asked whether a removed resource is gone.
 
 ## A resource being removed
 

@@ -17,24 +17,23 @@ const (
 	StateChanging MessageState = "changing"
 )
 
-// StateMessage is what a program on a user's machine last told the platform about one resource of one subscription.
+// StateMessage is what a program on a user's machine last told the platform about one resource, JudgedAgainst an order, such as an image digest, that an update may since have replaced.
 type StateMessage struct {
-	Subscription string       `json:"subscription"`
-	Resource     string       `json:"resource"`
-	State        MessageState `json:"state"`
-	Reason       string       `json:"reason,omitempty"`
-	At           time.Time    `json:"at"`
-	// JudgedAgainst is the order the sender compared the resource with, such as an image digest, and differs from the request's own while an update is under way.
-	JudgedAgainst string `json:"judgedAgainst,omitempty"`
+	Subscription  string       `json:"subscription"`
+	Resource      string       `json:"resource"`
+	State         MessageState `json:"state"`
+	Reason        string       `json:"reason,omitempty"`
+	At            time.Time    `json:"at"`
+	JudgedAgainst string       `json:"judgedAgainst,omitempty"`
 }
 
 type StateMessages []StateMessage
 
-// UnmarshalJSON leaves out an entry it cannot read, so one bad hint never fails the check, though a value that is not a list still does.
+// UnmarshalJSON leaves out an entry it cannot read, so one bad hint never fails the check, and logs no decode error, since that repeats the value sent.
 func (s *StateMessages) UnmarshalJSON(raw []byte) error {
 	var entries []json.RawMessage
 	if json.Unmarshal(raw, &entries) != nil {
-		return fmt.Errorf("envelope field %q must be a list", "stateMessages")
+		return fmt.Errorf("field %q must be a list", "stateMessages")
 	}
 	var read StateMessages
 	for _, entry := range entries {
@@ -44,7 +43,6 @@ func (s *StateMessages) UnmarshalJSON(raw []byte) error {
 		}
 	}
 	if left := len(entries) - len(read); left > 0 {
-		// The decode error stays out of the log, since it repeats the value sent.
 		log.Printf("contract: left out %d of %d state messages that cannot be read", left, len(entries))
 	}
 	*s = read

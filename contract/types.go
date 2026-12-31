@@ -75,8 +75,7 @@ type Request struct {
 	ResourceUnsubscribing bool `json:"resourceUnsubscribing,omitempty"`
 	AppDeleting           bool `json:"appDeleting,omitempty"`
 	// CheckID is the same on every request of one health check and new on the next, and empty outside a check or from an older engine.
-	CheckID string `json:"checkId,omitempty"`
-	// StateMessages is read on a validate alone, whose handler gives each resource's observer the newest message about it.
+	CheckID       string        `json:"checkId,omitempty"`
 	StateMessages StateMessages `json:"stateMessages,omitempty"`
 
 	ResourceType      string                      `json:"resourceType,omitempty"`
@@ -227,8 +226,7 @@ type ResourceRef struct {
 	Identity      map[string]string
 	Desired       Desired
 	Unsubscribing bool
-	// StateMessage is a hint, nil when the check carries none, and NewerMessage reads it without letting an old one overrule a newer read.
-	StateMessage *StateMessage
+	StateMessage  *StateMessage
 }
 
 type CreatedResource struct {
