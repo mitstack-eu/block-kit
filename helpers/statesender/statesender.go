@@ -38,7 +38,7 @@ const (
 
 var defaultLimits = limits{
 	MaxMessages: 10_000, MaxBodyBytes: 1 << 20, MaxNameChars: 200, MaxTextChars: 256,
-	MaxFacts: 1000, MaxFactBytes: 64 << 10, MaxKeySetBytes: 16 << 10,
+	MaxFacts: 1000, MaxFactNames: 1000, MaxFactBytes: 64 << 10, MaxKeySetBytes: 16 << 10,
 	SignOfLifeSeconds: 5 * 60, NextBySeconds: nextBySeconds, ListSeconds: listSeconds, SendGapSeconds: 2,
 	FirstRetrySeconds: 30, LongestRetrySeconds: 5 * 60, LongestRetryAfterSeconds: 60 * 60,
 	CallTimeoutSeconds: int(CallTimeout / time.Second),
@@ -117,7 +117,7 @@ func (s *Sender) Report(states []contract.StateMessage) {
 	s.handOver(func(l *ledger) []string { return l.take(states, s.wall()) })
 }
 
-// ReportFacts hands over every fact the consumer read, each time in full, with At as the time its reading began or zero for now; a fact no longer listed keeps its last value at mitstack until a reader finds it too old, so state a thing that is gone with an empty value.
+// ReportFacts hands over every fact the consumer read, each time in full, with At as the time its reading began or zero for now; a fact no longer listed keeps its last value at mitstack until a reader finds it too old, so state a thing that is gone with an empty value. Of more than 1,000 names the first of the list count, and the rest are logged and left out.
 func (s *Sender) ReportFacts(facts []contract.Fact) {
 	s.handOver(func(l *ledger) []string { return l.takeFacts(facts, s.wall(), time.Now()) })
 }

@@ -281,11 +281,15 @@ class Facts:
         self.said = set()
 
     def take(self, facts, wall, now):
-        kept, lines = {}, []
+        kept, lines, left_out = {}, [], []
         for name, value, at, fault in facts:
             if not name or not is_text(name, LIMITS["maxNameChars"]):
                 lines.append("the fact %s is left out, since its name is no text of 1 to %d characters"
                              % (encoded(one_line(name, LIMITS["maxLogChars"])).decode(), LIMITS["maxNameChars"]))
+                continue
+            if name not in kept and len(kept) == LIMITS["maxFactNames"]:
+                # mitstack would drop another name for this one, and the two would take turns.
+                left_out.append(name)
                 continue
             if not fault and len(value) > LIMITS["maxFactBytes"]:
                 fault = "its value is over %d bytes" % LIMITS["maxFactBytes"]
@@ -298,6 +302,9 @@ class Facts:
             read = now if at is None else now - max(wall - at, 0) / SECOND
             before = self.current.get(name, {"value": None, "sent": (None, 0)})
             kept[name] = {"value": value, "read": read, "sent": before["sent"]}
+        if left_out:
+            lines.insert(0, "facts left out, since mitstack keeps %d names of one sender: %d, from %s on"
+                         % (LIMITS["maxFactNames"], len(left_out), left_out[0]))
         changed = {name for name, held in kept.items() if name not in self.current or self.current[name]["value"] != held["value"]}
         self.pending = {name for name in self.pending | changed if name in kept}
         self.refused = {name: reason for name, reason in self.refused.items() if name in kept}
