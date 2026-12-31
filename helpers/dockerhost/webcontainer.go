@@ -29,7 +29,7 @@ const (
 type WebContainer struct {
 	// Block, a lowercase slug, names the container's service, its volume and every file but its route on the host.
 	Block string
-	// Resource is the declared resource whose recorded identity is the one Land answers.
+	// Resource is the declared resource the container's label names and whose recorded identity is the one Land answers.
 	Resource string
 	// Kind is what a refusal calls it, such as "wiki".
 	Kind  string
@@ -367,7 +367,7 @@ func (w WebContainer) compose(h hosted, ask WebContainerAsk, size Reservation, p
 			},
 			Healthcheck: composeHealth([]string{"CMD", tools.ProbePath, fmt.Sprintf("http://127.0.0.1:%d/", w.Port)}),
 			SecurityOpt: []string{noNewPrivileges},
-			Labels:      map[string]string{labelSub: h.subID, labelApp: h.app},
+			Labels:      map[string]string{labelSub: h.subID, labelResource: w.Resource, labelApp: h.app},
 			Networks:    []string{"default"},
 		}},
 		Networks: composeNetworks(h.app),
