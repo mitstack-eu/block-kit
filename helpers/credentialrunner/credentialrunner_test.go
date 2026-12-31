@@ -6,17 +6,14 @@ import (
 )
 
 func TestBySize_GivesALabelForEachSizeTheRunnerPublishesAndNoneForTheOthers(t *testing.T) {
-	const small, medium, large = `["pool-small"]`, `["pool-medium"]`, `["pool-large"]`
-	for name, c := range map[string]struct{ runner, want map[string]string }{
-		"a runner of three sizes gives three labels": {
-			map[string]string{"runsOn": small, "runsOnMedium": medium, "runsOnLarge": large, "isolatesJobs": "true"},
-			map[string]string{"small": small, "medium": medium, "large": large}},
-		"a runner with one label gives the small size only": {map[string]string{"runsOn": small}, map[string]string{"small": small}},
-		"an empty output is a size the runner lacks":        {map[string]string{"runsOn": small, "runsOnMedium": "", "runsOnLarge": large}, map[string]string{"small": small, "large": large}},
-		"a runner with no outputs gives no size":            {nil, map[string]string{}},
+	for name, c := range map[string][2]map[string]string{
+		"a runner of three sizes gives three labels":        {{"runsOn": `["s"]`, "runsOnMedium": `["m"]`, "runsOnLarge": `["l"]`, "isolatesJobs": "true"}, {"small": `["s"]`, "medium": `["m"]`, "large": `["l"]`}},
+		"a runner with one label gives the small size only": {{"runsOn": `["s"]`}, {"small": `["s"]`}},
+		"an empty output is a size the runner lacks":        {{"runsOn": `["s"]`, "runsOnMedium": "", "runsOnLarge": `["l"]`}, {"small": `["s"]`, "large": `["l"]`}},
+		"a runner with no outputs gives no size":            {nil, {}},
 	} {
-		if got := BySize(c.runner); !maps.Equal(got, c.want) {
-			t.Errorf("%s: BySize(%v) = %v; want %v", name, c.runner, got, c.want)
+		if got := BySize(c[0]); !maps.Equal(got, c[1]) {
+			t.Errorf("%s: BySize(%v) = %v; want %v", name, c[0], got, c[1])
 		}
 	}
 }

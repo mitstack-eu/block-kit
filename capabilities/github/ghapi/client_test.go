@@ -87,7 +87,7 @@ func TestSetVariable(t *testing.T) {
 }
 
 func TestDeleteVariables(t *testing.T) {
-	const first, second = widget + "/actions/variables/FIRST", widget + "/actions/variables/SECOND"
+	const first, second, held = widget + "/actions/variables/FIRST", widget + "/actions/variables/SECOND", widget + "/actions/variables?per_page=1"
 	removed, both := reply{status: http.StatusNoContent}, []string{del(first), del(second)}
 	remove := func(names ...string) func(c *ghapi.Client) (any, error) {
 		return func(c *ghapi.Client) (any, error) {
@@ -97,11 +97,16 @@ func TestDeleteVariables(t *testing.T) {
 	runAPICases(t, []apiCase{
 		{name: "two held variables are each removed", routes: map[string][]reply{del(first): {removed}, del(second): {removed}},
 			call: remove("FIRST", "SECOND"), requests: both},
-		{name: "variables already gone are no error once one read finds the repository, so a teardown can repeat",
+		{name: "variables already gone are no error once one read finds the repository's variables, so a teardown can repeat",
+			routes: map[string][]reply{get(held): {{body: `{"total_count":0,"variables":[]}`}}},
+			call:   remove("FIRST", "SECOND"), requests: []string{both[0], get(held), both[1]}},
+		{name: "a repository whose variables answer 404 fails as not found, though the token reads the repository itself",
 			routes: map[string][]reply{get(widget): {{body: `{"full_name":"acme/widget","default_branch":"main"}`}}},
-			call:   remove("FIRST", "SECOND"), requests: []string{both[0], get(widget), both[1]}},
-		{name: "a repository that answers 404 fails as not found, never read as removed",
-			call: remove("FIRST", "SECOND"), err: ghapi.ErrRepoNotFound, requests: []string{both[0], get(widget)}},
+			call:   remove("FIRST", "SECOND"), err: ghapi.ErrRepoNotFound, requests: []string{both[0], get(held)}},
+		{name: "a remove a redirect turned into a read is never read as removed",
+			routes:  map[string][]reply{del(first): {{status: http.StatusMovedPermanently}}, get("/moved"): {{body: `{"name":"FIRST"}`}}},
+			headers: map[string]http.Header{del(first): {"Location": {"/moved"}}},
+			call:    remove("FIRST"), err: errAny, retryable: true, errHas: "returned 200", requests: []string{both[0], get("/moved")}},
 		{name: "a refused remove is surfaced naming the variable, never read as removed",
 			routes: map[string][]reply{del(first): {{http.StatusForbidden, `{"message":"Resource not accessible by integration {auth}"}`}}},
 			call:   remove("FIRST", "SECOND"), err: errAny, refused: true, errHas: "FIRST", requests: both[:1]},
