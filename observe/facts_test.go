@@ -63,7 +63,7 @@ func bothForms(t *testing.T) (observe.NodeReported, observe.FactReported) {
 	if err := json.Unmarshal([]byte(recordedCluster), &body); err != nil {
 		t.Fatal(err)
 	}
-	facts := stated{contract.FactSubscriptionObjects: {Name: contract.FactSubscriptionObjects, Value: json.RawMessage(recordedCluster), At: body.MadeAt}}
+	facts := stated{contract.SubscriptionObjectsFact("sub-1"): {Name: contract.SubscriptionObjectsFact("sub-1"), Value: json.RawMessage(recordedCluster), At: body.MadeAt}}
 	for i, name := range []string{"alpha", "beta"} {
 		facts[contract.AppliedObjectsFact(name)] = contract.Fact{Name: contract.AppliedObjectsFact(name), Value: body.ArgoCD.Applications[i], At: body.MadeAt}
 	}
@@ -118,9 +118,10 @@ func TestFactReported_AnswersWhatNodeReportedAnswersForTheSameCluster(t *testing
 func TestFactReported_AFactThatIsMissingTooOldOrUnreadableIsUnknownAndNeverAbsent(t *testing.T) {
 	gone := map[string]string{"kind": "Namespace", "name": "app-gone"}
 	report := &fakeReports{reports: []observe.NodeReport{{ReceivedAt: verbAt.Add(time.Minute), Body: json.RawMessage(recordedCluster)}}}
-	statedAt := func(after time.Duration, value string) stated {
-		return stated{contract.FactSubscriptionObjects: {Value: json.RawMessage(value), At: verbAt.Add(after)}}
+	statedFor := func(subscription string, after time.Duration, value string) stated {
+		return stated{contract.SubscriptionObjectsFact(subscription): {Value: json.RawMessage(value), At: verbAt.Add(after)}}
 	}
+	statedAt := func(after time.Duration, value string) stated { return statedFor("sub-1", after, value) }
 	for name, tc := range map[string]struct {
 		facts    stated
 		fallback observe.NodeReported
@@ -133,6 +134,8 @@ func TestFactReported_AFactThatIsMissingTooOldOrUnreadableIsUnknownAndNeverAbsen
 		"a reading that failed":              {statedAt(time.Minute, `{"exitStatus":1,"stderr":"Unauthorized"}`), observe.NodeReported{API: report}, contract.Unknown, "cannot be read"},
 		"no list of objects":                 {statedAt(time.Minute, `{"subscriptionResources":{"exitStatus":1},"subscriptionResourcesComplete":true}`), observe.NodeReported{API: report}, contract.Unknown, "could not list"},
 		"never stated, but in a node report": {stated{}, observe.NodeReported{API: report}, contract.Absent, ""},
+		"stated for another subscription":    {statedFor("sub-2", time.Minute, recordedCluster), observe.NodeReported{}, contract.Unknown, "never stated"},
+		"stated as an empty list":            {statedAt(time.Minute, `{"subscriptionResources":[],"subscriptionResourcesComplete":true}`), observe.NodeReported{}, contract.Absent, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := observe.FactReported{API: tc.facts, Fallback: tc.fallback}.ObserveResource(t.Context(), clusterRef(gone))
