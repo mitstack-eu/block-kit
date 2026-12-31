@@ -376,6 +376,17 @@ func TestServe_AValidateWhoseReadUsesUpTheCallLeavesOutTheRestAndKeepsAnEarlierF
 	}
 }
 
+func TestServe_AValidateWhoseReadPanicsOnceItsTimeRanOutAnswersThePanicAndNotStillWorking(t *testing.T) {
+	late := cloudBlock(func(ctx context.Context, _ string) error { panic(untilTheCallEnds(ctx)) })
+
+	status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: newFakeCloud()}, op: "validate", fields: map[string]any{"answerWithin": stillWorkingWithin, "settling": true},
+		obs: map[string]handler.Observer{"deploy-role": late, "ecr-push-role": late, "audit-role": late}, config: []func(*handler.Config){withManifest(roleBlockManifest)}})
+
+	if status != http.StatusInternalServerError || resp.Error != "handler: the block panicked during validate" {
+		t.Errorf("validate answered %d %+v; want 500 saying the block panicked", status, resp)
+	}
+}
+
 func TestServe_AVerbThatReturnsOnceItsCallEndsIsAnsweredStillWorkingOnlyAfterItReturns(t *testing.T) {
 	sawEnd, release, answered := make(chan struct{}), make(chan struct{}), make(chan contract.Response, 1)
 	b := cloudBlock(func(ctx context.Context, called string) error {
