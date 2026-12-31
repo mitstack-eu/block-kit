@@ -19,7 +19,7 @@ const (
 	SubscriptionKey = "mitstack.subscription.id"
 	// TagDatapoint copies the subscription from a metric's resource to its datapoints, where a backend's labels come from.
 	TagDatapoint = `set(datapoint.attributes["` + SubscriptionKey + `"], resource.attributes["` + SubscriptionKey + `"])`
-	// DropUnmaskable drops a span's request body, query and credential headers, since no mask finds every secret in them.
+	// DropUnmaskable drops a span's http.request.body, url.query and credential header attributes, since no mask finds every secret in them.
 	DropUnmaskable = `delete_matching_keys(span.attributes, "^(http[.]request[.]body|http[.](request|response)[.]header[.](authorization|proxy-authorization|cookie|set-cookie)|url[.]query)$")`
 )
 
@@ -49,7 +49,10 @@ func maskedValues() []string {
 }
 
 // Processors are the ones every Collector runs, by name; the redaction leaves the value of each of ignoredKeys whole.
-func Processors(subscription string, ignoredKeys ...string) map[string]any {
+func Processors(subscription string, ignoredKeys ...string) (map[string]any, error) {
+	if subscription == "" {
+		return nil, errors.New("the telemetry names no subscription to tag its records with")
+	}
 	return map[string]any{
 		"memory_limiter": map[string]any{"check_interval": "1s", "limit_percentage": 80, "spike_limit_percentage": 20},
 		"redaction": map[string]any{
@@ -61,7 +64,7 @@ func Processors(subscription string, ignoredKeys ...string) map[string]any {
 		"resource/subscription": map[string]any{"attributes": []any{
 			map[string]any{"key": SubscriptionKey, "value": subscription, "action": "upsert"}}},
 		"batch": map[string]any{},
-	}
+	}, nil
 }
 
 type Export struct {

@@ -2,7 +2,6 @@ package dockerhost
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -57,8 +56,9 @@ func (t Telemetry) Config(e telemetry.Export, subscription string) (File, error)
 	if err := e.Validate(); err != nil {
 		return File{}, err
 	}
-	if subscription == "" {
-		return File{}, errors.New("the telemetry names no subscription to tag its records with")
+	processors, err := telemetry.Processors(subscription, "container.name")
+	if err != nil {
+		return File{}, err
 	}
 	receivers := map[string]any{
 		"journald": map[string]any{"root_path": collectorHostRoot, "journalctl_path": "/usr/bin/journalctl", "priority": "info", "start_at": "end"},
@@ -94,7 +94,6 @@ func (t Telemetry) Config(e telemetry.Export, subscription string) (File, error)
 		exporter["traces_endpoint"] = e.TracesEndpoint
 		pipelines["traces/apps"] = appPipeline()
 	}
-	processors := telemetry.Processors(subscription, "container.name")
 	// The login an app pushed with names its app and subscription, over whatever its records claim.
 	processors["resource/app"] = map[string]any{"attributes": []any{
 		map[string]any{"key": loginAttribute, "from_context": "auth.username", "action": "upsert"}}}
