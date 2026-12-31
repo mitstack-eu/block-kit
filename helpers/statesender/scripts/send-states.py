@@ -6,7 +6,8 @@ Each input line is a JSON list of the state of every resource, as {"subscription
 or an object with at least one of these members, where one that is missing stays as the lines before gave it:
   states  that list, and nothing is sent before a line holds one
   facts   the list of every fact read on the host, as {"name", "value", "at"}, where "at" is when its reading began, such as
-          2027-01-10T09:00:00Z, or missing for now
+          2027-01-10T09:00:00Z, or missing for now; write it after every reading, also of values that did not change, since only
+          that lets the sender say that they still hold
   keySet  the public key set of the host, which a set changed from the one mitstack holds needs the old key to prove, while its
           file is there
 It exists so a host that runs no Go sends what the Go form of the state sender sends. End its input when the states can no longer be read, since its signs of life say they still hold.
@@ -46,6 +47,9 @@ READ_CHUNK = 1 << 16
 SECOND = 1000000
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 EXIT_BAD_INPUT = 2
+NULL = b"null"
+# NEVER lies before every time on the clock that is never set.
+NEVER = float("-inf")
 
 
 class Unanswered(Exception):
@@ -217,6 +221,11 @@ def retry_after_seconds(value, now):
         return 0
 
 
+def read_at(read, sent_at, now):
+    """Returns a time on the clock that is never set as a request of sent_at and now states it."""
+    return sent_at - round((now - read) * SECOND)
+
+
 class Times:
     """The times a sender does not go back behind, in microseconds: accepted is the newest of a request mitstack took, counts the
     newest mitstack may have stored, so also one it answered with a 5xx or not at all, and issued the one the next must lie past."""
@@ -265,83 +274,169 @@ class Request:
         self.body = b""
         self.messages = []
         self.left = []
-        # The facts it states, as pairs of a name and its time.
+        # The facts it states, as triples of a name, its time and its value.
         self.facts = []
         self.key_set = None
+        self.list = self.complete = False
+        # The newest round of facts at its making, and the one it vouches for or NEVER.
+        self.round = self.holds = NEVER
+
+
+class Vouching:
+    """Decides until when mitstack may take every fact it holds of this sender as still true, which covers no value that was not read again."""
+
+    def __init__(self):
+        # When the oldest fact of the newest hand-over was read.
+        self.round = NEVER
+        # What mitstack holds since the newest complete list it took, with None where that is unsure, and None itself without such a list.
+        self.stated = None
+        # The newest round mitstack holds in full, and the newest one it was told of.
+        self.held = self.told = NEVER
+        # When a complete list must take out a name that is no longer handed over, or None.
+        self.list_at = None
+        self.refused = ""
+
+    def holds(self, whole):
+        """Returns the round the next request vouches for, and NEVER when there is nothing new to say."""
+        return NEVER if whole or self.held <= self.told else self.held
+
+    def handed_over(self, facts, quiet_until):
+        self.round = min((fact["read"] for fact in facts.values()), default=NEVER)
+        # mitstack still holds the round before this one, unless a request says otherwise.
+        before = self.held
+        self.check(facts, quiet_until)
+        if self.held == NEVER:
+            self.held = before
+
+    def unsure(self, facts):
+        if self.stated is not None:
+            self.stated.update((name, None) for name, _, _ in facts)
+
+    def failed(self):
+        self.stated, self.held, self.list_at = None, NEVER, None
+
+    def check(self, current, quiet_until):
+        """Sets held to the newest round when mitstack holds each of its facts and no other, and has a complete list go at quiet_until when it holds another."""
+        stated = self.stated or {}
+        same = bool(current) and stated == {name: fact["value"] for name, fact in current.items()}
+        self.held = self.round if same else NEVER
+        if stated.keys() <= current.keys():
+            self.list_at = None
+        elif self.list_at is None:
+            self.list_at = quiet_until
+
+    def taken(self, req, values, refused):
+        """Records a request mitstack took, with the values of its facts but the refused ones, and why it refused factsHoldAt or ""."""
+        if req.complete:
+            self.stated = {}
+        if self.stated is not None:
+            self.stated.update(values)
+        if req.list:
+            self.told = req.round
+        if req.holds == NEVER:
+            return
+        if not refused:
+            self.told = req.holds
+        elif refused != self.refused:
+            log("mitstack refused factsHoldAt (%s)" % refused)
+        self.refused = refused
 
 
 class Facts:
     """Decides which facts the next request holds, and states each with the time its reading began."""
 
     def __init__(self):
-        # Each fact has its value as JSON, read as its time on the clock that is never set, and the value and the time mitstack may have stored last.
+        # Each fact has its value as JSON, read as its time on the clock that is never set, the value and the time mitstack may have
+        # stored last, and refused, whether mitstack refused this value: it goes as null until it changes or the next list, since a
+        # reader would go on with the value before it.
         self.current = {}
         self.pending = set()
         self.refused = {}
         self.said = set()
+        self.vouched = Vouching()
 
-    def take(self, facts, wall, now):
-        kept, lines, left_out = {}, [], []
+    def take(self, facts, wall, now, quiet_until):
+        kept, lines, left_out, size = {}, [], [], 0
         for name, value, at, fault in facts:
             if not name or not is_text(name, LIMITS["maxNameChars"]):
                 lines.append("the fact %s is left out, since its name is no text of 1 to %d characters"
                              % (encoded(one_line(name, LIMITS["maxLogChars"])).decode(), LIMITS["maxNameChars"]))
                 continue
-            if name not in kept and len(kept) == LIMITS["maxFactNames"]:
-                # mitstack would drop another name for this one, and the two would take turns.
-                left_out.append(name)
-                continue
             if not fault and len(value) > LIMITS["maxFactBytes"]:
                 fault = "its value is over %d bytes" % LIMITS["maxFactBytes"]
             if fault:
                 # A reader waits on null, and would go on with the last value of a fact left out.
-                value = b"null"
+                value = NULL
+            twice = name in kept
+            size -= len(kept[name]["value"]) if twice else 0
+            if not twice and len(kept) == LIMITS["maxFactNames"] or size + len(value) > LIMITS["maxFactsBytes"]:
+                # mitstack would drop another name for one past its limits, and the two would take turns.
+                kept.pop(name, None)
+                left_out.append(name)
+                continue
+            size += len(value)
+            if fault:
                 lines.append("the fact %s is stated as null, since %s" % (name, fault))
-            if name in kept:
+            if twice:
                 lines.append("the fact %s is listed twice, and its last entry counts" % name)
             read = now if at is None else now - max(wall - at, 0) / SECOND
-            before = self.current.get(name, {"value": None, "sent": (None, 0)})
-            kept[name] = {"value": value, "read": read, "sent": before["sent"]}
+            before = self.current.get(name, {"value": None, "sent": (None, 0), "refused": False})
+            kept[name] = {"value": value, "read": read, "sent": before["sent"], "refused": before["refused"] and before["value"] == value}
         if left_out:
-            lines.insert(0, "facts left out, since mitstack keeps %d names of one sender: %d, from %s on"
-                         % (LIMITS["maxFactNames"], len(left_out), left_out[0]))
+            lines.insert(0, "facts left out, since mitstack keeps %d names and %d bytes of values of one sender: %d, from %s on"
+                         % (LIMITS["maxFactNames"], LIMITS["maxFactsBytes"], len(left_out), left_out[0]))
         changed = {name for name, held in kept.items() if name not in self.current or self.current[name]["value"] != held["value"]}
         self.pending = {name for name in self.pending | changed if name in kept}
         self.refused = {name: reason for name, reason in self.refused.items() if name in kept}
         self.current = kept
+        self.vouched.handed_over(kept, quiet_until)
         self.said = log_fresh(lines, self.said)
 
     def list_all(self):
+        for held in self.current.values():
+            held["refused"] = False
         self.pending = set(self.current)
 
+    def accepted(self, req, refused, quiet_until):
+        """Records the facts of a request mitstack took, as triples of a name, a time and a value."""
+        log_refusals([(name, "the fact " + name) for name, _, _ in req.facts], refused.facts, self.refused, "fact")
+        values = {name: value for name, _, value in req.facts}
+        for index, _ in refused.facts:
+            if not 0 <= index < len(req.facts):
+                continue
+            name, _, value = req.facts[index]
+            values.pop(name, None)
+            if name in self.current and self.current[name]["value"] == value != NULL:
+                self.current[name]["refused"] = True
+                self.pending.add(name)
+        self.vouched.taken(req, values, refused.facts_hold_at)
+        self.vouched.check(self.current, quiet_until)
+
     def fitting(self, sent_at, now, room):
-        """Returns the pending facts that fit into room bytes, as pairs of a name and its time, and the JSON member that states them."""
+        """Returns the pending facts that fit into room bytes, as triples of a name, its time and its value, and the JSON member that states them."""
         start, end = b',"facts":[', b"]"
         room -= len(start) + len(end)
         facts, texts = [], []
         for name in sorted(self.pending):
             held = self.current[name]
-            at = self.at(held, sent_at, now)
-            text = b'{"name":' + encoded(name) + b',"value":' + held["value"] + b',"at":' + encoded(stamp(at)) + b"}"
+            value = NULL if held["refused"] else held["value"]
+            # A time before the one mitstack may hold, or that very time for a changed value, would have mitstack pass this one over.
+            sent, newest = held["sent"]
+            at = max(read_at(held["read"], sent_at, now), newest + (value != sent))
+            text = b'{"name":' + encoded(name) + b',"value":' + value + b',"at":' + encoded(stamp(at)) + b"}"
             room -= len(text) + 1
             if len(facts) == LIMITS["maxFacts"] or room < 0:
                 break
-            facts.append((name, at))
+            facts.append((name, at, value))
             texts.append(text)
-        self.pending -= {name for name, _ in facts}
+        self.pending -= {name for name, _, _ in facts}
+        self.vouched.unsure(facts)
         return facts, start + b",".join(texts) + end if facts else b""
-
-    @staticmethod
-    def at(held, sent_at, now):
-        """Returns the fact's time, and puts a changed value past the one mitstack may hold, or mitstack would keep that one."""
-        value, newest = held["sent"]
-        read = sent_at - round((now - held["read"]) * SECOND)
-        return read if held["value"] == value else max(read, newest + 1)
 
     def went(self, facts):
         """Records facts that left in a request, which mitstack may have stored."""
-        for name, at in facts:
-            self.current[name]["sent"] = (self.current[name]["value"], at)
+        for name, at, value in facts:
+            self.current[name]["sent"] = (value, at)
 
 
 class KeySet:
@@ -456,7 +551,7 @@ class Sender:
         if "keySet" in given:
             self.key_set.take(given["keySet"])
         if "facts" in given:
-            self.facts.take(given["facts"], wall, self.mono())
+            self.facts.take(given["facts"], wall, self.mono(), self.quiet_until)
         if "states" in given:
             self.take_states(given["states"], wall)
 
@@ -479,13 +574,20 @@ class Sender:
             self.pending += in_order(changed)
         self.said_of_states = log_fresh(lines, self.said_of_states)
 
+    def list_due(self, now):
+        take_out_at = self.facts.vouched.list_at
+        # Only a complete list takes a name out, so one that cannot be complete does not go early for it.
+        early = take_out_at is not None and now >= take_out_at and not self.left_out and not self.said_no_fit
+        return self.need_list or now >= self.list_at or early
+
     def request(self):
         """Makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no
         state is left over."""
         req = Request(self.times.next(self.wall()), self.times.counts)
         self.times.counts = req.sent_at
         now = self.mono()
-        whole = self.need_list or now >= self.list_at
+        req.list = whole = self.list_due(now)
+        req.round, req.holds = self.facts.vouched.round, self.facts.vouched.holds(whole)
         if whole:
             self.facts.list_all()
         if whole or not self.pending and (now >= self.again_at or not self.pending_beside_states()):
@@ -494,7 +596,8 @@ class Sender:
                 state["at"] = min(state["at"], req.sent_at)
         key_set = self.key_set.member(whole, now)
         req.key_set = bool(key_set)
-        texts, size = self.fitting(len(envelope(req.sent_at, False)) + len(key_set))
+        holds = b"" if req.holds == NEVER else b',"factsHoldAt":' + encoded(stamp(read_at(req.holds, req.sent_at, now)))
+        texts, size = self.fitting(len(envelope(req.sent_at, False)) + len(key_set) + len(holds))
         fits = len(texts) == len(self.pending)
         if whole:
             if not fits and not self.said_no_fit:
@@ -505,8 +608,8 @@ class Sender:
         facts = b""
         if not req.left:
             req.facts, facts = self.facts.fitting(req.sent_at, now, LIMITS["maxBodyBytes"] - size)
-        head = envelope(req.sent_at, whole and fits and not self.left_out)[:-2]
-        req.body = head + b",".join(texts) + b"]" + facts + key_set + b"}"
+        req.complete = whole and fits and not self.left_out
+        req.body = envelope(req.sent_at, req.complete)[:-2] + b",".join(texts) + b"]" + facts + key_set + holds + b"}"
         self.pending = []
         return req
 
@@ -558,12 +661,13 @@ class Sender:
         if refused.messages:
             self.again_at = self.quiet_until
         log_refusals([(key_of(state), "%s/%s" % key_of(state)) for state in req.messages], refused.messages, self.refused, "message")
-        log_refusals([(name, "the fact " + name) for name, _ in req.facts], refused.facts, self.facts.refused, "fact")
+        self.facts.accepted(req, refused, self.quiet_until)
         if req.key_set:
             self.key_set.settle(refused.key_set, self.quiet_until)
 
     def failed(self, req, problem, asked, ahead, stored_nothing):
         self.failures += 1
+        self.facts.vouched.failed()
         if not stored_nothing:
             self.facts.went(req.facts)
             if req.key_set:
@@ -649,12 +753,13 @@ def read_error(raw):
 
 
 class Refused:
-    """What mitstack did not take of a request it took: messages and facts as pairs of index and reason, and the reason for the key set."""
+    """What mitstack did not take of a request it took: messages and facts as pairs of index and reason, and the reasons for the key set and for factsHoldAt."""
 
     def __init__(self, said):
         self.messages = read_pairs(said.get("refused"))
         self.facts = read_pairs(said.get("refusedFacts") or [])
         self.key_set = one_line(said.get("keySetRefused") or "", LIMITS["maxLogChars"])
+        self.facts_hold_at = one_line(said.get("factsHoldAtRefused") or "", LIMITS["maxLogChars"])
 
 
 def read_refused(raw):

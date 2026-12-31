@@ -24,6 +24,17 @@ type heldFact struct {
 	read time.Time
 	// sent is the newest form of the fact mitstack may have stored.
 	sent contract.Fact
+	// refused is whether mitstack refused this value, which goes as null until it changes or the next list, since a reader would go on with the value before it.
+	refused bool
+}
+
+var null = json.RawMessage("null")
+
+func (h heldFact) stated() json.RawMessage {
+	if h.refused {
+		return null
+	}
+	return h.value
 }
 
 type factLedger struct {
@@ -31,6 +42,7 @@ type factLedger struct {
 	pending map[factName]bool
 	refused refusalLog[factName]
 	said    saidLines
+	vouched vouching
 }
 
 func newFactLedger() factLedger {
@@ -40,26 +52,26 @@ func newFactLedger() factLedger {
 func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string {
 	next := map[factName]heldFact{}
 	var lines, leftOut []string
+	size := 0
 	for _, fact := range facts {
-		value, valid := canonical(fact.Value)
-		name := factName(fact.Name)
-		_, twice := next[name]
-		switch {
-		case !l.isName(fact.Name):
+		if !l.isName(fact.Name) {
 			lines = append(lines, fmt.Sprintf("the fact %q is left out, since its name is no text of 1 to %d characters",
 				oneLine(fact.Name, l.limits.MaxLogChars), l.limits.MaxNameChars))
 			continue
-		// mitstack would drop another name for this one, and the two would take turns.
-		case !twice && len(next) == l.limits.MaxFactNames:
+		}
+		name := factName(fact.Name)
+		value, fault := l.statable(fact.Value)
+		earlier, twice := next[name]
+		size -= len(earlier.value)
+		// mitstack would drop another name for one past its limits, and the two would take turns.
+		if !twice && len(next) == l.limits.MaxFactNames || size+len(value) > l.limits.MaxFactsBytes {
+			delete(next, name)
 			leftOut = append(leftOut, fact.Name)
 			continue
-		// A reader waits on null, and would go on with the last value of a fact left out.
-		case !valid:
-			value = json.RawMessage("null")
-			lines = append(lines, fmt.Sprintf("%s is stated as null, since its value is no JSON", name))
-		case len(value) > l.limits.MaxFactBytes:
-			value = json.RawMessage("null")
-			lines = append(lines, fmt.Sprintf("%s is stated as null, since its value is over %d bytes", name, l.limits.MaxFactBytes))
+		}
+		size += len(value)
+		if fault != "" {
+			lines = append(lines, fmt.Sprintf("%s is stated as null, since %s", name, fault))
 		}
 		if twice {
 			lines = append(lines, fmt.Sprintf("%s is listed twice, and its last entry counts", name))
@@ -68,13 +80,28 @@ func (l *ledger) takeFacts(facts []contract.Fact, wall, now time.Time) []string 
 		if !fact.At.IsZero() {
 			read = now.Add(-max(wall.Sub(fact.At), 0))
 		}
-		next[name] = heldFact{value: value, read: read, sent: l.facts.current[name].sent}
+		before := l.facts.current[name]
+		next[name] = heldFact{value: value, read: read, sent: before.sent, refused: before.refused && bytes.Equal(before.value, value)}
 	}
 	if len(leftOut) > 0 {
-		lines = slices.Insert(lines, 0, fmt.Sprintf("facts left out, since mitstack keeps %d names of one sender: %d, from %s on", l.limits.MaxFactNames, len(leftOut), leftOut[0]))
+		lines = slices.Insert(lines, 0, fmt.Sprintf("facts left out, since mitstack keeps %d names and %d bytes of values of one sender: %d, from %s on",
+			l.limits.MaxFactNames, l.limits.MaxFactsBytes, len(leftOut), leftOut[0]))
 	}
 	l.facts.replace(next)
+	l.facts.vouched.handedOver(next, l.quietUntil)
 	return l.facts.said.fresh(lines, l.limits.MaxLogLines)
+}
+
+// statable returns value as mitstack takes it, or null and the reason, since a reader waits on null and would go on with the last value of a fact left out.
+func (l *ledger) statable(value json.RawMessage) (json.RawMessage, string) {
+	text, valid := canonical(value)
+	switch {
+	case !valid:
+		return null, "its value is no JSON"
+	case len(text) > l.limits.MaxFactBytes:
+		return null, fmt.Sprintf("its value is over %d bytes", l.limits.MaxFactBytes)
+	}
+	return text, ""
 }
 
 func (f *factLedger) replace(next map[factName]heldFact) {
@@ -90,13 +117,49 @@ func (f *factLedger) replace(next map[factName]heldFact) {
 }
 
 func (f *factLedger) listAll() {
-	for name := range f.current {
+	for name, held := range f.current {
+		held.refused = false
+		f.current[name] = held
 		f.pending[name] = true
 	}
 }
 
+// leave takes the facts of a request that goes out off the pending ones.
+func (f *factLedger) leave(facts []contract.Fact) {
+	for _, fact := range facts {
+		delete(f.pending, factName(fact.Name))
+	}
+	f.vouched.unsure(facts)
+}
+
+// accepted records the facts of a request mitstack took, and returns the log lines that asks for.
+func (f *factLedger) accepted(req request, got taking, quietUntil time.Time, most int) []string {
+	refused := map[factName]bool{}
+	for _, r := range got.refusedFacts {
+		if r.Index < 0 || r.Index >= len(req.facts) {
+			continue
+		}
+		fact := req.facts[r.Index]
+		name := factName(fact.Name)
+		refused[name] = true
+		if held, listed := f.current[name]; listed && bytes.Equal(held.value, fact.Value) && !bytes.Equal(fact.Value, null) {
+			held.refused = true
+			f.current[name], f.pending[name] = held, true
+		}
+	}
+	lines := f.refused.lines(factNames(req.facts), got.refusedFacts, most)
+	lines = append(lines, f.vouched.taken(req, refused, got.factsHoldAtRefused)...)
+	f.vouched.check(f.current, quietUntil)
+	return lines
+}
+
 // moment is one point in time as the request states it and as the clock that is never set gives it.
 type moment struct{ sentAt, now time.Time }
+
+// stamp is read, a time on the clock that is never set, as the request states it.
+func (m moment) stamp(read time.Time) time.Time {
+	return m.sentAt.Add(read.Sub(m.now)).Truncate(precision)
+}
 
 // fittingFacts returns the pending facts that fit into room bytes, by name, with the JSON member that states them.
 func (l *ledger) fittingFacts(at moment, room int) ([]contract.Fact, []byte, error) {
@@ -122,13 +185,14 @@ func (l *ledger) fittingFacts(at moment, room int) ([]contract.Fact, []byte, err
 	return facts, slices.Concat([]byte(start), bytes.Join(texts, []byte(",")), []byte(end)), nil
 }
 
-// at is the fact as a request of that moment states it, and a changed value lies past the one mitstack may hold, or mitstack would keep that one.
+// at is the fact as a request of that moment states it: never before the time mitstack may hold, and a changed value past it, or mitstack would pass this one over.
 func (h heldFact) at(name factName, m moment) contract.Fact {
-	read := m.sentAt.Add(h.read.Sub(m.now)).Truncate(precision)
-	if !bytes.Equal(h.value, h.sent.Value) && !read.After(h.sent.At) {
-		read = h.sent.At.Add(precision)
+	earliest := h.sent.At
+	if !bytes.Equal(h.stated(), h.sent.Value) {
+		earliest = earliest.Add(precision)
 	}
-	return contract.Fact{Name: string(name), Value: h.value, At: read}
+	read := latest(m.stamp(h.read), earliest)
+	return contract.Fact{Name: string(name), Value: h.stated(), At: read}
 }
 
 func (f *factLedger) went(facts []contract.Fact) {

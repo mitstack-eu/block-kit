@@ -17,11 +17,15 @@ import (
 )
 
 const (
-	factsKept      = 1000
-	factValueLimit = 64 << 10
+	factsMax       = 1000
+	factsKept      = 10_000
+	factValueLimit = 256 << 10
+	factBytesKept  = 64 << 20
 
 	factNotFound = "fact_not_found"
 	factTooOld   = "fact_too_old"
+
+	badHoldTime = "factsHoldAt is not a time in RFC 3339 form"
 
 	badKeySet = "keySet is not a set of 1 to 16 public keys, each with a kid and a kty, of at most 16 KiB"
 )
@@ -64,15 +68,62 @@ func (s *senderStates) storeFacts(raws []json.RawMessage, sentAt, now time.Time)
 }
 
 func (s *senderStates) dropOldestFacts() {
-	if len(s.facts) <= factsKept {
-		return
-	}
 	newestFirst := slices.SortedFunc(maps.Values(s.facts), func(a, b heldFact) int {
 		return cmp.Or(cmp.Compare(b.request, a.request), cmp.Compare(a.fact.Name, b.fact.Name))
 	})
-	for _, held := range newestFirst[factsKept:] {
-		delete(s.facts, held.fact.Name)
+	size := 0
+	for i, held := range newestFirst {
+		if size += len(held.fact.Value); i >= factsKept || size > factBytesKept {
+			delete(s.facts, held.fact.Name)
+		}
 	}
+}
+
+// vouched is until when a sender said that its facts hold, by the request that said so, and the newest complete list it said it after.
+type vouched struct {
+	at      time.Time
+	request int64
+
+	listSentAt  time.Time
+	listRequest int64
+}
+
+// vouch notes a complete list, and until when a request says that the facts before it hold, and returns why the platform refuses that time, or "".
+func (s *senderStates) vouch(req stateRequest, now time.Time) string {
+	if req.complete {
+		s.vouched.listRequest = s.taken
+		if sentAt := req.sentAt.Truncate(time.Microsecond); sentAt.After(s.vouched.listSentAt) {
+			s.vouched.listSentAt = sentAt
+		}
+	}
+	if req.factsHoldAt == nil || bytes.Equal(req.factsHoldAt, []byte("null")) {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(req.factsHoldAt, &text) != nil {
+		return badHoldTime
+	}
+	at, err := time.Parse(time.RFC3339, text)
+	switch {
+	case err != nil:
+		return badHoldTime
+	case at.After(now.Add(reportproof.Leeway)):
+		return "factsHoldAt lies ahead of mitstack's clock"
+	}
+	if at = at.UTC().Truncate(time.Microsecond); at.After(s.vouched.at) {
+		s.vouched.at, s.vouched.request = at, s.taken
+	}
+	return ""
+}
+
+// answered is the fact as a read gives it, held for longer only when the newest complete list or a later request stated it, and one before the request that vouched for it.
+func (s *senderStates) answered(held heldFact) contract.Fact {
+	fact, v := held.fact, s.vouched
+	fact.HoldsAt = fact.At
+	if v.at.After(fact.At) && !held.sentAt.Before(v.listSentAt) && held.request >= v.listRequest && held.request < v.request {
+		fact.HoldsAt = v.at
+	}
+	return fact
 }
 
 // readFact returns the fact and why the platform refuses it, or "".
@@ -96,7 +147,7 @@ func readFact(raw json.RawMessage, now time.Time) (contract.Fact, string) {
 	case len(fact.Value) == 0:
 		return fact, "the fact has no value"
 	case len(fact.Value) > factValueLimit:
-		return fact, "the value is over 64 KiB"
+		return fact, "the value is over 256 KiB"
 	case !utf8.Valid(fact.Value):
 		return fact, "the value is not valid UTF-8"
 	case err != nil:
@@ -126,13 +177,14 @@ func (p *Platform) sourceFacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	held, known := sub.states.facts[name]
+	fact := sub.states.answered(held)
 	switch {
 	case !known:
 		answer(w, http.StatusNotFound, map[string]string{"error": "mitstack holds no fact of this name from the source", "code": factNotFound})
-	case held.fact.At.Before(notBefore):
-		answer(w, http.StatusConflict, map[string]any{"error": "the source's newest fact of this name is older than notBefore", "code": factTooOld, "at": held.fact.At})
+	case fact.HoldsAt.Before(notBefore):
+		answer(w, http.StatusConflict, map[string]any{"error": "the source's newest fact of this name is older than notBefore", "code": factTooOld, "at": fact.At, "holdsAt": fact.HoldsAt})
 	default:
-		answer(w, http.StatusOK, held.fact)
+		answer(w, http.StatusOK, fact)
 	}
 }
 

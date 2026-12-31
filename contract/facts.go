@@ -10,6 +10,15 @@ type Fact struct {
 	Name  string          `json:"name"`
 	Value json.RawMessage `json:"value"`
 	At    time.Time       `json:"at"`
+	// HoldsAt is mitstack's to set, on a fact it answers: until when the sender said the value still held.
+	HoldsAt time.Time `json:"holdsAt,omitzero"`
+}
+
+func (f Fact) LastReadAt() time.Time {
+	if f.HoldsAt.After(f.At) {
+		return f.HoldsAt
+	}
+	return f.At
 }
 
 const (

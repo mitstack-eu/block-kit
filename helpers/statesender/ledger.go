@@ -23,10 +23,11 @@ type limits struct {
 	MaxNameChars int `json:"maxNameChars"`
 	MaxTextChars int `json:"maxTextChars"`
 
-	// MaxFacts is the most facts of one request, and MaxFactNames the most names mitstack keeps of one sender.
+	// MaxFacts is the most facts of one request, and mitstack keeps MaxFactNames names and MaxFactsBytes of values of one sender.
 	MaxFacts       int `json:"maxFacts"`
 	MaxFactNames   int `json:"maxFactNames"`
 	MaxFactBytes   int `json:"maxFactBytes"`
+	MaxFactsBytes  int `json:"maxFactsBytes"`
 	MaxKeySetBytes int `json:"maxKeySetBytes"`
 
 	SignOfLifeSeconds        int `json:"signOfLifeSeconds"`
@@ -238,7 +239,12 @@ func (l *ledger) untaken() []string {
 
 func (l *ledger) pendingBesideStates() bool { return len(l.facts.pending) > 0 || l.keySet.pending }
 
-func (l *ledger) listDue(now time.Time) bool { return l.needList || !now.Before(l.listAt) }
+func (l *ledger) listDue(now time.Time) bool {
+	// Only a complete list takes a name out, so one that cannot be complete does not go early for it.
+	takeOutAt := l.facts.vouched.listAt
+	early := !takeOutAt.IsZero() && !now.Before(takeOutAt) && !l.leftOut && !l.saidNoFit
+	return l.needList || !now.Before(l.listAt) || early
+}
 
 // due is when the next request goes out, and false while no states are known.
 func (l *ledger) due() (time.Time, bool) {
@@ -272,6 +278,10 @@ type request struct {
 
 	facts  []contract.Fact
 	keySet provenKeySet
+
+	list, complete bool
+	// round is the newest round of facts at its making, and holds the one it vouches for or zero, both on the clock that is never set.
+	round, holds time.Time
 }
 
 // envelope is a request without its messages, which are put between the brackets that end it.
@@ -287,9 +297,10 @@ const envelopeEnd = "]}"
 // request makes the next request, marked complete when a list is due, its states fit and no entry was left out; facts wait until no state is left over.
 func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, error) {
 	sentAt := l.times.next(wall)
-	req := request{sentAt: sentAt, countedBefore: l.times.Counts}
-	l.times.Counts = sentAt
 	list := l.listDue(now)
+	at := moment{sentAt: sentAt, now: now}
+	req := request{sentAt: sentAt, countedBefore: l.times.Counts, list: list, round: l.facts.vouched.round, holds: l.facts.vouched.holds(list)}
+	l.times.Counts = sentAt
 	switch {
 	case list:
 		l.pending = l.statesAt(sentAt, slices.Collect(maps.Keys(l.current)))
@@ -302,7 +313,11 @@ func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, err
 	if err != nil {
 		return req, err
 	}
-	texts, size, err := l.fitting(head, len(keySet))
+	var holds []byte
+	if !req.holds.IsZero() {
+		holds = fmt.Appendf(nil, `,"factsHoldAt":%q`, at.stamp(req.holds).Format(time.RFC3339Nano))
+	}
+	texts, size, err := l.fitting(head, len(keySet)+len(holds))
 	if err != nil {
 		return req, err
 	}
@@ -312,6 +327,7 @@ func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, err
 			req.lines = []string{"the states of all resources do not fit one request, so they go in several and mitstack gets no complete list"}
 		}
 		head.Complete = fits && !l.leftOut
+		req.complete = head.Complete
 		l.saidNoFit = !fits
 		l.needList, l.listAt = false, now.Add(seconds(l.limits.ListSeconds))
 	}
@@ -322,15 +338,13 @@ func (l *ledger) request(wall, now time.Time, proven provenKeySet) (request, err
 	req.messages, req.left, req.keySet = l.pending[:len(texts)], l.pending[len(texts):], stated
 	var facts []byte
 	if len(req.left) == 0 {
-		if req.facts, facts, err = l.fittingFacts(moment{sentAt: sentAt, now: now}, l.limits.MaxBodyBytes-size); err != nil {
+		if req.facts, facts, err = l.fittingFacts(at, l.limits.MaxBodyBytes-size); err != nil {
 			return req, err
 		}
 	}
-	req.body = slices.Concat(bytes.TrimSuffix(envelopeText, []byte(envelopeEnd)), bytes.Join(texts, []byte(",")), []byte("]"), facts, keySet, []byte("}"))
+	req.body = slices.Concat(bytes.TrimSuffix(envelopeText, []byte(envelopeEnd)), bytes.Join(texts, []byte(",")), []byte("]"), facts, keySet, holds, []byte("}"))
 	l.pending = nil
-	for _, name := range factNames(req.facts) {
-		delete(l.facts.pending, name)
-	}
+	l.facts.leave(req.facts)
 	return req, nil
 }
 
@@ -407,6 +421,7 @@ func (l *ledger) settle(req request, got answer, now time.Time, random float64) 
 		l.times.issued = l.times.Counts
 	}
 	l.pending, l.needList = nil, true
+	l.facts.vouched.failed()
 	wait := l.retryWait(got.retryAfter, random)
 	l.notBefore = now.Add(wait)
 	return []string{fmt.Sprintf("%s, so all states go again in %d seconds", got.problem, wait.Round(time.Second)/time.Second)}
@@ -430,7 +445,7 @@ func (l *ledger) accepted(req request, got answer, now time.Time) []string {
 		resources[i] = keyOf(message)
 	}
 	return slices.Concat(lines, l.refused.lines(resources, got.refused, l.limits.MaxLogLines),
-		l.facts.refused.lines(factNames(req.facts), got.refusedFacts, l.limits.MaxLogLines),
+		l.facts.accepted(req, got.taking, l.quietUntil, l.limits.MaxLogLines),
 		l.keySet.settle(req.keySet.keySet, got.keySetRefused, l.quietUntil))
 }
 
