@@ -24,8 +24,10 @@ func fact(name, value, at string) string {
 }
 
 // factRequest is a request of no message with facts, and with more members after them.
-func factRequest(more string, facts ...string) string {
-	return strings.Replace(stateRequest(at(0)), `"messages":[]`, `"messages":[],"facts":[`+strings.Join(facts, ",")+`]`+more, 1)
+func factRequest(more string, facts ...string) string { return factRequestSent(at(0), more, facts...) }
+
+func factRequestSent(sentAt, more string, facts ...string) string {
+	return strings.Replace(stateRequest(sentAt), `"messages":[]`, `"messages":[],"facts":[`+strings.Join(facts, ",")+`]`+more, 1)
 }
 
 func (s sender) read(t *testing.T, query string) answer {
@@ -105,9 +107,10 @@ func TestSourceFacts_AnswersTheNewestFactAndEachReadItRefusesWithThePlatformsCod
 	}
 }
 
-func TestSourceFacts_ARefusedFactIsNamedAndTheOneBesideItCounts(t *testing.T) {
+func TestSourceFacts_ARefusedFactIsNamedItsOlderValueIsNotVouchedForAndTheOneBesideItCounts(t *testing.T) {
 	const noObject, noName = "the fact is not an object with a text name, a value and a text at", "the name is not 1 to 200 characters without control characters"
-	now := at(0)
+	const olderValue = "a fact of this request is refused, so mitstack may hold an older value of it"
+	now, read := at(0), time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 	for name, tc := range map[string]struct{ fact, named, reason string }{
 		"text and no object":          {`"pods"`, "", noObject},
 		"a number for a name":         {`{"name":1,"value":1,"at":"` + now + `"}`, "", noObject},
@@ -120,12 +123,16 @@ func TestSourceFacts_ARefusedFactIsNamedAndTheOneBesideItCounts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSender(t)
+			s.say(t, factRequest(`,"complete":true`, fact("pods", "1", read)))
 
-			got := s.say(t, factRequest("", tc.fact, fact("runners", "12", now)))
+			got := s.say(t, factRequest(`,"factsHoldAt":"`+now+`"`, tc.fact, fact("runners", "12", now)))
 
 			want := []any{map[string]any{"index": 0.0, "name": tc.named, "reason": tc.reason}}
-			if got.Status != http.StatusOK || !reflect.DeepEqual(got.Body["refusedFacts"], want) {
-				t.Errorf("the fact %.60s answered %d %v; want 200 with it refused as %v", tc.fact, got.Status, got.Body, want)
+			if got.Status != http.StatusOK || !reflect.DeepEqual(got.Body["refusedFacts"], want) || got.Body["factsHoldAtRefused"] != olderValue {
+				t.Errorf("the fact %.60s answered %d %v; want 200 with it refused as %v and factsHoldAt as %q", tc.fact, got.Status, got.Body, want, olderValue)
+			}
+			if older := s.read(t, "name=pods"); older.Body["holdsAt"] != read {
+				t.Errorf("the older value of a refused fact reads as %d %v; want it to hold at %s", older.Status, older.Body, read)
 			}
 			if beside := s.read(t, "name=runners"); beside.Body["value"] != 12.0 {
 				t.Errorf("the fact beside the refused one reads as %d %v; want 12", beside.Status, beside.Body)
@@ -152,24 +159,35 @@ func TestSourceFacts_FactsThatAreNoListOrTooManyRefuseTheRequestWhole(t *testing
 	}
 }
 
-func TestSourceFacts_ATimeASenderVouchesForCountsForWhatItStatedSinceItsNewestCompleteListAndBeforeThatTime(t *testing.T) {
+func TestSourceFacts_ATimeASenderVouchesForCountsForWhatItStatedBeforeItAndSinceTheListItWasGivenFor(t *testing.T) {
+	const complete = `,"complete":true`
 	s := newSender(t)
-	read, held, later := at(10*time.Minute), at(5*time.Minute), at(time.Minute)
+	read, held, later, last := at(10*time.Minute), at(5*time.Minute), at(time.Minute), at(30*time.Second)
 	holds := func(at string) string { return `,"factsHoldAt":"` + at + `"` }
-	s.say(t, factRequest(`,"complete":true`, fact("left-out", "1", read), fact("nodes", "1", read)))
-	s.say(t, factRequest(`,"complete":true`, fact("nodes", "1", read)))
-	s.say(t, factRequest("", fact("in-a-second-request", "1", read)))
+	sent := func(secondsAgo int, more string, facts ...string) string {
+		return factRequestSent(at(time.Duration(secondsAgo)*time.Second), more, facts...)
+	}
 	for _, step := range []struct {
 		request string
+		refused any
 		want    map[string]string
 	}{
-		{factRequest(holds(held), fact("beside-the-time", "1", read)), map[string]string{"left-out": read, "nodes": held, "in-a-second-request": held, "beside-the-time": read}},
-		{factRequest(holds(at(7 * time.Minute))), map[string]string{"nodes": held, "beside-the-time": read}},
-		{factRequest(holds(later)), map[string]string{"left-out": read, "nodes": later, "beside-the-time": later}},
-		{factRequest(`,"complete":true`), map[string]string{"nodes": read}},
+		{sent(20, holds(held), fact("nodes", "1", read)), "the sender has sent no complete list yet", map[string]string{"nodes": read}},
+		{sent(19, complete, fact("left-out", "1", read), fact("nodes", "1", read)), nil, nil},
+		{sent(18, complete, fact("nodes", "1", read)), nil, nil},
+		{sent(17, "", fact("in-a-second-request", "1", read)), nil, nil},
+		{sent(16, holds(held), fact("beside-the-time", "1", read)), nil, map[string]string{"left-out": read, "nodes": held, "in-a-second-request": held, "beside-the-time": read}},
+		{sent(15, holds(at(7*time.Minute))), "factsHoldAt is before the time the sender vouched for last", map[string]string{"nodes": held, "beside-the-time": read}},
+		{sent(14, holds(later)), nil, map[string]string{"left-out": read, "nodes": later, "beside-the-time": later}},
+		{sent(13, complete+holds(last)), "a request that starts a complete list vouches for no fact", map[string]string{"nodes": later}},
+		{sent(14, holds(last)), "the request was not sent after the sender's newest complete list", map[string]string{"nodes": later}},
+		{sent(60, complete), nil, map[string]string{"nodes": later}},
+		{sent(12, holds(last)), "vouching waits for the sender's next complete list", map[string]string{"nodes": later}},
+		{sent(11, complete, fact("pods", "1", read)), nil, nil},
+		{sent(10, holds(last)), nil, map[string]string{"nodes": read, "pods": last}},
 	} {
-		if got := s.say(t, step.request); got.Status != http.StatusOK || got.Body["factsHoldAtRefused"] != nil {
-			t.Fatalf("%s answered %d %v; want 200 with nothing refused", step.request, got.Status, got.Body)
+		if got := s.say(t, step.request); got.Status != http.StatusOK || got.Body["factsHoldAtRefused"] != step.refused {
+			t.Fatalf("%s answered %d %v; want 200 with factsHoldAt refused as %v", step.request, got.Status, got.Body, step.refused)
 		}
 		for name, want := range step.want {
 			got := s.read(t, "name="+name)
@@ -211,7 +229,7 @@ func TestSourceFacts_AVouchedTimeThePlatformCannotUseIsRefusedAloneAndMovesNothi
 	}
 }
 
-func TestSourceFacts_PastTenThousandNamesOr64MiBOfValuesTheOneStatedLongestAgoLeaves(t *testing.T) {
+func TestSourceFacts_PastTenThousandNamesOr64MiBOfValuesTheOneStatedLongestAgoLeavesAndTheAnswerCountsIt(t *testing.T) {
 	for name, tc := range map[string]struct {
 		facts, inOne int
 		value        string
@@ -227,12 +245,20 @@ func TestSourceFacts_PastTenThousandNamesOr64MiBOfValuesTheOneStatedLongestAgoLe
 			}
 
 			s.say(t, factRequest("", facts[0]))
+			var dropped []any
 			for batch := range slices.Chunk(facts[1:], tc.inOne) {
-				if got := s.say(t, factRequest("", batch...)); got.Status != http.StatusOK || got.Body["refusedFacts"] != nil {
+				got := s.say(t, factRequest("", batch...))
+				if got.Status != http.StatusOK || got.Body["refusedFacts"] != nil {
 					t.Fatalf("%d facts answered %d %v; want 200 with none refused", len(batch), got.Status, got.Body)
+				}
+				if got.Body["factsDropped"] != nil {
+					dropped = append(dropped, got.Body["factsDropped"])
 				}
 			}
 
+			if !reflect.DeepEqual(dropped, []any{1.0}) {
+				t.Errorf("the answers counted %v facts dropped; want 1 in one of them", dropped)
+			}
 			if first, second := s.read(t, "name=fact-0"), s.read(t, "name=fact-1"); first.Status != http.StatusNotFound || second.Status != http.StatusOK {
 				t.Errorf("the first fact answers %d and the second %d; want 404 and 200", first.Status, second.Status)
 			}
