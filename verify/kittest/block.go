@@ -1160,7 +1160,23 @@ func (c *blockCheck) readableCauses(resp contract.Response) {
 			}
 			c.failCause(name, problem)
 		}
+		if m := o.OperatorMessage; m != nil {
+			c.failCause(name, messageProblem(o.State, m.Title))
+		}
 	}
+}
+
+// messageProblem is what keeps a message with title beside state from being read, or empty; the handler already refused what the contract's own check refuses.
+func messageProblem(state contract.State, title string) string {
+	switch length := utf8.RuneCountInString(title); {
+	case state != contract.Present:
+		return fmt.Sprintf("observed %s with a message for the user, but only a present resource carries one", state)
+	case strings.ContainsFunc(title, unicode.IsControl):
+		return fmt.Sprintf("observed with a message whose title %q holds a line break or another control character; write it as one line", title)
+	case length > maxCauseLength:
+		return fmt.Sprintf("observed with a message whose title holds %d characters, which may hold at most %d; put the rest in the text", length, maxCauseLength)
+	}
+	return ""
 }
 
 func (c *blockCheck) failCause(name, problem string) {

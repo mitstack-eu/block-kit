@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -670,6 +671,10 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	if c := obs.CatchingUp; c != nil {
 		catchingUp = &contract.CatchingUp{Since: c.Since, By: c.By}
 	}
+	message, err := answeredMessage(nr.name, obs.OperatorMessage, secrets)
+	if err != nil {
+		return nil, err
+	}
 	var findings []contract.Finding
 	if r.healthCheck {
 		for _, f := range obs.Findings {
@@ -681,7 +686,6 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	}
 	var settings *contract.Settings
 	if r.healthCheck && obs.Settings != nil {
-		var err error
 		if settings, err = r.answeredSettings(nr.name, *obs.Settings); err != nil {
 			return nil, err
 		}
@@ -697,9 +701,30 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 		Removing:        removing,
 		WaitingOnPerson: waiting,
 		CatchingUp:      catchingUp,
+		OperatorMessage: message,
 		Findings:        findings,
 		Settings:        settings,
 	}, nil
+}
+
+// answeredMessage cuts secrets from every field the user reads, the link's address in its escaped forms too, and refuses what the contract's check then refuses.
+func answeredMessage(name string, m *contract.OperatorMessage, secrets []string) (*contract.OperatorMessage, error) {
+	if m == nil {
+		return nil, nil
+	}
+	answered := *m
+	answered.Title, answered.Text = safe.Scrub(m.Title, secrets...), safe.Scrub(m.Text, secrets...)
+	if m.Link != nil {
+		inAddress := slices.Clone(secrets)
+		for _, secret := range secrets {
+			inAddress = append(inAddress, url.PathEscape(secret), url.QueryEscape(secret))
+		}
+		answered.Link = &contract.MessageLink{URL: safe.Scrub(m.Link.URL, inAddress...), Label: safe.Scrub(m.Link.Label, secrets...)}
+	}
+	if err := answered.Check(); err != nil {
+		return nil, fmt.Errorf("resource %q answered a message for the user that cannot be shown: %w", name, err)
+	}
+	return &answered, nil
 }
 
 // answeredSettings refuses a setting whose source is outside the set, and any name equal to a request secret's value, since a setting carries names and never a value.

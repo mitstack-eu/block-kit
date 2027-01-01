@@ -286,6 +286,7 @@ type CallOutcome struct {
 	Removing        *Removing         `json:"removing,omitempty"`
 	WaitingOnPerson *WaitingOnPerson  `json:"waitingOnPerson,omitempty"`
 	CatchingUp      *CatchingUp       `json:"catchingUp,omitempty"`
+	OperatorMessage *OperatorMessage  `json:"operatorMessage,omitempty"`
 	Findings        []Finding         `json:"findings,omitempty"`
 	Settings        *Settings         `json:"settings,omitempty"`
 }
@@ -398,6 +399,7 @@ type Observation struct {
 	Removing        *Removing
 	WaitingOnPerson *WaitingOnPerson
 	CatchingUp      *CatchingUp
+	OperatorMessage *OperatorMessage
 	Findings        []Finding
 	Settings        *Settings
 	// OwnSecrets are the block's own secrets, which the handler returns beside the answer's outputs whatever State reads.

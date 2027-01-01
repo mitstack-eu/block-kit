@@ -25,7 +25,7 @@ metadata:
 spec:
   version: 1.2.0
   releaseClass: feature
-  releaseNote: 1.2.0 serves the API over HTTP/2.
+  releaseNote: Your API now answers over HTTP/2. You do not have to do anything.
   description: Runs the shop's API container on the host the app provides.
   requires:
     - github.repository
@@ -65,7 +65,7 @@ without it, naming the key's path.
 | `metadata.owner` | No | The slug of the org that publishes the block, which the platform requires |
 | `spec.version` | Yes | The block's version, such as `1.2.0` |
 | `spec.releaseClass` | No | What a new version changes, which the platform reads as `correctness-fix`, `feature` or `breaking` |
-| `spec.releaseNote` | No | One paragraph on what the version changes |
+| `spec.releaseNote` | No | What this version changes for the user, in at most 300 characters, as [The text of a new version](#the-text-of-a-new-version) explains |
 | `spec.description` | No | One sentence on what the block does |
 | `spec.requires` | No | The resources the block needs from other blocks of the app, by exact type |
 | `spec.resources` | Yes | The resources the block creates, by exact type |
@@ -104,6 +104,26 @@ published, and the dry-run apply reaches them.
 blockverify compares `spec.version` with the base branch's manifest on a pull
 request. A changed version needs both `spec.releaseClass` and
 `spec.releaseNote`, as [Running the block checks](block-checks.md) describes.
+
+## The text of a new version
+
+The user reads `spec.releaseNote` when mitstack offers them the version. The
+same rule holds for every block:
+
+- It holds at most 300 characters.
+- It covers this version alone, and names no earlier version of the block.
+- It says what changes for the user, then what the user must do, if anything.
+- It leaves out how the operator works inside.
+
+This is a good one:
+
+```yaml
+releaseNote: Your pipeline now checks pull requests in half the time. Merge the pull request that mitstack opens to get it.
+```
+
+blockverify fails a new version that breaks the first two, and gives the
+length it found or the earlier versions the text names. A version that is
+already on the base branch keeps its text, however long it is.
 
 ## Requirements, resources and what a block provides
 

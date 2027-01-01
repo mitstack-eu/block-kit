@@ -129,7 +129,9 @@ unknown, or with a blank `Action`, as
 explains. It fails an observe that sends `CatchingUp` beside any state but
 unknown, or with no `Since`, or with a `By` no later than its `Since`, as
 [A resource catching up with a change](observe.md#a-resource-catching-up-with-a-change)
-explains.
+explains. It fails an observe that sends an `OperatorMessage` beside any state
+but present, or with a `Title` of more than 256 characters or more than one
+line, as [A message for the user](observe.md#a-message-for-the-user) explains.
 
 The tagging guard checks both directions. Everything the provider lists must
 match, by type and count, a recorded resource or one of its parts, the objects
