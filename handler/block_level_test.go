@@ -773,23 +773,49 @@ func TestBlockLevel_AValidateCarriesTheActionOfAResourceWaitingOnAPersonWithRequ
 }
 
 func TestBlockLevel_AValidateCarriesAMessageForTheUserWithEverySecretCutFromItsTitleTextAndLink(t *testing.T) {
-	const requested, answered, own = "ghp_message-leak-7a2f3c91", "answered/leak+5d1e", "own-leak-88c0"
+	const requested, answered, own = "ghp_message-leak-7a2f3c91", "answered/le ak+5d1e", "own-leak-88c0"
+	inQuery, inPath := url.QueryEscape(answered), (&url.URL{Path: "/" + answered}).EscapedPath()
 	cloud := standingCloud()
 	obs := blockObservers(cloud)
 	obs["b"] = fixed(contract.Observation{State: contract.Present, Identity: map[string]string{"bId": "b-1"},
 		SecretOutputs: map[string]string{"key": answered}, OwnSecrets: map[string]string{"ca": own},
-		OperatorMessage: &contract.OperatorMessage{Title: "Clean-up " + requested, Text: "It holds " + answered + " and " + own, WhoActs: contract.UserActs,
-			Link: &contract.MessageLink{Label: "Open " + own, URL: "https://github.com/acme/" + requested + "?key=" + url.QueryEscape(answered)}}})
+		OperatorMessage: &contract.OperatorMessage{Title: "Clean-up " + requested, Text: "It holds " + answered + ", " + own + " and " + strings.ToLower(inQuery), WhoActs: contract.UserActs,
+			Link: &contract.MessageLink{Label: "Open " + own, URL: "https://github.com/acme/" + requested + inPath + "?key=" + inQuery}}})
 	fields := recordedAll()
 	fields["secrets"] = githubToken(requested)["secrets"]
 
 	status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(obs), op: "validate", fields: fields})
 
 	wantOK(t, status, resp)
-	want := &contract.OperatorMessage{Title: "Clean-up [REDACTED]", Text: "It holds [REDACTED] and [REDACTED]", WhoActs: contract.UserActs,
-		Link: &contract.MessageLink{Label: "Open [REDACTED]", URL: "https://github.com/acme/[REDACTED]?key=[REDACTED]"}}
+	want := &contract.OperatorMessage{Title: "Clean-up [REDACTED]", Text: "It holds [REDACTED], [REDACTED] and [REDACTED]", WhoActs: contract.UserActs,
+		Link: &contract.MessageLink{Label: "Open [REDACTED]", URL: "https://github.com/acme/[REDACTED]/[REDACTED]?key=[REDACTED]"}}
 	if o := resp.Resources["b"].Observe; o == nil || o.State != contract.Present || !reflect.DeepEqual(o.OperatorMessage, want) {
 		t.Errorf("b observe = %+v, want it present with the message %+v", o, want)
+	}
+}
+
+func TestBlockLevel_AMessageFailsNoResourceForALinkASecretBreaksOrWordsNobodyReadsBesideAnAbsentOne(t *testing.T) {
+	told := contract.OperatorMessage{Title: "A page waits for you", Text: "Open it.", WhoActs: contract.UserActs}
+	linked := told
+	linked.Link = &contract.MessageLink{Label: "Open", URL: "https://tenant-leak-3b.example.com/admin"}
+	for name, tc := range map[string]struct {
+		obs  contract.Observation
+		want *contract.OperatorMessage
+	}{
+		"a secret in the link's host":   {contract.Observation{State: contract.Present, SecretOutputs: map[string]string{"tenant": "tenant-leak-3b"}, OperatorMessage: &linked}, &told},
+		"a blank text, and no resource": {contract.Observation{State: contract.Absent, OperatorMessage: &contract.OperatorMessage{Title: "Merge it"}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := standingCloud()
+			obs := blockObservers(cloud)
+			obs["b"] = fixed(tc.obs)
+
+			_, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(obs), op: "validate", fields: recordedAll()})
+
+			if o := resp.Resources["b"].Observe; o == nil || o.Error != "" || o.State != tc.obs.State || !reflect.DeepEqual(o.OperatorMessage, tc.want) {
+				t.Errorf("b observe = %+v, want it %s with the message %+v", o, tc.obs.State, tc.want)
+			}
+		})
 	}
 }
 
