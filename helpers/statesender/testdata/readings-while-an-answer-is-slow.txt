@@ -1,0 +1,11 @@
+{"start": "2027-01-10T09:00:00Z", "random": 0.5, "end": 640,
+ "answers": [{}, {"after": 30}],
+ "steps": [
+  {"at": 0, "states": [], "facts": [{"name": "agent", "value": 1}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 290, "facts": [{"name": "agent", "value": 1}, {"name": "volumes", "value": ["data"]}]},
+  {"at": 305, "facts": [{"name": "agent", "value": 2}, {"name": "volumes", "value": ["data"]}]}]}
+---
++0s POST {"sentAt":"2027-01-10T09:00:00Z","nextBy":"2027-01-10T09:12:00Z","complete":true,"messages":[],"facts":[{"name":"agent","value":1,"at":"2027-01-10T09:00:00Z"},{"name":"volumes","value":["data"],"at":"2027-01-10T09:00:00Z"}]}
++300s POST {"sentAt":"2027-01-10T09:05:00Z","nextBy":"2027-01-10T09:17:00Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:04:50Z"}
++332s POST {"sentAt":"2027-01-10T09:05:32Z","nextBy":"2027-01-10T09:17:32Z","complete":false,"messages":[],"facts":[{"name":"agent","value":2,"at":"2027-01-10T09:05:05Z"}]}
++632s POST {"sentAt":"2027-01-10T09:10:32Z","nextBy":"2027-01-10T09:22:32Z","complete":false,"messages":[],"factsHoldAt":"2027-01-10T09:05:05Z"}

@@ -35,6 +35,8 @@ type scenario struct {
 }
 
 type scriptedAnswer struct {
+	// After is how many seconds the answer takes.
+	After float64
 	// None is why no answer came.
 	None       string
 	Status     int
@@ -92,6 +94,7 @@ func (s *scenario) answer(seen *record) roundTrip {
 		if len(s.Answers) > 0 {
 			next, s.Answers = s.Answers[0], s.Answers[1:]
 		}
+		time.Sleep(seconds(next.After))
 		if next.None != "" {
 			return nil, errors.New(next.None)
 		}

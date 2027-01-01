@@ -38,7 +38,7 @@ const (
 
 var defaultLimits = limits{
 	MaxMessages: 10_000, MaxBodyBytes: 1 << 20, MaxNameChars: 200, MaxTextChars: 256,
-	MaxFacts: 1000, MaxFactNames: 1000, MaxFactBytes: 64 << 10, MaxKeySetBytes: 16 << 10,
+	MaxFacts: 1000, MaxFactNames: 10_000, MaxFactBytes: 256 << 10, MaxFactsBytes: 64 << 20, MaxKeySetBytes: 16 << 10,
 	SignOfLifeSeconds: 5 * 60, NextBySeconds: nextBySeconds, ListSeconds: listSeconds, SendGapSeconds: 2,
 	FirstRetrySeconds: 30, LongestRetrySeconds: 5 * 60, LongestRetryAfterSeconds: 60 * 60,
 	CallTimeoutSeconds: int(CallTimeout / time.Second),
@@ -104,7 +104,9 @@ func New(cfg Config) (*Sender, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Sender{cfg: cfg, wall: time.Now, random: rand.Float64, wake: make(chan struct{}, 1), ledger: newLedger(kept)}
+	// Two times of time.Now compare on the clock that stands still while the host sleeps, and Round(0) takes that clock off.
+	wall := func() time.Time { return time.Now().Round(0) }
+	s := &Sender{cfg: cfg, wall: wall, random: rand.Float64, wake: make(chan struct{}, 1), ledger: newLedger(kept)}
 	if cfg.Client != nil {
 		s.client = *cfg.Client
 	}
@@ -117,7 +119,7 @@ func (s *Sender) Report(states []contract.StateMessage) {
 	s.handOver(func(l *ledger) []string { return l.take(states, s.wall()) })
 }
 
-// ReportFacts hands over every fact the consumer read, each time in full, with At as the time its reading began or zero for now; a fact no longer listed keeps its last value at mitstack until a reader finds it too old, so state a thing that is gone with an empty value. Of more than 1,000 names the first of the list count, and the rest are logged and left out.
+// ReportFacts hands over every fact the consumer read, with At as the time its reading began or zero for now; call it in full after every reading, also of values that did not change, since only that lets the sender say that they still hold, and state a thing that is gone with an empty value, since one left out keeps its last value at mitstack.
 func (s *Sender) ReportFacts(facts []contract.Fact) {
 	s.handOver(func(l *ledger) []string { return l.takeFacts(facts, s.wall(), time.Now()) })
 }
@@ -242,8 +244,9 @@ type answer struct {
 
 // taking is what mitstack did not take of a request it took.
 type taking struct {
-	refused, refusedFacts []refusal
-	keySetRefused         string
+	refused, refusedFacts             []refusal
+	keySetRefused, factsHoldAtRefused string
+	factsDropped                      int
 }
 
 type refusal struct {
@@ -334,9 +337,11 @@ func (s *Sender) readTaken(raw []byte, err error, secrets []string) answer {
 		return answer{problem: "mitstack answered 200 but its answer could not be read (" + s.clean(err, secrets...) + ")"}
 	}
 	var said struct {
-		Refused       *[]refusal `json:"refused"`
-		RefusedFacts  []refusal  `json:"refusedFacts"`
-		KeySetRefused string     `json:"keySetRefused"`
+		Refused            *[]refusal `json:"refused"`
+		RefusedFacts       []refusal  `json:"refusedFacts"`
+		FactsDropped       int        `json:"factsDropped"`
+		KeySetRefused      string     `json:"keySetRefused"`
+		FactsHoldAtRefused string     `json:"factsHoldAtRefused"`
 	}
 	if json.Unmarshal(raw, &said) != nil || said.Refused == nil {
 		return answer{problem: "mitstack answered 200 with a body that is not its own"}
@@ -346,8 +351,9 @@ func (s *Sender) readTaken(raw []byte, err error, secrets []string) answer {
 			refused[i].Reason = s.clean(errors.New(refused[i].Reason), secrets...)
 		}
 	}
-	return answer{taken: true, taking: taking{refused: *said.Refused, refusedFacts: said.RefusedFacts,
-		keySetRefused: s.clean(errors.New(said.KeySetRefused), secrets...)}}
+	return answer{taken: true, taking: taking{refused: *said.Refused, refusedFacts: said.RefusedFacts, factsDropped: said.FactsDropped,
+		keySetRefused:      s.clean(errors.New(said.KeySetRefused), secrets...),
+		factsHoldAtRefused: s.clean(errors.New(said.FactsHoldAtRefused), secrets...)}}
 }
 
 // clean is err as text for a log line, without secrets and without the method and address an HTTP client puts before its error.
