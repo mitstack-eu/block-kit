@@ -1881,6 +1881,11 @@ func TestCheckBlock(t *testing.T) {
 	removing := func(waitsOn string, anyState bool) mutation {
 		return amended(func(o *contract.Observation) { o.Removing = &contract.Removing{WaitsOn: waitsOn} }, anyState)
 	}
+	telling := func(title string, anyState bool) mutation {
+		return amended(func(o *contract.Observation) {
+			o.OperatorMessage = &contract.OperatorMessage{Title: title, Text: "The volume works, and mitstack merges the change.", WhoActs: contract.MitstackActs}
+		}, anyState)
+	}
 	waitingOnPerson := func(action string) mutation {
 		return amended(func(o *contract.Observation) { o.WaitingOnPerson = &contract.WaitingOnPerson{Action: action} }, false)
 	}
@@ -1979,6 +1984,14 @@ func TestCheckBlock(t *testing.T) {
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"a resource answered degraded with a blank detail fails, naming the resource", host(degraded("the volume is nearly full", "", false)),
 			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank detail"}}, true},
+		{"a present resource with a message for the user passes", host(telling("A clean-up is still open", false)), nil, true},
+		{"a message titled with 256 two-byte characters passes", host(telling(strings.Repeat("é", 256), false)), nil, true},
+		{"a message titled with 257 characters fails, naming the resource and the limit", host(telling(strings.Repeat("é", 257), false)),
+			[][]string{{`resource "aws.ebs-volume"`, "title", "257 characters", "at most 256"}}, true},
+		{"a message whose title breaks over two lines fails, naming the resource", host(telling("A clean-up\nis open", false)),
+			[][]string{{`resource "aws.ebs-volume"`, "title", "one line"}}, true},
+		{"a resource answered absent with a message fails, since a message stands beside a present resource alone", host(telling("A clean-up is still open", true)),
+			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"an unknown resource answered waiting on a person, naming the action, passes", host(waitingOnce), nil, true},
 		{"a present resource answered waiting on a person fails, since only an unknown resource waits on one", host(waitingOnPerson("approve the pull request")),
 			[][]string{{`resource "aws.ebs-volume"`, "observed present", "only an unknown resource"}}, true},

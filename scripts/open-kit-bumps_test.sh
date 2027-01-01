@@ -416,6 +416,7 @@ assert_branch_file_lacks "the bump drops the old release's checksum" requires-ki
 assert_branch_file_has "the bump raises the block's patch version" requires-kit "$BUMP" manifest.yaml "  version: 1.4.3"
 assert_branch_file_has "the bump names its release a correctness fix" requires-kit "$BUMP" manifest.yaml "  releaseClass: correctness-fix"
 assert_branch_file_contains "the release note opens with the new version and names the kit release" requires-kit "$BUMP" manifest.yaml "1.4.3: the block builds on block-kit v0.102.0"
+assert_branch_file_has "the release note is the one sentence blockverify's tests accept for a new version" requires-kit "$BUMP" manifest.yaml "    1.4.3: the block builds on block-kit v0.102.0, and its own code is unchanged."
 assert_branch_file_lacks "the old release note is replaced" requires-kit "$BUMP" manifest.yaml "on a second port"
 assert_branch_file_has "the key after the release note survives" requires-kit "$BUMP" manifest.yaml "  endpoint: https://fixture.example.invalid/hooks"
 assert_branch_file_has "a version key nested under spec stays as it was" requires-kit "$BUMP" manifest.yaml '      version: ">=1.0"'

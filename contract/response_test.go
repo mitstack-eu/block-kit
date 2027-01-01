@@ -187,6 +187,58 @@ func TestDecodeResponse_RefusesAFieldOfTheWrongTypeNamingIt(t *testing.T) {
 	}
 }
 
+const userMessageJSON = `{"title":"A clean-up is still open","text":"Your app works. Merge the pull request to finish.","link":{"url":"https://github.com/acme/shop/pull/4","label":"Open the pull request"},"whoActs":"user"}`
+
+func userMessage() *contract.OperatorMessage {
+	return &contract.OperatorMessage{Title: "A clean-up is still open", Text: "Your app works. Merge the pull request to finish.",
+		Link: &contract.MessageLink{URL: "https://github.com/acme/shop/pull/4", Label: "Open the pull request"}, WhoActs: contract.UserActs}
+}
+
+func TestOperatorMessage_CheckRefusesWhatAUserCannotReadOrOpenNamingTheFieldAndNoValue(t *testing.T) {
+	cases := []struct {
+		label string
+		amend func(*contract.OperatorMessage)
+		field string
+	}{
+		{"a message with a link whose user acts passes", func(*contract.OperatorMessage) {}, ""},
+		{"a message without a link where mitstack acts passes", func(m *contract.OperatorMessage) { m.Link, m.WhoActs = nil, contract.MitstackActs }, ""},
+		{"no title", func(m *contract.OperatorMessage) { m.Title = "" }, "title"},
+		{"a title of spaces", func(m *contract.OperatorMessage) { m.Title = " \t" }, "title"},
+		{"no text", func(m *contract.OperatorMessage) { m.Text = "" }, "text"},
+		{"a text of spaces", func(m *contract.OperatorMessage) { m.Text = "  " }, "text"},
+		{"nobody who acts", func(m *contract.OperatorMessage) { m.WhoActs = "" }, "whoActs"},
+		{"an unlisted word for who acts", func(m *contract.OperatorMessage) { m.WhoActs = "private-owner" }, "whoActs"},
+		{"an http link", func(m *contract.OperatorMessage) { m.Link.URL = "http://private.example/4" }, "link.url"},
+		{"a script link", func(m *contract.OperatorMessage) { m.Link.URL = "javascript:alert('private')" }, "link.url"},
+		{"a link without a scheme", func(m *contract.OperatorMessage) { m.Link.URL = "//private.example/4" }, "link.url"},
+		{"an https link without a host", func(m *contract.OperatorMessage) { m.Link.URL = "https:///private" }, "link.url"},
+		{"an https link with a port and no host", func(m *contract.OperatorMessage) { m.Link.URL = "https://:8443/private" }, "link.url"},
+		{"an https link that carries a sign-in", func(m *contract.OperatorMessage) { m.Link.URL = "https://private:word@github.com/acme" }, "link.url"},
+		{"an https link that does not parse", func(m *contract.OperatorMessage) { m.Link.URL = "https://github.com/%zz-private" }, "link.url"},
+		{"a link with no address", func(m *contract.OperatorMessage) { m.Link.URL = "" }, "link.url"},
+		{"a link without words", func(m *contract.OperatorMessage) { m.Link.Label = " " }, "link.label"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			m := userMessage()
+			tc.amend(m)
+
+			err := m.Check()
+
+			if tc.field == "" {
+				if err != nil {
+					t.Errorf("Check() = %v, want nil", err)
+				}
+				return
+			}
+			requireErrorNaming(t, "Check()", err, tc.field)
+			if strings.Contains(err.Error(), "private") {
+				t.Errorf("Check() = %q, which repeats the refused value", err)
+			}
+		})
+	}
+}
+
 const resourcesResponse = `{
   "outputs": {"vpcId": "vpc-0abc", "publicIp": "203.0.113.7"},
   "secretOutputs": {"rolePassword": "not-a-real-secret"},
@@ -228,6 +280,8 @@ func TestDecodeResponse_ReadsEachResourceOutcomeByName(t *testing.T) {
 				"data": {Observe: &contract.CallOutcome{State: contract.Present, Unhealthy: &contract.Unhealthy{
 					Cause: "the volume is still creating, attaching or detaching", Detail: "attaching for two hours"}}},
 			}}},
+		{"the message an observe carries beside a present resource", `{"resources":{"app":{"observe":{"state":"present","operatorMessage":` + userMessageJSON + `}}}}`,
+			contract.Response{Resources: map[string]contract.ResourceOutcome{"app": {Observe: &contract.CallOutcome{State: contract.Present, OperatorMessage: userMessage()}}}}},
 		{"the wait of a removal an observe found under way", `{"resources":{"app":{"observe":{"state":"present","removing":{"waitsOn":"pull request 4 to pass its managed-ci check"}}}}}`,
 			contract.Response{Resources: map[string]contract.ResourceOutcome{
 				"app": {Observe: &contract.CallOutcome{State: contract.Present, Removing: &contract.Removing{WaitsOn: "pull request 4 to pass its managed-ci check"}}},
@@ -317,6 +371,13 @@ func TestWire_EncodesEachValueExactly(t *testing.T) {
 		{"an observe naming no failure encodes byte for byte as the release before", contract.Response{Resources: map[string]contract.ResourceOutcome{
 			"data": {Observe: &contract.CallOutcome{State: contract.Present, StatusDetail: "in-use", Type: "aws.ebs-volume"}}}},
 			`{"outputs":null,"resources":{"data":{"observe":{"state":"present","statusDetail":"in-use","type":"aws.ebs-volume"}}}}`, true},
+		{"an observe with a message for the user encodes its title, text, link and who acts beside present", contract.Response{Resources: map[string]contract.ResourceOutcome{
+			"app": {Observe: &contract.CallOutcome{State: contract.Present, OperatorMessage: userMessage()}}}},
+			`{"outputs":null,"resources":{"app":{"observe":{"state":"present","operatorMessage":` + userMessageJSON + `}}}}`, true},
+		{"a message without a link leaves link out", contract.Response{Resources: map[string]contract.ResourceOutcome{
+			"app": {Observe: &contract.CallOutcome{State: contract.Present, OperatorMessage: &contract.OperatorMessage{
+				Title: "A clean-up is still open", Text: "mitstack merges it once its check passes.", WhoActs: contract.MitstackActs}}}}},
+			`{"outputs":null,"resources":{"app":{"observe":{"state":"present","operatorMessage":{"title":"A clean-up is still open","text":"mitstack merges it once its check passes.","whoActs":"mitstack"}}}}}`, true},
 		{"an observe of a removal under way encodes what it waits on beside present", contract.Response{Resources: map[string]contract.ResourceOutcome{
 			"app": {Observe: &contract.CallOutcome{State: contract.Present, Removing: &contract.Removing{WaitsOn: "pull request 4 to pass its managed-ci check"}}}}},
 			`{"outputs":null,"resources":{"app":{"observe":{"state":"present","removing":{"waitsOn":"pull request 4 to pass its managed-ci check"}}}}}`, true},
@@ -594,6 +655,27 @@ func TestResponseSchema_DeclaresEachFieldTheResponseTypesEncode(t *testing.T) {
 			}
 			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 21, 0) {
 				t.Errorf("response.schema.json version = %q, want at least 1.21.0, the version that adds degraded", version)
+			}
+		}},
+		{"operatorMessage is an object requiring title, text and whoActs, its link an https address with a label, under each call, from version 1.22.0", func(t *testing.T) {
+			for _, verb := range []string{"ensure", "observe", "delete"} {
+				message := schemaAt(t, doc, calls, verb, "properties", "operatorMessage")
+				if !hasType(message, "object") || !slices.Equal(sortedStrings(message["required"]), []string{"text", "title", "whoActs"}) {
+					t.Errorf("resource outcome %q operatorMessage = %v, want an object requiring title, text and whoActs", verb, message)
+				}
+				if who := schemaAt(t, doc, message, "properties", "whoActs"); !slices.Equal(sortedStrings(who["enum"]), []string{string(contract.MitstackActs), string(contract.UserActs)}) {
+					t.Errorf("resource outcome %q operatorMessage.whoActs = %v, want the two values of MessageActor", verb, who)
+				}
+				link := schemaAt(t, doc, message, "properties", "link")
+				if !hasType(link, "object") || !slices.Equal(sortedStrings(link["required"]), []string{"label", "url"}) {
+					t.Errorf("resource outcome %q operatorMessage.link = %v, want an object requiring url and label", verb, link)
+				}
+				if url := schemaAt(t, doc, link, "properties", "url"); url["pattern"] != "^https://" {
+					t.Errorf("resource outcome %q operatorMessage.link.url = %v, want a string opening with https://", verb, url)
+				}
+			}
+			if version, _ := doc["version"].(string); !atLeastVersion(version, 1, 22, 0) {
+				t.Errorf("response.schema.json version = %q, want at least 1.22.0, the version that adds operatorMessage", version)
 			}
 		}},
 		{"catchingUp is an object requiring the date-times since and by under each call, from version 1.15.0", func(t *testing.T) {

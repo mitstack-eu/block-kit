@@ -195,6 +195,42 @@ func snapshotOf(types ...string) string {
 	return `{"version": 84, "types": [` + strings.Join(types, ", ") + `]}`
 }
 
+// noted is the fixture at version v, released with note as its release note.
+func noted(t *testing.T, v, note string) string {
+	return withVersion(t, v) + fmt.Sprintf("  releaseClass: feature\n  releaseNote: %q\n", note)
+}
+
+func TestManifestSuite_HoldsTheReleaseNoteOfANewVersionToItsOwnChangeIn300Characters(t *testing.T) {
+	long := strings.Repeat("The bucket keeps each file. ", 20)
+	refused := func(name, version, note string, detail ...string) suiteCase {
+		return suiteCase{name: name, dir: manifestWithSnapshot(noted(t, version, note)), base: baseManifest(withVersion(t, "1.4.2")), status: "fail", detail: detail}
+	}
+	accepted := func(name, version, note string) suiteCase {
+		return suiteCase{name: name, dir: manifestWithSnapshot(noted(t, version, note)), base: baseManifest(withVersion(t, "1.4.2")), status: "pass"}
+	}
+	runSuites(t, []string{"manifest"}, []suiteCase{
+		accepted("a kept version with a long note that names earlier versions passes", "1.4.2", "1.4.1: "+long),
+		{name: "a long note passes without a base to compare", dir: manifestWithSnapshot(noted(t, "1.4.3", long)), status: "pass"},
+		{name: "a long note passes beside a base whose version is unknown", dir: manifestWithSnapshot(noted(t, "1.4.3", long)), base: baseManifest("spec: ["), status: "pass"},
+		refused("a raised version that adds to a long note fails with the length, the limit and the earlier version", "1.4.3", "1.4.3: Adds the bucket. 1.4.2: "+long, "590 characters", "300", "1.4.2"),
+		refused("a raised version with a long note fails with the length and the limit", "1.4.3", long, "559 characters", "300"),
+		{name: "a new block with a long note fails with the length and the limit", dir: manifestWithSnapshot(noted(t, "1.0.0", long)), base: missingBase, status: "fail", detail: []string{"559 characters", "300"}},
+		{name: "a new block with a short note passes", dir: manifestWithSnapshot(noted(t, "1.0.0", "Keeps the files of your app.")), base: missingBase, status: "pass"},
+		accepted("a note of 300 two-byte characters passes", "1.4.3", strings.Repeat("é", 300)),
+		refused("a note of 301 characters fails", "1.4.3", strings.Repeat("é", 301), "301 characters", "300"),
+		refused("a short note that names the version before fails, naming it", "1.4.3", "Adds the bucket. Since 1.4.2 it is private.", "1.4.2"),
+		refused("a short note with a heading for an earlier version fails, naming it", "2.0.0", "2.0.0: Adds the bucket. 0.9.1: Fixes the retry.", "0.9.1"),
+		refused("a short note that names an earlier version behind the block's id fails, naming it", "2.0.0", "Replaces manifest-fixture 1.1.0.", "1.1.0"),
+		refused("a short note that names an earlier version behind the block's name fails, naming it", "2.0.0", "Replaces Manifest Fixture v1.1.0.", "1.1.0"),
+		refused("a short note that names two earlier versions fails, naming each once", "1.4.3", "Joins 1.4.1, 1.4.2 and (1.4.1).", "1.4.1 and 1.4.2"),
+		accepted("a note that opens with its own version passes", "1.4.3", "1.4.3: Adds the bucket."),
+		accepted("the note a kit bump writes passes, though it names the kit's version", "1.4.3", "1.4.3: the block builds on block-kit v0.102.0, and its own code is unchanged."),
+		accepted("a note that names the versions of other products passes", "1.4.3", "Runs Postgres 1.4.1, builds on Go 1.2.7 and block-kit v0.114.0, and pulls ghcr.io/acme/shop:1.4.1."),
+		accepted("a note that names an address and a range passes", "1.4.3", "Listens on 1.4.2.7 and allows 10.0.0.0/8."),
+		accepted("a note that names a later version passes", "1.4.3", "1.5.0 will drop the second port."),
+	})
+}
+
 func serve(snapshot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != servedRoute {
