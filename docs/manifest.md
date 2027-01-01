@@ -122,8 +122,16 @@ releaseNote: Your pipeline now checks pull requests in half the time. Merge the 
 ```
 
 blockverify fails a new version that breaks the first two, and gives the
-length it found or the earlier versions the text names. A version that is
-already on the base branch keeps its text, however long it is.
+length it found or the earlier versions the text names. A text may name the
+version of another product, such as `Postgres 16.1.0`. So blockverify takes an
+earlier number for your block's own only in these places:
+
+- It is the version on the base branch.
+- It opens a line or a sentence and a colon follows it, as in a list of changes.
+- It follows `since`, `replaces`, or the id or name of your block.
+
+A version that is already on the base branch keeps its text, however long it
+is.
 
 ## Requirements, resources and what a block provides
 

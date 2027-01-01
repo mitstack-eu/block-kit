@@ -179,9 +179,12 @@ failure.
 `observe.WithMessage` leaves an observation that is not present without the
 message. It returns an error when the title, the text or the link's label is
 blank, when `WhoActs` is neither value, or when the link is not an `https`
-address. The handler refuses the same messages, and cuts the secrets named in
+address. The handler refuses the same messages beside a present resource, and
+cuts the secrets named in
 [A resource that stands but fails](#a-resource-that-stands-but-fails) from the
-title, the text and the link. `kittest.AssertBlock` fails a message beside any
+title, the text and the link, in the forms an address writes them too. A link
+that the cut breaks is left out, and the message goes without it.
+`kittest.AssertBlock` fails a message that held such a secret, one beside any
 state but `Present`, and a title that is too long or not one line.
 
 ## A resource with a state message

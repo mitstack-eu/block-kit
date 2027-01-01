@@ -108,7 +108,7 @@ func compareVersion(m contract.Manifest, base, changedFiles string) (note, probl
 		if len(missing) > 0 {
 			return "", fmt.Sprintf("%s and spec.version %q needs %s", unknown, version, strings.Join(missing, " and ")), nil
 		}
-		return unknown + "; spec.version " + version + " carries a release class and note, whose length was not judged", "", nil
+		return unknown + "; spec.version " + version + " carries a release class and note, whose length and named versions were not judged", "", nil
 	}
 	baseVersion := parsed.Version()
 	if baseVersion == version {

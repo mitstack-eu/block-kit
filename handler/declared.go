@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -671,7 +672,7 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	if c := obs.CatchingUp; c != nil {
 		catchingUp = &contract.CatchingUp{Since: c.Since, By: c.By}
 	}
-	message, err := answeredMessage(nr.name, obs.OperatorMessage, secrets)
+	message, err := answeredMessage(nr.name, obs.State, obs.OperatorMessage, secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -707,24 +708,42 @@ func (r *declaredRun) observed(nr namedResource, obs contract.Observation) (*con
 	}, nil
 }
 
-// answeredMessage cuts secrets from every field the user reads, the link's address in its escaped forms too, and refuses what the contract's check then refuses.
-func answeredMessage(name string, m *contract.OperatorMessage, secrets []string) (*contract.OperatorMessage, error) {
+// answeredMessage cuts secrets from every field the user reads, and refuses a message that cannot be shown beside a present resource, the one state it is read beside.
+func answeredMessage(name string, state contract.State, m *contract.OperatorMessage, secrets []string) (*contract.OperatorMessage, error) {
 	if m == nil {
 		return nil, nil
 	}
+	if err := m.Check(); err != nil {
+		if state != contract.Present {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("resource %q answered a message for the user that cannot be shown: %w", name, err)
+	}
+	secrets = withEscapedForms(secrets)
 	answered := *m
 	answered.Title, answered.Text = safe.Scrub(m.Title, secrets...), safe.Scrub(m.Text, secrets...)
 	if m.Link != nil {
-		inAddress := slices.Clone(secrets)
-		for _, secret := range secrets {
-			inAddress = append(inAddress, url.PathEscape(secret), url.QueryEscape(secret))
-		}
-		answered.Link = &contract.MessageLink{URL: safe.Scrub(m.Link.URL, inAddress...), Label: safe.Scrub(m.Link.Label, secrets...)}
+		answered.Link = &contract.MessageLink{URL: safe.Scrub(m.Link.URL, secrets...), Label: safe.Scrub(m.Link.Label, secrets...)}
 	}
-	if err := answered.Check(); err != nil {
-		return nil, fmt.Errorf("resource %q answered a message for the user that cannot be shown: %w", name, err)
+	if answered.Check() != nil {
+		// A cut can break only the address, as in its host, and the words still hold without it.
+		answered.Link = nil
+		log.Printf("observe: resource %q: its message goes without the link, whose address holds a secret", safe.LogSafe(name, secrets...))
 	}
 	return &answered, nil
+}
+
+var escapedByte = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// withEscapedForms adds each way an address writes a secret, in both letter cases.
+func withEscapedForms(secrets []string) []string {
+	forms := slices.Clone(secrets)
+	for _, secret := range secrets {
+		for _, escaped := range []string{url.PathEscape(secret), url.QueryEscape(secret), (&url.URL{Path: secret}).EscapedPath()} {
+			forms = append(forms, escaped, escapedByte.ReplaceAllStringFunc(escaped, strings.ToLower))
+		}
+	}
+	return forms
 }
 
 // answeredSettings refuses a setting whose source is outside the set, and any name equal to a request secret's value, since a setting carries names and never a value.

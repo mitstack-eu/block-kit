@@ -30,7 +30,7 @@ func releaseNoteProblem(m contract.Manifest, baseVersion string) string {
 		strings.Join(problems, " and "), m.Version())
 }
 
-// earlierVersions are the block's own versions before this one that its release note names, and never the version of another product.
+// earlierVersions guesses from the words around each number which earlier versions a release note names as the block's own, since a note may name another product's too.
 func earlierVersions(m contract.Manifest, baseVersion string) []string {
 	current, ok := releaseNumbers(m.Version())
 	if !ok {
@@ -49,8 +49,10 @@ func earlierVersions(m contract.Manifest, baseVersion string) []string {
 			continue
 		}
 		heading := note.opensSentence(i) && word.ends == ":"
-		sameLine := slices.Equal(named[:2], current[:2]) || (hasBase && slices.Equal(named[:2], base[:2]))
-		if note.follows(i, m.ID(), slug, m.Block.Metadata.Name) || heading || (sameLine && !note.followsProduct(i)) {
+		// A block can share its name with the product it runs, whose major version then tells the two apart.
+		ofTheBlock := note.follows(i, m.ID(), slug, m.Block.Metadata.Name) && (named[0] == current[0] || (hasBase && named[0] == base[0]))
+		versionBefore := hasBase && slices.Equal(named, base) && !note.followsProduct(i)
+		if heading || ofTheBlock || versionBefore || note.follows(i, "since", "replaces") {
 			if version := strings.TrimPrefix(word.text, "v"); !slices.Contains(earlier, version) {
 				earlier = append(earlier, version)
 			}
@@ -77,24 +79,37 @@ func releaseNumbers(word string) (numbers []int, ok bool) {
 	return numbers, true
 }
 
-// noteWord is one word of a release note without its quotes and brackets, and the punctuation that ends it.
-type noteWord struct{ text, ends string }
+// noteWord is one word of a release note without its quotes, its brackets and a possessive, and the punctuation that ends it.
+type noteWord struct {
+	text, ends string
+	opensLine  bool
+}
 
 type noteWords []noteWord
 
+// readNote leaves out what holds no letter or digit, such as the mark of a list entry.
 func readNote(note string) noteWords {
 	const wraps, punctuation = "()[]\"'`", ".,:;!?"
 	var words noteWords
-	for _, field := range strings.Fields(note) {
-		field = strings.TrimLeft(field, wraps)
-		text := strings.TrimRight(field, wraps+punctuation)
-		words = append(words, noteWord{text, strings.Trim(field[len(text):], wraps)})
+	for line := range strings.Lines(note) {
+		opensLine := true
+		for _, field := range strings.Fields(line) {
+			if !strings.ContainsFunc(field, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+				continue
+			}
+			field = strings.TrimLeft(field, wraps)
+			text := strings.TrimRight(field, wraps+punctuation)
+			ends := strings.Trim(field[len(text):], wraps)
+			text = strings.TrimSuffix(strings.TrimSuffix(text, "'s"), "’s")
+			words = append(words, noteWord{text, ends, opensLine})
+			opensLine = false
+		}
 	}
 	return words
 }
 
 func (w noteWords) opensSentence(i int) bool {
-	return i == 0 || strings.ContainsAny(w[i-1].ends, ".:;!?")
+	return i == 0 || w[i].opensLine || strings.ContainsAny(w[i-1].ends, ".:;!?")
 }
 
 // follows reports whether word i stands right behind one of names, each one word or more.
