@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -768,6 +769,75 @@ func TestBlockLevel_AValidateCarriesTheActionOfAResourceWaitingOnAPersonWithRequ
 	}
 	if o := resp.Resources["b"].Observe; o == nil || o.WaitingOnPerson == nil || o.WaitingOnPerson.Action != "approve pull request [REDACTED]" {
 		t.Errorf("b observe = %+v, want what the person must do with the request secret scrubbed", o)
+	}
+}
+
+func TestBlockLevel_AValidateCarriesAMessageForTheUserWithEverySecretCutFromItsTitleTextAndLink(t *testing.T) {
+	const requested, answered, own = "ghp_message-leak-7a2f3c91", "answered/le ak+5d1e", "own-leak-88c0"
+	inQuery, inPath := url.QueryEscape(answered), (&url.URL{Path: "/" + answered}).EscapedPath()
+	cloud := standingCloud()
+	obs := blockObservers(cloud)
+	obs["b"] = fixed(contract.Observation{State: contract.Present, Identity: map[string]string{"bId": "b-1"},
+		SecretOutputs: map[string]string{"key": answered}, OwnSecrets: map[string]string{"ca": own},
+		OperatorMessage: &contract.OperatorMessage{Title: "Clean-up " + requested, Text: "It holds " + answered + ", " + own + " and " + strings.ToLower(inQuery), WhoActs: contract.UserActs,
+			Link: &contract.MessageLink{Label: "Open " + own, URL: "https://github.com/acme/" + requested + inPath + "?key=" + inQuery}}})
+	fields := recordedAll()
+	fields["secrets"] = githubToken(requested)["secrets"]
+
+	status, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(obs), op: "validate", fields: fields})
+
+	wantOK(t, status, resp)
+	want := &contract.OperatorMessage{Title: "Clean-up [REDACTED]", Text: "It holds [REDACTED], [REDACTED] and [REDACTED]", WhoActs: contract.UserActs,
+		Link: &contract.MessageLink{Label: "Open [REDACTED]", URL: "https://github.com/acme/[REDACTED]/[REDACTED]?key=[REDACTED]"}}
+	if o := resp.Resources["b"].Observe; o == nil || o.State != contract.Present || !reflect.DeepEqual(o.OperatorMessage, want) {
+		t.Errorf("b observe = %+v, want it present with the message %+v", o, want)
+	}
+}
+
+func TestBlockLevel_AMessageFailsNoResourceForALinkASecretBreaksOrWordsNobodyReadsBesideAnAbsentOne(t *testing.T) {
+	told := contract.OperatorMessage{Title: "A page waits for you", Text: "Open it.", WhoActs: contract.UserActs}
+	linked := told
+	linked.Link = &contract.MessageLink{Label: "Open", URL: "https://tenant-leak-3b.example.com/admin"}
+	for name, tc := range map[string]struct {
+		obs  contract.Observation
+		want *contract.OperatorMessage
+	}{
+		"a secret in the link's host":   {contract.Observation{State: contract.Present, SecretOutputs: map[string]string{"tenant": "tenant-leak-3b"}, OperatorMessage: &linked}, &told},
+		"a blank text, and no resource": {contract.Observation{State: contract.Absent, OperatorMessage: &contract.OperatorMessage{Title: "Merge it"}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := standingCloud()
+			obs := blockObservers(cloud)
+			obs["b"] = fixed(tc.obs)
+
+			_, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(obs), op: "validate", fields: recordedAll()})
+
+			if o := resp.Resources["b"].Observe; o == nil || o.Error != "" || o.State != tc.obs.State || !reflect.DeepEqual(o.OperatorMessage, tc.want) {
+				t.Errorf("b observe = %+v, want it %s with the message %+v", o, tc.obs.State, tc.want)
+			}
+		})
+	}
+}
+
+func TestBlockLevel_AValidateRefusesAMessageTheKitsCheckRefusesNamingTheResource(t *testing.T) {
+	link := func(url string) *contract.MessageLink { return &contract.MessageLink{URL: url, Label: "Open"} }
+	for field, message := range map[string]contract.OperatorMessage{
+		"title":    {Text: "Your app works.", WhoActs: contract.MitstackActs},
+		"text":     {Title: "A clean-up is open", WhoActs: contract.MitstackActs},
+		"whoActs":  {Title: "A clean-up is open", Text: "Your app works."},
+		"link.url": {Title: "A clean-up is open", Text: "Your app works.", WhoActs: contract.UserActs, Link: link("http://github.com/acme")},
+	} {
+		t.Run(field, func(t *testing.T) {
+			cloud := standingCloud()
+			obs := blockObservers(cloud)
+			obs["b"] = fixed(contract.Observation{State: contract.Present, OperatorMessage: &message})
+
+			_, resp := serveBlock(t, blockCall{r: &blockResource{cloud: cloud}, obs: asObservers(obs), op: "validate", fields: recordedAll()})
+
+			if o := resp.Resources["b"].Observe; o == nil || !strings.Contains(o.Error, `"b"`) || !strings.Contains(o.Error, field) || o.OperatorMessage != nil {
+				t.Errorf("b observe = %+v, want an error naming the resource and %s", o, field)
+			}
+		})
 	}
 }
 

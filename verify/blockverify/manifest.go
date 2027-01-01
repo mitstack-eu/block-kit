@@ -13,7 +13,7 @@ import (
 
 const typeSnapshotFile = "type-snapshot.json"
 
-// manifestSuite fails a manifest the kit's parser refuses, one the platform's checks refuse against the block's type snapshot, a snapshot that differs from the one apiURL serves, a changed spec.version without a release class and note, and a kept spec.version on a pull request changing a file the image is built from.
+// manifestSuite fails a manifest the kit's parser refuses, one the platform's checks refuse against the block's type snapshot, a snapshot that differs from the one apiURL serves, a changed spec.version without a release class and note, a new version whose note is too long or names an earlier one, and a kept spec.version on a pull request changing a file the image is built from.
 func manifestSuite(target, baseManifest, changedFiles, apiURL string) SuiteResult {
 	const name = "manifest"
 
@@ -91,6 +91,9 @@ func compareVersion(m contract.Manifest, base, changedFiles string) (note, probl
 		return "no --base-manifest given, so spec.version was not compared", "", nil
 	}
 	if _, statErr := os.Lstat(base); errors.Is(statErr, fs.ErrNotExist) {
+		if problem := releaseNoteProblem(m, ""); problem != "" {
+			return "", problem, nil
+		}
 		return fmt.Sprintf("base manifest %s does not exist, so the block is new and spec.version was not compared", base), "", nil
 	}
 	raw, err := os.ReadFile(base)
@@ -105,7 +108,7 @@ func compareVersion(m contract.Manifest, base, changedFiles string) (note, probl
 		if len(missing) > 0 {
 			return "", fmt.Sprintf("%s and spec.version %q needs %s", unknown, version, strings.Join(missing, " and ")), nil
 		}
-		return unknown + "; spec.version " + version + " carries a release class and note", "", nil
+		return unknown + "; spec.version " + version + " carries a release class and note, whose length and named versions were not judged", "", nil
 	}
 	baseVersion := parsed.Version()
 	if baseVersion == version {
@@ -114,6 +117,9 @@ func compareVersion(m contract.Manifest, base, changedFiles string) (note, probl
 	if len(missing) > 0 {
 		return "", fmt.Sprintf("spec.version changed from %q in the base manifest to %q, which needs %s",
 			baseVersion, version, strings.Join(missing, " and ")), nil
+	}
+	if problem := releaseNoteProblem(m, baseVersion); problem != "" {
+		return "", problem, nil
 	}
 	return fmt.Sprintf("spec.version changed from %s to %s with a release class and note", baseVersion, version), "", nil
 }

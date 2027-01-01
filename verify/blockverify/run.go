@@ -47,7 +47,8 @@ skipped. deliverable and manifest judge the block as they judge any other.
 --base-manifest names the base branch's manifest.yaml. When the file exists,
 a spec.version that differs from the base's needs spec.releaseClass and
 spec.releaseNote. A path that does not exist is a block new on this branch,
-and no version is compared.
+and no version is compared. The note of a new version or a new block holds at
+most 300 characters and names no earlier version of the block.
 
 --changed-files names the list of files the pull request changes,
 NUL-separated as git diff -z --name-only prints it. When spec.version equals

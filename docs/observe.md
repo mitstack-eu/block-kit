@@ -27,6 +27,7 @@ behind the block's back. It returns a `contract.Observation`:
 | `Removing` | Read only beside `Present`: what a removal under way waits on, as [A resource being removed](#a-resource-being-removed) explains |
 | `WaitingOnPerson` | Read only beside `Unknown`: what a person must do before the resource can move on, as [A resource waiting on a person](#a-resource-waiting-on-a-person) explains |
 | `CatchingUp` | Read only beside `Unknown`: when a change the resource is moving to was made, and when it should be done, as [A resource catching up with a change](#a-resource-catching-up-with-a-change) explains |
+| `OperatorMessage` | Read only beside `Present`: one message for the user about a resource that works, as [A message for the user](#a-message-for-the-user) explains |
 | `Findings` | Read only on a `validate`: what the block will do for the app and what stops it, as [the README](../README.md#what-a-validate-tells-a-builder) explains |
 
 The `contract.ResourceRef` an observer receives carries the resource's name,
@@ -134,6 +135,57 @@ observation sets both, the handler passes both on and the platform shows red.
 Write the cause and the detail of a `Degraded` by the same rules. The handler
 scrubs both as it does those of `Unhealthy`, and `kittest.AssertBlock` fails
 the same causes. It also fails a `Degraded` whose `Detail` is blank.
+
+## A message for the user
+
+A block can work while its user should still know something about it. Your
+observer then puts one message beside its answer with `observe.WithMessage`,
+which every operator uses, so no operator builds the message's JSON itself:
+
+```go
+return observe.WithMessage(contract.Observation{State: contract.Present, Outputs: outputs},
+	contract.OperatorMessage{
+		Title:   "A new pipeline version waits for your review",
+		Text:    "Your pipeline runs as before. Merge the pull request to get the new version.",
+		Link:    &contract.MessageLink{URL: "https://github.com/acme/weather/pull/4", Label: "Open the pull request"},
+		WhoActs: contract.UserActs,
+	})
+```
+
+The message has four fields:
+
+| Field | What it holds |
+|---|---|
+| `Title` | What is going on, in one line of at most 256 characters |
+| `Text` | What it means for the user and what happens next, in plain sentences |
+| `Link` | Where the user looks or acts, as an `https` address and the words the link shows. Leave it nil when there is nowhere to go |
+| `WhoActs` | `contract.MitstackActs` when your operator does the rest itself, or `contract.UserActs` when the user has to do something |
+
+Three fields of an observation can name something a person must do. Pick one by
+what the resource is doing:
+
+| The resource | Field | State |
+|---|---|---|
+| Works, nothing is wrong, and the user should know or do something | `OperatorMessage` | `Present` |
+| Works, but something about it is wrong | `Degraded` | `Present` |
+| Cannot move on until a person acts | `WaitingOnPerson` | `Unknown` |
+
+A message changes no state. The platform shows it until a check answers without
+it, so send it on every check for as long as it is true. With
+`contract.UserActs` the platform shows that the block needs the user, and
+starts no repair. When the resource is also `Unhealthy`, the platform shows the
+failure.
+
+`observe.WithMessage` leaves an observation that is not present without the
+message. It returns an error when the title, the text or the link's label is
+blank, when `WhoActs` is neither value, or when the link is not an `https`
+address. The handler refuses the same messages beside a present resource, and
+cuts the secrets named in
+[A resource that stands but fails](#a-resource-that-stands-but-fails) from the
+title, the text and the link, in the forms an address writes them too. A link
+that the cut breaks is left out, and the message goes without it.
+`kittest.AssertBlock` fails a message that held such a secret, one beside any
+state but `Present`, and a title that is too long or not one line.
 
 ## A resource with a state message
 

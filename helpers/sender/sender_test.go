@@ -621,7 +621,9 @@ func TestRun_AResultHasTheJobsSecretsCutFromItsTextAndCarriesItsOutputsAsTheHand
 	platform.place(op.job("job_1", op.body(map[string]any{"idempotencyKey": "idem-1", "secretInputs": map[string]any{"dbPassword": secret}})))
 	answer, _ := json.Marshal(contract.Response{Outputs: map[string]string{"host": "db"}, SecretOutputs: map[string]string{"password": secret},
 		Error: "dialled with " + secret, StatusDetail: "at " + secret, LastError: "was " + secret, Resources: map[string]contract.ResourceOutcome{"r": {Ensure: &contract.CallOutcome{
-			Error: "refused " + secret, StatusDetail: "at " + secret, Degraded: &contract.Degraded{Cause: "lost " + secret, Detail: "since " + secret}, Findings: []contract.Finding{{Kind: contract.FindingBlocker, Text: "uses " + secret, Fix: "rotate " + secret}}}}}})
+			Error: "refused " + secret, StatusDetail: "at " + secret, Degraded: &contract.Degraded{Cause: "lost " + secret, Detail: "since " + secret}, Findings: []contract.Finding{{Kind: contract.FindingBlocker, Text: "uses " + secret, Fix: "rotate " + secret}}},
+			Observe: &contract.CallOutcome{State: contract.Present, OperatorMessage: &contract.OperatorMessage{Title: "open " + secret, Text: "holds " + secret, WhoActs: contract.UserActs,
+				Link: &contract.MessageLink{URL: "https://github.com/" + secret + "?secret=ITS_NAME&tab=2", Label: "see " + secret}}}}}})
 
 	startSender(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(answer) }), platform.config("code-1", keyFile(t)))
 	_, body := resultOf(t, platform.nextMessage("result"))
@@ -629,6 +631,7 @@ func TestRun_AResultHasTheJobsSecretsCutFromItsTextAndCarriesItsOutputsAsTheHand
 	var got contract.Response
 	require(t, json.Unmarshal(body, &got) == nil && got.Resources["r"].Ensure != nil, "the result body %s does not decode", body)
 	require(t, strings.Count(string(body), secret) == 1, "the result carried %s; want the secret in its secret output alone", body)
+	require(t, got.Resources["r"].Observe.OperatorMessage.Link.URL == "https://github.com/[REDACTED]?secret=ITS_NAME&tab=2", "the result carried %s; want the link whole but for the secret", body)
 	require(t, got.SecretOutputs["password"] == secret && got.Outputs["host"] == "db", "the result carried outputs %v and secret outputs %v; want them as the handler wrote them", got.Outputs, got.SecretOutputs)
 }
 

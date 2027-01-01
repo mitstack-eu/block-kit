@@ -1881,6 +1881,20 @@ func TestCheckBlock(t *testing.T) {
 	removing := func(waitsOn string, anyState bool) mutation {
 		return amended(func(o *contract.Observation) { o.Removing = &contract.Removing{WaitsOn: waitsOn} }, anyState)
 	}
+	telling := func(title string, anyState bool) mutation {
+		return amended(func(o *contract.Observation) {
+			o.OperatorMessage = &contract.OperatorMessage{Title: title, Text: "The volume works, and mitstack merges the change.", WhoActs: contract.MitstackActs}
+		}, anyState)
+	}
+	tellingASecret := func(field func(*contract.OperatorMessage) *string) mutation {
+		const marker = "marker-value-4c77"
+		return amended(func(o *contract.Observation) {
+			o.OwnSecrets = map[string]string{"volumeKey": marker}
+			o.OperatorMessage = &contract.OperatorMessage{Title: "A clean-up is open", Text: "mitstack merges it.", WhoActs: contract.MitstackActs,
+				Link: &contract.MessageLink{URL: "https://github.com/acme/shop/", Label: "Open it"}}
+			*field(o.OperatorMessage) += marker
+		}, false)
+	}
 	waitingOnPerson := func(action string) mutation {
 		return amended(func(o *contract.Observation) { o.WaitingOnPerson = &contract.WaitingOnPerson{Action: action} }, false)
 	}
@@ -1979,6 +1993,20 @@ func TestCheckBlock(t *testing.T) {
 			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
 		{"a resource answered degraded with a blank detail fails, naming the resource", host(degraded("the volume is nearly full", "", false)),
 			[][]string{{`resource "aws.ebs-volume"`, "degraded", "blank detail"}}, true},
+		{"a present resource with a message for the user passes", host(telling("A clean-up is still open", false)), nil, true},
+		{"a message titled with 256 two-byte characters passes", host(telling(strings.Repeat("é", 256), false)), nil, true},
+		{"a message titled with 257 characters fails, naming the resource and the limit", host(telling(strings.Repeat("é", 257), false)),
+			[][]string{{`resource "aws.ebs-volume"`, "title", "257 characters", "at most 256"}}, true},
+		{"a message whose title breaks over two lines fails, naming the resource", host(telling("A clean-up\nis open", false)),
+			[][]string{{`resource "aws.ebs-volume"`, "title", "one line"}}, true},
+		{"a resource answered absent with a message fails, since a message stands beside a present resource alone", host(telling("A clean-up is still open", true)),
+			[][]string{{`resource "aws.ebs-volume"`, "observed absent", "only a present resource"}}, true},
+		{"a message whose title holds a secret fails, naming the title", host(tellingASecret(func(m *contract.OperatorMessage) *string { return &m.Title })),
+			[][]string{{`resource "aws.ebs-volume"`, "title", "masked a secret"}}, true},
+		{"a message whose text holds a secret fails, naming the text", host(tellingASecret(func(m *contract.OperatorMessage) *string { return &m.Text })),
+			[][]string{{`resource "aws.ebs-volume"`, "text", "masked a secret"}}, true},
+		{"a message whose link holds a secret fails, naming the link", host(tellingASecret(func(m *contract.OperatorMessage) *string { return &m.Link.URL })),
+			[][]string{{`resource "aws.ebs-volume"`, "link", "masked a secret"}}, true},
 		{"an unknown resource answered waiting on a person, naming the action, passes", host(waitingOnce), nil, true},
 		{"a present resource answered waiting on a person fails, since only an unknown resource waits on one", host(waitingOnPerson("approve the pull request")),
 			[][]string{{`resource "aws.ebs-volume"`, "observed present", "only an unknown resource"}}, true},
